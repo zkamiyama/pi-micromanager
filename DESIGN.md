@@ -146,7 +146,7 @@ The table answers who is doing what now. The vertical Activity pane records what
 
 ### Shared control panel
 
-Organize navigation as Workspace → Project → Task → Working DAG. Workspace is the cross-project conversation and notification inbox. Keep a global entry point with the outstanding count available while inspecting any project. Distinguish this count from approvals for the selected task.
+Organize navigation as Workspace → Project → Task → Working DAG. Workspace is the cross-project conversation and notification inbox. Keep a house icon with the outstanding count and a localized tooltip available while inspecting any project. Distinguish this count from approvals for the selected task.
 
 - Display the current project beside the workspace composer. Resolve references to “this project” when parsing the request. Keep explicit destinations visible in the plan. Separate multiple requests into editable project and task pairs. Mark new projects before creation. Ask for the exact target of ambiguous references.
 - Show the plan before starting work. Bind each launch to a distinct project and task. Link each result back to its graph. A project in a demo is an in-memory record. A live adapter needs separately authorized repository and execution boundaries.

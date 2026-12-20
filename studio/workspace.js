@@ -99,8 +99,8 @@ icons.house = '<path d="M3 10 12 3 21 10V21H15V14H9V21H3Z"/>';
 document
   .querySelectorAll("[data-i]")
   .forEach((e) => (e.innerHTML = icon(e.dataset.i)));
-const names = "Sol Luna Nova Iris Kai Mira Leo Eve".split(" "),
-  roles = "Plan Dev Dev QA Design Dev Research QA".split(" "),
+const names = [],
+  roles = [],
   colors = [
     "ffd68e e09b63",
     "bdc3ff 9282ed",
@@ -111,9 +111,25 @@ const names = "Sol Luna Nova Iris Kai Mira Leo Eve".split(" "),
     "9de7f6 5bb9c6",
     "ffeab1 e6b479",
   ],
-  states = ["ok", "run", "err", "wait", "idle"],
-  labels = ["Done", "Running", "Attention", "Approval", "Blocked"],
-  glyph = ["circle-check", "circle-dot", "circle-x", "circle-pause", "clock-3"];
+  states = ["ok", "run", "err", "wait", "idle", "idle", "run"],
+  labels = [
+    "Done",
+    "Running",
+    "Attention",
+    "Approval",
+    "Blocked",
+    "Ready",
+    "QC",
+  ],
+  glyph = [
+    "circle-check",
+    "circle-dot",
+    "circle-x",
+    "circle-pause",
+    "clock-3",
+    "clock-3",
+    "shield-check",
+  ];
 const agent = (i) =>
     '<span class="avatar" style="--a:#' +
     colors[i].split(" ")[0] +
@@ -1370,7 +1386,7 @@ const tipMap = {
   "#size": ["一覧の行の高さ", "Row height"],
   "#panel": ["操作履歴の表示を切り替え", "Toggle activity panel"],
   "#pending": ["このタスクの承認待ちを確認", "Pending approvals for this task"],
-  "#motion": ["タスクの更新を一時停止／再開", "Pause or resume task"],
+  "#motion": ["自動実行を一時停止／再開", "Pause or resume task"],
   "#free": [
     "自由配置 · 見出しをドラッグして移動",
     "Free layout · drag a node header",
@@ -1402,10 +1418,7 @@ const tipMap = {
   ],
   ".edit button": ["実行中のエージェントに送信", "Send to active agent"],
   ".row": ["詳細を開く", "Open details"],
-  ".demo": [
-    "サンプルデータ · 実際の操作は行いません",
-    "Simulation · no external actions",
-  ],
+
   ".cell .status": ["ノードの実行状態", "Node status"],
   "#percent": [
     "ホイールで拡大・縮小、背景をドラッグして移動",
@@ -1417,7 +1430,7 @@ const words = {
   "New project": "新規作成の例",
   "Test alert": "テスト失敗の通知例",
   Status: "状況を確認",
-  Cancel: "取り消す",
+
   Task: "タスクを追加",
   History: "履歴を見る",
   Chat: "会話を見る",
@@ -1610,7 +1623,16 @@ function packet(el, title, body) {
 }
 const target = (s) => ({ project: s.project, workflowId: s.code });
 function approval(el, s, a) {
-  const info = [s.title, a.taskId, a.action, a.target, a.headSha]
+  const info = [
+    s.title,
+    a.taskId,
+    a.action,
+    a.target,
+    a.headSha,
+    a.action === "git.commit"
+      ? "Allow this attempt to edit and commit in its worktree."
+      : "Review the exact Git operation before approving.",
+  ]
     .filter(Boolean)
     .join("\n");
   const box = packet(el, s.project + " / " + s.code, info);
@@ -1643,7 +1665,14 @@ function review() {
   for (const a of pending(active.data)) approval(el, active, a);
   if (!el.children.length) packet(el, active.project, "No pending approvals");
 }
+function displayStatus(t) {
+  const running = t.runs.filter((r) => r.phase === "running");
+  if (running.length)
+    return running.map((r) => r.taskId + " · " + r.seat).join(", ");
+  return t.status || "Ready";
+}
 function renderInbox() {
+  if (!snapshot) return;
   const el = $("inboxList");
   el.replaceChildren();
   let count = 0,
@@ -1657,7 +1686,12 @@ function renderInbox() {
     const alert = Object.values(s.data.workflow.tasks).find((t) =>
       ["failed", "held", "needs_human", "rejected"].includes(t.status),
     );
-    if (alert || ["held", "failed", "needs_human"].includes(s.data.status)) {
+    if (
+      alert ||
+      /paused safely|failed|needs_human|exhausted|rejected|awaiting human|denied|needs integration/i.test(
+        s.data.status,
+      )
+    ) {
       const label = alert?.status || s.data.status;
       const b = packet(
         el,
@@ -1670,11 +1704,7 @@ function renderInbox() {
     }
   }
   for (const s of scopes.values()) {
-    const b = packet(
-      el,
-      s.project + " · " + (s.data.status || "Ready"),
-      s.title,
-    );
+    const b = packet(el, s.project + " · " + displayStatus(s.data), s.title);
     action(b, "Open DAG", () => openScope(s));
   }
   if (!el.children.length) packet(el, "No tasks", "Send a request to start.");
@@ -1719,17 +1749,21 @@ function syncGraph(fresh) {
     levels[col] = row + 1;
     slots.push([j, col, row]);
     initial[j] = [354 * col, 270 * row];
-    const run = t.runs.filter((r) => r.taskId === x.id).at(-1);
+    const run = t.runs.find((r) => r.taskId === x.id);
     const st = w.tasks[x.id].status;
     stack[j] = pending(t).some((a) => a.taskId === x.id)
       ? 3
-      : run?.phase === "running"
-        ? 1
-        : ["passed", "done", "qc_passed"].includes(st)
-          ? 0
-          : ["held", "failed", "needs_human"].includes(st)
-            ? 2
-            : 4;
+      : st === "awaiting_qc"
+        ? 6
+        : run?.phase === "running"
+          ? 1
+          : ["passed", "done", "integrated"].includes(st)
+            ? 0
+            : ["held", "failed", "needs_human"].includes(st)
+              ? 2
+              : st === "ready"
+                ? 5
+                : 4;
     summary[j] = st + " · " + (run?.latestText || x.acceptanceCriteria[0]);
     logs[j] = [
       {
@@ -1743,7 +1777,7 @@ function syncGraph(fresh) {
     const j = index(r.taskId);
     if (j < 0) continue;
     const at = new Date(r.at).toLocaleTimeString("en-GB"),
-      text = String(r.text || r.kind);
+      text = (r.seat === "qc" ? "QC · " : "") + String(r.text || r.kind);
     logs[j].push({
       who: /user|steer|followUp/i.test(r.kind) ? -1 : j,
       at,
@@ -1814,7 +1848,9 @@ function choices() {
   $("project").value = current;
   $("hubContext").textContent = current || "All projects";
   const list = [...scopes.values()].filter((s) => s.project === current);
-  $("task").replaceChildren(...list.map((s) => new Option(s.title, s.code)));
+  $("task").replaceChildren(
+    ...list.map((s) => new Option(s.title + " · " + s.code, s.code)),
+  );
   $("task").disabled = !list.length;
   $("backDAG").disabled = !list.length;
   if (active?.project === current) $("task").value = active.code;
@@ -1965,33 +2001,40 @@ function preview(result, manual = false) {
     const row = packet(
       panel,
       t.create ? "New project" : "Project",
-      t.goal +
-        "\n" +
-        t.steps
-          .map(
-            (s, i) =>
-              i +
-              1 +
-              ". " +
-              s.title +
-              (s.after?.length ? " ← " + s.after.join(", ") : "") +
-              "\n   " +
-              s.check,
-          )
-          .join("\n"),
+      t.steps
+        .map(
+          (s, i) =>
+            i +
+            1 +
+            ". " +
+            s.title +
+            (s.after?.length ? " ← " + s.after.join(", ") : "") +
+            "\n   " +
+            s.check,
+        )
+        .join("\n"),
     );
     const name = document.createElement("input");
     name.value = t.project;
     name.placeholder = "project-id";
     name.setAttribute("aria-label", "Target project");
-    name.disabled = !manual;
+    const goal = document.createElement("textarea");
+    goal.setAttribute("aria-label", "Goal");
+    goal.maxLength = 2000;
+    goal.value = t.goal;
+    row.insertBefore(goal, row.firstChild.nextSibling);
     row.append(name);
+    name.oninput = () =>
+      (row.firstChild.textContent = snapshot.projects.some(
+        (p) => p.id === name.value.trim(),
+      )
+        ? "Project"
+        : "New project");
     return () => ({
       ...t,
+      goal: goal.value.trim(),
       project: name.value.trim(),
-      create: manual
-        ? !snapshot.projects.some((p) => p.id === name.value.trim())
-        : t.create,
+      create: !snapshot.projects.some((p) => p.id === name.value.trim()),
     });
   });
   action(
@@ -2000,9 +2043,16 @@ function preview(result, manual = false) {
     async () => {
       const tasks = routes.map((f) => f());
       if (
-        manual &&
-        tasks[0].create &&
-        !confirm("Create local Git project " + tasks[0].project + "?")
+        tasks.some((t) => t.create) &&
+        (manual ||
+          tasks.some((t, i) => t.project !== result.tasks[i].project)) &&
+        !confirm(
+          "Create local Git projects? " +
+            tasks
+              .filter((t) => t.create)
+              .map((t) => t.project)
+              .join(", "),
+        )
       )
         return;
       const { results } = await api("launch", { batch, tasks });
@@ -2058,7 +2108,10 @@ $("hubForm").onsubmit = async (e) => {
       current,
       context: conversation.slice(-6),
     });
-    conversation.push(text, r.message.slice(0, 1000));
+    conversation.push(
+      text,
+      (r.message + " " + JSON.stringify(r.tasks)).slice(0, 1000),
+    );
     preview(r);
     hubInput.value = "";
   } catch (e) {
@@ -2090,6 +2143,8 @@ $("project").onchange = () => {
   else showHome();
 };
 Object.assign(words, {
+  Goal: "作業の目的",
+  "Target project": "対象プロジェクト",
   Manual: "手動でタスクを作成",
   Start: "作業を開始",
   Approve: "承認",

@@ -1,0 +1,7 @@
+{
+  "projects": {},
+  "state": "/home/owner/.local/state/pi-workspace",
+  "newProjectRoot": "/home/owner/pi-workspace-projects",
+  "modelAuthFile": "/home/owner/.pi/agent/auth.json",
+  "models": [{ "provider": "openai", "model": "gpt-6-luna" }]
+}
