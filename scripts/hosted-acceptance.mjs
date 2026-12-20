@@ -30,6 +30,26 @@ export function parseHostedArguments(args){
  if(values.get('--approve-test-publication')&&!sha)throw Error('reviewed-source-required');
  return {mode,sha,receipt:values.get('--receipt'),authFile:values.get('--pi-auth-file'),publish:values.get('--approve-test-publication')===true};
 }
+// Sibling tasks can advance the revision while the browser sends the command.
+// Refresh only on an explicit stale revision. Never retarget another QC attempt.
+export async function requestHostedIntervention(call,runId,model){
+ const action={type:'request_intervention',interventionId:'review',targetTaskId:'alpha',afterQcRunId:runId,
+  instruction:'Use exactly two independent read-only reviewers on committed acceptance.txt. Compare safety and compatibility, synthesize findings, then hold for human resume. Use only '+model.provider+'/'+model.model+'.'};
+ let frozen;
+ for(let attempt=0;;attempt++){
+  const live=await call('get','pair'),task=live.tasks.alpha;
+  assert.equal(task.status,'awaiting_qc');
+  assert.equal('qc-alpha-'+task.pendingWork.attempt,runId);
+  frozen??=task.pendingWork;
+  assert.deepEqual(task.pendingWork,frozen);
+  try{
+   return await call('act',{workflowId:'pair',expectedRevision:live.revision,commandId:'acceptance-intervention',action});
+  }catch(error){
+   const conflict=/Expected revision (\d+), current revision (\d+)/.exec(error.message);
+   if(attempt>=3||!conflict||Number(conflict[1])!==live.revision||Number(conflict[2])<=live.revision)throw error;
+  }
+ }
+}
 /** Verify observed execution metadata, not a model's claim of independence. */
 export function verifyHostedDiagnosis(workflow,runs,jobs,expectedModel){
  const amendment=workflow.amendments.find(a=>a.id==='review');
@@ -210,11 +230,8 @@ export async function runHosted(args){
    }
    const qc=runs.find(r=>r.taskId==='alpha'&&r.seat==='qc'&&r.phase==='running');
    if(qc&&!humanRequested){
-    stage='intervention-during-qc';const live=await call('get','pair');
-    assert.equal(live.tasks.alpha.status,'awaiting_qc');
-    await call('act',{workflowId:'pair',expectedRevision:live.revision,commandId:'acceptance-intervention',
-     action:{type:'request_intervention',interventionId:'review',targetTaskId:'alpha',afterQcRunId:qc.runId,
-      instruction:'Use exactly two independent read-only reviewers on committed acceptance.txt. Compare safety and compatibility, synthesize findings, then hold for human resume. Use only '+model.provider+'/'+model.model+'.'}});
+    stage='intervention-during-qc';
+    await requestHostedIntervention(call,qc.runId,model);
     checks.humanBarrierDuringQc='passed';humanRequested=true;
     await page.getByRole('button',{name:'Refresh runs',exact:true}).click();
     const node=page.locator('article[aria-label="Pi Run '+qc.runId+'"]');
