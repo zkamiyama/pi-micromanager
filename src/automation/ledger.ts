@@ -279,8 +279,9 @@ export class AutopilotLedger {
     });
   }
   list():AutopilotRecord[]{
+    // Saves can share a millisecond. Prefer later inserts at the page boundary.
     const rows=this.db.prepare(`SELECT scope,workflow_id,config_json,enabled,status,updated_at,generation
-      FROM autopilots ORDER BY updated_at DESC LIMIT 200`).all() as
+      FROM autopilots ORDER BY updated_at DESC, rowid DESC LIMIT 200`).all() as
       {scope:string;workflow_id:string;config_json:string;enabled:number;status:string;updated_at:string;generation:number}[];
     return rows.map(row=>{
       const [projectId,orchestraWorkspaceId]=JSON.parse(row.scope) as [string,string];
