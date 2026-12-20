@@ -1,0 +1,51 @@
+import { execFileSync } from "node:child_process";
+import assert from "node:assert/strict";
+import { available, canDecide, editTest } from "../dist/pi-web/contract.js";
+const lines = execFileSync("lean", ["--run", "Studio.lean"], {
+  cwd: new URL(".", import.meta.url),
+  encoding: "utf8",
+})
+  .trim()
+  .split("\n");
+assert.equal(lines.length, 18);
+for (const line of lines) {
+  const [kind, a, b, c, d, e, f] = line.split(" ");
+  switch (kind) {
+    case "decision":
+      assert.equal(
+        canDecide(a, {
+          workflowId: b,
+          state: c === "true" ? "pending" : "approved",
+        }),
+        d === "true",
+      );
+      break;
+    case "phase":
+      assert.equal(available(a.split(".").pop()), b === "true");
+      break;
+    case "edit": {
+      const initial = {
+        finalization: { autoMerge: a === "true" },
+        models: { qc: { effort: "low" } },
+        test: { file: "node", timeoutMs: 109000 },
+        permissions: ["allow"],
+      };
+      const next = editTest(initial, "npm", []);
+      assert.deepEqual(
+        [
+          next.test.file,
+          String(next.finalization.autoMerge),
+          String(next.test.timeoutMs),
+          next.models.qc.effort,
+          ...next.permissions,
+        ],
+        [b, c, d, e, f],
+      );
+      assert.equal(initial.test.file, "node");
+      break;
+    }
+    default:
+      throw Error(line);
+  }
+}
+console.log("18 Lean / TypeScript conformance cases passed");

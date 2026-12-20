@@ -193,12 +193,14 @@ export class PermissionLedger {
     return {decision:row.state==="approved"?"allow":
       row.state==="rejected"?"deny":"ask",approval:row};
   }
-  decide(p:string,o:string,id:string,decision:"approved"|"rejected"):ApprovalRequest{
+  decide(p:string,o:string,id:string,decision:"approved"|"rejected",expectedWorkflowId?:string):ApprovalRequest{
     if(!/^[0-9a-f-]{36}$/.test(id))throw new Error("Invalid approval identifier");
     if(decision!=="approved"&&decision!=="rejected")throw new Error("Invalid approval decision");
     const row=this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals"+
       " WHERE id=? AND scope=?").get(id,automationScope(p,o)) as ApprovalRow|undefined;
     if(!row)throw new Error("Approval does not belong to this Orchestra");
+    if(expectedWorkflowId!==undefined&&row.workflowId!==expectedWorkflowId)
+      throw new Error("Approval does not belong to the selected Workflow");
     const config=this.settings.get(p,o,row.workflowId)?.config;
     if(!config)throw new Error("Workflow is no longer configured");
     const workflow=this.workflows.get(p,o,row.workflowId),task=workflow.tasks[row.taskId];

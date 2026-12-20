@@ -18,10 +18,11 @@
     "dist",
     "docs",
     "examples",
-    "README.md"
+    "README.md",
+    "studio"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && npm run build:studio",
     "test": "node --test tests/*.test.mjs",
     "check": "npm run build && npm test",
     "test:adversarial": "npm run build && node --test tests/adversarial-interventions.test.mjs tests/adversarial-scheduler.test.mjs",
@@ -30,15 +31,28 @@
     "test:e2e:contracts": "node --test tests/e2e-contract.test.mjs",
     "test:e2e:local-luna": "node scripts/local-pi-oauth-smoke.mjs",
     "test:e2e:hosted": "npm run build && node scripts/local-hosted-e2e.mjs",
-    "test:e2e:hosted-quartet": "node scripts/hosted-acceptance.mjs"
+    "test:e2e:hosted-quartet": "node scripts/hosted-acceptance.mjs",
+    "test:lean": "node formal/conformance.mjs",
+    "studio": "node studio/server.mjs",
+    "build:studio": "tsc -p studio && vite build studio --outDir ../dist/studio --emptyOutDir",
+    "demo:html": "node studio/preview.mjs",
+    "test:studio": "node tests/studio-browser.mjs && node tests/studio-owner.mjs",
+    "test:preview": "STUDIO_PREVIEW=1 node tests/studio-browser.mjs"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "^1.2.0",
     "@earendil-works/pi-coding-agent": "^1.0.0",
     "@jmfederico/pi-web": "^1.202610.1",
+    "@noble/hashes": "^2.5.1",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^24.13.3",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "playwright": "1.64.0",
-    "typescript": "^7.0.2"
+    "prettier": "^3.10.3",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "^1.2.0",
@@ -64,6 +78,16 @@
   },
   "dependencies": {
     "@earendil-works/chord": "1.2.0",
-    "@earendil-works/pi-durable": "1.2.0"
+    "@earendil-works/pi-durable": "1.2.0",
+    "@fastify/static": "^11.0.0",
+    "@fastify/websocket": "^11.3.8",
+    "@tanstack/react-query": "^5.108.9",
+    "@xyflow/react": "^13.1.0",
+    "dockview-react": "^8.11.1",
+    "fastify": "^5.12.10",
+    "lucide-react": "^1.94.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zustand": "^5.1.0"
   }
 }

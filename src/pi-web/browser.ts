@@ -1,3 +1,4 @@
+import {available,canDecide,editTest} from "./contract.js";
 import {localizedTemplate, uiText, languageChoice, setLanguageChoice, displayLanguage} from "./ui-locale.js";
 /** PI WEB workspace panel: distinct simulation preview and real, opt-in Pi Autopilot. */
 import {createLocalJournalPanel} from "./local-journal-panel.js";
@@ -153,7 +154,7 @@ function stateFor(context: WorkspacePanelContext): State {
           kind:"implementation",role:"implementer",dependsOn:[]}],
       },null,2),
       interventionMode: "workflow",
-      interventionDraft: "After the next QC, ask Astra and Claude Opus to independently investigate the root cause and alternatives; let Sol synthesize before Luna resumes." };
+      interventionDraft: "" };
     states.set(key, state);
   }
   return state;
@@ -161,7 +162,7 @@ function stateFor(context: WorkspacePanelContext): State {
 const plugin: PiWebPlugin = {
   apiVersion: 4,
   name: "pi-micromanager",
-  activate({ html, lifetimeSignal, runtimePluginId }) {
+  activate({ html, svg, lifetimeSignal, runtimePluginId }) {
     html = localizedTemplate(html);
     let disposed = false;
     const localJournalPanel=createLocalJournalPanel(html,lifetimeSignal);
@@ -171,13 +172,31 @@ const plugin: PiWebPlugin = {
       if(disposed||!context)return;
       const state=stateFor(context);
       if(!state.quickSetupLoaded||state.quickGoals.some(g=>
-        ["reserved","planning","starting","running"].includes(g.phase)))
+        !available(g.phase)))
         void loadQuick(context);
     },2500);
     lifetimeSignal.addEventListener("abort",()=>clearInterval(quickTimer),{once:true});
     async function send(context: WorkspacePanelContext, operation: string, input: unknown): Promise<unknown> {
       if (!context.peer?.request) throw new Error("Enable the pi-micromanager server plugin in PI WEB settings");
       return context.peer.request(operation, input as never);
+    }
+    function clearSelection(state:State){
+            delete state.journal;delete state.retentionPreview;
+             state.approvalRequests=[];state.publishedOperations=[];state.convergenceReceipts=[];
+             state.permissionStatus="Select Load permissions to review current requests";
+            delete state.screenshotPreview;
+            delete state.adrDraft;state.adrStatus="";
+            state.screenshotRunId="";state.screenshotStatus="";
+            delete state.selectedTaskId;delete state.worktreePlan;
+            state.worktreeTaskId="";state.worktreeStatus="";
+            delete state.integrationPreview;state.integrationStatus="";
+            state.interventionDraft="";state.autopilotConfigured=false;state.autopilotEnabled=false;
+            delete state.autopilotConfigFor;
+    }
+    function selectCreated(state:State,created:WorkflowInstance){
+      clearSelection(state);
+      state.selected=created;
+      state.workflows=state.workflows.filter(w=>w.definition.id!==created.definition.id).concat(created);
     }
     async function refresh(context: WorkspacePanelContext, workflowId?: string) {
       const state = stateFor(context);
@@ -191,14 +210,7 @@ const plugin: PiWebPlugin = {
         const id = workflowId ?? state.selected?.definition.id ?? state.workflows[0]?.definition.id;
         if (id) {
           if (state.selected?.definition.id !== id){
-            delete state.journal;delete state.retentionPreview;
-             state.approvalRequests=[];state.publishedOperations=[];state.convergenceReceipts=[];
-             state.permissionStatus="Select Load permissions to review current requests";
-            delete state.screenshotPreview;
-            delete state.adrDraft;state.adrStatus="";
-            state.screenshotRunId="";state.screenshotStatus="";
-            delete state.selectedTaskId;delete state.worktreePlan;
-            state.worktreeTaskId="";state.worktreeStatus="";
+            clearSelection(state);
           }
           state.selected = await send(context, "get", id) as WorkflowInstance;
           try{
@@ -253,16 +265,14 @@ const plugin: PiWebPlugin = {
         config:Record<string,unknown>;
         permissions:{default?:string;actions?:Record<string,string>};
       };
-      const models=Object.fromEntries(["planner","implementer","qc","architect"]
-        .map(role=>[role,{provider,model}]));
-      return {...raw,config:{...raw.config,runtime:state.quickRuntime,
-        managedWorktrees:true,workspaces:{},
-        models,test:{file,args,timeoutMs:60000},
-        publication:{remote,baseBranch,draft:true},
-        finalization:{workspaceId:"auto",autoMerge:true}},
-        permissions:{...raw.permissions,
-          actions:{...raw.permissions.actions,
-            "github.pr.merge":state.quickMerge,"deploy.production":"deny"}}};
+      const config=raw.config;
+      const roles=config.models as Record<string,object>;
+      const models=Object.fromEntries(Object.entries(roles)
+        .map(([role,m])=>[role,{...m,provider,model}]));
+      return {...raw,config:{...editTest(config,file,args),runtime:state.quickRuntime,models,
+        publication:{...(config.publication as object),remote,baseBranch}},
+        permissions:{...raw.permissions,actions:{...raw.permissions.actions,
+          "github.pr.merge":state.quickMerge}}};
     }
     async function loadQuick(context:WorkspacePanelContext):Promise<void>{
       const state=stateFor(context);
@@ -369,7 +379,7 @@ const plugin: PiWebPlugin = {
       try {
         const created = await send(context, "create", DEMO) as WorkflowInstance;
         state.status = "Demo stored in scoped SQLite. No Pi agents have been launched.";
-        state.selected = created;
+        selectCreated(state,created);
         delete state.selectedTaskId;
       } catch (error) { state.status = String(error); }
       finally { state.busy = false; if (!disposed) { context.host.requestRender(); void refresh(context, "demo-auth"); } }
@@ -424,7 +434,7 @@ const plugin: PiWebPlugin = {
       state.busy=true;context.host.requestRender();
       try{
         const created=await send(context,"auto.acceptProposal",ref) as WorkflowInstance;
-        state.selected=created;
+        selectCreated(state,created);
         delete state.selectedTaskId;
         state.workflowDraft=JSON.stringify(created.definition,null,2);
         state.autopilotEnabled=false;state.autopilotConfigured=false;
@@ -442,7 +452,7 @@ const plugin: PiWebPlugin = {
       state.busy=true;context.host.requestRender();
       try{
         const created=await send(context,"create",JSON.parse(state.workflowDraft)) as WorkflowInstance;
-        state.selected=created;
+        selectCreated(state,created);
         delete state.selectedTaskId;
         state.status="Workflow saved with validated DAG; no Pi Runs launched.";
         state.autopilotConfigured=false;state.autopilotEnabled=false;
@@ -607,9 +617,9 @@ const plugin: PiWebPlugin = {
       state.busy=true;context.host.requestRender();
       try{
         if(kind!=="load"){
-          if(!approvalId)throw new Error("Select an exact permission request");
+          if(!approvalId||!state.approvalRequests.some(a=>a.id===approvalId&&canDecide(workflowId,a)))throw new Error("Select an exact permission request");
           const receipt=await send(context,"auto.permission.decide",{
-            approvalId,decision:kind,
+            workflowId,approvalId,decision:kind,
           }) as ApprovalRequest;
           state.permissionStatus=receipt.state+" "+receipt.action+
             " for QC "+receipt.headSha.slice(0,12)+
@@ -721,6 +731,7 @@ const plugin: PiWebPlugin = {
     }
     function selectTask(context: WorkspacePanelContext, taskId: string) {
       const state = stateFor(context);
+      if(state.selectedTaskId!==taskId)state.interventionDraft="";
       state.selectedTaskId = taskId;
       delete state.integrationPreview;state.integrationStatus="";
       state.interventionMode = "workflow";
@@ -736,7 +747,7 @@ const plugin: PiWebPlugin = {
       const pending = w.amendments.find(a => a.targetTaskId === task.spec.id &&
         ["planning", "armed", "activated"].includes(a.status));
       const canHold = task.spec.kind === "implementation" &&
-        ["ready", "running", "awaiting_qc"].includes(task.status) && !pending;
+        ["ready", "running", "awaiting_qc", "needs_human"].includes(task.status) && !pending;
       return html`<section class="mm-lens" aria-label="Task Lens">
         <div class="mm-lens-head"><div><strong>Task Lens · ${task.spec.title}</strong>
           <p>Target: ${w.definition.id} / ${task.spec.id} · ${task.status} · QC ${task.qcRounds}/${w.definition.maxQcRounds}</p>
@@ -905,6 +916,8 @@ const plugin: PiWebPlugin = {
           id: "micromanager", title: "[μMng]", order: 50,
           render(context) {
             quickContext=context;
+            const initial=stateFor(context);
+            if(!initial.loaded){initial.loaded=true;queueMicrotask(()=>{if(!disposed)void refresh(context);});}
             const state = stateFor(context);
             const w = state.selected;
             const tasks = w ? Object.values(w.tasks) : [];
@@ -940,7 +953,7 @@ const plugin: PiWebPlugin = {
                   placeholder="What should the agents build? Include acceptance criteria and constraints…"
                   .value=${state.quickGoalText}
                   ?disabled=${state.busy||state.quickGoals.some(g=>
-                    ["reserved","planning","starting","running"].includes(g.phase))}
+                    !available(g.phase))}
                   @input=${(e:Event)=>{
                     const goal=(e.target as HTMLTextAreaElement).value;
                     if(goal!==state.quickGoalText)delete state.quickRequestId;
@@ -959,12 +972,12 @@ const plugin: PiWebPlugin = {
                 <div class="mm-actions">
                   <button class="mm-quick-run" ?disabled=${state.busy||!state.quickProfile||
                     !state.quickGoalText.trim()||state.quickGoals.some(g=>
-                      ["reserved","planning","starting","running"].includes(g.phase))}
+                      !available(g.phase))}
                     @click=${()=>void startQuick(context)}>Plan &amp; run</button>
                   <button ?disabled=${state.busy}
                     @click=${()=>void loadQuick(context)}>Refresh progress</button>
                   ${state.quickGoals.length>0&&!state.quickGoals.some(g=>
-                    ["reserved","planning","starting","running"].includes(g.phase))?
+                    !available(g.phase))?
                     html`<button ?disabled=${state.busy}
                       @click=${()=>newQuickGoal(context)}>New goal</button>`:null}
                 </div>
@@ -1262,9 +1275,9 @@ const plugin: PiWebPlugin = {
                   <button ?disabled=${state.busy||!w}
                     @click=${()=>void permissionCommand(context,"load")}>
                     Load publication & approvals</button>
-                  ${state.approvalRequests.map(a=>html`
+                  ${state.approvalRequests.filter(a=>a.workflowId===state.selected?.definition.id).map(a=>html`
                     <article class="mm-permission-request">
-                      <p><strong>${a.action}</strong> · ${a.state} · Task ${a.taskId}</p>
+                      <p><strong>${a.workflowId} · ${a.action}</strong> · ${a.state} · Task ${a.taskId}</p>
                       <p>QC ${a.runId} · <code>${a.headSha}</code></p>
                       <p>Destination: ${a.target}</p>
                       ${a.state==="pending"?html`<div class="mm-actions">
@@ -1315,12 +1328,12 @@ const plugin: PiWebPlugin = {
                     <option value="compact">Compact</option><option value="expanded">Expanded</option></select></label>`)}</div>
                   <div class="mm-grid">${tasks.map(t => html`<article class="mm-card ${state.selectedTaskId === t.spec.id ? "mm-task-selected" : ""}"><h3>${t.spec.title}</h3><small>${uiText(t.spec.role)} · ${uiText(t.status)} · attempt ${t.attempts}</small>
                      <button class="mm-intervene" @click=${() => selectTask(context, t.spec.id)}>Intervene in this task</button>
-                    ${state.detailByRole[t.spec.role] === "expanded" ? html`<p>Task ${t.spec.id}. Depends on ${t.spec.dependsOn.map(d => `${d.taskId}(${d.gate})`).join(", ") || "nothing"}. QC ${t.qcRounds}/${w.definition.maxQcRounds}.</p>
+                    ${state.detailByRole[t.spec.role] === "expanded" || ["held","needs_human"].includes(t.status) ? html`<p>Task ${t.spec.id}. Depends on ${t.spec.dependsOn.map(d => `${d.taskId}(${d.gate})`).join(", ") || "nothing"}. QC ${t.qcRounds}/${w.definition.maxQcRounds}.</p>
                     <div class="mm-actions">${actionsFor(context, t, w)}</div>` : null}
                   </article>`)}</div>` : null}
                 ${state.view === "dag" ? (() => { const graph = layout(w); return html`<div class="mm-scroll"><svg width=${graph.width} height=${graph.height} viewBox=${`0 0 ${graph.width} ${graph.height}`} role="img" aria-label="Workflow DAG">
-                  ${tasks.flatMap(t => t.spec.dependsOn.map(d => { const from = graph.coords.get(d.taskId)!; const to = graph.coords.get(t.spec.id)!; return html`<line x1=${from.x+170} y1=${from.y+28} x2=${to.x} y2=${to.y+28} stroke="currentColor" stroke-opacity=".45" stroke-width="1.6" />`; }))}
-                  ${tasks.map(t => { const p = graph.coords.get(t.spec.id)!; return html`<g role="button" tabindex="0" aria-label=${"Intervene in " + t.spec.title} @click=${() => selectTask(context,t.spec.id)} @keydown=${(e: KeyboardEvent) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectTask(context,t.spec.id); } }}><rect x=${p.x} y=${p.y} rx="8" width="170" height="55" fill="var(--pi-surface)" stroke="var(--pi-border-muted)" /><text x=${p.x+9} y=${p.y+21} fill="currentColor" font-size="11">${t.spec.title.slice(0,23)}</text><text x=${p.x+9} y=${p.y+39} fill="var(--pi-muted)" font-size="10">${t.status}</text></g>`; })}
+                  ${tasks.flatMap(t => t.spec.dependsOn.map(d => { const from = graph.coords.get(d.taskId)!; const to = graph.coords.get(t.spec.id)!; return svg`<line x1=${from.x+170} y1=${from.y+28} x2=${to.x} y2=${to.y+28} stroke="currentColor" stroke-opacity=".45" stroke-width="1.6" />`; }))}
+                  ${tasks.map(t => { const p = graph.coords.get(t.spec.id)!; return svg`<g role="button" tabindex="0" aria-label=${"Intervene in " + t.spec.title} @click=${() => selectTask(context,t.spec.id)} @keydown=${(e: KeyboardEvent) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectTask(context,t.spec.id); } }}><rect x=${p.x} y=${p.y} rx="8" width="170" height="55" fill="var(--pi-surface)" stroke="var(--pi-border-muted)" /><text x=${p.x+9} y=${p.y+21} fill="currentColor" font-size="11">${t.spec.title.slice(0,23)}</text><text x=${p.x+9} y=${p.y+39} fill="var(--pi-muted)" font-size="10">${t.status}</text></g>`; })}
                 </svg></div>`; })() : null}
                 ${state.view === "kanban" ? html`<div class="mm-kanban">${(["blocked", "ready", "running", "awaiting_qc", "held", "passed", "done", "integrated", "needs_human"] as const).map(status => html`
                   <section><strong>${status}</strong>${tasks.filter(t=>t.status===status).map(t=>html`<button class="mm-pill" @click=${() => selectTask(context,t.spec.id)}>${t.spec.title}</button>`)}</section>`)}</div>` : null}
@@ -1494,7 +1507,7 @@ const plugin: PiWebPlugin = {
               `}
             </section>`;
           },
-        }, createLiveRunPanel(html, lifetimeSignal)],
+        }, createLiveRunPanel(html, lifetimeSignal, svg)],
       },
       dispose() { disposed = true;clearInterval(quickTimer);quickContext=undefined;states.clear(); },
     };

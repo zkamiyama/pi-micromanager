@@ -84,3 +84,22 @@ jobs:
         env:
           MM_REQUIRE_SANDBOX: '1'
         run: node scripts/local-hosted-e2e.mjs --mode rehearsal
+  studio-contracts:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: sudo apt-get update && sudo apt-get install -y elan bubblewrap
+      - run: elan toolchain install "$(cat formal/lean-toolchain)"
+      - run: npm run test:lean
+      - run: npx --no-install playwright install --with-deps --only-shell chromium
+      - run: npm run test:studio
+      - run: npm run demo:html && npm run test:preview

@@ -1,5 +1,19 @@
 # pi-micromanager
 
+## Standalone Studio
+
+Try the Japanese UI on Linux or WSL with Node.js 22.19+ and npm. No running PI WEB server or model credentials are needed for the demo.
+
+```sh
+npm ci
+npm run build
+npm run studio
+```
+
+Open the private loopback URL printed in the terminal. Start a task in Orchestra, simulate tests and QC, then inspect dependencies in Workflow and events in Journal. For a portable simulation, run `npm run demo:html` and open `dist/micromanager-demo.html`. Reloading the file clears its state.
+
+For real local work, follow [Studio setup and verification](docs/adr/0021-standalone-studio.md) and adapt [the example configuration](examples/studio.json). Run `npm run studio -- /absolute/path/to/config.json`. This mode can change files and start paid model runs. Keep the printed URL private.
+
 > **Local-owner product scope:** [ADR-0020](docs/adr/0020-local-owner-durable-product.md) selects single-owner Windows/WSL, Durable-only supported automation, local artifacts and Git ADR links. The explicit `local-owner` profile provides the [local Journal and owned-resource lifecycle](docs/LOCAL_OWNER_OPERATION.md), tested by [CI-first acceptance](docs/LOCAL_OWNER_CI_ACCEPTANCE.md). Qualification of the owner's particular WSL installation remains a separate post-merge check; no blanket production-safety guarantee is implied.
 
 > **Current execution contract (ADR-0016):** host verification defaults to Linux Bubblewrap (`test.execution:"sandbox"`); there is no automatic privileged fallback. Final PR merges use synchronous exact-SHA REST requests rather than new deferred `--auto` reservations. `autoMerge:false` still observes a human merge. See [R01–R23 remediation](docs/AUDIT_REMEDIATION_R01_R23.md) for recovery, limits and migration.

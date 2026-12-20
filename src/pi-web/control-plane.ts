@@ -6,11 +6,11 @@ import {OwnedWorktreeRetention} from "../automation/owned-worktree-retention.js"
 /** PI WEB Server API v3: deterministic workflow plus per-attempt ephemeral Pi runs. */
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import {
+import type {
   PI_WEB_HOST_PI_SESSIONS_CAPABILITY, PI_WEB_HOST_PI_SESSION_EVENTS_CAPABILITY,
   PI_WEB_HOST_WORKSPACES_CAPABILITY,
-  type PiWebHostPiSessionsV1, type PiWebHostPiSessionEventsV1, type PiWebHostWorkspacesV1,
-  type PiWebServerPlugin, type JsonValue, type ServerPluginPeerRequestContext,
+  PiWebHostPiSessionsV1, PiWebHostPiSessionEventsV1, PiWebHostWorkspacesV1,
+  PiWebServerPlugin, JsonValue, ServerPluginPeerRequestContext,
 } from "@jmfederico/pi-web/server-plugin-api";
 import { WorkflowStore } from "../core/store.js";
 import {internalRunId,sessionDisplayName} from "../core/identifiers.js";
@@ -68,12 +68,19 @@ function plannedRunId(task:TaskState,seat:Seat):string {
   throw new WorkflowError("task_not_dispatchable","The task has no admitted run for this role");
 }
 type Fanout={scope:string;send:(payload:JsonValue)=>void};
+/** Only the PI WEB entry point loads SDK capability descriptors at runtime. */
+export function createControlPlane(capabilities:{
+  sessions:typeof PI_WEB_HOST_PI_SESSIONS_CAPABILITY;
+  events:typeof PI_WEB_HOST_PI_SESSION_EVENTS_CAPABILITY;
+  workspaces:typeof PI_WEB_HOST_WORKSPACES_CAPABILITY;
+}):PiWebServerPlugin {
+ const {sessions:sessionsCap,events:eventsCap,workspaces:workspacesCap}=capabilities;
 const plugin:PiWebServerPlugin={
  apiVersion:3,name:"pi-micromanager",
  // PI WEB only resolves capabilities declared here. Keep native session
  // requirements even though newly configured Autopilot Runs default to Durable,
  // otherwise the explicit pi-web compatibility backend would be unreachable.
- requires:[PI_WEB_HOST_PI_SESSIONS_CAPABILITY,PI_WEB_HOST_PI_SESSION_EVENTS_CAPABILITY,PI_WEB_HOST_WORKSPACES_CAPABILITY],
+ requires:[sessionsCap,eventsCap,workspacesCap],
  activate(host){
   const store=new WorkflowStore(join(host.dataDirectory,"workflows.sqlite"));
   const agents=new AgentRegistry(join(host.dataDirectory,"agents.sqlite"));
@@ -760,9 +767,9 @@ const plugin:PiWebServerPlugin={
 
   return {
     start({capabilities}){
-      sessions=capabilities.resolve(PI_WEB_HOST_PI_SESSIONS_CAPABILITY);
-      sessionEvents=capabilities.resolve(PI_WEB_HOST_PI_SESSION_EVENTS_CAPABILITY);
-      workspaces=capabilities.resolve(PI_WEB_HOST_WORKSPACES_CAPABILITY);
+      sessions=capabilities.resolve(sessionsCap);
+      sessionEvents=capabilities.resolve(eventsCap);
+      workspaces=capabilities.resolve(workspacesCap);
       bootstrap=restoreEnabledAutopilots().then(()=>{
         if(host.lifetimeSignal.aborted)return;
         // Validate persisted configuration before enabling a background timer.
@@ -965,7 +972,7 @@ const plugin:PiWebServerPlugin={
             const input=object(ctx.input),approvalId=id(input.approvalId);
             if(input.decision!=="approved"&&input.decision!=="rejected")
               throw new Error("Approval decision must be approved or rejected");
-            const approved=permissions.decide(p,o,approvalId,input.decision);
+            const approved=permissions.decide(p,o,approvalId,input.decision,id(input.workflowId));
             scheduleAutopilot(p,o,approved.workflowId);
             return j(approved);
           }
@@ -1366,4 +1373,5 @@ const plugin:PiWebServerPlugin={
   };
  },
 };
-export default plugin;
+return plugin;
+}
