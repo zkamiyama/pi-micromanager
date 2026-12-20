@@ -53,6 +53,16 @@ theorem paused_blocks_start (xs : List Phase) (h : paused ∈ xs) :
   have := List.all_eq_true.mp t paused h
   contradiction
 
+-- Inputs represent admitted checks. Optional checks are true only when explicitly waived.
+def qualityGate (suite red green proof : Bool) : Bool := suite && red && green && proof
+
+theorem required_checks (s r g p : Bool) :
+    qualityGate s r g p = true ↔ s = true ∧ r = true ∧ g = true ∧ p = true := by
+  simp [qualityGate, and_assoc]
+
+theorem failing_proof_blocks (s r g : Bool) :
+    qualityGate s r g false = false := by simp [qualityGate]
+
 end Studio
 
 -- Executable conformance examples for the TypeScript boundary.
@@ -67,3 +77,9 @@ def main : IO Unit := do
   for auto in [false,true] do
     let q := editCommand ⟨"node",auto,109000,["low"],["allow"]⟩ "npm"
     IO.println s!"edit {auto} {q.command} {q.autoMerge} {q.timeoutMs} {q.effort.head!} {q.permissions.head!}"
+
+  for suite in [false,true] do
+    for red in [false,true] do
+      for green in [false,true] do
+        for proof in [false,true] do
+          IO.println s!"quality {suite} {red} {green} {proof} {qualityGate suite red green proof}"

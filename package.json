@@ -33,6 +33,7 @@
     "test:e2e:hosted": "npm run build && node scripts/local-hosted-e2e.mjs",
     "test:e2e:hosted-quartet": "node scripts/hosted-acceptance.mjs",
     "test:lean": "node formal/conformance.mjs",
+    "test:quality": "node tests/quality-sandbox.mjs",
     "studio": "node studio/server.mjs",
     "build:studio": "tsc -p studio && vite build studio --outDir ../dist/studio --emptyOutDir",
     "demo:html": "node studio/preview.mjs",

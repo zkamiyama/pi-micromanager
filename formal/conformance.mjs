@@ -1,16 +1,23 @@
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { available, canDecide, editTest } from "../dist/pi-web/contract.js";
+import { qualityGate } from "../dist/automation/quality.js";
 const lines = execFileSync("lean", ["--run", "Studio.lean"], {
   cwd: new URL(".", import.meta.url),
   encoding: "utf8",
 })
   .trim()
   .split("\n");
-assert.equal(lines.length, 18);
+assert.equal(lines.length, 34);
 for (const line of lines) {
   const [kind, a, b, c, d, e, f] = line.split(" ");
   switch (kind) {
+    case "quality":
+      assert.equal(
+        qualityGate(...[a, b, c, d].map((x) => x === "true")),
+        e === "true",
+      );
+      break;
     case "decision":
       assert.equal(
         canDecide(a, {
@@ -48,4 +55,4 @@ for (const line of lines) {
       throw Error(line);
   }
 }
-console.log("18 Lean / TypeScript conformance cases passed");
+console.log("34 Lean / TypeScript conformance cases passed");
