@@ -116,7 +116,7 @@ export function makeContract(
     version: q.version,
     count,
     attempt,
-    instructions,
+    instructions:instructions+"\n"+agentInstructions(kind,true),
     tdd: q.tdd,
     testFile,
     ...(q.proof ? { proof: q.proof } : {}),
@@ -130,7 +130,7 @@ export function protocol(c: Contract, kind: string): string {
       c.proof.theorem +
       " : " +
       c.proof.statement +
-      ". Use only Std and no additional axioms, holes, directives or unsafe code. The host checks the exact type and axiom list."
+      ". Use import Std or no imports. Do not include # directives, sorry, additional axioms, unsafe code or macros. Implementers should call mm_check_proof before commit. The host checks the exact type and axiom list."
     : "";
   const test = c.testFile ? "\nReproduction test: " + c.testFile + "." : "";
   return (
@@ -205,3 +205,8 @@ export function qualityGate(
 ) {
   return suite && red && green && proof;
 }
+
+export function agentInstructions(kind:string,production:boolean){return (kind==="implementation"?
+            (production?"All repository tools are sandboxed. Git metadata is not mounted in bash; use mm_git_status, mm_git_diff, mm_git_commit and, for final integration only, mm_git_merge_source. ":"")+
+            "Implement only in this isolated Git Worktree. Commit verified code. No direct git push, gh PR, remote merge or protected branch mutations; the Orchestrator publishes only after sealed QC.":
+            "READ ONLY. Do not edit source, create processes or write files. Inspect the exact provided commit. Submit the required mm_* report once.")}

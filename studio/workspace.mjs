@@ -443,6 +443,7 @@ export async function workspace(config, notify, planner = planWithPi) {
     }
     const h = hosts.get(i.project);
     check(h && typeof i.workflowId === "string", "Select a project and task");
+    if(op==="inspect")return h.inspect(i.workflowId,i.taskId);
     const { project, ...payload } = i;
     if (op === "agents.command") {
       const bindings = await h.request("agents.list", { view: "all" });

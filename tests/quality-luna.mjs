@@ -95,6 +95,10 @@ try {
       .map((h) => h.text.slice(-160))
       .slice(-6),
   );
+  const view=await w.execute("inspect",{project,workflowId,taskId:"step-1"})
+  console.log(view.runs.map(x=>[x.id,x.red?.slice(0,12),x.action?.verdict,x.evidence?.text.slice(0,470)]))
+  assert.ok(view.runs.some(x=>x.red))
+  assert.ok(view.runs.some(x=>x.report?.checks?.length===2))
   assert.equal(t.workflow.tasks["step-1"].status, "passed");
   assert.equal(t.runs.filter((r) => r.phase === "sealed").length, 2);
   console.log(

@@ -1,3 +1,4 @@
+import {agentInstructions} from "../automation/quality.js";
 /** Pi Durable one-shot sessions. Runtime success is proved from committed input
  * outcomes, not merely from an idle Harness or a model-authored report. */
 import {createHash} from "node:crypto";
@@ -301,10 +302,7 @@ export class DurableRunHost {
           model:{provider:model.provider,modelId:model.model},
           ...(model.effort?{thinkingLevel:model.effort as ModelThinkingLevel}:{}),
           cwd:canonical,tools,modelTools:tools,
-          instructions:(quality?quality.instructions+"\n":"")+(kind==="implementation"?
-            (production?"All repository tools are sandboxed. Git metadata is not mounted in bash; use mm_git_status, mm_git_diff, mm_git_commit and, for final integration only, mm_git_merge_source. ":"")+
-            "Implement only in this isolated Git Worktree. Commit verified code. No direct git push, gh PR, remote merge or protected branch mutations; the Orchestrator publishes only after sealed QC.":
-            "READ ONLY. Do not edit source, create processes or write files. Inspect the exact provided commit. Submit the required mm_* report once."),
+          instructions:quality?.instructions??agentInstructions(kind,!!production),
         }});
         const stream=await watchEvents(harness,root.id,BACKGROUND_CONTEXT);
         const live:Active={harness,root,stream,binding,closed:false,verified:false,finishing:false,

@@ -9,7 +9,7 @@ import { guardedHostExecution } from "../dist/security/host-execution.js";
 import { parseProductionPolicy, isWithin } from "../dist/security/policy.js";
 import { assertWorkspaceBoundary } from "../dist/security/workspace-boundary.js";
 import { gitValue } from "../dist/automation/git.js";
-import { automationScope } from "../dist/automation/ledger.js";
+import { AutopilotLedger, automationScope } from "../dist/automation/ledger.js";
 
 const digest = (s, n = 16, algorithm = "sha256") =>
   createHash(algorithm).update(s).digest("hex").slice(0, n);
@@ -175,6 +175,26 @@ export async function localHost({ project, state, ...settings }, notify) {
         const r = await lookup({ projectId: id, workspaceId: key(path) });
         if (r.workspace.path !== path) throw Error("Workspace mismatch");
         return r.workspace;
+      },
+      async inspect(workflowId,taskId) {
+        const workflow=await request("get",workflowId)
+        if(!Object.hasOwn(workflow.tasks,taskId))throw Error("Unknown task")
+        const runs=(await request("agents.list",{view:"all"})).filter(r=>r.workflowId===workflowId&&r.taskId===taskId)
+        const ledger=new AutopilotLedger(join(dataDirectory,"autopilot.sqlite"))
+        try{
+          const record=ledger.get(id,main.id,workflowId)
+          const cfg=record?.config
+          return {models:cfg?.models,test:cfg?.test,version:cfg?.quality?.version,tdd:cfg?.quality?.tdd,proof:cfg?.quality?.proof,
+            runs:runs.map(b=>{
+              const job=ledger.findLaunch(b)
+              const evidence=ledger.evidence(b)
+              const prepared=ledger.preparedTransition(b)
+              const report=ledger.report(b)
+              return {id:b.runId,phase:b.phase,seat:b.seat,contract:job?.contract,model:job?.model,
+                prompt:job?.prompt,sha:job?.headSha,red:ledger.qualityReceipt(b,"red"),report:report?.kind==="qc"?report:undefined,
+                evidence:evidence?.ref===b.evidenceRef?evidence:undefined,action:prepared?.action}
+            })}
+        }finally{ledger.close()}
       },
       async diff(workflowId, runId) {
         const runs = await request("agents.list", { view: "all" });

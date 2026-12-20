@@ -1,6 +1,6 @@
 /** Production workers get no NodeExecutionEnv or arbitrary host file tools. */
 import type {Environment} from "./quality-checks.js";
-import {redTool} from "./quality-checks.js";
+import {checkLean,redTool} from "./quality-checks.js";
 import {Type} from "@earendil-works/pi-ai";
 import {defineTool,type ToolRegistration} from "@earendil-works/pi-durable";
 import {isAbsolute,relative} from "node:path";
@@ -54,6 +54,14 @@ export function productionTools(cwd:string,writable:boolean,allowedMergeShas:rea
       async execute(args,_api,ctx){return discovery("search",args,ctx.abortSignal);}}),
   );
   if(!writable)return tools;
+  const proof=quality?.contract.proof;
+  if(proof)tools.push(defineTool({name:"mm_check_proof",description:"Compile the required single-file Lean 4 proof with the frozen type and permitted axiom check.",parameters:Type.Object({}),replay:"safe",
+    async execute(_a,_api,ctx){
+      assertActive();
+      if(!await checkLean(cwd,proof,limits,ctx.abortSignal??new AbortController().signal))
+        throw Error("Proof failed. Check the file path, name, exact type, import Std, and remove directives and holes.");
+      return {output:[{type:"text" as const,text:"Lean obligation checked"}]};
+    }}));
   if(quality?.contract.testFile)tools.push(redTool(quality,assertActive));
   tools.push(
     defineTool({name:"write",description:"Write a bounded text file inside the isolated Workspace.",replay:"unsafe",
