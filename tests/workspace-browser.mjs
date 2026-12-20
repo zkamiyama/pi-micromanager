@@ -1,6 +1,6 @@
 import { chromium } from "playwright";
 import { openStudio } from "../studio/server.mjs";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import assert from "node:assert/strict";
@@ -72,8 +72,27 @@ try {
       ["luna-alpha", "luna-beta"],
     );
   console.log("Plan OK");
-  if (!live) p.once("dialog", (dialog) => dialog.accept());
+  if (!live) {
+    // A temporary path collision prevents project creation. The approved
+    // request must survive a page reload without starting on its own.
+    mkdirSync(join(dir, "projects", "alpha"));
+    p.once("dialog", (dialog) => dialog.accept());
+  }
   await button("Start").click();
+  if (!live) {
+    await button("Retry remaining").waitFor();
+    rmdirSync(join(dir, "projects", "alpha"));
+    await p.reload();
+    await button("Retry remaining").waitFor();
+    assert.equal(await button("Reject").count(), 0);
+    p.once("dialog", (dialog) => dialog.accept());
+    await button("Retry remaining").click();
+    await p
+      .locator("#hubChat")
+      .getByText(/alpha · wk-.+ · Started/)
+      .waitFor();
+    assert.equal(await button("Retry remaining").count(), 0);
+  }
   await p
     .locator("#inboxList")
     .getByText("Reject", { exact: true })

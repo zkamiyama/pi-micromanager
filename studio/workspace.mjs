@@ -1,4 +1,5 @@
 import { projectProfile, normalizeStep } from "./profiles.mjs";
+import { batchStore } from "./batches.mjs";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
@@ -256,7 +257,9 @@ export async function workspace(config, notify, planner = planWithPi) {
     );
     hosts.set(id, host);
   }
+  const batches = batchStore(state);
   const close = async () => {
+    batches.close();
     await Promise.all([...hosts.values()].map((h) => h.close()));
   };
   try {
@@ -356,6 +359,7 @@ export async function workspace(config, notify, planner = planWithPi) {
     };
     return {
       projects,
+      batches: busy ? [] : batches.list(),
       model: preview("").models.planner,
       canCreate: !!base,
       defaultProfile: preview(""),
@@ -416,6 +420,13 @@ export async function workspace(config, notify, planner = planWithPi) {
         }),
       };
     }
+    if (op === "launch.retry") {
+      check(valid(i.batch), "Missing batch ID");
+      return execute("launch", {
+        batch: i.batch,
+        tasks: batches.retry(i.batch),
+      });
+    }
     if (op === "launch") {
       check(!busy, "A launch is in progress");
       check(
@@ -446,19 +457,45 @@ export async function workspace(config, notify, planner = planWithPi) {
       });
       busy = true;
       try {
+        const receipt = batches.admit(
+          i.batch,
+          i.tasks,
+          plans,
+          (project) => roots.get(project) ?? join(base, project),
+        );
         const results = [];
-        for (const { project, def, profile } of plans) {
+        for (const [index, { project, def, profile }] of plans.entries()) {
           const scope = { workflowId: def.id };
           try {
-            if (!hosts.has(project)) await create(project);
+            // A confirmed entry is read-only even if its project state has
+            // disappeared. A changed profile cannot authorize unfinished work.
+            const changed = receipt.changed(index);
+            const readOnly = receipt.configured(index) || changed;
+            const blocked = changed
+              ? "The approved profile changed. Review the project before retrying."
+              : "Configured workflow unavailable. Inspect the project state.";
+            if (!hosts.has(project)) {
+              check(!readOnly, blocked);
+              await create(project);
+            }
             const h = hosts.get(project);
-            await h.request("create", def);
-            // An exact create replay returns the existing workflow. Only an
-            // explicit resume may start it once its profile has been saved.
-            check(
-              (await h.request("auto.status", scope)) === null,
-              "Workflow already configured. Open the DAG to review its status.",
-            );
+            if (!readOnly) await h.request("create", def);
+            const saved = await h.request("auto.status", scope);
+            if (saved) {
+              receipt.confirm(index);
+              results.push({
+                project,
+                ...scope,
+                started: false,
+                existing: true,
+                enabled: saved.enabled,
+                status: saved.status,
+                error:
+                  "Workflow already configured. Open the DAG to review its status.",
+              });
+              continue;
+            }
+            check(!readOnly, blocked);
             const config = {
               runtime: "durable",
               workspaces: {},
@@ -469,6 +506,7 @@ export async function workspace(config, notify, planner = planWithPi) {
               ...profile,
             };
             await h.request("auto.configure", { ...scope, config });
+            receipt.confirm(index);
             await h.request("auto.start", scope);
             results.push({ project, ...scope, started: true });
           } catch (e) {

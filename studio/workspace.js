@@ -1701,6 +1701,33 @@ function renderInbox() {
   el.replaceChildren();
   let count = 0,
     notifications = [];
+  for (const batch of snapshot.batches) {
+    const items = batch.items
+      .map(({ project, workflowId, title }) => {
+        const entry = scopes.get(project + "/" + workflowId);
+        return (
+          project +
+          " · " +
+          title +
+          "\n" +
+          (entry?.data.status || "Launch unconfirmed")
+        );
+      })
+      .join("\n");
+    const row = packet(el, "Incomplete batch · " + batch.id, items);
+    action(row, "Retry remaining", async () => {
+      if (
+        confirm(
+          items +
+            "\n\nStart unconfigured tasks from this approved batch? Existing workflows will stay unchanged.",
+        )
+      ) {
+        await submitBatch({ batch: batch.id });
+      }
+    });
+    count++;
+    notifications.push("batch/" + batch.id);
+  }
   for (const s of scopes.values()) {
     for (const a of pending(s.data)) {
       approval(el, s, a);
@@ -2017,6 +2044,33 @@ document.addEventListener("click", (e) => {
             : Number(m[2]),
     );
 });
+async function submitBatch(input, panel) {
+  let response;
+  try {
+    response = await api(input.tasks ? "launch" : "launch.retry", input);
+  } catch (error) {
+    show(
+      "Check launch status",
+      error.message +
+        "\nCheck the inbox before retrying. Some projects may have started.",
+    );
+    return;
+  }
+  panel?.remove();
+  await refresh();
+  for (const r of response.results) {
+    const label = r.started
+      ? "Started"
+      : r.existing
+        ? "Existing · " + r.status
+        : r.error;
+    const row = hubMessage(r.project + " · " + r.workflowId + " · " + label);
+    const s = scopes.get(r.project + "/" + r.workflowId);
+    if (s) action(row, "Open DAG", () => openScope(s));
+  }
+  hubChat.scrollTop = hubChat.scrollHeight;
+}
+
 function preview(result, manual = false) {
   const box = hubMessage(result.message);
   if (!result.tasks.length) return;
@@ -2113,17 +2167,7 @@ function preview(result, manual = false) {
         )
       )
         return;
-      const { results } = await api("launch", { batch, tasks });
-      panel.remove();
-      await refresh();
-      for (const r of results) {
-        const row = hubMessage(
-          r.project + " · " + (r.started ? "Started" : r.error),
-        );
-        const s = scopes.get(r.project + "/" + r.workflowId);
-        if (s) action(row, "Open DAG", () => openScope(s));
-      }
-      hubChat.scrollTop = hubChat.scrollHeight;
+      await submitBatch({ batch, tasks }, panel);
     },
     true,
   );

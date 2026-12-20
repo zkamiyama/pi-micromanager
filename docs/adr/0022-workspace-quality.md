@@ -16,6 +16,14 @@ Each new workflow saves a copy of its policy. The profile fingerprint includes r
 
 Once Studio has saved the profile, repeating the same launch for that project and workflow cannot replace it or restart scheduling. If the launch response is lost, open the workflow DAG to check its status and resume it explicitly if needed.
 
+## Recover an incomplete launch
+
+If Start stops partway through a batch, reopen Home with the same workspace configuration. The inbox lists the ten most recent incomplete batches. Check each destination and current workflow status. **Retry remaining** asks for confirmation and can create projects and start paid work. It reuses the approved task order and workflow IDs. It cannot restart a configured workflow, including one paused by the operator. Use the DAG to decide whether to start a configured workflow.
+
+Studio records the approved task fields in the private workspace database `batches.sqlite` before creating the first project. Keep this database with the project state. Once all projects have saved their workflow profiles, Studio clears the pending task text and retains the batch ID, request digest, profile versions and confirmation flags. A changed destination, order or workflow definition requires a new batch ID. An unfinished task cannot start under a different profile. If a crash left a directory outside the project registry, inspect it manually. Studio never adopts or overwrites it on retry.
+
+[LangGraph pending writes](https://docs.langchain.com/oss/python/langgraph/checkpointers) preserve completed work across a sibling failure. [Lee et al., section 3](https://www.sigops.org/s/conferences/sosp/2015/current/2015-Monterey/126-lee-online.pdf) describe durable request identity and completion records. Studio checks the project ledger on retry because its writes and the batch receipt commit separately. As in [Amazon's retry guidance](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/), reusing a request ID with different intent fails before further work begins. The workspace receipt covers new launches only.
+
 ## Configuration
 
 Adapt [the starter profile](../../examples/workspace.json). The following fields can be added alongside the existing owner configuration. Model numbers index the owner's allowlist, starting at zero. Replace the second entry with an authorized provider/model pair before enabling distinct QC.
