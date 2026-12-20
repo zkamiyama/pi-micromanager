@@ -98,3 +98,17 @@ handshake, and live session bindings remain follow-up work.
 - Actual Sol planning bridge with result receipts, retries and human approval boundaries.
 - Session-owner fencing for task reassignment and QC Run SHA/criteria revision validity.
 - Human Intervention timeline + evidence-linked Live Journal + eventual ADR promotion.
+
+## Concurrent intervention reservations
+
+An accepted intervention must leave enough space to install its diagnoses when QC finishes,
+even if other Tasks reach QC first. Each planning request reserves five of the 512 Task
+slots for up to four investigators and one synthesis. An accepted plan replaces that
+reservation with the exact number of nodes it needs. The engine checks the synthesis ID
+at request time and the investigator IDs when the plan arrives. It checks the corresponding
+Run IDs against both installed nodes and pending reservations. Directly armed and automatic
+diagnoses use the same checks.
+
+The engine derives reservations from the saved amendments on every admission. Cancellation
+releases a reservation. Once QC activates a plan, its installed nodes count toward the
+limit. A rejected plan leaves the existing barrier in place for correction or cancellation.

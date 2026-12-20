@@ -243,8 +243,6 @@ function installDiagnosis(instance: WorkflowInstance, amendment: Amendment): voi
 function checkInvestigators(instance: WorkflowInstance, amendmentId: string, agents: DiagnosticAgent[]): void {
   invariant(Array.isArray(agents) && agents.length >= 1 && agents.length <= 4,
     "invalid_agents", "1..4 diagnosis agents required");
-  invariant(instance.definition.tasks.length+agents.length+1<=512,"diagnosis_capacity",
-    "Reserve enough Task slots for all diagnosis and synthesis nodes");
   const seen = new Set<string>();
   for (const agent of agents) {
     invariant(agent !== null && validId(agent.id) && !seen.has(agent.id) &&
@@ -254,9 +252,27 @@ function checkInvestigators(instance: WorkflowInstance, amendmentId: string, age
       "invalid_agents", "Each investigator requires a unique id, allowed role, model and title");
     seen.add(agent.id);
   }
-  const runIds=new Set(Object.values(instance.tasks).filter(t=>t.spec.kind!=="implementation")
-    .map(t=>internalRunId("task",t.spec.id,1)));
-  for (const id of [...agents.map(a => diagnosisTaskId(amendmentId,a.id)), synthesisTaskId(amendmentId)]) {
+  checkDiagnosisReservation(instance, amendmentId, agents);
+}
+
+function diagnosisIds(amendmentId: string, agents: DiagnosticAgent[]): string[] {
+  return [...agents.map(a => diagnosisTaskId(amendmentId, a.id)), synthesisTaskId(amendmentId)];
+}
+
+/** Pending amendments own graph slots before QC installs their nodes. */
+function checkDiagnosisReservation(instance: WorkflowInstance, amendmentId: string, agents?: DiagnosticAgent[]): void {
+  const runIds = new Set(Object.values(instance.tasks).filter(t => t.spec.kind !== "implementation")
+    .map(t => internalRunId("task", t.spec.id, 1)));
+  let slots = instance.definition.tasks.length;
+  for (const a of instance.amendments) {
+    // A plan replaces its own reservation. Activated nodes are already in the graph.
+    if (a.id === amendmentId || (a.status !== "planning" && a.status !== "armed")) continue;
+    slots += a.status === "planning" ? 5 : a.agents.length + 1;
+    for (const id of diagnosisIds(a.id, a.agents)) runIds.add(internalRunId("task", id, 1));
+  }
+  invariant(slots + (agents?.length ?? 4) + 1 <= 512, "diagnosis_capacity",
+    "Reserve enough Task slots for all diagnosis and synthesis nodes");
+  for (const id of diagnosisIds(amendmentId, agents ?? [])) {
     const runId=internalRunId("task",id,1);
     invariant(!runIds.has(runId),"invalid_id","Dynamic Run identity collision: "+runId);
     runIds.add(runId);
@@ -331,8 +347,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
         internalRunId("plan",a.id)!==internalRunId("plan",action.interventionId)),
         "duplicate_amendment", "Intervention ID already exists");
       noOtherPendingIntervention(instance, t.spec.id);
-      invariant(instance.definition.tasks.length+5<=512,"diagnosis_capacity",
-        "Reserve Task slots for up to four investigators and synthesis before planning");
+      checkDiagnosisReservation(instance, action.interventionId);
       const exhausted=t.status==="needs_human";
       if(exhausted){
         invariant(t.lastQc&&(action.afterQcRunId==="next"||action.afterQcRunId===t.lastQc.runId),
