@@ -1,4 +1,5 @@
 /** Host-owned run limits and terminal facts. Never a model's own verdict. */
+import {installUsage,reserveUsage,type UsageScope,type ObserveUsage} from "./model-usage.js";
 import {DatabaseSync} from "node:sqlite";
 import {mkdirSync,chmodSync,lstatSync} from "node:fs";
 import {dirname} from "node:path";
@@ -43,6 +44,7 @@ export class RunSafetyLedger {
       CREATE TABLE IF NOT EXISTS retired_runs(key TEXT PRIMARY KEY,evidenceRef TEXT NOT NULL,artifactId TEXT NOT NULL,state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS safety_inputs(run_key TEXT NOT NULL,request_id TEXT NOT NULL,
         PRIMARY KEY(run_key,request_id));`);
+    installUsage(this.db);
   }
   get(key:string):RunSafetyRecord|undefined{
     const row=this.db.prepare("SELECT key,fingerprint,deadline,requests,tools,outcome,limits_json FROM safety_runs WHERE key=?")
@@ -92,7 +94,8 @@ export class RunSafetyLedger {
     return r;
   }
   consume(key:string,kind:"model"|"tool",now=Date.now(),
-    workflow?:{limit:number;members:()=>readonly string[]}):void{
+    workflow?:{limit:number;members:()=>readonly string[];usage?:UsageScope}):ObserveUsage|undefined{
+    let observe:ObserveUsage|undefined;
     this.db.exec("BEGIN IMMEDIATE");
     let exhausted=false,reason="Run "+kind+" budget exhausted";
     try{
@@ -122,10 +125,15 @@ export class RunSafetyLedger {
         // response. Latch failure before returning the error to the SDK so a
         // provisional report cannot become authoritative after exhaustion.
         this.db.prepare("UPDATE safety_runs SET outcome='failed' WHERE key=? AND outcome IS NULL").run(key);
-      }else this.db.prepare("UPDATE safety_runs SET "+column+"="+column+"+1 WHERE key=?").run(key);
+      }else{
+        this.db.prepare("UPDATE safety_runs SET "+column+"="+column+"+1 WHERE key=?").run(key);
+        if(kind==="model"&&workflow?.usage)
+          observe=reserveUsage(this.db,key,r.requests+1,workflow.usage);
+      }
       this.db.exec("COMMIT");
     }catch(error){this.db.exec("ROLLBACK");throw error;}
     if(exhausted)throw new Error(reason);
+    return observe;
   }
   trackInput(key:string,requestId:string):void{
     this.assertActive(key);

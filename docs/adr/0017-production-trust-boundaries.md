@@ -90,3 +90,42 @@ other workflows and retries internal to a provider. It measures neither tokens
 nor money. [mini-SWE-agent](https://github.com/SWE-agent/mini-swe-agent/blob/eea7bc9f9c5eed05a176203c4eb8734c95d26e1e/src/minisweagent/agents/default.py#L100-L155)
 checks several budgets before requesting inference. Here, prior sessions must
 also count because each new attempt starts a fresh conversation.
+
+## Check Durable usage and pricing coverage
+
+After building and starting the updated host, run this command as the operator.
+
+```sh
+node dist/commands/usage.js /absolute/path/to/host-state
+```
+
+Use the directory containing `run-safety.sqlite`. For multi-project Studio,
+choose the project's `host-<project>` subdirectory. The command reads one SQLite
+snapshot. It needs no provider login and makes no model calls.
+
+Read `requests`, `measured` and `priced` before comparing costs. The first counts
+all admitted requests. The second counts usable Pi token reports. The third
+counts those with a consistent estimate for every used token category.
+Each row groups a workflow, role, run kind, provider and configured model.
+`knownInput`, `knownOutput`, `knownCacheRead` and `knownCacheWrite` sum measured
+requests only. Pi already includes reasoning tokens in output and long-lived
+cache writes in cache writes. Counting either again would inflate usage.
+
+If only two of three requests have a price, `knownEstimatedUsd` gives the
+subtotal for those two and `estimatedUsd` is null. Zero rates can mean missing
+catalog data, so the report treats them as unknown for used categories.
+The estimates come from Pi at request time. Subscriptions, discounts and
+provider-internal retries can make the invoice differ. These figures do not
+enforce a spending limit.
+
+The host records the run key and next request number in the admission
+transaction. Only the first valid completion fills that row. A lost response,
+a mismatched model, a deferred request or missing usage leaves a gap.
+Earlier admissions without a row appear in `unattributed`. The ledger stores
+identifiers and counters only. Native PI WEB and Studio's separate planning
+call are outside this host report.
+
+[Langfuse](https://langfuse.com/docs/observability/features/token-and-cost-tracking)
+separates token usage from available pricing.
+[Six Pitfalls in Measuring the Cost of Coding Agents, section 5](https://arxiv.org/html/2612.15434v1)
+motivates showing cache usage and incomplete accounting alongside dollar estimates.

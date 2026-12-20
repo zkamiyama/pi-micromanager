@@ -225,3 +225,34 @@ test("A workflow shares its request ceiling across attempts, roles and host rest
     assert.equal(x.faux.state.callCount,2);
   }finally{await x.close();}
 });
+
+test("Durable Pi usage survives a restart without replay or duplicate token accounting",async()=>{
+  const x=fixture();
+  const {spawnSync}=await import("node:child_process");
+  const usage=()=>{
+    const result=spawnSync(process.execPath,["dist/commands/usage.js",join(x.launch.cwd,"..")],{encoding:"utf8"});
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  try{
+    x.faux.setResponses([readStep("inspect","source.txt"),fauxAssistantMessage("private-answer-xyz")]);
+    await x.host.launch(x.launch);
+    await x.wait(()=>x.current()?.phase==="settled");
+    const report=usage();
+    assert.equal(report.requests,2);
+    assert.equal(report.measured,2);
+    assert.equal(report.priced,0);
+    assert.equal(report.estimatedUsd,null);
+    assert.equal(report.rows.length,1);
+    const row=report.rows[0];
+    assert.equal(row.seat,"qc");
+    assert.equal(row.model,"faux-1");
+    assert.ok(row.knownOutput>0);
+    assert.ok(row.knownInput+row.knownCacheWrite>0);
+    assert.ok(!JSON.stringify(report).includes("private-answer-xyz"));
+    await x.reopen();
+    assert.equal(await x.host.reconnect(x.current(),x.launch.cwd,"qc"),"settled");
+    assert.deepEqual(usage(),report);
+    assert.equal(x.faux.state.callCount,2);
+  }finally{await x.close();}
+});

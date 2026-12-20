@@ -312,14 +312,17 @@ export class DurableRunHost {
         tools:budgetedTools([provided,...(contractTool?[contractTool]:[]),...discovery])}));
       const workflowBudget={
         limit:contract.limits.maxWorkflowModelRequests??0,
+        usage:{projectId:r.projectId,orchestraWorkspaceId:r.orchestraWorkspaceId,
+          workflowId:r.workflowId,seat:r.seat,kind,provider:model.provider,model:model.model},
         members:()=>this.options.agents.listWorkflow(r.projectId,r.orchestraWorkspaceId,r.workflowId)
           .filter(b=>isDurableSession(b.sessionId)).map(b=>sessionHash(b)),
       };
       const harness=await Harness.open(await openNodeSqliteStorage(this.path(r)),{
         models:withModelBudget(models,()=>{
           this.assertLive();
-          this.safety.consume(key,"model",Date.now(),workflowBudget);
+          const observe=this.safety.consume(key,"model",Date.now(),workflowBudget);
           progress.nextRequest();
+          return observe;
         },contract.maxOutputTokens),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
           stream:{maxRetries:0,timeoutMs:120_000},retry:{maxRetries:2},
           progress:{partialIntervalMs:100,outputIntervalMs:100}},
