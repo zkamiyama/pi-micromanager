@@ -1,3 +1,4 @@
+import { createPiAuth } from "./pi-auth.mjs";
 import { modelChoices } from "./model-choices.mjs";
 import { projectProfile, normalizeStep } from "./profiles.mjs";
 import { randomUUID } from "node:crypto";
@@ -247,6 +248,7 @@ export async function workspace(config, notify, planner = planWithPi) {
     (id) => roots.has(id) || Object.hasOwn(config.profiles ?? {}, id),
   );
   config = choices.config;
+  const auth = createPiAuth(config, paths);
   async function mount(id) {
     const host = await localHost(
       {
@@ -264,6 +266,7 @@ export async function workspace(config, notify, planner = planWithPi) {
     hosts.set(id, host);
   }
   const close = async () => {
+    auth.close();
     await Promise.all([...hosts.values()].map((h) => h.close()));
   };
   try {
@@ -373,6 +376,7 @@ export async function workspace(config, notify, planner = planWithPi) {
   }
   async function execute(op, i) {
     if (op === "overview") return snapshot();
+    if (op === "pi.auth") return auth.execute(i);
     if (op === "pi.models") return choices.list(i.project);
     if (op === "pi.select") {
       check(!busy, "Wait until the launch has finished");
