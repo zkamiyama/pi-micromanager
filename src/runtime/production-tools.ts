@@ -3,11 +3,14 @@ import type {Environment} from "./quality-checks.js";
 import {checkLean,redTool} from "./quality-checks.js";
 import {Type} from "@earendil-works/pi-ai";
 import {defineTool,type ToolRegistration} from "@earendil-works/pi-durable";
-import {isAbsolute,relative} from "node:path";
+import {isAbsolute,posix,relative} from "node:path";
 import {isWithin} from "../security/policy.js";
 import {sandboxExec,FILE_SERVICE,type SandboxLimits} from "../security/sandbox.js";
 import {brokerGit} from "../security/git-broker.js";
 import {REPOSITORY_SEARCH_SERVICE} from "../security/repository-search-service.js";
+// Match the Durable read tool's byte limit. Its output is serialized JSON,
+// so source text size alone cannot tell us which lines the model will see.
+const READ_BYTES=50*1024;
 export function productionTools(cwd:string,writable:boolean,allowedMergeShas:readonly string[],
   limits:SandboxLimits,assertActive:()=>void,quality?:Environment,observe?:(path:string,start:number,end:number)=>void):ToolRegistration[]{
   const path=Type.String({minLength:1,maxLength:1024});
@@ -26,16 +29,20 @@ export function productionTools(cwd:string,writable:boolean,allowedMergeShas:rea
     const r=await sandboxExec(cwd,["/runtime/node","-e",FILE_SERVICE],!writable,limits,signal,
       JSON.stringify({...args,path,op}));
     if(!r.exitCode&&op==="read"&&observe){
-      const {firstLine,totalLines}=JSON.parse(r.stdout);
-      const end=Math.min(totalLines,firstLine+Math.min(500,Number(args.limit??200))-1);
-      const key=path.replace(/^\.\//,"");
+      const page=JSON.parse(r.stdout);
+      const {firstLine,totalLines,text}=page;
+      if(!text||firstLine>totalLines)throw Error("Read range is empty or outside the file");
+      const end=firstLine+text.split("\n").length-1;
+      const key=posix.normalize(path).replace(/\/$/,"");
+      r.stdout=JSON.stringify({...page,cite:{file:key,firstLine,lastLine:end}});
+      if(end>totalLines||r.stderr||Buffer.byteLength(r.stdout)>READ_BYTES)
+        throw Error("Narrow the requested range to return complete lines for citation");
       observe(key,firstLine,end);
-      r.stdout=JSON.stringify({cite:{file:key,firstLine,lastLine:end},...JSON.parse(r.stdout)});
     }
     return result(r);
   };
   const tools:ToolRegistration[]=[
-    defineTool({name:"read",description:"Read a bounded text range inside the isolated Workspace.",replay:"safe",
+    defineTool({name:"read",outputLimits:{maxBytes:READ_BYTES},description:"Read a bounded text range inside the isolated Workspace.",replay:"safe",
       parameters:Type.Object({path,offset:Type.Optional(Type.Integer({minimum:1})),limit:Type.Optional(Type.Integer({minimum:1,maximum:500}))}),
       async execute(args,_api,ctx){return file("read",args,ctx.abortSignal);}}),
     defineTool({name:"mm_list_repo_files",description:"List one bounded Workspace directory. Use path to navigate.",replay:"safe",
