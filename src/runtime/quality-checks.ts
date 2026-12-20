@@ -36,19 +36,60 @@ async function fingerprint(e: Environment, signal?: AbortSignal) {
     throw Error("Missing or invalid regression test");
   return r.stdout;
 }
-export function focused(c: Contract) {
-  return c.tdd === "python"
-    ? ["python3", "-m", "unittest", c.testFile]
-    : ["/runtime/node", "--test", "--test-reporter=tap", c.testFile];
+// Load the host reporter from argv inside the sandbox. Only the aggregate
+// runner summary can emit the receipt. Child logs stay in the TAP diagnostic.
+const nodeReporter = String.raw`
+export default async function* (source) {
+  let assertions = 0, otherFailure = false, ranTests = false;
+  for await (const {type, data} of source) {
+    if (type === 'test:fail') {
+      const error = data.details.error;
+      // A nested test also reports the failure on each enclosing group.
+      if (error?.failureType === 'subtestsFailed') continue;
+      if (error?.failureType === 'testCodeFailure' &&
+          error.cause?.name === 'AssertionError' && error.cause.code === 'ERR_ASSERTION') {
+        assertions++;
+      } else {
+        otherFailure = true;
+      }
+    }
+    if (type !== 'test:summary') continue;
+    const {tests, passed, failed, skipped, todo, cancelled} = data.counts;
+    // Node can count a file that registered no tests as a passing test.
+    // Require an actual per-file test summary before the aggregate summary.
+    if (data.file) {
+      ranTests = tests > 0;
+      continue;
+    }
+    if (!ranTests || otherFailure || skipped !== 0 || todo !== 0 || cancelled !== 0) continue;
+    if (data.success === false && assertions > 0 && failed >= assertions) yield 'assertion';
+    if (data.success === true && failed === 0 && passed === tests && tests > 0) yield 'pass';
+  }
+}
+`;
+export function focused(c: Contract, evidence = false) {
+  if (c.tdd === "python") return ["python3", "-m", "unittest", c.testFile];
+  return [
+    "/runtime/node",
+    "--test",
+    "--test-reporter=tap",
+    ...(evidence
+      ? [
+          "--test-reporter-destination=stderr",
+          "--test-reporter=data:text/javascript," +
+            encodeURIComponent(nodeReporter),
+          "--test-reporter-destination=stdout",
+        ]
+      : []),
+    c.testFile,
+  ];
 }
 export function hasFailure(tdd: string, code: number, text: string) {
   return (
     code === 1 &&
     (tdd === "python"
       ? /AssertionError/.test(text) && /FAILED \(failures=[1-9]\d*\)/.test(text)
-      : /^\s*not ok /m.test(text) &&
-        /ERR_ASSERTION/.test(text) &&
-        /tests [1-9]/.test(text))
+      : text === "assertion")
   );
 }
 export function redTool(e: Environment, assertActive: () => void) {
@@ -77,11 +118,13 @@ export function redTool(e: Environment, assertActive: () => void) {
       )
         throw Error("Before RED, add only " + c.testFile);
       const hash = await fingerprint(e, signal);
-      const r = await sandboxExec(root, focused(c), true, limits, signal);
+      const r = await sandboxExec(root, focused(c, true), true, limits, signal);
       const output = r.stdout + "\n" + r.stderr;
-      if (!hasFailure(c.tdd, r.exitCode, output))
+      if (
+        !hasFailure(c.tdd, r.exitCode, c.tdd === "python" ? output : r.stdout)
+      )
         throw Error(
-          "Need a failing assertion, not a crash, skip or passing test. " +
+          "Need a failing assertion. Resolve any errors, skips, TODOs or cancellations and retry. " +
             output.slice(-800),
         );
       if (hash !== (await fingerprint(e, signal)))
@@ -148,14 +191,18 @@ export async function verifyQuality(
   if (c.testFile && redHash) {
     red = redHash === (await fingerprint(e, signal));
     if (red) {
-      const r = await sandboxExec(e.root, focused(c), true, e.limits, signal);
+      const r = await sandboxExec(
+        e.root,
+        focused(c, true),
+        true,
+        e.limits,
+        signal,
+      );
       green =
         r.exitCode === 0 &&
         (c.tdd === "python"
           ? /Ran [1-9]/.test(r.stderr) && /\nOK\s*$/.test(r.stderr)
-          : /^# pass [1-9]/m.test(r.stdout) &&
-            /^# skipped 0$/m.test(r.stdout) &&
-            /^# todo 0$/m.test(r.stdout));
+          : r.stdout === "pass");
     }
   }
   const proof =
