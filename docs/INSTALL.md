@@ -1,0 +1,122 @@
+# Install and run Studio
+
+These steps target [v0.1.0-alpha.1](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.1). Studio runs locally for one owner. It can run without a PI WEB server. For the separate plugin, see [Development](../README.md#development).
+
+## Open the offline demo
+
+Download both [pi-micromanager-0.1.0-alpha.1.zip](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.1/pi-micromanager-0.1.0-alpha.1.zip) and [SHA256SUMS](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.1/SHA256SUMS) into one directory. The built ZIP contains the demo. GitHub's automatic source archives require a build.
+
+On Linux or WSL, run these commands in the download directory. Continue only if the checksum prints **OK**.
+
+```sh
+sha256sum -c SHA256SUMS
+unzip pi-micromanager-0.1.0-alpha.1.zip
+cd pi-micromanager-0.1.0-alpha.1
+```
+
+Open `dist/micromanager-demo.html` in a browser. Choose **作業を開始**, **テスト合格**, then **QC 合格**. Inspect the graph in **Workflow** and the event in **Journal**. Everything is simulated. Reloading clears the demo.
+
+## Run Studio locally
+
+Use Linux or WSL 2 with Node.js 22.19 or later and npm. Under WSL keep the installation and projects in the Linux filesystem under your home directory. If you already extracted the ZIP there, skip the clone.
+
+```sh
+git clone --branch v0.1.0-alpha.1 https://github.com/zkamiyama/pi-micromanager.git
+cd pi-micromanager
+```
+
+Run the remaining commands from the directory containing `package.json`.
+
+```sh
+node --version
+npm --version
+npm ci
+npm run build
+npm run studio
+```
+
+Look for **Studio demo**. Open the whole terminal URL, including the fragment after `#`. Keep it private. This single-project simulation needs no account. To generate the portable HTML from source, run `npm run demo:html` after building.
+
+Stop the server with **Ctrl+C** before continuing.
+
+## Start a live workspace
+
+Live planning sends your request, recent chat context, project IDs and task summaries to the selected model. Planning and execution can incur charges. Agents can modify working files. The walkthrough creates an isolated sample Git repository and disables new project creation.
+
+### Check prerequisites
+
+On Ubuntu or Ubuntu under WSL, install Git and Bubblewrap if missing. Use a regular user for Studio. The host must allow unprivileged user namespaces.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y git bubblewrap
+bwrap --ro-bind / / --unshare-user -- /bin/true
+```
+
+Use the Pi CLI installed by `npm ci`. If you need to sign in, run `./node_modules/.bin/pi`, enter `/login`, select your provider and exit Pi. Check the provider and model you intend to use. The example below uses the IDs in [workspace.json](../examples/workspace.json). Availability depends on your account.
+
+```sh
+./node_modules/.bin/pi auth check --provider openai --model gpt-6-luna
+```
+
+### Create a practice project
+
+Run this block once in Bash. It prints the path to your new configuration. Save the path for later.
+
+```bash
+lab=$(mktemp -d "$HOME/pi-studio.XXXXXXXX")
+git init -q -b main "$lab/sample"
+echo 'module.exports = (a, b) => a - b' > "$lab/sample/add.cjs"
+git -C "$lab/sample" add add.cjs
+git -C "$lab/sample" -c user.name=Demo -c user.email=demo@example.org commit -qm "Seed addition example"
+node - "$lab" <<'NODE'
+const fs = require('node:fs')
+const dir = process.argv[2]
+const config = require('./examples/workspace.json')
+config.projects = { sample: dir + '/sample' }
+config.state = dir + '/state'
+config.modelAuthFile = require('node:os').homedir() + '/.pi/agent/auth.json'
+delete config.newProjectRoot
+fs.writeFileSync(dir + '/workspace.json', JSON.stringify(config, null, 2), { mode: 0o600 })
+NODE
+echo "$lab/workspace.json"
+```
+
+Check the generated file. Adjust `models` and `modelAuthFile` to match your Pi setup. Store only the path to the credentials. In the same shell, run
+
+```sh
+npm run studio -- "$lab/workspace.json"
+```
+
+Look for **Studio workspace**. Open its private URL and select **Home** and **sample**. Try “Fix add.cjs so it adds two numbers. Cover positive and negative inputs with node:test.” Review the destination, scope and criteria before choosing **Start**. Use **Manual** to skip the planner. Starting a manual task still uses agents.
+
+Scroll to zoom, drag to rearrange or double-click a node to maximize it. Open the shield to inspect test results and QC evidence. Review each commit request in the inbox. Approval applies to the current attempt. Git integration and publication are separate steps.
+
+## Use your own repositories
+
+Copy the [example](../examples/workspace.json) outside Studio. Replace all sample paths. Use a fresh state directory for this configuration. For two existing repositories, set the `projects` field to a map like this one.
+
+```json
+{
+  "api": "/home/alex/code/api",
+  "web": "/home/alex/code/web"
+}
+```
+
+- Use absolute, canonical paths to Git roots with an initial commit. Keep Studio, each repository, state and the optional creation directory separate. None may contain another.
+- Omit `newProjectRoot` to restrict work to listed repositories. To allow new projects, choose a dedicated private directory. Studio needs at least one project or a creation root.
+- The default profile expects Node tests. See [quality profiles](adr/0022-workspace-quality.md) for Python, Lean, role models and independent QC. For the older single-project host, use [studio.json](../examples/studio.json) and [its setup guide](adr/0021-standalone-studio.md).
+
+## Stop, restart and troubleshoot
+
+Before stopping, check for running tasks and save any drafts. Press **Ctrl+C** and restart with `npm run studio -- /absolute/path/to/workspace.json` using your saved path. Open the newly printed URL. Project and task records persist in the configured state directory. Workspace chat, drafts and unstarted plans last only for the page session.
+
+| Symptom | What to check |
+| --- | --- |
+| Home is missing | Check for **Studio workspace**. Pass the JSON path after `--` and use the plural `projects` field. |
+| A module under dist is missing | Run `npm ci` and `npm run build` in the Studio directory. |
+| The browser rejects the URL | Copy the entire current URL including the fragment. Avoid sharing it in logs or screenshots. |
+| Private directory error | Use owner-only directories (0700) for state and creation. Avoid symlinks and shared mounts. |
+| Unsafe host model credential source | Check that your private Pi file is owned by you, has mode 0600, has no links and lives outside all managed paths. Its parent must be private against writes by others. |
+| Bubblewrap reports Operation not permitted | Check namespace support and host policy. Use a compatible Linux environment. Keep sandboxing enabled. |
+| Model unavailable | Check the exact provider and model with Pi as the same OS user. Update the configuration and restart. |
