@@ -132,6 +132,8 @@ These are deterministic mocked-Pi and core SQLite tests; the existing CI
 also exercises disposable real Git Worktrees and GitHub publication
 mocks. They do **not** replace authenticated PI WEB host soak tests.
 
+For [matched recovery evaluations](docs/RECOVERY_EVALUATION.md), compare verified offline snapshots of the same tasks and retain missing or incomplete trials in the report.
+
 ## Development
 
 **Local real-host E2E accepted (2026-10-15):** [actual Pi OAuth/Luna Low + QC Max, hosted PI WEB and GitHub test-branch lost-response recovery](docs/HOSTED_E2E_LIVE_ACCEPTANCE_2026-10-15.md) passed. Deployment quotas, TLS, native owner GC and broader product epics remain separate.
