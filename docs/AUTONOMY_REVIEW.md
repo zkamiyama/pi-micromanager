@@ -2,7 +2,7 @@
 
 This review covers [`dcdce63`](https://github.com/zkamiyama/pi-micromanager/tree/dcdce6383575d006f5dba56664ed698573e6bdb5). **Preserve operator decisions and verification evidence before extending autonomous execution.** On resume, check what completed, what failed and who can authorize another attempt.
 
-On Node.js 24.24.0, the baseline `npm run check` passed 451 tests and skipped two because the host denied Linux namespaces. The findings below come from code review and additional local tests with temporary repositories, SQLite and simulated model responses. The linked pull requests are proposed changes. Check each pull request for its current status.
+On Node.js 24.24.0, the baseline `npm run check` passed 451 tests and skipped two because the host denied Linux namespaces. The findings below come from code review and additional local tests with temporary repositories, SQLite and simulated model responses. See [follow-up implementation and review order](#follow-up-implementation-and-review-order) for the changes prompted by the rollout questions. The linked pull requests are proposed changes. Check each pull request for its current status.
 
 ## Review order
 
@@ -61,7 +61,7 @@ Following the feedback approach in [Reflexion](https://arxiv.org/abs/2303.11366)
 
 The counter excludes native PI WEB, Studio routing and provider-internal retries. It cannot bound money spent or elapsed time. Measure the per-request inventory scan on long histories before making this a default.
 
-## Local integration results
+## Initial integration results
 
 All 21 code changes applied together to the reviewed revision without conflicts. These results describe that local combination.
 
@@ -73,7 +73,34 @@ All 21 code changes applied together to the reviewed revision without conflicts.
 
 Local Lean and authenticated model checks remain outstanding. The individual pull requests have separate CI results.
 
-## What still needs evidence
+## Follow-up implementation and review order
+
+The following pull requests address the rollout questions and failure drills below. Review the base of each stacked change first. After a squash merge, rebase the dependent change before retargeting it to main.
+
+| Area | Review sequence | What to verify |
+| --- | --- | --- |
+| Hosted acceptance | [#143](https://github.com/zkamiyama/pi-micromanager/pull/143) | Interleave two revisions in the browser. A retry must still target the original pending QC attempt, source and criteria. |
+| Publication | [#144](https://github.com/zkamiyama/pi-micromanager/pull/144) → [#147](https://github.com/zkamiyama/pi-micromanager/pull/147) | Only one caller dispatches a write. After acknowledgement loss, match the original operation, repository, PR, branch and SHA or require inspection. |
+| Studio batch recovery | [#121](https://github.com/zkamiyama/pi-micromanager/pull/121) → [#145](https://github.com/zkamiyama/pi-micromanager/pull/145) | Stop after the first project, reload Home and explicitly retry the remaining work. Keep existing workflows paused and reject a changed destination. |
+| Host isolation | [#146](https://github.com/zkamiyama/pi-micromanager/pull/146) | Both first-input recovery and work already in flight must pass the current host's sandbox check before execution resumes. |
+| History | [#131](https://github.com/zkamiyama/pi-micromanager/pull/131) → [#151](https://github.com/zkamiyama/pi-micromanager/pull/151) | Show all sealed attempts and missing evidence. Suppress percentages when the corresponding outcome count is incomplete. |
+| Model progress | [#137](https://github.com/zkamiyama/pi-micromanager/pull/137) → [#150](https://github.com/zkamiyama/pi-micromanager/pull/150) and [#140](https://github.com/zkamiyama/pi-micromanager/pull/140) → [#152](https://github.com/zkamiyama/pi-micromanager/pull/152) | Give one hint for a repeating cycle. Optional idle warnings exclude tool execution and work awaiting admission. Neither mechanism retries an external effect. |
+| Usage | [#140](https://github.com/zkamiyama/pi-micromanager/pull/140) → [#148](https://github.com/zkamiyama/pi-micromanager/pull/148) → [#149](https://github.com/zkamiyama/pi-micromanager/pull/149) → [#153](https://github.com/zkamiyama/pi-micromanager/pull/153) | Count workflow requests and Studio routing separately. Show missing prices when a provider selects a different model. |
+| Evaluation | [#154](https://github.com/zkamiyama/pi-micromanager/pull/154) → [#155](https://github.com/zkamiyama/pi-micromanager/pull/155) | Predeclare matched trials. Keep missing and incomplete trials in the denominator. Compare token use and USD estimates only where both sides have the relevant data. |
+
+### How to inspect the results
+
+- Run `node dist/commands/usage.js /absolute/path/to/host-state` for Durable. Run `node dist/commands/usage.js --planner /absolute/path/to/workspace-state` for Studio routing. Model estimates cannot certify a billing limit. Native PI WEB is outside both sums.
+- Compare privately captured snapshots with `node scripts/evaluate-recovery.mjs plan.json receipts.json`. See the [evaluation protocol](https://github.com/zkamiyama/pi-micromanager/blob/codex/recovery-evaluation/docs/RECOVERY_EVALUATION.md). Check the planned, terminal, measured and priced pair counts before comparing results. No live provider study is claimed here.
+- Keep [#136](https://github.com/zkamiyama/pi-micromanager/pull/136) in the multi-project deployment when forwarding owner limits. A stalled provider warning is advisory. Use the existing intervention controls after checking the activity and current approval state.
+
+### Verification of the combined changes
+
+The original 22 proposals and all 13 follow-up code changes applied together without conflicts on the reviewed revision. On Node.js 22.19.0 and 24.24.0, `npm run check` passed 554 tests and skipped the same two positive isolation tests per version. The local kernel refused the required namespace setup. Both versions passed the credential-free Durable smoke test. Three Studio browser scenarios and the preview passed using an alternative Chromium 158 binary. The timestamp tie regression passed 12 consecutive runs with [#129](https://github.com/zkamiyama/pi-micromanager/pull/129) included.
+
+[The required isolation job for #146](https://github.com/zkamiyama/pi-micromanager/actions/runs/50693851405/job/156427027901) passed 57 tests on a compatible GitHub runner. It confirmed the original input ran once in a new isolated worker, the worker could not read the host marker and the network namespace differed. This result applies to that revision and host. Recheck isolation on the actual deployment host before relying on it.
+
+## Rollout checks to repeat on the target environment
 
 | Priority | Gap | Decision before expanding autonomy |
 | --- | --- | --- |
@@ -89,4 +116,4 @@ Local Lean and authenticated model checks remain outstanding. The individual pul
 - **How should the host detect more complex stalls?** Compare an alternating error cycle with a healthy long-running command and a worker waiting for approval. Measure idle time separately from total elapsed time. Exclude legitimate waits before suggesting a recovery action.
 - **Can a checkpoint account for an external write?** [LangGraph](https://github.com/langchain-ai/docs/blob/43e52eefd92eecd5dce3ac61f3e4a3b9dfcc5875/src/oss/langgraph/fault-tolerance.mdx#L277-L377) distinguishes checkpoint recovery from external side effects. Use a stable operation identifier across restart. Check the outcome when the destination has no deduplication support. Never repeat an uncertain write on a timer.
 
-Operator approval and hold requirements remain in force. Live provider performance, successful sandbox isolation and unattended operation across multiple hosts remain unverified here.
+Operator approval and hold requirements remain in force. Live provider performance, isolation on a deployment host and unattended operation across multiple hosts still require local evidence.
