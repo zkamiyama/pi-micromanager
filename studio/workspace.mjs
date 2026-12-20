@@ -184,7 +184,7 @@ export async function workspace(config, notify, planner = planWithPi) {
     const host = await localHost(
       {
         project: roots.get(id),
-        state: join(state, "host-" + id),
+        state: privateDir(join(state, "host-" + id)),
         models: config.models,
         publication: [],
         localRetention: { autoReclaimWorktrees: false },

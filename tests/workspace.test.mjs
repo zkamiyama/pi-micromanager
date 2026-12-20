@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { workspace } from "../studio/workspace.mjs";
 test("Cross-project plan, launch, approval isolation and restart", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "multi-"));
+  const modelAuthFile=join(dir,"auth.json");writeFileSync(modelAuthFile,"{}",{mode:0o600});
   const cfg = {
+    modelAuthFile,
     projects: {},
     state: join(dir, "state"),
     newProjectRoot: join(dir, "projects"),
