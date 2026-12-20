@@ -129,3 +129,23 @@ call are outside this host report.
 separates token usage from available pricing.
 [Six Pitfalls in Measuring the Cost of Coding Agents, section 5](https://arxiv.org/html/2612.15434v1)
 motivates showing cache usage and incomplete accounting alongside dollar estimates.
+
+## Account for Studio planning before a workflow exists
+
+After a multi-project Studio planning call, use the workspace state root
+instead of a project's host directory.
+
+```sh
+node dist/commands/usage.js --planner /absolute/path/to/workspace-state
+```
+
+Studio records each routing request once in `planner-usage.sqlite`, including
+requests that return an invalid plan or never receive a reply. The report
+uses the same coverage rules as the Durable report. A single plan may span
+several projects. Its project, workspace and workflow columns stay empty,
+and the request does not reduce any workflow's Durable allowance. The
+routing ledger keeps the provider, model, counts and estimate. It excludes
+requests' text, conversation history, proposed tasks and credentials.
+
+A missing database means no routing history is available. Reading the
+report does not create it. Calls from older versions cannot be reconstructed.

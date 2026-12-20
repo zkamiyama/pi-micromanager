@@ -49,7 +49,7 @@ export function reserveUsage(db:DatabaseSync,key:string,ordinal:number,scope:Usa
   };
 }
 
-export function usageSummary(db:DatabaseSync){
+export function usageSummary(db:DatabaseSync,source:"durable"|"studio-routing"="durable"){
   // One snapshot for both the denominator and the per-model breakdown.
   db.exec("BEGIN");
   try{
@@ -62,13 +62,14 @@ export function usageSummary(db:DatabaseSync){
       FROM model_usage GROUP BY project,workspace,workflow,seat,kind,provider,model
       ORDER BY project,workspace,workflow,seat,kind,provider,model`).all() as
       {requests:number;measured:number;priced:number;knownEstimatedUsd:number|null}[];
-    const {requests}=db.prepare("SELECT coalesce(sum(requests),0) AS requests FROM safety_runs")
-      .get() as {requests:number};
     const tracked=rows.reduce((n,r)=>n+r.requests,0);
+    const requests=source==="studio-routing"?tracked:
+      (db.prepare("SELECT coalesce(sum(requests),0) AS requests FROM safety_runs")
+        .get() as {requests:number}).requests;
     if(tracked>requests)throw Error("Inconsistent model usage inventory");
     const measured=rows.reduce((n,r)=>n+r.measured,0);
     const priced=rows.reduce((n,r)=>n+r.priced,0);
     const estimatedUsd=priced===requests?rows.reduce((n,r)=>n+(r.knownEstimatedUsd??0),0):null;
-    return {requests,unattributed:requests-tracked,measured,priced,estimatedUsd,rows};
+    return {source,requests,unattributed:requests-tracked,measured,priced,estimatedUsd,rows};
   }finally{db.exec("ROLLBACK");}
 }

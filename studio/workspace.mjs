@@ -11,6 +11,7 @@ import {
   statSync,
 } from "node:fs";
 import { join, resolve, isAbsolute } from "node:path";
+import { beginPlannerUsage } from "./planner-usage.mjs";
 import { fileURLToPath } from "node:url";
 import { localHost } from "./host.mjs";
 import { validateModelAuthFile } from "../dist/security/auth-source.js";
@@ -126,6 +127,7 @@ export async function planWithPi(config, payload) {
   const selected = runtime.getModel(provider, model);
   check(selected, "Planner model unavailable");
   const systemPrompt = profile.quality.planner;
+  const usage = beginPlannerUsage(privateDir(config.state), provider, model);
   let reply;
   try {
     reply = await runtime.completeSimple(
@@ -151,6 +153,16 @@ export async function planWithPi(config, payload) {
     throw Error(
       "Pi planner request failed. Check model login and connectivity.",
     );
+  } finally {
+    try {
+      // Even malformed plans consume tokens. Keep the admission as unknown
+      // if a usage update fails after the provider already replied.
+      if (reply) usage.record(reply);
+    } catch {
+      // A reporting failure must never trigger a second model request.
+    } finally {
+      usage.close();
+    }
   }
   if (reply.stopReason === "toolUse") {
     const calls = reply.content.filter((c) => c.type === "toolCall");
