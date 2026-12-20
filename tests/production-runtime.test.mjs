@@ -230,7 +230,9 @@ test("Durable Pi usage survives a restart without replay or duplicate token acco
   const x=fixture();
   const {spawnSync}=await import("node:child_process");
   const usage=()=>{
-    const result=spawnSync(process.execPath,["dist/commands/usage.js",join(x.launch.cwd,"..")],{encoding:"utf8"});
+    // Recovery fixtures can keep the private host state outside the worktree parent.
+    const state=x.state??join(x.launch.cwd,"..");
+    const result=spawnSync(process.execPath,["dist/commands/usage.js",state],{encoding:"utf8"});
     assert.equal(result.status,0,result.stderr);
     return JSON.parse(result.stdout);
   };
