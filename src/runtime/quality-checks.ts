@@ -67,8 +67,45 @@ export default async function* (source) {
   }
 }
 `;
+// Keep unittest diagnostics and ordinary test output off the receipt channel.
+// TestCase.failureException may classify a non-assertion as a failure.
+const pythonReporter = String.raw`
+import contextlib, os, sys, unittest
+
+class Result(unittest.TextTestResult):
+    assertions = 0
+
+    def addFailure(self, test, err):
+        if issubclass(err[0], AssertionError):
+            self.assertions += 1
+        super().addFailure(test, err)
+
+    def addSubTest(self, test, subtest, err):
+        if err and issubclass(err[0], AssertionError):
+            self.assertions += 1
+        super().addSubTest(test, subtest, err)
+
+# Import the runner in isolation, then make the project available to the test.
+sys.path.insert(0, os.getcwd())
+with contextlib.redirect_stdout(sys.stderr):
+    runner = unittest.TextTestRunner(resultclass=Result)
+    result = unittest.main(module=None, testRunner=runner, exit=False).result
+if (not result.testsRun or result.shouldStop or result.errors or result.skipped
+        or result.expectedFailures or result.unexpectedSuccesses):
+    sys.exit(1)
+if result.failures:
+    if result.assertions == len(result.failures):
+        sys.stdout.write("assertion")
+    sys.exit(1)
+if not result.wasSuccessful():
+    sys.exit(1)
+sys.stdout.write("pass")
+`;
 export function focused(c: Contract, evidence = false) {
-  if (c.tdd === "python") return ["python3", "-m", "unittest", c.testFile];
+  if (c.tdd === "python")
+    return evidence
+      ? ["python3", "-I", "-B", "-c", pythonReporter, c.testFile]
+      : ["python3", "-m", "unittest", c.testFile];
   return [
     "/runtime/node",
     "--test",
@@ -86,10 +123,7 @@ export function focused(c: Contract, evidence = false) {
 }
 export function hasFailure(tdd: string, code: number, text: string) {
   return (
-    code === 1 &&
-    (tdd === "python"
-      ? /AssertionError/.test(text) && /FAILED \(failures=[1-9]\d*\)/.test(text)
-      : text === "assertion")
+    (tdd === "node" || tdd === "python") && code === 1 && text === "assertion"
   );
 }
 export function redTool(e: Environment, assertActive: () => void) {
@@ -120,9 +154,7 @@ export function redTool(e: Environment, assertActive: () => void) {
       const hash = await fingerprint(e, signal);
       const r = await sandboxExec(root, focused(c, true), true, limits, signal);
       const output = r.stdout + "\n" + r.stderr;
-      if (
-        !hasFailure(c.tdd, r.exitCode, c.tdd === "python" ? output : r.stdout)
-      )
+      if (!hasFailure(c.tdd, r.exitCode, r.stdout))
         throw Error(
           "Need a failing assertion. Resolve any errors, skips, TODOs or cancellations and retry. " +
             output.slice(-800),
@@ -198,11 +230,7 @@ export async function verifyQuality(
         e.limits,
         signal,
       );
-      green =
-        r.exitCode === 0 &&
-        (c.tdd === "python"
-          ? /Ran [1-9]/.test(r.stderr) && /\nOK\s*$/.test(r.stderr)
-          : r.stdout === "pass");
+      green = r.exitCode === 0 && r.stdout === "pass";
     }
   }
   const proof =
