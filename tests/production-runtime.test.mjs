@@ -200,3 +200,28 @@ test("An owner-selected repeated-error cap latches failure before another reques
     assert.equal(x.faux.state.callCount,5);
   }finally{await x.close();}
 });
+
+test("A workflow shares its request ceiling across attempts, roles and host restarts",async()=>{
+  const x=fixture({...DEFAULT_LIMITS,maxWorkflowModelRequests:1});
+  const run=async (workflowId,runId,seat)=>{
+    const reservation={...x.launch.reservation,workflowId,runId,seat,requestId:"auto:"+runId};
+    await x.host.launch({...x.launch,reservation,kind:seat==="qc"?"qc":"planning"});
+    return x.wait(()=>{
+      const b=x.agents.getRun("p","o",workflowId,runId);
+      return ["settled","uncertain"].includes(b?.phase)&&b;
+    });
+  };
+  try{
+    x.faux.setResponses([fauxAssistantMessage("First"),fauxAssistantMessage("Independent")]);
+    const first=await run("wf","plan-one","planner");
+    assert.equal(first.phase,"settled");
+    await x.reopen();
+    const next=await run("wf","qc-two","qc");
+    assert.equal(next.phase,"uncertain");
+    assert.equal(x.faux.state.callCount,1);
+    assert.throws(()=>x.host.assertProvedCompleted(next),/successful/);
+    const other=await run("other","qc-two","qc");
+    assert.equal(other.phase,"settled");
+    assert.equal(x.faux.state.callCount,2);
+  }finally{await x.close();}
+});

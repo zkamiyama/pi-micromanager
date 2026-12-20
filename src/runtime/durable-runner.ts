@@ -310,8 +310,17 @@ export class DurableRunHost {
       registry.install(defineExtension({name:"micromanager-coding-tools",tools:budgetedTools(coding)}));
       registry.install(defineExtension({name:"micromanager-durable-reports",
         tools:budgetedTools([provided,...(contractTool?[contractTool]:[]),...discovery])}));
+      const workflowBudget={
+        limit:contract.limits.maxWorkflowModelRequests??0,
+        members:()=>this.options.agents.listWorkflow(r.projectId,r.orchestraWorkspaceId,r.workflowId)
+          .filter(b=>isDurableSession(b.sessionId)).map(b=>sessionHash(b)),
+      };
       const harness=await Harness.open(await openNodeSqliteStorage(this.path(r)),{
-        models:withModelBudget(models,()=>{this.assertLive();this.safety.consume(key,"model");progress.nextRequest();},contract.maxOutputTokens),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
+        models:withModelBudget(models,()=>{
+          this.assertLive();
+          this.safety.consume(key,"model",Date.now(),workflowBudget);
+          progress.nextRequest();
+        },contract.maxOutputTokens),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
           stream:{maxRetries:0,timeoutMs:120_000},retry:{maxRetries:2},
           progress:{partialIntervalMs:100,outputIntervalMs:100}},
         env:({cwd})=>{

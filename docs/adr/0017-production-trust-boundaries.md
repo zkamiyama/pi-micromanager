@@ -67,3 +67,26 @@ provides a precedent for a single recovery hint. [Incremental repairs](https://g
 and [TokenEconomizer, sections 2 and 3](https://arxiv.org/abs/2610.22732)
 illustrate why a repeated action alone cannot establish failure. Three requests
 is a local heuristic. It has no measured success or cost guarantee on Pi.
+
+## Sharing a request ceiling across a workflow
+
+Set `limits.maxWorkflowModelRequests` to a positive integer up to 1,000,000
+in the trusted host settings. The default of zero leaves this additional
+ceiling off. For example, with a ceiling of 80, a writer using 50 requests
+and a reviewer using 20 leave 10 for all later runs combined. The host also
+enforces each run's existing limits.
+
+The host counts admitted Durable model requests in the same project, orchestra
+workspace and workflow, including earlier attempts, failures and diagnostic
+roles. It reads the full run inventory and checks the existing SQLite counters
+under the same write lock used to admit a request. This costs a scan of the
+workflow's runs per request when enabled. The smaller nonzero ceiling in the
+saved run and current host settings applies after reopening. Missing counters
+for an attached Durable session block admission. A refused run retains a failed
+outcome and cannot resume automatically.
+
+The count excludes native PI WEB sessions, the separate Studio routing call,
+other workflows and retries internal to a provider. It measures neither tokens
+nor money. [mini-SWE-agent](https://github.com/SWE-agent/mini-swe-agent/blob/eea7bc9f9c5eed05a176203c4eb8734c95d26e1e/src/minisweagent/agents/default.py#L100-L155)
+checks several budgets before requesting inference. Here, prior sessions must
+also count because each new attempt starts a fresh conversation.

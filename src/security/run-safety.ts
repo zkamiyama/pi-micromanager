@@ -5,8 +5,10 @@ import {dirname} from "node:path";
 export interface RunLimits {
   maxModelRequests:number;maxToolCalls:number;maxRunMs:number;maxConcurrentRuns:number;
   maxRepeatedToolErrors?:number;
+  maxWorkflowModelRequests?:number;
 }
 export const DEFAULT_LIMITS:Readonly<RunLimits>=Object.freeze({
+  maxWorkflowModelRequests:0,
   maxModelRequests:120,maxToolCalls:500,maxRunMs:60*60_000,maxConcurrentRuns:16,maxRepeatedToolErrors:0,
 });
 export type RunOutcome="completed"|"aborted"|"failed"|"uncertain";
@@ -19,6 +21,9 @@ export function validateRunLimits(v:RunLimits):RunLimits{
     ["maxRunMs",1000,14_400_000],["maxConcurrentRuns",1,32]] as const){
     if(!Number.isSafeInteger(v[k])||v[k]<min||v[k]>max)throw new Error("Invalid run budget: "+k);
   }
+  const total=v.maxWorkflowModelRequests;
+  if(total!==undefined&&(!Number.isSafeInteger(total)||total<0||total>1_000_000))
+    throw new Error("Invalid run budget: maxWorkflowModelRequests");
   const repeat=v.maxRepeatedToolErrors;
   if(repeat!==undefined&&repeat!==0&&(!Number.isSafeInteger(repeat)||repeat<4||repeat>64))
     throw new Error("Invalid run budget: maxRepeatedToolErrors");
@@ -86,13 +91,32 @@ export class RunSafetyLedger {
     if(now>=r.deadline)throw new Error("Run wall-clock budget exhausted");
     return r;
   }
-  consume(key:string,kind:"model"|"tool",now=Date.now()):void{
+  consume(key:string,kind:"model"|"tool",now=Date.now(),
+    workflow?:{limit:number;members:()=>readonly string[]}):void{
     this.db.exec("BEGIN IMMEDIATE");
-    let exhausted=false;
+    let exhausted=false,reason="Run "+kind+" budget exhausted";
     try{
       const r=this.assertActive(key,now),column=kind==="model"?"requests":"tools";
       const max=kind==="model"?r.limits.maxModelRequests:r.limits.maxToolCalls;
       exhausted=r[column]>=max;
+      if(kind==="model"&&!exhausted){
+        // Count admitted requests, including failed attempts. Read membership
+        // under the same writer lock as the increment so siblings cannot both
+        // claim the last request. A tighter current host cap also applies on reopen.
+        const frozen=r.limits.maxWorkflowModelRequests??0,live=workflow?.limit??0;
+        const limit=frozen&&live?Math.min(frozen,live):frozen||live;
+        if(limit){
+          const keys=[...new Set(workflow?.members()??[])];
+          const usage=this.db.prepare(`SELECT count(*) AS runs, coalesce(sum(requests),0) AS used
+            FROM safety_runs WHERE key IN (SELECT value FROM json_each(?))`)
+            .get(JSON.stringify(keys)) as {runs:number;used:number};
+          if(!keys.includes(key)||usage.runs!==keys.length){
+            exhausted=true;reason="Workflow request inventory is incomplete";
+          }else if(usage.used>=limit){
+            exhausted=true;reason="Workflow model request budget exhausted";
+          }
+        }
+      }
       if(exhausted){
         // A rejected tool can be followed by a nominally successful model
         // response. Latch failure before returning the error to the SDK so a
@@ -101,7 +125,7 @@ export class RunSafetyLedger {
       }else this.db.prepare("UPDATE safety_runs SET "+column+"="+column+"+1 WHERE key=?").run(key);
       this.db.exec("COMMIT");
     }catch(error){this.db.exec("ROLLBACK");throw error;}
-    if(exhausted)throw new Error("Run "+kind+" budget exhausted");
+    if(exhausted)throw new Error(reason);
   }
   trackInput(key:string,requestId:string):void{
     this.assertActive(key);
