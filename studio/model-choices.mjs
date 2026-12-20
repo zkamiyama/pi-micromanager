@@ -1,0 +1,99 @@
+import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  readFileSync,
+  writeFileSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
+import { join } from "node:path";
+import { digest } from "../dist/automation/quality.js";
+import { projectProfile } from "./profiles.mjs";
+
+const roles = ["planner", "implementer", "qc", "architect"];
+const hash = (value) => digest(JSON.stringify(value));
+const pairs = (fn) => Object.fromEntries(roles.map((role) => [role, fn(role)]));
+const check = (ok) => {
+  if (!ok) throw Error("Invalid workspace model selection");
+};
+
+// Store only role indexes. Any owner change to the catalog or starting profiles
+// invalidates these preferences rather than silently redirecting future prompts.
+export function modelChoices(initial, state, hasProject) {
+  const { models, defaults, profiles } = initial;
+  const source = hash([models, defaults, profiles]);
+  const file = join(state, "role-models.json");
+  const saved = existsSync(file)
+    ? JSON.parse(readFileSync(file, "utf8"))
+    : null;
+  let choices = new Map(saved?.source === source ? saved.entries : []);
+  const validScope = (id) =>
+    typeof id === "string" && (id === "" || hasProject(id));
+  function settings(entries) {
+    const cfg = { ...initial, profiles: { ...profiles } };
+    for (const [id, selection] of entries) {
+      check(
+        validScope(id) &&
+          selection &&
+          Object.keys(selection).length === roles.length,
+      );
+      const base = (id ? profiles?.[id] : defaults) ?? {};
+      const changed = {
+        ...base,
+        roles: pairs((role) => {
+          const index = selection[role];
+          check(Number.isInteger(index) && index >= 0 && index < models.length);
+          const current = base.roles?.[role] ?? defaults?.roles?.[role];
+          return { ...current, model: index };
+        }),
+      };
+      if (id) cfg.profiles[id] = changed;
+      else cfg.defaults = changed;
+    }
+    for (const id of ["", ...Object.keys(cfg.profiles)])
+      projectProfile(cfg, id);
+    return cfg;
+  }
+  let config = settings(choices);
+  function list(project) {
+    check(validScope(project));
+    const selected = {
+      ...config.defaults?.roles,
+      ...config.profiles[project]?.roles,
+    };
+    return {
+      models: models.map(({ provider, model }) => ({ provider, model })),
+      roles: pairs((role) => selected[role]?.model ?? 0),
+      revision: hash([source, project, ...choices]),
+    };
+  }
+  function save(input) {
+    const { project, roles: selection, revision } = input;
+    if (list(project).revision !== revision)
+      throw Error("Model settings changed. Reopen settings and try again.");
+    const next = new Map(choices);
+    if (selection === null) next.delete(project);
+    else next.set(project, selection);
+    const updated = settings(next);
+    const tmp = file + "." + randomUUID();
+    try {
+      writeFileSync(tmp, JSON.stringify({ source, entries: [...next] }), {
+        flag: "wx",
+        mode: 0o600,
+      });
+      renameSync(tmp, file);
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+    choices = next;
+    config = updated;
+    return list(project);
+  }
+  return {
+    list,
+    save,
+    get config() {
+      return config;
+    },
+  };
+}

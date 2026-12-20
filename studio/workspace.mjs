@@ -1,3 +1,4 @@
+import { modelChoices } from "./model-choices.mjs";
 import { projectProfile, normalizeStep } from "./profiles.mjs";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -240,6 +241,12 @@ export async function workspace(config, notify, planner = planWithPi) {
     "Configure at least one project or a creation root",
   );
   if (config.modelAuthFile) validateModelAuthFile(config.modelAuthFile, paths);
+  const choices = modelChoices(
+    config,
+    state,
+    (id) => roots.has(id) || Object.hasOwn(config.profiles ?? {}, id),
+  );
+  config = choices.config;
   async function mount(id) {
     const host = await localHost(
       {
@@ -366,6 +373,14 @@ export async function workspace(config, notify, planner = planWithPi) {
   }
   async function execute(op, i) {
     if (op === "overview") return snapshot();
+    if (op === "pi.models") return choices.list(i.project);
+    if (op === "pi.select") {
+      check(!busy, "Wait until the launch has finished");
+      const result = choices.save(i);
+      config = choices.config;
+      notify();
+      return result;
+    }
     if (op === "metrics") {
       const rows = [];
       for (const [project, h] of hosts)
