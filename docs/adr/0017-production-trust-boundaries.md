@@ -114,6 +114,12 @@ cache writes in cache writes. Counting either again would inflate usage.
 If only two of three requests have a price, `knownEstimatedUsd` gives the
 subtotal for those two and `estimatedUsd` is null. Zero rates can mean missing
 catalog data, so the report treats them as unknown for used categories.
+Pi may report a different `responseModel` while retaining the requested
+model's rates. In that case, count tokens under the requested model and
+leave the price unknown. This rule also applies to Studio routing and
+to aliases that might have the same price. Earlier receipts retain their
+original estimates because they did not record the reported model ID.
+
 The estimates come from Pi at request time. Subscriptions, discounts and
 provider-internal retries can make the invoice differ. These figures do not
 enforce a spending limit.

@@ -100,3 +100,24 @@ test("A thrown request leaves a gap, a provider error with usage is counted, ind
   assert.equal(result.estimatedUsd,null);
   assert.equal(result.rows.find(r=>r.requests===2).knownInput,41);
 });
+
+test("A distinct response model keeps token counts but cannot establish a price for the requested model",async t=>{
+  const {calculateCost}=await import("@earendil-works/pi-ai/models");
+  const x=fixture(t);
+  const usage=structuredClone(response.usage);
+  const requested={provider:"one",id:"m",cost:{input:2,output:10,cacheRead:1,cacheWrite:4}};
+  const expected=calculateCost(requested,usage).total;
+  assert.ok(expected>0);
+  x.admit()({...response,usage,responseModel:"m"});
+  x.admit()({...response,usage,responseModel:"unverified-alias"});
+  x.reopen();
+  const result=summary(x.dir);
+  assert.equal(result.measured,2);
+  assert.equal(result.rows[0].knownInput,82);
+  assert.equal(result.rows[0].knownCacheRead,46);
+  assert.equal(result.priced,1);
+  assert.equal(result.rows[0].knownEstimatedUsd,expected);
+  assert.equal(result.rows[0].estimatedUsd,null);
+  assert.equal(result.estimatedUsd,null);
+  assert.ok(!readFileSync(x.path).includes("unverified-alias"));
+});

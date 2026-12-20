@@ -37,7 +37,10 @@ export function reserveUsage(db:DatabaseSync,key:string,ordinal:number,scope:Usa
     // Use the SDK's request-time estimate. A zero price can be an absent
     // catalog rate. Never turn partial pricing into a complete estimate.
     const cost=usage.cost;
-    const priced=cost&&buckets.every(k=>Number.isFinite(cost[k])&&
+    // Pi can report a fallback or alias while retaining the configured
+    // model's rates. Keep the tokens but leave that estimate unknown.
+    const sameModel=reply.responseModel===undefined||reply.responseModel===model;
+    const priced=sameModel&&cost&&buckets.every(k=>Number.isFinite(cost[k])&&
       (usage[k]>0?cost[k]>0:cost[k]===0));
     const subtotal=priced?buckets.reduce((n,k)=>n+cost[k],0):0;
     const usd=priced&&Number.isFinite(subtotal)&&Number.isFinite(cost.total)&&
