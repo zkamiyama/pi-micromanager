@@ -3,6 +3,18 @@ import {internalRunId} from "../core/identifiers.js";
 import {WorkflowError,applyAction,type WorkflowInstance} from "../core/workflow.js";
 import {buildJobPrompt} from "./engine.js";
 import type {AutopilotConfig} from "./ledger.js";
+/** Keep a slot for the configured final Task while intervention nodes are pending. */
+export function assertFinalizationCapacity(workflow: WorkflowInstance, incomingSlots = 0): void {
+  if (workflow.tasks["mm-final-integration"]) return;
+  let used = workflow.definition.tasks.length + incomingSlots;
+  for (const amendment of workflow.amendments) {
+    if (amendment.status === "planning") used += 5;
+    if (amendment.status === "armed") used += amendment.agents.length + 1;
+  }
+  if (used >= 512)
+    throw new WorkflowError("finalization_capacity", "Reserve a free Task slot for final integration");
+}
+
 export function validateExecutionPlan(workflow:WorkflowInstance,config:AutopilotConfig):void {
   const tasks=Object.values(workflow.tasks);
   const sources=tasks.filter(t=>t.spec.kind==="implementation"&&t.spec.systemPurpose!=="final-integration");
@@ -10,8 +22,7 @@ export function validateExecutionPlan(workflow:WorkflowInstance,config:Autopilot
   if(sources.length>100)fail("workspace_capacity","At most 100 original implementation Workspaces are supported");
   if(config.finalization){
     if(sources.length<1||sources.length>64)fail("finalization_capacity","Final integration needs 1..64 source Tasks");
-    if(!workflow.tasks["mm-final-integration"]&&tasks.length>=512)
-      fail("finalization_capacity","Reserve a free Task slot for final integration");
+    assertFinalizationCapacity(workflow);
   }
   if(config.managedWorktrees&&sources.length+(config.finalization?1:0)>(config.maxManagedWorktrees??32))
     fail("worktree_capacity","Managed Worktree budget exceeded before Git mutation");

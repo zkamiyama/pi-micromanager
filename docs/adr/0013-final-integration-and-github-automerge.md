@@ -121,6 +121,11 @@ or claim to have merged.
 
 ## Limits and scope
 
+- Configuration and Start reserve one of the 512 graph slots for the
+  final Task. The control plane includes pending interventions when
+  checking this limit. A planning request needs up to five slots, and an
+  armed plan needs one per investigator plus one for synthesis. Replaying
+  an accepted command uses its receipt without reserving more slots.
 - This is **not** a replacement for PI WEB Session sandboxing.
   `ask/deny` constrain Micromanager's own host executor, not
   arbitrary Pi tool subprocesses; stricter credential isolation

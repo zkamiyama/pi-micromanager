@@ -1099,3 +1099,56 @@ test('R03 public admission: distinct Workspace IDs cannot alias the same physica
   await assert.rejects(x.request('auto.start',{workflowId:residualDefinition.id}),/same Worktree path/);assert.equal(x.sessions.size,0);
  }finally{await x.cleanup();}
 });
+
+test('finalization keeps its graph slot across pending reviews and command replays', async () => {
+  const host = fakePluginHost();
+  const settings = {
+    ...config, workspaces: { api: 'worktree-api', consumer: 'worktree-consumer' },
+    finalization: { workspaceId: 'worktree-final', autoMerge: false },
+    publication: { remote: 'origin', baseBranch: 'main', draft: true },
+  };
+  const graph = {
+    ...definition, tasks: [
+      ...definition.tasks, { ...definition.tasks[0], id: 'consumer' },
+      ...Array.from({ length: 500 }, (_, i) => ({
+        id: 'review-' + i, title: 'Review', kind: 'diagnosis', role: 'architect', dependsOn: [],
+      })),
+    ],
+  };
+  const review = (workflowId, taskId, revision) => ({
+    workflowId, expectedRevision: revision, commandId: 'review-' + taskId,
+    action: { type: 'request_intervention', interventionId: 'inspect-' + taskId,
+      targetTaskId: taskId, afterQcRunId: 'next', instruction: 'Review test evidence' },
+  });
+  try {
+    await host.activate();
+    await host.request('create', graph);
+    await host.request('auto.configure', { workflowId: 'wf', config: settings });
+    const first = review('wf', 'api', 0);
+    const second = review('wf', 'consumer', 1);
+    await host.request('act', first);
+    await assert.rejects(host.request('act', second), /final integration/);
+    assert.equal((await host.request('act', first)).revision, 1);
+    await assert.rejects(host.request('act', { ...first, action: { ...first.action, instruction: 'Changed' } }),
+      /Command ID reused/);
+    const agent = { id: 'risk', title: 'Check risk', role: 'architect', model: 'provider/model' };
+    await assert.rejects(host.request('act', {
+      ...second, action: { type: 'arm_diagnosis', amendmentId: 'direct', targetTaskId: 'consumer',
+        afterQcRunId: 'next', agents: [0, 1, 2, 3].map(i => ({ ...agent, id: 'agent-' + i })) },
+    }), /final integration/);
+    await host.request('act', {
+      workflowId: 'wf', expectedRevision: 1, commandId: 'plan',
+      action: { type: 'plan_intervention', interventionId: 'inspect-api', rationale: 'Narrow the review',
+        agents: [agent] },
+    });
+    const accepted = await host.request('act', { ...second, expectedRevision: 2 });
+    assert.equal(accepted.revision, 3);
+
+    // Configuration must also check reservations made while automation was off.
+    await host.request('create', { ...graph, id: 'later' });
+    await host.request('act', review('later', 'api', 0));
+    await host.request('act', review('later', 'consumer', 1));
+    await assert.rejects(host.request('auto.configure', { workflowId: 'later', config: settings }), /final integration/);
+    assert.equal(host.sessions.size, 0);
+  } finally { await host.cleanup(); }
+});
