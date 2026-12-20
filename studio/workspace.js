@@ -2461,21 +2461,48 @@ $("revisions").onclick = () => {
       element(
         body,
         "p",
-        "Sealed runs among the 200 most recent per project. A revision includes role instructions, models and verification settings.",
+        "All sealed implementation and QC attempts by project and profile. Each retry counts separately. QC includes inconclusive reviews. Rates are hidden when outcomes are missing.",
       );
       if (!rows.length)
-        fact(body, "History", "No sealed runs with versioned profiles yet.");
+        fact(body, "History", "No sealed implementation or QC attempts yet.");
       for (const r of rows) {
         const group = section(
           body,
-          r.project + " · " + r.version.slice(0, 12),
+          r.project +
+            " · " +
+            (r.version?.slice(0, 12) ?? "Profile unavailable"),
           true,
         );
-        const ratio = (n, d) =>
-          d ? Math.round((100 * n) / d) + "%  ·  " + n + " / " + d : "—";
-        fact(group, "Tests", ratio(r.green, r.attempts));
-        fact(group, "QC pass", ratio(r.passed, r.reviews));
-        fact(group, "Uncertain", r.inconclusive);
+        if (!r.version) {
+          fact(
+            group,
+            "Excluded",
+            r.attempts +
+              " writer runs · " +
+              r.reviews +
+              " reviewer runs without a matching profile",
+            "fail",
+          );
+          continue;
+        }
+        const total = r.attempts + r.reviews;
+        const missing = r.missingTests + r.missingReviews;
+        fact(
+          group,
+          "Evidence",
+          total - missing + " / " + total + " sealed outcomes matched",
+          missing ? "fail" : "",
+        );
+        const rate = (passed, count, unknown) => {
+          if (!count) return "—";
+          const fraction = passed + " / " + count;
+          return unknown
+            ? fraction + " confirmed passes · " + unknown + " unknown"
+            : Math.round((100 * passed) / count) + "%  ·  " + fraction;
+        };
+        fact(group, "Tests", rate(r.green, r.attempts, r.missingTests));
+        fact(group, "QC pass", rate(r.passed, r.reviews, r.missingReviews));
+        fact(group, "Inconclusive", r.inconclusive);
       }
     },
   );

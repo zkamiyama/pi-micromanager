@@ -111,6 +111,41 @@ try {
   await p.click("#home");
   await p.click("#revisions");
   await p.locator("#auditBody").getByText("History", { exact: true }).waitFor();
+  if (!live) {
+    await p.route(
+      "**/api/metrics",
+      (route) =>
+        route.fulfill({
+          json: {
+            rows: [
+              { project: "alpha", version: null, attempts: 2, reviews: 1 },
+              {
+                project: "alpha",
+                version: "a".repeat(64),
+                attempts: 205,
+                green: 201,
+                missingTests: 1,
+                reviews: 4,
+                passed: 3,
+                missingReviews: 0,
+                inconclusive: 1,
+              },
+            ],
+          },
+        }),
+      { times: 1 },
+    );
+    await p.click("#auditRefresh");
+    const body = p.locator("#auditBody");
+    await body.getByText("208 / 209 sealed outcomes matched").waitFor();
+    assert.match(await body.textContent(), /Profile unavailable/);
+    assert.match(
+      await body.textContent(),
+      /201 \/ 205 confirmed passes · 1 unknown/,
+    );
+    assert.match(await body.textContent(), /75%\s+·\s+3 \/ 4/);
+    assert.doesNotMatch(await body.textContent(), /98%/);
+  }
   await p.click("#auditClose");
   await button("Reject").click();
   await p.click("#actions button");

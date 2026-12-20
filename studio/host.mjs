@@ -1,3 +1,4 @@
+import { qualityHistory } from "./quality-history.mjs";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
@@ -177,46 +178,7 @@ export async function localHost({ project, state, ...settings }, notify) {
         return r.workspace;
       },
       async metrics() {
-        const runs = await request("agents.list", { view: "all" });
-        const ledger = new AutopilotLedger(
-          join(dataDirectory, "autopilot.sqlite"),
-        );
-        try {
-          const revisions = new Map();
-          for (const b of runs) {
-            if (b.phase !== "sealed" || !["implementer", "qc"].includes(b.seat))
-              continue;
-            const ver = ledger.findLaunch(b)?.contract?.version;
-            if (
-              !ver ||
-              !b.evidenceRef ||
-              ledger.evidence(b)?.ref !== b.evidenceRef
-            )
-              continue;
-            const op = ledger.preparedTransition(b)?.action;
-            const row = revisions.get(ver) ?? {
-              version: ver,
-              attempts: 0,
-              green: 0,
-              reviews: 0,
-              passed: 0,
-              inconclusive: 0,
-            };
-            if (op?.type === "implementation_finished") {
-              row.attempts++;
-              if (op.testsPassed) row.green++;
-            }
-            if (op?.type === "qc_finalized") {
-              row.reviews++;
-              if (op.verdict === "pass") row.passed++;
-              if (op.verdict === "inconclusive") row.inconclusive++;
-            }
-            revisions.set(ver, row);
-          }
-          return [...revisions.values()];
-        } finally {
-          ledger.close();
-        }
+        return qualityHistory(dataDirectory, id, main.id);
       },
       async inspect(workflowId, taskId) {
         const workflow = await request("get", workflowId);

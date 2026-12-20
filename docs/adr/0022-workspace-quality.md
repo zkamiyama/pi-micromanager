@@ -8,7 +8,15 @@ Open Home, select a project and submit a request. Check the target, scope, exclu
 
 If a step joins independent branches, Git cannot guarantee a fast-forward from both. Studio adds QC dependencies to put the proposed steps in order and shows those dependencies in the preview. For example, if step 3 needs independent steps 1 and 2, step 2 will also wait for step 1. Plans that already support fast-forward integration keep their original dependencies. Before creating any project or workflow, Start checks every submitted graph in the batch and rejects unsupported joins. It never adds dependencies after review.
 
-Use the shield on a node or maximized chat to inspect the run. Choose an attempt to see the role instructions, initial input, selected model, context, criteria, citations and host evidence. The view excludes private reasoning and credentials. The initial input does not include later steering or an SDK's internal formatting. Use refresh for an open inspector. The activity icon on Home groups sealed runs by project and profile version within the 200 most recently updated runs per project. The test denominator is sealed implementation attempts. The QC denominator is sealed review attempts including inconclusive results. These are descriptive counts. Different tasks or models can change the rates.
+Use the shield on a node or maximized chat to inspect the run. Choose an attempt to see the role instructions, initial input, selected model, context, criteria, citations and host evidence. The view excludes private reasoning and credentials. The initial input does not include later steering or an SDK's internal formatting. Use refresh for an open inspector.
+
+## Quality history
+
+Open **Quality history** on Home to compare attempts within a project and saved profile version. Tests count all sealed implementation attempts. QC counts all sealed reviews including inconclusive verdicts. Each retry counts once. Unsealed sessions and diagnostic work are outside these counts. **Profile unavailable** shows writer and reviewer runs without a matching version separately, including legacy runs.
+
+The evidence row shows how many sealed attempts have a matching outcome. If a session, receipt or decision fails to match, its attempt stays in the denominator as unknown. Studio hides the affected percentage. For example, if 205 tests include 201 passes, three failures and one missing result, Studio shows 201 confirmed passes out of 205 and one unknown.
+
+Studio reads the full project and orchestra workspace registry on demand. It joins the frozen launches, transitions and evidence by workflow and run, using a read-only connection. The activity feed and recent run list retain their display limits. Neither limit affects these totals. The counts describe recorded attempts. They cannot measure the effect of changing a profile when the tasks, models and number of retries also vary.
 
 ## Policy ownership
 
@@ -71,6 +79,7 @@ Run `npm run check`, `npm run test:studio` and `npm run test:lean` with Lean on 
 
 ## Research behind the decision
 
+- [SWE-bench reporting](https://github.com/SWE-bench/SWE-bench/blob/02e7a74ffd0b707aab73d203fe87bdc7c76afc8e/swebench/harness/reporting.py#L34-L91) tracks incomplete results and errors against the full evaluation set. [Issue 666](https://github.com/SWE-bench/SWE-bench/issues/666) illustrates how scope differences can change counts. [On Randomness in Agentic Evals](https://arxiv.org/abs/2602.07150) explains why small differences in pass rates require repeated trials.
 - [MAST](https://arxiv.org/abs/2503.13657) separates design errors, agent misalignment and verification failures. Each handoff here includes a scoped contract, role and evidence.
 - [TDFlow](https://arxiv.org/abs/2510.23761) decomposes repair into specialized activities. Its human-test setting differs from generating our own reproduction tests.
 - [SWT-Bench](https://arxiv.org/abs/2406.12952) and its [evaluation harness](https://github.com/logic-star-ai/swt-bench) motivated checking both sides of a fix. [Agentless](https://github.com/OpenAutoCoder/Agentless) also separates reproduction from regression checks.
