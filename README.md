@@ -1,5 +1,17 @@
 # pi-micromanager
 
+Manage Pi agents across Git repositories, follow their work in a live graph and review changes before approving commits.
+
+**[Installation and first task](docs/INSTALL.md)** · [Download the alpha](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.1) · [Troubleshooting](docs/INSTALL.md#stop-restart-and-troubleshoot)
+
+| Goal | Start here |
+| --- | --- |
+| Explore without installing anything | [Offline demo](docs/INSTALL.md#open-the-offline-demo) in the built ZIP |
+| Run the simulation locally | [Local Studio](docs/INSTALL.md#run-studio-locally) on Linux or WSL |
+| Use Home, project routing and live agents | [First workspace](docs/INSTALL.md#start-a-live-workspace) with a practice repository |
+| Connect existing repositories | [Workspace configuration](docs/INSTALL.md#use-your-own-repositories) |
+| Use the PI WEB plugin | [Plugin installation](#development) |
+
 ## Multi-project Studio
 
 On Linux or WSL, install Node.js 22.19+, Git, Bubblewrap and Pi. Run `npm ci` and `npm run build`. Sign in with Pi and adapt [workspace.json](examples/workspace.json) to your own absolute paths. Start with `npm run studio -- /absolute/path/to/workspace.json` and open the private URL printed in the terminal. Keep the fragment secret.
@@ -29,11 +41,9 @@ For real local work, follow [Studio setup and verification](docs/adr/0021-standa
 > **Current execution contract (ADR-0016):** host verification defaults to Linux Bubblewrap (`test.execution:"sandbox"`); there is no automatic privileged fallback. Final PR merges use synchronous exact-SHA REST requests rather than new deferred `--auto` reservations. `autoMerge:false` still observes a human merge. See [R01–R23 remediation](docs/AUDIT_REMEDIATION_R01_R23.md) for recovery, limits and migration.
 
 
-**A human-steerable control plane for Pi agent swarms.**
+## PI WEB and Autopilot
 
-> See everything. Hear everything. Steer anything. Welcome to Cognitive Overload!
-
-**Try it now:** [One-command natural-language launch](docs/ONE_COMMAND.md) or
+**Optional integration guides** [One-command natural-language launch](docs/ONE_COMMAND.md) or
 [Quickstart — disposable Pi / PI WEB → GitHub merge trial](docs/QUICKSTART.md).
 The trial is explicitly opt-in and does not touch production repositories.
 
