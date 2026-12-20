@@ -2,10 +2,37 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { diagnosisTaskId, synthesisTaskId } from "./identifiers.js";
 import {
   WorkflowError, applyAction, newWorkflow, parseDefinition,
   type WorkflowAction, type WorkflowDefinition, type WorkflowInstance,
 } from "./workflow.js";
+
+// The action command ID grammar excludes @, so a caller cannot occupy this receipt.
+const CREATE_RECEIPT = "@create";
+
+/** Before creation receipts, the engine only appended owned tasks to the definition. */
+function matchesLegacyDefinition(current: WorkflowInstance, requested: WorkflowDefinition): boolean {
+  const parents = new Map<string, string>();
+  for (const a of current.amendments) {
+    if (a.status !== "activated" && a.status !== "completed") continue;
+    if (a.synthesisTaskId !== synthesisTaskId(a.id) || current.tasks[a.targetTaskId]?.spec.kind !== "implementation") return false;
+    parents.set(a.synthesisTaskId, a.targetTaskId);
+    for (const agent of a.agents) parents.set(diagnosisTaskId(a.id, agent.id), a.targetTaskId);
+  }
+  const tasks = [];
+  for (const spec of current.definition.tasks) {
+    const state = current.tasks[spec.id];
+    if (!state || state.parentTaskId !== parents.get(spec.id)) return false;
+    if (parents.delete(spec.id)) continue;
+    if (spec.systemPurpose === "final-integration") {
+      if (spec.id !== "mm-final-integration" || state.spec.systemPurpose !== spec.systemPurpose) return false;
+      continue;
+    }
+    tasks.push(spec);
+  }
+  return parents.size === 0 && JSON.stringify({ ...current.definition, tasks }) === JSON.stringify(requested);
+}
 
 /** v0.1: one authoritative, local SQLite file; never copy pi transcripts. */
 export class WorkflowStore {
@@ -63,16 +90,21 @@ export class WorkflowStore {
   create(projectId: string, workspaceId: string, input: unknown, at = new Date().toISOString()): WorkflowInstance {
     const scope = this.scope(projectId, workspaceId);
     const def: WorkflowDefinition = parseDefinition(input);
+    const originalHash = createHash("sha256").update(JSON.stringify(def)).digest("hex");
     return this.transaction(() => {
       const existing = this.row(scope, def.id);
       if (existing) {
         const current = JSON.parse(existing.state_json) as WorkflowInstance;
-        if (JSON.stringify(current.definition) === JSON.stringify(def)) return current;
+        const receipt = this.db.prepare("SELECT payload_hash FROM command_receipts WHERE scope=? AND workflow_id=? AND command_id=?")
+          .get(scope, def.id, CREATE_RECEIPT) as { payload_hash: string } | undefined;
+        if (receipt ? receipt.payload_hash === originalHash : matchesLegacyDefinition(current, def)) return current;
         throw new WorkflowError("already_exists", `Workflow ${def.id} already exists with a different definition`);
       }
       const instance = newWorkflow(def, at);
       this.db.prepare("INSERT INTO workflows (scope, id, revision, state_json, updated_at) VALUES (?, ?, ?, ?, ?)")
         .run(scope, def.id, instance.revision, JSON.stringify(instance), at);
+      this.db.prepare("INSERT INTO command_receipts(scope, workflow_id, command_id, payload_hash, applied_revision) VALUES (?,?,?,?,0)")
+        .run(scope, def.id, CREATE_RECEIPT, originalHash);
       return instance;
     });
   }
