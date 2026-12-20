@@ -453,6 +453,12 @@ export async function workspace(config, notify, planner = planWithPi) {
             if (!hosts.has(project)) await create(project);
             const h = hosts.get(project);
             await h.request("create", def);
+            // An exact create replay returns the existing workflow. Only an
+            // explicit resume may start it once its profile has been saved.
+            check(
+              (await h.request("auto.status", scope)) === null,
+              "Workflow already configured. Open the DAG to review its status.",
+            );
             const config = {
               runtime: "durable",
               workspaces: {},

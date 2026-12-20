@@ -14,6 +14,8 @@ Edit the six Markdown files in [studio/agents](../../studio/agents) on the trust
 
 Each new workflow saves a copy of its policy. The profile fingerprint includes role files, protocol revision, model choices, effort, attempt budget, test configuration and optional proof. The launch ledger separately freezes the actual prompt and worker instructions before session creation. Change the protocol revision when shared prompt semantics change. Evidence remains scoped to a specific project, workflow, run and session. Do not put secrets in role files, goals, test arguments or model IDs.
 
+Once Studio has saved the profile, repeating the same launch for that project and workflow cannot replace it or restart scheduling. If the launch response is lost, open the workflow DAG to check its status and resume it explicitly if needed.
+
 ## Configuration
 
 Adapt [the starter profile](../../examples/workspace.json). The following fields can be added alongside the existing owner configuration. Model numbers index the owner's allowlist, starting at zero. Replace the second entry with an authorized provider/model pair before enabling distinct QC.
