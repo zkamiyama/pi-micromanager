@@ -42,3 +42,28 @@ and independent security review before merging. They do **not** certify a
 deployed production host or waive ingress authentication, OS patching,
 cgroups/quotas or spending controls. See
 [the continuation matrix](../PRODUCTION_REMEDIATION_PROGRESS.md).
+
+## Recovering from repeated tool errors
+
+A Durable conversation issues one diagnostic to the model and one activity entry
+when the same tool, serialized arguments and error recur across three model
+requests. The diagnostic asks the agent to inspect the state, change its approach
+or report a blocker. The host keeps one digest and counters in memory. Activity
+contains only the fixed diagnostic. Successful tools, changed errors or arguments,
+accepted user input and reopening a conversation break the streak. Duplicate
+calls in a single response count once. Alternating failures and failures before
+tool execution are outside this detector.
+
+The default is advisory. To stop a new Run after five identical failures, set
+`"limits": {"maxRepeatedToolErrors": 5}` in the host production settings or the
+single-project Studio configuration. Use 4 through 64, or 0 to disable stopping.
+The host freezes the limit when it reserves the Run. At the limit it records
+failure before the next tool or model request. A provisional report remains
+ineligible for QC. Reopening cannot clear this terminal outcome. The independent
+request, tool and wall-clock limits also survive restarts.
+
+[OpenHands](https://github.com/OpenHands/software-agent-sdk/blob/63e73d8d4e7512a898eae1ade6e19fb66251e717/openhands-sdk/openhands/sdk/conversation/stuck_detector.py#L366-L417)
+provides a precedent for a single recovery hint. [Incremental repairs](https://github.com/OpenHands/software-agent-sdk/issues/6277)
+and [TokenEconomizer, sections 2 and 3](https://arxiv.org/abs/2610.22732)
+illustrate why a repeated action alone cannot establish failure. Three requests
+is a local heuristic. It has no measured success or cost guarantee on Pi.

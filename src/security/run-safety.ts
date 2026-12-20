@@ -4,9 +4,10 @@ import {mkdirSync,chmodSync,lstatSync} from "node:fs";
 import {dirname} from "node:path";
 export interface RunLimits {
   maxModelRequests:number;maxToolCalls:number;maxRunMs:number;maxConcurrentRuns:number;
+  maxRepeatedToolErrors?:number;
 }
 export const DEFAULT_LIMITS:Readonly<RunLimits>=Object.freeze({
-  maxModelRequests:120,maxToolCalls:500,maxRunMs:60*60_000,maxConcurrentRuns:16,
+  maxModelRequests:120,maxToolCalls:500,maxRunMs:60*60_000,maxConcurrentRuns:16,maxRepeatedToolErrors:0,
 });
 export type RunOutcome="completed"|"aborted"|"failed"|"uncertain";
 export interface RunSafetyRecord {
@@ -18,6 +19,9 @@ export function validateRunLimits(v:RunLimits):RunLimits{
     ["maxRunMs",1000,14_400_000],["maxConcurrentRuns",1,32]] as const){
     if(!Number.isSafeInteger(v[k])||v[k]<min||v[k]>max)throw new Error("Invalid run budget: "+k);
   }
+  const repeat=v.maxRepeatedToolErrors;
+  if(repeat!==undefined&&repeat!==0&&(!Number.isSafeInteger(repeat)||repeat<4||repeat>64))
+    throw new Error("Invalid run budget: maxRepeatedToolErrors");
   return {...v};
 }
 export class RunSafetyLedger {

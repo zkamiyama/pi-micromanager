@@ -152,3 +152,51 @@ test('ADR19 expired diagnostic deadline and an implementation using diagnostic-o
   }finally{await x.close();}
  }
 });
+
+function readStep(id, path) {
+  return fauxAssistantMessage([fauxToolCall("read", {path}, {id})], {stopReason:"toolUse"});
+}
+
+test("Durable gives the model one recovery hint for repeated identical errors, then accepts progress", async () => {
+  const x=fixture();
+  let context;
+  try {
+    const missing="private-missing-path";
+    x.faux.setResponses([
+      readStep("r1",missing),readStep("r2",missing),readStep("r3",missing),readStep("r4",missing),
+      ctx=>{context=ctx;return readStep("inspect","source.txt");},
+      readStep("r5",missing),readStep("r6",missing),
+      fauxAssistantMessage("Stopped after checking the actual file."),
+    ]);
+    await x.host.launch(x.launch);
+    await x.wait(()=>x.current()?.phase==="settled");
+    const errors=context.messages.filter(m=>m.role==="toolResult"&&m.isError);
+    assert.equal(errors.length,4);
+    assert.deepEqual(errors.map(m=>JSON.stringify(m.content).includes("Change approach")), [false,false,true,false]);
+    assert.equal(x.events.filter(e=>e.text.includes("Change approach")).length,1);
+    assert.ok(!JSON.stringify(x.events).includes(missing));
+    assert.equal(x.faux.state.callCount,8);
+    x.host.assertProvedCompleted(x.current());
+    assert.equal(x.ledger.report(x.current()),undefined);
+  } finally {await x.close();}
+});
+
+test("An owner-selected repeated-error cap latches failure before another request or restart",async()=>{
+  const x=fixture({...DEFAULT_LIMITS,maxRepeatedToolErrors:4});
+  try{
+    x.faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("mm_qc_report",{verdict:"pass",summary:"Provisional"},{id:"early"})],{stopReason:"toolUse"}),
+      ...[1,2,3,4].map(i=>readStep("e"+i,"missing.txt")),
+      fauxAssistantMessage("This request must never reach the provider"),
+    ]);
+    await x.host.launch(x.launch);
+    await x.wait(()=>["settled","uncertain"].includes(x.current()?.phase));
+    assert.equal(x.current().phase,"uncertain");
+    assert.equal(x.faux.state.callCount,5);
+    assert.ok(x.events.some(e=>e.text.includes("Repeated tool error limit")));
+    assert.throws(()=>x.host.assertProvedCompleted(x.current()),/persisted successful/);
+    await x.reopen();
+    await assert.rejects(x.host.reconnect(x.current(),x.launch.cwd,"qc"),/not successful/);
+    assert.equal(x.faux.state.callCount,5);
+  }finally{await x.close();}
+});

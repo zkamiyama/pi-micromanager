@@ -1,3 +1,4 @@
+import {ToolProgress,recoveryHint} from "./tool-progress.js";
 import {agentInstructions} from "../automation/quality.js";
 /** Pi Durable one-shot sessions. Runtime success is proved from committed input
  * outcomes, not merely from an idle Harness or a model-authored report. */
@@ -12,7 +13,7 @@ import {ModelRuntime} from "@earendil-works/pi-coding-agent";
 import type {Models} from "@earendil-works/pi-ai/models";
 import type {ModelThinkingLevel} from "@earendil-works/pi-ai";
 import {Harness,createRegistry,defineExtension,defineTool,watchEvents,
-  type AgentEvent,type AgentEventStream,type Conversation,type ToolRegistration} from "@earendil-works/pi-durable";
+  type AgentEvent,type AgentEventStream,type Conversation,type ToolExecutionApi,type ToolRegistration} from "@earendil-works/pi-durable";
 import {CodingTools} from "@earendil-works/pi-durable/tools";
 import {NodeExecutionEnv} from "@earendil-works/pi-durable/env/node";
 import {openNodeSqliteStorage} from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -52,7 +53,7 @@ interface DurableCallbacks {
 }
 type Active={
   harness:Awaited<ReturnType<typeof Harness.open>>;root:Conversation;stream:AgentEventStream;
-  binding:AgentBinding;closed:boolean;verified:boolean;finishing:boolean;seq:number;text:string;
+  progress:ToolProgress;binding:AgentBinding;closed:boolean;verified:boolean;finishing:boolean;seq:number;text:string;
   abortRequested:boolean;completion:Promise<void>|undefined;timer:ReturnType<typeof setTimeout>|undefined;
 };
 const ID=/^durable:([a-f0-9]{64})$/;
@@ -274,12 +275,35 @@ export class DurableRunHost {
       registry.install(defineExtension({name:"micromanager-durable-reports",tools:[provided,...(contractTool?[contractTool]:[]),...discovery]}));
       // Enforce at the actual executable boundary; hook exceptions can be
       // swallowed by the public SDK's observational hook dispatcher.
+      const progress=new ToolProgress(record.limits.maxRepeatedToolErrors);
+      const failedTool=(name:string,args:unknown,error:unknown,api:ToolExecutionApi)=>{
+        const decision=progress.failure(name,args,error);
+        if(!decision)return;
+        if(decision==="stop")this.safety.finish(key,"failed");
+        const text=decision==="hint"?recoveryHint:"Repeated tool error limit reached. Inspect this Run before continuing.";
+        api.diagnostic({severity:decision==="hint"?"warn":"error",code:"repeated_tool_error",message:text});
+        const live=this.active.get(sid),current=this.current(binding);
+        if(live&&!live.closed&&current?.sessionId===sid)
+          this.options.activity(current,{kind:"error",at:Date.now(),sequence:++live.seq,text});
+      };
       const budgetedTools=(tools:readonly ToolRegistration[])=>tools.map(tool=>({
         ...tool,async execute(args:never,api:never,context:never){
           thisHost.assertLive();thisHost.safety.consume(key,"tool");
           const original=(context as {abortSignal?:AbortSignal}|undefined)?.abortSignal;
           const signal=original?AbortSignal.any([original,thisHost.stopSignal.signal]):thisHost.stopSignal.signal;
-          return tool.execute(args,api,withAbortSignal(signal,context));
+          let result;
+          try{
+            result=await tool.execute(args,api,withAbortSignal(signal,context));
+          }catch(error){
+            if(!signal.aborted)failedTool(tool.name,args,
+              ["throw",error instanceof Error?error.message:String(error)],api);
+            throw error;
+          }
+          if(!signal.aborted){
+            if(result.isError)failedTool(tool.name,args,["error",result.output,result.diagnostics],api);
+            else progress.reset();
+          }
+          return result;
         },
       })) as ToolRegistration[];
       const thisHost=this;
@@ -287,7 +311,7 @@ export class DurableRunHost {
       registry.install(defineExtension({name:"micromanager-durable-reports",
         tools:budgetedTools([provided,...(contractTool?[contractTool]:[]),...discovery])}));
       const harness=await Harness.open(await openNodeSqliteStorage(this.path(r)),{
-        models:withModelBudget(models,()=>{this.assertLive();this.safety.consume(key,"model");},contract.maxOutputTokens),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
+        models:withModelBudget(models,()=>{this.assertLive();this.safety.consume(key,"model");progress.nextRequest();},contract.maxOutputTokens),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
           stream:{maxRetries:0,timeoutMs:120_000},retry:{maxRetries:2},
           progress:{partialIntervalMs:100,outputIntervalMs:100}},
         env:({cwd})=>{
@@ -307,7 +331,7 @@ export class DurableRunHost {
           instructions:quality?.instructions??agentInstructions(kind,!!production),
         }});
         const stream=await watchEvents(harness,root.id,BACKGROUND_CONTEXT);
-        const live:Active={harness,root,stream,binding,closed:false,verified:false,finishing:false,
+        const live:Active={harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
           seq:0,text:"",abortRequested:false,completion:undefined,timer:undefined};
         stream.start(async events=>{
           if(live.closed)return;
@@ -498,6 +522,7 @@ export class DurableRunHost {
       if(!text||text.length>16000||!text.trim())throw new Error("Bounded nonempty Durable message required");
       this.safety.trackInput(sessionHash(this.reservation(binding)),requestId);
       await live.root.submit({type:"input",content:text,requestId,whenBusy:action},BACKGROUND_CONTEXT);
+      live.progress.reset();
     }
     return {requestId,status:"ok",message:"Durable "+action+" admitted durably"};
   }
