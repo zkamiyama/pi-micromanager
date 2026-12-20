@@ -83,7 +83,7 @@ export function projectProfile(config, project) {
   );
   const quality = parseQuality({
     ...bodies,
-    profile: digest(JSON.stringify({ protocol: 2, models, test, maxAttempts })),
+    profile: digest(JSON.stringify({ protocol: 3, models, test, maxAttempts })),
     tdd: p.tdd ?? "node",
     proof: p.proof,
   });

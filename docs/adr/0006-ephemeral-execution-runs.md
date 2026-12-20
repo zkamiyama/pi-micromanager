@@ -112,3 +112,24 @@ The earlier DAG/Cockpit demo transitions are still marked simulation.
 Re-evaluate if PI WEB gains a stable public per-Run lifecycle API, native
 workspace orchestration, model-configuration admission or GC protections.
 Prefer upstream capabilities over maintaining a long-lived PI WEB fork.
+
+## Passing a diagnosis to a fresh implementation session
+
+When a human explicitly chooses rework, the next writer receives a short
+excerpt from the completed synthesis alongside existing QC feedback. The
+scheduler checks the parent task, review Run ID, preceding attempt, synthesis
+Run, session and sealed evidence reference. A manual request for the next
+review now records the actual Run ID when that QC finalizes. Legacy requests
+that still say `next` cannot identify their review, so their summaries are omitted.
+
+The writer treats that excerpt as a hypothesis to verify. It carries no new
+permission. The host shares neither the investigators' transcripts nor the
+synthesis with the next independent QC. An intervening attempt makes the
+summary ineligible. The retry still uses the remaining attempt budget, a fresh
+session and the original approval policy. New Studio profiles use protocol 3.
+
+[Reflexion](https://arxiv.org/abs/2303.11366) studies feedback across trials.
+[FailFast–RestartSmart](https://arxiv.org/abs/2608.03222) studies what a fresh
+attempt should inherit. Here, a single task-scoped finding is optional context.
+We have tested delivery and isolation with synthetic sessions. The effect on
+live task success and token cost remains unmeasured.

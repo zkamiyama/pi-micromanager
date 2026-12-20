@@ -256,6 +256,16 @@ test("Sol typed planning → parallel independent diagnoses → synthesis never 
     assert.equal(x.wf().tasks.api.status,"held");
     assert.equal(x.status().enabled,false);
     assert.match(x.status().status,/Awaiting human resume/);
+    const held=x.wf();
+    assert.equal(held.amendments[0].afterQcRunId,"qc-api-1");
+    x.store.act("project","orchestra","wf",held.revision,"approved-rework",
+      {type:"resume_after_diagnosis",amendmentId:"human-hold",decision:"rework"});
+    x.ledger.setStatus("project","orchestra","wf",true,"Approved retry");
+    await x.tick();await x.tick();
+    const retry=x.launches.find(j=>j.runId==="impl-api-2");
+    assert.match(retry.prompt,/Use the compatibility adapter/);
+    assert.doesNotMatch(retry.prompt,/Root cause: contract typo/);
+    assert.equal(x.ledger.launchFor(x.run(retry.runId)).prompt,retry.prompt);
   }finally{x.close();}
 });
 test("Unconfigured Sol plan models fail closed without creating diagnosis Tasks",async()=>{
@@ -596,6 +606,19 @@ test('ADR19 actual engine atomically starts finite readonly diagnosis on explici
   x.ledger.setStatus('project','orchestra','wf',true,'Approved retry');await x.tick();await x.tick();
   assert.equal(x.launches.filter(j=>j.kind==='implementation').length,2);
   assert.equal(x.wf().tasks.api.automaticDiagnosisId,episode.id);
+  const retry=x.launches.find(j=>j.runId==='impl-api-2');
+  assert.match(retry.prompt,/Propose manual corrections only/);
+  assert.match(retry.prompt,/qc-api-1/);
+  assert.ok(retry.prompt.length<=16000);
+  assert.doesNotMatch(retry.prompt,/Independent frozen evidence/);
+  x.settled('impl-api-2');await x.tick();await x.tick();
+  const review=x.launches.find(j=>j.runId==='qc-api-2');
+  assert.doesNotMatch(review.prompt,/Propose manual corrections only/);
+  const second=x.settled(review.runId);
+  x.ledger.recordReport(second,{kind:'qc',runId:second.runId,verdict:'fail',summary:'A different finding',at:Date.now()});
+  await x.tick();await x.tick();await x.tick();
+  const later=x.launches.find(j=>j.runId==='impl-api-3');
+  assert.doesNotMatch(later.prompt,/Propose manual corrections only/);
  }finally{x.close();}
 });
 test('ADR19 host test failure and inconclusive model report cannot auto-escalate as an explicit model fail',async()=>{

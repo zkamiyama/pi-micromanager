@@ -391,6 +391,8 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       t.lastQc = { runId: action.runId, verdict: action.verdict, headSha: action.headSha, criteriaRevision: action.criteriaRevision, attempt: action.attempt };
       delete t.pendingWork;
       if (barrier) {
+        // Bind a one-shot "next" request to the exact review it observed.
+        barrier.afterQcRunId = action.runId;
         t.status = "held";
         if (barrier.status === "armed") {
           barrier.status = "activated";
