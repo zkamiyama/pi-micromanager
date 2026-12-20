@@ -13,6 +13,7 @@ import {
 import { join, resolve, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { localHost } from "./host.mjs";
+import { parseProductionLimits } from "../dist/security/policy.js";
 import { validateModelAuthFile } from "../dist/security/auth-source.js";
 import { parseDefinition } from "../dist/core/workflow.js";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -193,6 +194,7 @@ function privateDir(path) {
   return path;
 }
 export async function workspace(config, notify, planner = planWithPi) {
+  const limits = parseProductionLimits(config.limits);
   const state = privateDir(config.state),
     base = config.newProjectRoot ? privateDir(config.newProjectRoot) : null;
   projectProfile(config, "");
@@ -246,6 +248,7 @@ export async function workspace(config, notify, planner = planWithPi) {
         project: roots.get(id),
         state: privateDir(join(state, "host-" + id)),
         models: config.models,
+        limits,
         publication: [],
         localRetention: { autoReclaimWorktrees: false },
         ...(config.modelAuthFile

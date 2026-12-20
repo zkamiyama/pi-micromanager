@@ -107,6 +107,32 @@ Copy the [example](../examples/workspace.json) outside Studio. Replace all sampl
 - Omit `newProjectRoot` to restrict work to listed repositories. To allow new projects, choose a dedicated private directory. Studio needs at least one project or a creation root.
 - The default profile expects Node tests. See [quality profiles](adr/0022-workspace-quality.md) for Python, Lean, role models and independent QC. For the older single-project host, use [studio.json](../examples/studio.json) and [its setup guide](adr/0021-standalone-studio.md).
 
+## Limit agent runs in each project
+
+In builds that include multi-project run limits, add a top-level `limits` object to your workspace JSON and restart Studio. The v0.1.0-alpha.1 multi-project release ignores this field.
+
+```json
+{
+  "limits": {
+    "maxModelRequests": 40,
+    "maxToolCalls": 100,
+    "maxRunMs": 900000,
+    "maxConcurrentRuns": 2
+  }
+}
+```
+
+Each project has its own host. The example allows two concurrent runs in each project, so two projects could run four agents at once. Each new Durable run has its own request, tool and time limits. Existing reservations keep their saved limits. The workspace planner runs separately and does not count toward these limits. They do not cap total spending.
+
+| Field | Default | Allowed integers |
+| --- | ---: | ---: |
+| `maxModelRequests` | 120 | 1–500 |
+| `maxToolCalls` | 500 | 1–2,000 |
+| `maxRunMs` | 3,600,000 | 1,000–14,400,000 |
+| `maxConcurrentRuns` | 4 | 1–32 |
+
+Omit fields to keep their defaults. Studio rejects unknown fields inside `limits` and values outside these bounds before opening any project.
+
 ## Stop, restart and troubleshoot
 
 Before stopping, check for running tasks and save any drafts. Press **Ctrl+C** and restart with `npm run studio -- /absolute/path/to/workspace.json` using your saved path. Open the newly printed URL. Project and task records persist in the configured state directory. Workspace chat, drafts and unstarted plans last only for the page session.

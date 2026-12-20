@@ -23,6 +23,11 @@ function bound(v:unknown,d:number,min:number,max:number):number{
 export function isWithin(root:string,path:string):boolean{
   const rel=relative(root,path);return !rel||rel!==".."&&!rel.startsWith(".."+sep)&&!isAbsolute(rel);
 }
+export function parseProductionLimits(value:unknown):RunLimits{
+  if(value!==undefined&&(!object(value)||Object.keys(value).some(k=>!Object.hasOwn(DEFAULT_LIMITS,k))))
+    throw new Error("Unknown production budget field");
+  return validateRunLimits({...DEFAULT_LIMITS,maxConcurrentRuns:4,...(value as Partial<RunLimits>??{})});
+}
 export function parseProductionPolicy(value:unknown):ProductionPolicy|undefined{
   if(value===undefined)return;
   if(!object(value)||(value.mode!=="production"&&value.mode!=="local-owner"))throw new Error("Explicit host production policy required");
@@ -49,9 +54,7 @@ export function parseProductionPolicy(value:unknown):ProductionPolicy|undefined{
       baseBranch.endsWith("/")||baseBranch.endsWith(".")||baseBranch.endsWith(".lock"))throw new Error("Unsafe publication destination");
     return {repository,baseBranch};
   });
-  if(value.limits!==undefined&&(!object(value.limits)||Object.keys(value.limits).some(k=>!Object.hasOwn(DEFAULT_LIMITS,k))))
-    throw new Error("Unknown production budget field");
-  const limits=validateRunLimits({...DEFAULT_LIMITS,maxConcurrentRuns:4,...(value.limits as Partial<RunLimits>??{})});
+  const limits=parseProductionLimits(value.limits);
   const local=value.mode==="local-owner";
   if(!local&&value.localRetention!==undefined)throw new Error("Local retention requires explicit local-owner profile");
   const rawRetention=value.localRetention??{};
