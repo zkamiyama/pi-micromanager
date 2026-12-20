@@ -36,6 +36,9 @@ try {
   });
   await p.goto("http://" + app.authority + "/#" + app.secret);
   await p.locator("#home svg path").waitFor();
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.locator("#home svg path").waitFor();
+  await p.setViewportSize({ width: 1400, height: 900 });
   await p
     .locator("#model")
     .getByText(live ? "gpt-6-luna" : "faux-1")
