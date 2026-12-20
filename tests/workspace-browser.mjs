@@ -96,6 +96,11 @@ try {
   );
   await p.locator("#cell0 .cap").dblclick();
   await p.locator("#focusInput").fill("Saved draft");
+  await p.click("#focusView [aria-label=Quality]");
+  await p.locator("#auditBody").getByText("No run yet").waitFor();
+  await p.keyboard.press("Escape");
+  await p.locator("#audit").waitFor({ state: "hidden" });
+  assert.equal(await p.inputValue("#focusInput"), "Saved draft");
   await p.click("#focusExit");
   await p.locator("#focusView").waitFor({ state: "hidden" });
   assert.equal(await p.inputValue("#cell0 textarea"), "Saved draft");

@@ -2372,9 +2372,26 @@ function inspect(j) {
           );
         const evidence = r?.evidence?.text;
         if (r?.verification) {
-          for (const [k, x] of Object.entries(r.verification))
-            if (x !== null)
-              fact(ev, k, x ? "Passed" : "Failed", x ? "pass" : "fail");
+          for (const [k, label, ok, bad] of [
+            [
+              "red",
+              "RED",
+              "Failure reproduced",
+              "Missing or changed regression test",
+            ],
+            ["green", "GREEN", "Same test passed", "Focused test did not pass"],
+            ["suite", "Suite", "Passed", "Failed"],
+            [
+              "lean",
+              "Lean 4",
+              "Type and axioms checked",
+              "Proof did not satisfy the obligation",
+            ],
+          ]) {
+            const value = r.verification[k];
+            if (typeof value === "boolean")
+              fact(ev, label, value ? ok : bad, value ? "pass" : "fail");
+          }
         }
         if (report)
           fact(
@@ -2385,6 +2402,16 @@ function inspect(j) {
           );
         if (r?.phase === "sealed" && r.action?.verdict)
           fact(ev, "Final", r.action.verdict, r.action.verdict);
+        else if (
+          r?.phase === "sealed" &&
+          r.action?.type === "implementation_finished"
+        )
+          fact(
+            ev,
+            "Next",
+            r.action.testsPassed ? "Independent QC" : "Rework required",
+            r.action.testsPassed ? "pass" : "fail",
+          );
         if (evidence)
           element(
             section(ev, "Host receipt"),
