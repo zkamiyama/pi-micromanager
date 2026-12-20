@@ -46,10 +46,19 @@ try {
       ? "Create two new local projects luna-alpha and luna-beta. In each write a README.md containing only the project name. One task and one step per project."
       : "Create a fixture <img src=x>",
   );
+  const planned = live
+    ? p.waitForResponse((r) => r.url().endsWith("/api/plan"), {
+        timeout: 100000,
+      })
+    : null;
   await p.click(live ? "#hubForm .primary" : "#manual");
+  if (planned) {
+    const result = await (await planned).json();
+    assert.ok(result.tasks?.length === 2, result.error || result.message);
+  }
   if (!live) await p.fill('[aria-label="Target project"]', "alpha");
   const button = (name) => p.getByRole("button", { name, exact: true }).first();
-  await button("Start").waitFor({ timeout: live ? 100000 : 5000 });
+  await button("Start").waitFor({ timeout: 6000 });
   if (live)
     assert.deepEqual(
       (
