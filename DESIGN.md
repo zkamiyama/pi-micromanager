@@ -199,3 +199,8 @@ The dimensions above are project decisions. The following sources informed the f
 - [Solvera Markets](https://github.com/densmirnov/solvera-markets/blob/main/DESIGN.md)
 - [Carbon table sizing](https://carbondesignsystem.com/components/data-table/style/)
 - [W3C target size guidance](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html)
+
+### Verification on the working graph
+
+- Keep one shield icon in the node controls and the maximized conversation. Use the same run inspector in both places. Present criterion verdicts first, followed by evidence, dependencies, role instructions and the initial task input. Show exact revisions and distinguish a model verdict from a sealed decision.
+- On Home, allow edits to requirements, exclusions, constraints and criteria before launch. Show the test policy and role models for the selected destination. A separate history action gives the sample size and QC pass rate for each profile version. Use the same localized tooltips as the graph.

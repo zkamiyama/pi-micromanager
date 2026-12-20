@@ -1,6 +1,15 @@
 // Opt-in paid acceptance. The only permission covers one synthetic commit on a temporary repository.
 import { workspace } from "../studio/workspace.mjs";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { openStudio } from "../studio/server.mjs";
+import { chromium } from "playwright";
+import {
+  mkdtempSync,
+  rmSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+} from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -10,7 +19,7 @@ const d = mkdtempSync(join(tmpdir(), "quality-luna-"));
 const project = "fixture",
   workflowId = "wk-check-0";
 const cfg = {
-  projects: {},
+  projects: { fixture: join(d, "seed") },
   state: d + "/state",
   newProjectRoot: d + "/projects",
   modelAuthFile: join(homedir(), ".pi/agent/auth.json"),
@@ -30,11 +39,32 @@ const cfg = {
 };
 let w;
 try {
+  const root = cfg.projects.fixture;
+  mkdirSync(root);
+  const git = (...args) =>
+    execFileSync("/usr/bin/git", args, {
+      cwd: root,
+      stdio: "pipe",
+      env: { HOME: d, PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1" },
+    });
+  git("init", "-q", "-b", "main");
+  const bug = "export const inc = n => n - 1;\n";
+  writeFileSync(join(root, "inc.mjs"), bug);
+  git("add", "inc.mjs");
+  git(
+    "-c",
+    "user.name=Studio",
+    "-c",
+    "user.email=studio@localhost",
+    "commit",
+    "-qm",
+    "Reproduce decrement bug",
+  );
   w = await workspace(cfg, () => {});
   const step = {
-    title: "Implement increment",
+    title: "Repair increment",
     requirements:
-      "Export named inc(n) from inc.mjs returning n+1. Test the initial missing export with a failing assertion before importing it. If a Lean obligation is specified write Identity.lean with theorem inc_strict : ∀ n : Nat, n < n + 1 := by intro n; exact Nat.lt_succ_self n",
+      "Fix inc(n) in inc.mjs so it adds one instead of subtracting one. Preserve the named export. Use the existing function in both failing and passing tests. Supply the Lean theorem if requested by the verification profile.",
     constraints: "No dependencies. Test zero and a negative integer.",
     nonGoals: "No other operations.",
     criteria: ["inc(0) returns 1.", "inc(-2) returns -1."],
@@ -47,8 +77,8 @@ try {
     tasks: [
       {
         project,
-        create: true,
-        goal: "Implement increment for small integers",
+        create: false,
+        goal: "Repair increment for small integers",
         steps: [step],
       },
     ],
@@ -130,6 +160,37 @@ try {
   assert.deepEqual(restored.runs, view.runs);
   assert.equal(t.workflow.tasks["step-1"].status, "passed");
   assert.equal(t.runs.filter((r) => r.phase === "sealed").length, 2);
+  assert.equal(readFileSync(join(root, "inc.mjs"), "utf8"), bug);
+  await w.close();
+  w = undefined;
+  const app = await openStudio(cfg);
+  let browser;
+  try {
+    browser = await chromium.launch({ chromiumSandbox: true });
+    const p = await browser.newPage({ viewport: { width: 1420, height: 910 } });
+    p.setDefaultTimeout(9000);
+    await p.goto("http://" + app.authority + "/#" + app.secret);
+    await p.getByRole("button", { name: "Open DAG" }).first().click();
+    await p.click("#cell0 [aria-label=Quality]");
+    await p.selectOption("#auditRun", "qc-step-1-1");
+    await p.locator("#auditBody").getByText("Final", { exact: true }).waitFor();
+    await p
+      .locator("#auditBody")
+      .getByText("Instructions", { exact: false })
+      .first()
+      .click();
+    const text = await p.innerText("#auditBody");
+    assert.match(text, /READ ONLY/);
+    assert.match(text, /3 · pass/);
+    if (process.env.MM_LEAN_ROOT) assert.match(text, /lean/i);
+    if (process.env.STUDIO_ACCEPTANCE_SHOT)
+      await p.screenshot({ path: process.env.STUDIO_ACCEPTANCE_SHOT });
+    console.log("PASS restored evidence and browser inspection");
+  } finally {
+    await browser?.close();
+    for (const ws of app.websocketServer.clients) ws.terminate();
+    await app.close();
+  }
   console.log(
     "PASS real TDD, commit and independent QC",
     process.env.MM_LEAN_ROOT ? "with Lean" : "",
