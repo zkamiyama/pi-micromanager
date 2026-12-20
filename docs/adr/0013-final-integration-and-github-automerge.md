@@ -59,7 +59,11 @@ enabling `managedWorktrees` alone never enables GitHub auto-merge.
 2. An idempotent `prepare_final_integration` Workflow command
    atomically appends **one** system-marked `mm-final-integration`
    Task to the DAG, depending on every original implementation's
-   QC PASS (and every other Task's completion).
+   QC PASS and every other Task's completion. The scheduler and host
+   recheck these dependencies when constructing and verifying the Git
+   merge list. A completed diagnosis or synthesis satisfies its completion
+   gate without adding a commit. Only approved implementation Tasks
+   supply commit SHAs, in dependency order.
 3. The existing Autopilot engine opens a **fresh implementation Pi
    Session** in the dedicated final Worktree. Its prompt supplies the
    exact frozen QC source SHA list and requires Git merges, conflict

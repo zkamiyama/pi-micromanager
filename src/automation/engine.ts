@@ -7,6 +7,7 @@ import { AgentRegistry, type AgentBinding, type Seat } from "../runtime/registry
 import { StaleControlError, AutopilotLedger, type AutopilotConfig, type ModelProfile, type AutopilotRecord } from "./ledger.js";
 
 import {makeContract,protocol,type Contract} from "./quality.js";
+import { finalMergeShas } from "./final-sources.js";
 export type JobKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning";
 export interface LaunchJob {
   contract?:Contract;
@@ -74,8 +75,10 @@ function boundedPrompt(value:string):string {
 }
 export function buildJobPrompt(workflow:WorkflowInstance,task:TaskState,kind:JobKind,
   reportSnippets:readonly string[]=[],pagedFinalContracts=false):string {
-  const depends=task.spec.systemPurpose==="final-integration"?
-    task.spec.dependsOn.length+" source contracts (listed below)":
+  const sourceCount=task.spec.systemPurpose==="final-integration"?
+    task.spec.dependsOn.filter(d=>workflow.tasks[d.taskId]?.spec.kind==="implementation").length:undefined;
+  const depends=sourceCount!==undefined?
+    sourceCount+(sourceCount===1?" source contract":" source contracts")+" (listed below)":
     task.spec.dependsOn.map(d=>d.taskId+" ("+d.gate+")").join(", ")||"none";
   const qcSource=task.parentTaskId?workflow.tasks[task.parentTaskId]?.lastQc:undefined;
   const criteria=task.spec.acceptanceCriteria?.map((line,index)=>
@@ -483,12 +486,7 @@ export class AutopilotEngine {
             [source.lastQc.headSha]:[];
         }):[];
       const allowedMergeShas=next.kind==="implementation"&&task.spec.systemPurpose==="final-integration"?
-        task.spec.dependsOn.map(dep=>{
-          const source=current.tasks[dep.taskId];
-          if(source?.spec.kind!=="implementation"||source.lastQc?.verdict!=="pass")
-            throw new Error("Final broker source lacks a frozen QC PASS");
-          return source.lastQc.headSha;
-        }):[];
+        finalMergeShas(current,task):[];
       if(this.stopping)return;
       await this.launch({projectId:p,orchestraWorkspaceId:o,workflowId,
         controlGeneration:record.generation,

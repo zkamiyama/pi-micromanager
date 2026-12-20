@@ -7,6 +7,7 @@ import { WorkflowStore } from "../dist/core/store.js";
 import { AgentRegistry } from "../dist/runtime/registry.js";
 import { AutopilotLedger, parseAutopilotConfig } from "../dist/automation/ledger.js";
 import { AutopilotEngine, planNext, buildJobPrompt } from "../dist/automation/engine.js";
+import { assertFinalMergeSources } from "../dist/automation/host-port.js";
 
 const sha="a".repeat(40);
 const definition={id:"wf",title:"Implement API",maxQcRounds:3,
@@ -562,6 +563,48 @@ test('#92 final integration freezes merger allowlist separately from pre-existin
     'Sources need not be ancestors before the worker has integrated them');
   assert.deepEqual(x.ledger.launchFor(x.run(final.runId)).allowedMergeShas,[sha]);
  }finally{x.close();}
+});
+
+test('final integration after diagnosis merges only the approved implementation', async () => {
+  const x = setup(definition, {
+    ...config, finalization: { workspaceId: 'linked-wt-final', autoMerge: false },
+    publication: { remote: 'origin', baseBranch: 'test-base', draft: true },
+  });
+  const act = command => x.store.act('project', 'orchestra', 'wf', x.wf().revision, command.type, command);
+  try {
+    act({ type: 'arm_diagnosis', amendmentId: 'review', targetTaskId: 'api', afterQcRunId: 'next',
+      agents: [{ id: 'risk', title: 'Check risk', role: 'architect', model: 'test-provider/test-model' }] });
+    await finishFirstQc(x, 'pass');
+    for (const runId of ['task-diag-review-risk-1', 'task-synthesis-review-1']) {
+      for (let i = 0; i < 5 && !x.run(runId); i++) await x.tick();
+      x.ledger.recordReport(x.settled(runId), { kind: 'task', runId, summary: 'Review complete', at: Date.now() });
+      await x.tick();
+    }
+    await x.tick();
+    assert.equal(x.wf().tasks.api.status, 'held');
+    assert.equal(x.wf().tasks['mm-final-integration'], undefined);
+    act({ type: 'resume_after_diagnosis', amendmentId: 'review', decision: 'accept_pass' });
+    x.ledger.setStatus('project', 'orchestra', 'wf', true, 'Resumed');
+    for (let i = 0; i < 4 && !x.run('impl-mm-final-integration-1'); i++) await x.tick();
+    const job = x.launches.find(j => j.taskId === 'mm-final-integration');
+    assert.ok(job, x.status().status);
+    assert.deepEqual(job.allowedMergeShas, [sha]);
+    assert.match(job.prompt, /Dependencies: 1 source contract /);
+    assert.doesNotThrow(() => assertFinalMergeSources(job, x.wf()));
+
+    for (const id of ['diag-review-risk', 'synthesis-review']) {
+      const changed = x.wf();
+      changed.tasks[id].status = 'running';
+      assert.throws(() => assertFinalMergeSources(job, changed));
+      delete changed.tasks[id];
+      assert.throws(() => assertFinalMergeSources(job, changed));
+    }
+    const malformed = x.wf();
+    const edges = malformed.tasks[job.taskId].spec.dependsOn;
+    edges.find(d => d.taskId === 'diag-review-risk').gate = 'qc_passed';
+    assert.throws(() => assertFinalMergeSources(job, malformed));
+    assert.throws(() => assertFinalMergeSources({ ...job, allowedMergeShas: [sha, sha] }, x.wf()));
+  } finally { x.close(); }
 });
 
 const autoPolicy={afterFailures:1,maxModelRequests:12,maxToolCalls:30,maxDurationMs:60000,maxOutputTokens:1024};
