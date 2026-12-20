@@ -296,12 +296,22 @@ export class AutopilotEngine {
     }
     // Resolve the planner's typed proposal, even when the human QC hold was
     // armed before the QC completed.
-    for(const amendment of current.amendments.filter(a=>a.status==="planning")){
+    let cancelledPlannerRunning=false;
+    for(const amendment of current.amendments.filter(a=>a.status==="planning"||a.status==="cancelled")){
       const planRunId=internalRunId("plan",amendment.id);
       const existing=known.find(b=>b.runId===planRunId);
+      const cancelled=amendment.status==="cancelled";
+      if(cancelled&&(!existing||existing.phase==="sealed"))continue;
       if(existing){
         if(!existing.requestId.startsWith("auto:"))
           throw new Error("Human-owned planning Run cannot be automatically adopted");
+        if(cancelled){
+          const job=this.ledger.launchFor(existing);
+          if(existing.seat!=="planner"||existing.taskId!==amendment.targetTaskId||
+            job.kind!=="planning"||job.taskId!==existing.taskId||job.runId!==planRunId)
+            throw new Error("Cancelled planner does not match its reservation");
+          if(existing.phase==="running")cancelledPlannerRunning=true;
+        }
         if(existing.phase==="settled"){
           this.port.assertCompleted?.(existing);
           if(existing.abortRequested===1||
@@ -312,17 +322,21 @@ export class AutopilotEngine {
           const report=this.ledger.report(existing);
           if(!report||report.kind!=="plan")
             throw new Error("Sol settled without a structured intervention plan");
-          for(const agent of report.agents){
-            const role=agent.role==="architect"?"architect":"qc";
-            const configured=record.config.models[role];
-            if(agent.model!==configured.provider+"/"+configured.model)
-              throw new Error("Sol proposed an unconfigured diagnosis model: "+agent.model);
-          }
-          const action:WorkflowAction={type:"plan_intervention",interventionId:amendment.id,
-            agents:report.agents,rationale:report.summary};
           if(this.stopping)return;
+          this.ledger.assertCurrent(record);
+          if(!cancelled){
+            for(const agent of report.agents){
+              const role=agent.role==="architect"?"architect":"qc";
+              const configured=record.config.models[role];
+              if(agent.model!==configured.provider+"/"+configured.model)
+                throw new Error("Sol proposed an unconfigured diagnosis model: "+agent.model);
+            }
+          }
+          // Cancellation is already durable. Preserve the exact late evidence
+          // (including a lost plan CAS) without applying any proposed action.
           const evidence=this.ledger.sealEvidence(existing,"plan",JSON.stringify(report).slice(0,3500));
-          this.act(record,current,action,"auto:complete:"+existing.runId);
+          if(!cancelled)this.act(record,current,{type:"plan_intervention",interventionId:amendment.id,
+            agents:report.agents,rationale:report.summary},"auto:complete:"+existing.runId);
           const sealed=this.agents.seal(p,o,existing.sessionId!,evidence.ref);
           this.port.onTransition?.(sealed);
           return;
@@ -563,6 +577,11 @@ export class AutopilotEngine {
     const unfinished=Object.values(current.tasks).some(t=>
       ["ready","running","awaiting_qc","blocked","held"].includes(t.status));
     if(!unfinished){
+      if(cancelledPlannerRunning){
+        const status="Waiting for a cancelled intervention planner to settle";
+        if(record.status!==status)this.ledger.setProgress(record,true,status);
+        return;
+      }
       this.ledger.setProgress(record,false,
         record.config.publication?
         "Autonomous publication finalized or gated; Git integration/merge remain separate.":

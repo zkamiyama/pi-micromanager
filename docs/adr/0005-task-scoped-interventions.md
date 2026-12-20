@@ -51,6 +51,13 @@ After QC finalization, cancelling a still-unplanned amendment restores the ordin
 QC-derived state and preserves the QC evidence and round count. An already-activated
 diagnosis requires a separate explicit resolution workflow.
 
+If cancellation arrives after Sol launches, the scheduler continues observing
+that Run. It verifies completion and captures the typed report as evidence
+without applying the plan or starting investigators. It keeps observing a
+running planner even when the last Task finishes. An interrupted Run, missing
+report or uncertain outcome requires reconciliation. Cancellation before
+launch creates no Session.
+
 ### Direct intervention: no Sol relay
 
 "Tell the Luna implementing this Task..." and "QC, check this case..." should route
