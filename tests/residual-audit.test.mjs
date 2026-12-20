@@ -94,13 +94,18 @@ test('R06: new test configuration defaults to sandbox and trusted-host is explic
  assert.equal(parseAutopilotConfig(rawConfig).test.execution,'trusted-host');
  assert.throws(()=>parseAutopilotConfig({...config,test:{...config.test,execution:'typo'}}),/execution/);
 });
+// Restricted container hosts can deny socket creation before RTM_NEWADDR.
+function deniedRouteSocket(result) {
+  return result.status === 1 && result.stderr.trim() ===
+    'bwrap: loopback: Failed to create NETLINK_ROUTE socket: Operation not permitted';
+}
 test('R06 real Bubblewrap: isolate files/environment or fail closed under host namespace policy',t=>{
  if(process.platform!=='linux'||!existsSync('/usr/bin/bwrap'))return t.skip('Bubblewrap unavailable on this OS; no fallback is used by production');
  const root=temp(),workspace=join(root,'repo');mkdirSync(workspace);const outside=join(root,'host-only.txt');writeFileSync(outside,'DUMMY-NOT-A-REAL-SECRET');
  try{const code=`const fs=require('fs'),os=require('os');if(process.env.AUDIT_DUMMY_SECRET)throw Error('environment leaked');if(fs.existsSync(${JSON.stringify(outside)}))throw Error('host file leaked');if(Object.keys(os.networkInterfaces()).some(k=>k!=='lo'))throw Error('host network interfaces leaked');fs.writeFileSync('/workspace/result.txt','sandbox-pass');`;
  const invocation=testInvocation({file:process.execPath,args:['-e',code],execution:'sandbox',timeoutMs:10000},workspace);
  const p=spawnSync(invocation.file,invocation.args,{cwd:invocation.cwd,encoding:'utf8',timeout:10000,env:{...process.env,AUDIT_DUMMY_SECRET:'INERT'}});
- if(p.status!==0&&/bwrap: (?:loopback: Failed RTM_NEWADDR: Operation not permitted|Creating new namespace failed: Operation not permitted|setting up uid map: Permission denied)/.test(p.stderr)){
+ if(deniedRouteSocket(p) || p.status!==0&&/bwrap: (?:loopback: Failed RTM_NEWADDR: Operation not permitted|Creating new namespace failed: Operation not permitted|setting up uid map: Permission denied)/.test(p.stderr)){
    assert.equal(existsSync(join(workspace,'result.txt')),false);
    assert.throws(()=>assertTestEnvironment({execution:'sandbox'},{exitCode:p.status,stderr:p.stderr}),/No unsandboxed fallback/);
    t.diagnostic('Host kernel/AppArmor denied namespaces: verified fail-closed setup; this host did not exercise successful isolation.');return;
@@ -232,7 +237,7 @@ test('R06 real Bubblewrap: deny host loopback access or refuse execution under h
   assert.equal(spawnSync(process.execPath,['-e',code],{timeout:5000}).status,7,'inert host test service must be reachable without sandbox');
   const invocation=testInvocation({file:process.execPath,args:['-e',code],execution:'sandbox',timeoutMs:5000},root);
   const checked=spawnSync(invocation.file,invocation.args,{cwd:root,encoding:'utf8',timeout:5000});
-  if(checked.status!==0&&/bwrap: (?:loopback: Failed RTM_NEWADDR: Operation not permitted|Creating new namespace failed: Operation not permitted|setting up uid map: Permission denied)/.test(checked.stderr)){
+  if(deniedRouteSocket(checked) || checked.status!==0&&/bwrap: (?:loopback: Failed RTM_NEWADDR: Operation not permitted|Creating new namespace failed: Operation not permitted|setting up uid map: Permission denied)/.test(checked.stderr)){
     assert.throws(()=>assertTestEnvironment({execution:'sandbox'},{exitCode:checked.status,stderr:checked.stderr}),/No unsandboxed fallback/);
     t.diagnostic('Host namespace policy prevented sandbox creation: rejected execution, not network sharing. Successful network isolation is tested on the compatible local host.');return;
   }

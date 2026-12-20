@@ -6,8 +6,10 @@ import { WorkflowStore } from "../core/store.js";
 import { AgentRegistry, type AgentBinding, type Seat } from "../runtime/registry.js";
 import { StaleControlError, AutopilotLedger, type AutopilotConfig, type ModelProfile, type AutopilotRecord } from "./ledger.js";
 
+import {makeContract,protocol,type Contract} from "./quality.js";
 export type JobKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning";
 export interface LaunchJob {
+  contract?:Contract;
   projectId:string; orchestraWorkspaceId:string;workflowId:string;taskId:string;
   runId:string;workspaceId:string;seat:Seat;kind:JobKind;model:ModelProfile;prompt:string;
   /** Exact snapshot a read-only QC worker must inspect. */
@@ -464,10 +466,15 @@ export class AutopilotEngine {
         const previous=known.filter(b=>b.taskId===task.spec.id&&b.phase==="sealed"&&
           (b.seat==="qc"||b.seat==="implementer")).slice(0,4);
         for(const b of previous){
-          const note=this.ledger.evidence(b)?.text??this.ledger.report(b)?.summary;
+          const report=this.ledger.report(b);
+          const failed=report?.kind==="qc"?report.checks?.filter(x=>x.verdict!=="pass").map(x=>"#"+x.id+" "+x.file+":"+x.line+" "+x.evidence).join(" | "):undefined;
+          const note=failed?failed+" | "+report?.summary:this.ledger.evidence(b)?.text??report?.summary;
           if(note)sources.push(b.runId+": "+note.slice(0,950));
         }
       }
+      const quality=record.config.quality;
+      const contract=quality&&!task.spec.systemPurpose&&task.spec.kind==="implementation"?
+        makeContract(quality,workflowId,task.spec,task.attempts,next.kind):undefined;
       const requiredAncestors=next.kind==="implementation"&&
         task.spec.systemPurpose!=="final-integration"?
         task.spec.dependsOn.flatMap(dep=>{
@@ -496,9 +503,12 @@ export class AutopilotEngine {
           return cut>0?{...record.config.models[next.seat],provider:raw.slice(0,cut),
             model:raw.slice(cut+1)}:{...record.config.models[next.seat],model:raw};
         })():record.config.models[next.seat],
-        prompt:buildJobPrompt(current,task,next.kind,sources,
+        ...(contract?{contract}:{}),
+        prompt:boundedPrompt(buildJobPrompt(current,task,next.kind,sources,
           next.kind==="qc"&&task.spec.systemPurpose==="final-integration"&&
-          record.config.runtime==="durable"),
+          record.config.runtime==="durable")+
+          (quality&&contract?"\n"+quality.verifier+"\nProject checks: "+JSON.stringify([record.config.test.file,...record.config.test.args])+protocol(contract,next.kind):
+           quality&&next.kind==="diagnosis"?"\n"+quality.architect:"")) ,
         ...(next.kind==="qc"&&task.pendingWork?{headSha:task.pendingWork.headSha}:{}),
         ...(next.kind==="diagnosis"&&task.parentTaskId&&
           current.tasks[task.parentTaskId]?.lastQc?
@@ -606,6 +616,9 @@ export class AutopilotEngine {
       const verify=await this.port.verify(binding,record.config,pending.headSha);
       if(!verify.clean||verify.headSha!==pending.headSha)
         throw new Error("QC snapshot changed; no verdict can be finalized");
+      const contract=this.ledger.findLaunch(binding)?.contract;
+      if(contract&&(report?.kind!=="qc"||report.checks?.length!==contract.count||!report.counterexample))
+        throw Error("Incomplete criterion review");
       const modelVerdict=report!.kind==="qc"?report!.verdict:"inconclusive";
       const verdict=!verify.testsPassed?"fail":modelVerdict;
       action={type:"qc_finalized",taskId:task.spec.id,runId:binding.runId,
@@ -644,5 +657,8 @@ export class AutopilotEngine {
     // Seal the settled Pi Run only AFTER authoritative workflow/evidence persist.
     const sealed=this.agents.seal(p,o,binding.sessionId!,evidence.ref);
     this.port.onTransition?.(sealed);
+    if(record.config.quality&&prepared.action.type==="qc_finalized"&&prepared.action.verdict==="inconclusive"){
+      this.ledger.setProgress(record,false,"Inconclusive QC for "+task.spec.id+"; inspect evidence before resuming");
+    }
   }
 }

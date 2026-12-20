@@ -1,0 +1,16 @@
+{
+  "projects": {},
+  "state": "/home/owner/.local/state/pi-workspace",
+  "newProjectRoot": "/home/owner/pi-workspace-projects",
+  "modelAuthFile": "/home/owner/.pi/agent/auth.json",
+  "defaults": {
+    "tdd": "node",
+    "test": {"file": "node", "args": ["--test"], "timeoutMs": 60000},
+    "roles": {
+      "planner": {"model": 0, "effort": "low"},
+      "implementer": {"model": 0, "effort": "medium"},
+      "qc": {"model": 0, "effort": "high"}
+    }
+  },
+  "models": [{ "provider": "openai", "model": "gpt-6-luna" }]
+}

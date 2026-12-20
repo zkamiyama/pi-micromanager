@@ -1,9 +1,10 @@
 /** Runtime-independent report schemas, validated before the one-shot claim. */
+import {validateReview,type Review} from "../automation/quality.js";
 import {Type} from "@earendil-works/pi-ai";
 import {defineTool} from "@earendil-works/pi-durable";
 import {parseRunReport,type RunReport} from "../automation/report.js";
 export function reportTools(kind:string,runId:string,emit:(report:RunReport)=>void,
-  at:number,canPassFinalQc?:()=>boolean){
+  at:number,canPassFinalQc?:()=>boolean,review?:Review){
   let submitted=false;
   function record(value:unknown){
     const r=parseRunReport(value);
@@ -13,14 +14,21 @@ export function reportTools(kind:string,runId:string,emit:(report:RunReport)=>vo
     return {output:[{type:"text" as const,text:"Structured report stored. Host Git/QC gates still apply."}]};
   }
   const summary=Type.String({minLength:1,maxLength:2000});
+  const verdict=Type.Union([Type.Literal("pass"),Type.Literal("fail"),Type.Literal("inconclusive")]);
+  const findings={
+    checks:Type.Array(Type.Object({id:Type.Integer({minimum:1,maximum:7}),verdict,file:Type.String({maxLength:240}),line:Type.Integer({minimum:1}),evidence:Type.String({minLength:1,maxLength:400})}),{minItems:1,maxItems:7}),
+    counterexample:Type.String({minLength:1,maxLength:500})
+  };
   const qc=defineTool({name:"mm_qc_report",
     description:"Submit an independent QC verdict exactly once. This does not authorize merging.",
-    parameters:Type.Object({verdict:Type.Union([Type.Literal("pass"),Type.Literal("fail"),Type.Literal("inconclusive")]),summary}),replay:"safe",
+    parameters:Type.Object({verdict,summary,...(review?findings:{})}),replay:"safe",
     async execute(args){
       if(kind!=="qc")throw new Error("Not a QC Run");
       if(args.verdict==="pass"&&canPassFinalQc&&!canPassFinalQc())
         throw new Error("All final QC source contracts must be retrieved before PASS");
-      return record({kind:"qc",runId,verdict:args.verdict,summary:args.summary,at});
+      const extra=args as unknown as {checks:unknown;counterexample:unknown};
+      const facts=review?{checks:validateReview(args.verdict,extra.checks,review.count,review.read),counterexample:extra.counterexample}:{};
+      return record({kind:"qc",runId,verdict:args.verdict,summary:args.summary,at,...facts});
     }});
   const task=defineTool({name:"mm_task_report",
     description:"Submit an evidence-backed read-only investigation or synthesis summary.",

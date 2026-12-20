@@ -1,3 +1,4 @@
+import {agentInstructions} from "../automation/quality.js";
 /** Pi Durable one-shot sessions. Runtime success is proved from committed input
  * outcomes, not merely from an idle Harness or a model-authored report. */
 import {createHash} from "node:crypto";
@@ -22,6 +23,7 @@ import type {RunReport} from "../automation/report.js";
 import {readonlyDiscoveryTools} from "./repository-discovery.js";
 import {productionPolicy,assertProductionModel} from "../security/policy.js";
 import {validateModelAuthFile} from "../security/auth-source.js";
+import {verifyQuality} from "./quality-checks.js";
 import {productionTools} from "./production-tools.js";
 import {sandboxExec,inspectSandboxWorkspace} from "../security/sandbox.js";
 import {reportTools} from "./durable-reports.js";
@@ -116,6 +118,14 @@ export class DurableRunHost {
   private readonly onLifetimeAbort=()=>{void this.close().catch(()=>{});};
   private closeFlight:Promise<void>|undefined;
   private readonly stoppingRuns=new Map<string,Promise<void>>();
+  async qualityCheck(binding:AgentBinding,root:string,suite:boolean,signal:AbortSignal){
+    const contract=this.options.ledger.launchFor(binding).contract;
+    const limits=productionPolicy(this.options.dataDirectory);
+    if(!contract||!limits)throw Error("Missing frozen quality contract or host sandbox");
+    const result=await verifyQuality({root,limits,contract,ledger:this.options.ledger,binding},suite,signal);
+    this.options.ledger.recordQuality(binding,"verification",result.details);
+    return result;
+  }
   constructor(private readonly options:DurableCallbacks){
     this.safety=new RunSafetyLedger(join(options.dataDirectory,"run-safety.sqlite"));
     if(options.lifetimeSignal?.aborted)this.onLifetimeAbort();
@@ -223,13 +233,26 @@ export class DurableRunHost {
           return {output:[{type:"text" as const,text:JSON.stringify(contracts[args.index])}]};
         }}):undefined;
       const production=productionPolicy(this.options.dataDirectory);
+      const quality=ledger.findLaunch(binding)?.contract;
+      if(quality&&!production)throw Error("Quality contracts require host isolation");
+      const ranges=new Map<string,[number,number][]>();
+      const observe=(path:string,start:number,end:number)=>{
+        const key=path.replace(/^\.\//,"");
+        const entries=ranges.get(key)??[];
+        entries.push([start,end]);ranges.set(key,entries);
+      };
+      const review=quality&&kind==="qc"?{count:quality.count,read:(file:string,line:number)=>
+        !!ranges.get(file)?.some(([a,b])=>line>=a&&line<=b)}:undefined;
       const discovery=production?[]:readonlyDiscoveryTools(canonical);
       const reports=reportTools(kind,binding.runId,report=>{
         this.safety.assertActive(key);
         const b=this.current(binding);
         if(!b?.sessionId||b.sessionId!==sid)throw new Error("Durable report not authorized by exact Run reservation");
+        if(report.kind==="qc"&&report.verdict==="pass"&&quality?.testFile&&
+           (!ranges.has(quality.testFile)||![...ranges.keys()].some(k=>k!==quality.testFile)))
+           throw Error("Use read on the regression test and the actual source before PASS");
         this.options.report(b,report);
-      },Date.parse(binding.createdAt),contracts?()=>seen.size===contracts.length:undefined);
+      },Date.parse(binding.createdAt),contracts?()=>seen.size===contracts.length:undefined,review);
       const provided=kind==="qc"?reports.qc:kind==="planning"?reports.plan:kind==="workflow_plan"?reports.proposal:reports.task;
       const allowedMerges=production&&kind==="implementation"&&binding.taskId==="mm-final-integration"?
         this.options.ledger.launchFor(binding).allowedMergeShas??[]:[];
@@ -237,7 +260,7 @@ export class DurableRunHost {
         (!allowedMerges.length||allowedMerges.length>64||allowedMerges.some(sha=>!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha))))
         throw new Error("Final integration lacks a frozen broker merge allowlist; legacy Run needs reconciliation");
       const coding=(production?productionTools(canonical,kind==="implementation",allowedMerges,
-        production,()=>this.safety.assertActive(key)):CodingTools.tools??[]).map(tool=>{
+        production,()=>this.safety.assertActive(key),quality?{root:canonical,contract:quality,binding,ledger,limits:production}:undefined,review?observe:undefined):CodingTools.tools??[]).map(tool=>{
         if(tool.name==="read")return {...tool,replay:"safe" as const};
         if(tool.name!=="bash")return tool;
         return {...tool,async execute(args:never,api:never,context:never){
@@ -281,10 +304,7 @@ export class DurableRunHost {
           model:{provider:model.provider,modelId:model.model},
           ...(model.effort?{thinkingLevel:model.effort as ModelThinkingLevel}:{}),
           cwd:canonical,tools,modelTools:tools,
-          instructions:kind==="implementation"?
-            (production?"All repository tools are sandboxed. Git metadata is not mounted in bash; use mm_git_status, mm_git_diff, mm_git_commit and, for final integration only, mm_git_merge_source. ":"")+
-            "Implement only in this isolated Git Worktree. Commit verified code. No direct git push, gh PR, remote merge or protected branch mutations; the Orchestrator publishes only after sealed QC.":
-            "READ ONLY. Do not edit source, create processes or write files. Inspect the exact provided commit. Submit the required mm_* report once.",
+          instructions:quality?.instructions??agentInstructions(kind,!!production),
         }});
         const stream=await watchEvents(harness,root.id,BACKGROUND_CONTEXT);
         const live:Active={harness,root,stream,binding,closed:false,verified:false,finishing:false,

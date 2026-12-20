@@ -519,8 +519,10 @@ test("PI WEB public server fully gates YOLO Git push and Draft PR on two exact a
     assert.equal(askPush.state,"pending");
     assert.equal(host.publication.pushCount,0);
     assert.equal(host.publication.createCount,0);
+    await assert.rejects(host.request("auto.permission.decide",{
+      workflowId:"other",approvalId:askPush.id,decision:"rejected"}),/selected Workflow/);
     await host.request("auto.permission.decide",{
-      approvalId:askPush.id,decision:"approved"});
+      workflowId:askPush.workflowId,approvalId:askPush.id,decision:"approved"});
     await eventually(()=>host.publication.pushCount===1);
     const askPr=await eventually(async()=>{
       const approvals=await host.request("auto.permissions",{workflowId:"yolo"});
@@ -529,7 +531,7 @@ test("PI WEB public server fully gates YOLO Git push and Draft PR on two exact a
     assert.equal(askPr.state,"pending");
     assert.equal(host.publication.createCount,0);
     await host.request("auto.permission.decide",{
-      approvalId:askPr.id,decision:"approved"});
+      workflowId:askPr.workflowId,approvalId:askPr.id,decision:"approved"});
     await eventually(()=>host.publication.createCount===1);
     const final=await host.request("auto.permissions",{workflowId:"yolo"});
     assert.equal(final.publication.length,2);
@@ -559,7 +561,7 @@ test("PI WEB git.commit ask defers Session creation until human grants that exac
     assert.equal(host.sessions.size,0,
       "Without permission, no model-backed Pi Session may be admitted");
     assert.equal((await host.request("get","commit-gated")).tasks.api.status,"ready");
-    await host.request("auto.permission.decide",{approvalId:approval.id,decision:"approved"});
+    await host.request("auto.permission.decide",{workflowId:approval.workflowId,approvalId:approval.id,decision:"approved"});
     const launched=await eventually(()=>[...host.sessions.values()].find(s=>
       s.commands.some(c=>c.type==="configure"&&c.job?.kind==="implementation")&&
       s.commands.some(c=>c.type==="message")));

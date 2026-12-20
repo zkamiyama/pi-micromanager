@@ -128,7 +128,7 @@ export async function runPublicationTrial({setup,call,wait,restart,profile,defin
     assert.deepEqual(setup.git(['diff','--name-only',setup.base+'...HEAD'],plan.path).split('\n').filter(Boolean),['acceptance.txt']);
     assert.equal(setup.git(['show','HEAD:acceptance.txt'],plan.path),'synthetic acceptance confirmed');
    }
-   await call('auto.permission.decide',{approvalId:approval.id,decision:'approved'});
+   await call('auto.permission.decide',{workflowId:approval.workflowId,approvalId:approval.id,decision:'approved'});
   }
   for(const operation of status.publication){
    if(/^https:\/\/github.com\/zkamiyama\/pi-micromanager\/pull\/\d+$/.test(operation.result??''))prUrl=operation.result;

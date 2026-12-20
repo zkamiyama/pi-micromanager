@@ -128,7 +128,7 @@ export function resolveLiveCommandTarget(bindings:readonly LiveBinding[],capture
   const current=matches[0]!;
   return current.connected===true&&["configured","running"].includes(current.phase)?current:undefined;
 }
-export function createLiveRunPanel(html:Html,lifetime:AbortSignal):WorkspacePanelContribution {
+export function createLiveRunPanel(html:Html,lifetime:AbortSignal,svg:Html=html):WorkspacePanelContribution {
   let activeScope="";
   let streamFrame:number|undefined;
   function refresh(ctx:WorkspacePanelContext){ctx.host.requestRender();}
@@ -649,12 +649,12 @@ export function createLiveRunPanel(html:Html,lifetime:AbortSignal):WorkspacePane
             @click=${()=>{s.canvasDimmed=true;persistCanvas(ctx,s);refresh(ctx);}}></button>
           <svg class="mm-f-connections" width=${graph.width} height=${graph.root.y+10}
             viewBox=${`0 0 ${graph.width} ${graph.root.y+10}`} aria-hidden="true">
-            ${graph.links.map((link,index)=>html`<path data-mm-link=${index} d=${canvasLinkPath(link)}
+            ${graph.links.map((link,index)=>svg`<path data-mm-link=${index} d=${canvasLinkPath(link)}
               fill="none" stroke=${link.kind==="dependency"?"var(--pi-accent)":"var(--pi-border-muted)"}
               stroke-width=${link.kind==="dependency"?2:1.5}
               stroke-dasharray=${link.kind==="orchestra"?"6 6":""}
               stroke-linecap="round" />
-              ${link.kind==="dependency"?html`<polygon data-mm-arrow=${index} points="-8,-4 0,0 -8,4"
+              ${link.kind==="dependency"?svg`<polygon data-mm-arrow=${index} points="-8,-4 0,0 -8,4"
                 transform=${canvasArrowTransform(link)}
                 fill="var(--pi-accent)" />`:null}`)}
             <circle cx=${graph.root.x} cy=${graph.root.y} r="5" fill="var(--pi-accent)" />

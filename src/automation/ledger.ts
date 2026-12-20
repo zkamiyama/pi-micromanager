@@ -1,4 +1,5 @@
 /** Durable opt-in autonomous execution settings and evidence. No credentials are stored. */
+import {parseQuality,type Quality} from "./quality.js";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -25,6 +26,7 @@ export interface FinalizationConfig {
 }
 export type AgentRuntime="durable"|"pi-web";
 export interface AutopilotConfig {
+  quality?:Quality;
   /** Newly admitted Workflows use Pi Durable unless native Pi is selected.
    * Legacy persisted records are migrated as pi-web, not silently switched. */
   runtime:AgentRuntime;
@@ -161,7 +163,8 @@ export function parseAutopilotConfig(value:unknown):AutopilotConfig{
     throw new Error("Final integration requires a configured GitHub publication destination");
   const automaticDiagnosis=parseAutomaticDiagnosisPolicy(raw.automaticDiagnosis);
   if(automaticDiagnosis&&runtime!=="durable")throw new Error("Automatic diagnosis requires the budgeted Durable runtime");
-  return {runtime,workspaces,...(automaticDiagnosis?{automaticDiagnosis}:{}),
+  if(raw.quality!==undefined&&(runtime!=="durable"||execution!=="sandbox"))throw Error("Quality profiles require sandboxed Durable runs");
+  return {runtime,workspaces,...(raw.quality===undefined?{}:{quality:parseQuality(raw.quality)}),...(automaticDiagnosis?{automaticDiagnosis}:{}),
     ...(raw.maxConcurrentRuns===undefined?{}:{maxConcurrentRuns:raw.maxConcurrentRuns as number}),
     ...(raw.maxManagedWorktrees===undefined?{}:{maxManagedWorktrees:raw.maxManagedWorktrees as number}),
     ...(raw.convergenceMode==="linearized"?{convergenceMode:"linearized" as const}:{}),
@@ -201,6 +204,10 @@ export class AutopilotLedger {
         scope TEXT NOT NULL,workflow_id TEXT NOT NULL,run_id TEXT NOT NULL,
         session_id TEXT NOT NULL,manifest_sha TEXT NOT NULL,contract_index INTEGER NOT NULL,
         PRIMARY KEY(scope,workflow_id,run_id,session_id,manifest_sha,contract_index));
+      CREATE TABLE IF NOT EXISTS quality_receipts(
+        scope TEXT NOT NULL, workflow_id TEXT NOT NULL, run_id TEXT NOT NULL,
+        stage TEXT NOT NULL, receipt TEXT NOT NULL,
+        PRIMARY KEY(scope,workflow_id,run_id,stage));
       CREATE TABLE IF NOT EXISTS autopilot_launches(
         scope TEXT NOT NULL,workflow_id TEXT NOT NULL,run_id TEXT NOT NULL,
         job_json TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(scope,workflow_id,run_id));
@@ -319,6 +326,16 @@ export class AutopilotLedger {
         binding.runId,binding.sessionId,manifestSha,index);
   }
   /** Freeze the host-built initial input before native/Durable Session creation. */
+  qualityReceipt(b:Pick<AgentBinding,"projectId"|"orchestraWorkspaceId"|"workflowId"|"runId">,stage:string):string|undefined {
+    return (this.db.prepare("SELECT receipt FROM quality_receipts WHERE scope=? AND workflow_id=? AND run_id=? AND stage=?")
+      .get(automationScope(b.projectId,b.orchestraWorkspaceId),b.workflowId,b.runId,stage) as {receipt:string}|undefined)?.receipt;
+  }
+  recordQuality(b:AgentBinding,stage:string,receipt:string):void {
+    if(receipt.length>1024||!receipt)throw Error("Invalid quality receipt");
+    this.db.prepare("INSERT INTO quality_receipts VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING")
+      .run(automationScope(b.projectId,b.orchestraWorkspaceId),b.workflowId,b.runId,stage,receipt);
+    if(this.qualityReceipt(b,stage)!==receipt)throw Error("Quality checkpoint already frozen");
+  }
   recordLaunch(job:LaunchJob):void {
     const {controlGeneration:_,...frozen}=job;
     const json=JSON.stringify(frozen),scope=automationScope(job.projectId,job.orchestraWorkspaceId);

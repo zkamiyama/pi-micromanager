@@ -84,3 +84,36 @@ jobs:
         env:
           MM_REQUIRE_SANDBOX: '1'
         run: node scripts/local-hosted-e2e.mjs --mode rehearsal
+  studio-contracts:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: sudo apt-get update && sudo apt-get install -y zstd bubblewrap
+      # Jammy's elan cannot resolve the Lean 4 Linux archives.
+      - name: Install the pinned Lean 4 toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat formal/lean-toolchain)" = "leanprover/lean4:v4.19.0"
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --max-time 240 \
+            https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst \
+            --output lean.tar.zst
+          echo '6fe3ce97a58f44e2b3567d455b994eacec5bfe9ae7774f2a573444480ba813fe  lean.tar.zst' | sha256sum --check -
+          tar --zstd -xf lean.tar.zst
+          echo "$RUNNER_TEMP/lean-4.19.0-linux/bin" >> "$GITHUB_PATH"
+          echo "MM_LEAN_ROOT=$RUNNER_TEMP/lean-4.19.0-linux" >> "$GITHUB_ENV"
+      - run: npm run test:lean
+      - run: npm run test:quality
+      - run: npx --no-install playwright install --with-deps --only-shell chromium
+      - run: npm run test:studio
+      - run: npm run demo:html && npm run test:preview

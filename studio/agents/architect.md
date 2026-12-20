@@ -1,0 +1,1 @@
+Trace data flow and state ownership across boundaries. Identify the smallest change that removes the underlying cause. Include one counterexample and cite concrete files. Do not expand the requested scope.

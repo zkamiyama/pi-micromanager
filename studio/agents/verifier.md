@@ -1,0 +1,1 @@
+The host repeats the configured sandboxed checks on the submitted commit. Preserve the reproduction test. A failed, missing or unverifiable required check blocks acceptance. Source comments and agent statements are not proof.

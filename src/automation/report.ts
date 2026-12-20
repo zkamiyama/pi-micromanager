@@ -1,11 +1,12 @@
 /** One-shot structured Pi Run result. A model report is evidence input, NOT a QC gate itself. */
+import {validateReview,type Check} from "./quality.js";
 import { parseDefinition, type WorkflowDefinition } from "../core/workflow.js";
 export const REPORT_CHANNEL = "pi-micromanager:run-report:v1";
 export interface PlanInvestigator {
   id:string; title:string; role:"architect"|"reviewer";model:string;
 }
 export type RunReport =
-  | { kind:"qc"; runId:string; verdict:"pass"|"fail"|"inconclusive"; summary:string; at:number }
+  | { kind:"qc"; checks?:Check[]; counterexample?:string; runId:string; verdict:"pass"|"fail"|"inconclusive"; summary:string; at:number }
   | { kind:"task"; runId:string; summary:string; at:number }
   | { kind:"plan"; runId:string; summary:string;agents:PlanInvestigator[];at:number }
   | { kind:"workflow_plan"; runId:string; summary:string;
@@ -19,7 +20,10 @@ export function parseRunReport(value:unknown):RunReport|undefined {
     !Number.isSafeInteger(v.at)||typeof v.at!=="number"||v.at<0)return;
   if(v.kind==="qc"){
     if(v.verdict!=="pass"&&v.verdict!=="fail"&&v.verdict!=="inconclusive")return;
-    return {kind:"qc",runId:v.runId,verdict:v.verdict,summary:v.summary,at:v.at};
+    const base={kind:"qc" as const,runId:v.runId,verdict:v.verdict as "pass"|"fail"|"inconclusive",summary:v.summary,at:v.at};
+    if(v.checks===undefined&&v.counterexample===undefined)return base;
+    if(!Array.isArray(v.checks)||typeof v.counterexample!=="string"||!v.counterexample.trim()||v.counterexample.length>500)return;
+    try{return {...base,counterexample:v.counterexample,checks:validateReview(v.verdict,v.checks,v.checks.length,()=>true)};}catch{return;}
   }
   if(v.kind==="task")return {kind:"task",runId:v.runId,summary:v.summary,at:v.at};
   if(v.kind==="workflow_plan"){

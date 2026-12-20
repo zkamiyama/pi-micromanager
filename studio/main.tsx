@@ -1,0 +1,1684 @@
+import React, { useState, useEffect, useMemo } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
+import { create } from "zustand";
+import { ReactFlow, Background, Controls, Position } from "@xyflow/react";
+import { DockviewReact } from "dockview-react";
+import {
+  AudioLines,
+  GitFork,
+  NotebookText,
+  ShieldCheck,
+  Settings2,
+  Plus,
+  ChevronRight,
+  Check,
+  Clock,
+  RefreshCw,
+  Maximize2,
+  Minimize2,
+  Send,
+  PanelRight,
+  Play,
+  Pause,
+  ArrowUpRight,
+  CheckCircle2,
+  SquareTerminal,
+  FolderGit2,
+  X,
+} from "lucide-react";
+import type {
+  WorkflowAction,
+  TaskState,
+  WorkflowInstance,
+} from "../src/core/workflow";
+import type { QuickProfile, QuickGoal } from "../src/automation/quick-launch";
+import type { WorkflowJournal } from "../src/automation/journal";
+import type { AgentBinding } from "../src/runtime/registry";
+import type { ApprovalRequest } from "../src/automation/permissions";
+import type { PublishedOperation } from "../src/automation/publication-service";
+import { available, canDecide, editTest } from "../src/pi-web/contract";
+import "@xyflow/react/dist/style.css";
+import "dockview-react/dist/styles/dockview.css";
+import "./style.css";
+
+type Run = AgentBinding & { connected: boolean };
+type Snapshot = {
+  demo: boolean;
+  project: string;
+  models: { provider: string; model: string }[];
+  destinations: { repository: string; baseBranch: string }[];
+  quick: { goals: QuickGoal[]; profile: QuickProfile | null };
+  workflows: { id: string; title: string }[];
+  workflow?: WorkflowInstance;
+  auto?: { enabled: boolean; status: string; config: any };
+  permissions?: {
+    approvals: ApprovalRequest[];
+    publication: PublishedOperation[];
+  };
+  runs?: Run[];
+  journal?: WorkflowJournal;
+};
+const preview = import.meta.env.MODE === "preview";
+const token = preview
+  ? ""
+  : location.hash.slice(1) || sessionStorage.getItem("key") || "";
+if (!preview && location.hash) {
+  sessionStorage.setItem("key", token);
+  history.replaceState(null, "", "/");
+}
+const cache = new QueryClient({
+  defaultOptions: { queries: { retry: false } },
+});
+const uuid = () => crypto.randomUUID();
+async function api(op: string, input: unknown) {
+  if (import.meta.env.MODE === "preview")
+    return (await import("./offline")).offline(op, input);
+  const r = await fetch("/api/" + op, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer " + token,
+    },
+    body: JSON.stringify(input),
+  });
+  if (r.status === 403)
+    throw Error("接続期限が切れました。起動時のURLを開き直してください。");
+  const result = await r.json();
+  if (!r.ok) throw Error(result.error || "操作できませんでした");
+  return result;
+}
+const useUI = create(() => ({
+  page: "Orchestra",
+  task: "",
+  selection: preview ? "" : sessionStorage.getItem("workflow") || "",
+  notice: "",
+  busy: false,
+  online: false,
+  expanded: false,
+}));
+const set = useUI.setState;
+function select(selection: string) {
+  if (!preview) sessionStorage.setItem("workflow", selection);
+  set({ selection, task: "", notice: "", expanded: false, page: "Orchestra" });
+}
+function invalidate() {
+  return cache.invalidateQueries();
+}
+const tabs = [
+  ["Orchestra", AudioLines],
+  ["Workflow", GitFork],
+  ["Review", ShieldCheck],
+  ["Journal", NotebookText],
+] as const;
+const status = {
+  running: "実行中",
+  held: "保留中",
+  ready: "開始可能",
+  awaiting_qc: "QC 待ち",
+  passed: "QC 合格",
+  integrated: "統合済み",
+  done: "完了",
+  needs_human: "判断待ち",
+  blocked: "依存待ち",
+};
+const done = (t: TaskState) =>
+  ["done", "integrated", "passed"].includes(t.status);
+const roles = {
+  planner: "計画",
+  implementer: "実装",
+  reviewer: "品質確認",
+  architect: "設計",
+  qc: "品質確認",
+};
+const stamp = (t: string | number) =>
+  new Date(t).toLocaleTimeString("ja-JP", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+function Badge({ t }: { t: TaskState }) {
+  return (
+    <span className={"badge " + t.status}>
+      {done(t) ? <Check size={13} /> : <i />}
+      {status[t.status]}
+    </span>
+  );
+}
+const C = React.createContext<any>(null);
+const useStudio = () =>
+  React.useContext(C) as {
+    s: Snapshot;
+    w: WorkflowInstance;
+    t: TaskState;
+    act: (action: WorkflowAction) => Promise<boolean>;
+    send: (
+      op: string,
+      input: any,
+      after?: (res: any) => void,
+    ) => Promise<boolean>;
+    inspect: (id: string) => void;
+  };
+function App() {
+  const { page, task, selection, notice, busy, online, expanded } = useUI();
+  const q = useQuery<Snapshot>({
+    queryKey: ["studio", selection],
+    queryFn: () => api("snapshot", { workflowId: selection }),
+    refetchInterval: 3500,
+  });
+  useEffect(() => {
+    if (preview) return;
+    let socket: WebSocket,
+      stopped = false,
+      timer: number,
+      pending = 0;
+    function connect() {
+      socket = new WebSocket("ws://" + location.host + "/events");
+      socket.onopen = () => socket.send(token);
+      socket.onmessage = () => {
+        set({ online: true });
+        if (!pending)
+          pending = window.setTimeout(() => {
+            pending = 0;
+            void invalidate();
+          }, 180);
+      };
+      socket.onclose = () => {
+        set({ online: false });
+        if (!stopped) timer = window.setTimeout(connect, 3000);
+      };
+    }
+    connect();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      clearTimeout(pending);
+      socket.close();
+    };
+  }, []);
+  const s = q.data,
+    w = s?.workflow,
+    workflowId = w?.definition.id;
+  useEffect(() => {
+    if (workflowId && !selection && !preview) {
+      sessionStorage.setItem("workflow", workflowId);
+      set({ selection: workflowId });
+    }
+  }, [workflowId, selection]);
+  const current =
+    s?.quick.goals.find((g) => !available(g.phase)) || s?.quick.goals[0];
+  if (!s)
+    return (
+      <div className="waiting">
+        {q.error?.message || "ワークフローを読み込んでいます…"}{" "}
+        {q.error && <button onClick={() => q.refetch()}>再接続</button>}
+      </div>
+    );
+  const tasks = Object.values(w?.tasks || {});
+  const needs = tasks.filter((t) => ["held", "needs_human"].includes(t.status));
+  const approvals =
+    s.permissions?.approvals.filter((a) => canDecide(workflowId || "", a)) ||
+    [];
+  const count = needs.length + approvals.length;
+  const t =
+    (w && Object.hasOwn(w.tasks, task) ? w.tasks[task] : undefined) ||
+    needs[0] ||
+    tasks.find((t) => t.status === "ready") ||
+    tasks.find((t) => !done(t)) ||
+    tasks[0];
+  const inspect = (task: string) => {
+    set({ task, page: "Orchestra", expanded: false });
+    if (innerWidth <= 760)
+      requestAnimationFrame(() =>
+        document
+          .querySelector(".inspector")
+          ?.scrollIntoView({ block: "start" }),
+      );
+  };
+  async function send(op: string, input: any, after?: (result: any) => void) {
+    if (
+      useUI.getState().busy ||
+      q.error ||
+      selection !== useUI.getState().selection
+    )
+      return false;
+    set({ busy: true, notice: "" });
+    try {
+      const result = await api(op, input);
+      set({
+        notice: result.status ? String(result.status) : "操作を記録しました",
+      });
+      after?.(result);
+      return true;
+    } catch (e) {
+      set({ notice: "操作結果を確認してください　" + String(e) });
+      return false;
+    } finally {
+      await invalidate();
+      set({ busy: false });
+    }
+  }
+  const act = (action: WorkflowAction) =>
+    send("act", {
+      workflowId,
+      expectedRevision: w!.revision,
+      commandId: uuid(),
+      action,
+    });
+  const finished = tasks.filter(done).length;
+  const locked = busy || !!q.error;
+  return (
+    <C.Provider value={{ s, w, t, act, send, inspect }}>
+      <header>
+        <div className="brand">
+          <b>
+            <AudioLines size={22} />
+          </b>
+          micromanager
+        </div>
+        <nav>
+          {tabs.map(([name, Icon]) => (
+            <button
+              key={name}
+              aria-label={name}
+              className={page === name ? "selected" : ""}
+              onClick={() => set({ page: name })}
+            >
+              <Icon size={17} />
+              {name}
+              {name === "Review" && count > 0 && <em>{count}</em>}
+            </button>
+          ))}
+        </nav>
+        <div className="tools">
+          <small className={"link " + (q.error ? "bad" : "")}>
+            <i />
+            {preview
+              ? "オフライン"
+              : q.error
+                ? "未同期"
+                : online
+                  ? "接続中"
+                  : "定期更新"}
+          </small>
+          <button title="更新" onClick={() => invalidate()}>
+            <RefreshCw size={16} />
+          </button>
+          <button title="設定" onClick={() => set({ page: "設定" })}>
+            <Settings2 size={18} />
+          </button>
+        </div>
+      </header>
+      <main>
+        <div className="sub">
+          <FolderGit2 size={16} />
+          {s.project}
+          <ChevronRight size={14} />
+          <select
+            aria-label="ワークフロー"
+            disabled={busy}
+            value={workflowId || ""}
+            onChange={(e) => select(e.target.value)}
+          >
+            {!w && <option value="">未選択</option>}
+            {s.workflows.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.id}
+              </option>
+            ))}
+          </select>
+          <span className="mode">
+            {s.demo ? "デモ · 外部操作なし" : "LOCAL · Durable"}
+          </span>
+          <button className="right" onClick={() => set({ page: "新規作成" })}>
+            <Plus size={16} />
+            新規作成
+          </button>
+        </div>
+        {q.error && (
+          <aside role="alert">
+            最新の状態を取得できません。操作を停止しました。{q.error.message}
+          </aside>
+        )}
+        {notice && (
+          <aside role="status">
+            {notice}
+            <button
+              className="right"
+              title="閉じる"
+              onClick={() => set({ notice: "" })}
+            >
+              <X size={16} />
+            </button>
+          </aside>
+        )}
+        <fieldset disabled={locked} key={workflowId || "empty"}>
+          {current && (
+            <aside>
+              {current.phase} · {current.goal}　{current.message}
+              {["reserved", "planning", "starting"].includes(current.phase) && (
+                <button
+                  onClick={() =>
+                    send("auto.quick.cancel", { requestId: current.requestId })
+                  }
+                >
+                  計画を取消
+                </button>
+              )}
+              {current.workflowId !== workflowId &&
+                s.workflows.some((x) => x.id === current.workflowId) && (
+                  <button onClick={() => select(current.workflowId)}>
+                    対象を開く
+                  </button>
+                )}
+            </aside>
+          )}
+          {page === "設定" || page === "新規作成" || !w ? (
+            <Setup settings={page === "設定"} />
+          ) : (
+            <>
+              <div className="heading">
+                <div>
+                  <h1>{w.definition.title}</h1>
+                  <p>
+                    {s.auto?.status ||
+                      (s.demo
+                        ? "操作を試せます。モデルや GitHub には接続しません。"
+                        : "自動実行は未設定です。設定から実行条件を登録してください。")}
+                  </p>
+                </div>
+                {s.auto && (
+                  <button
+                    className="primary"
+                    onClick={() => {
+                      if (
+                        s.auto?.enabled ||
+                        confirm(
+                          [
+                            workflowId,
+                            "自動実行を開始しますか？",
+                            s.auto?.config.publication
+                              ? JSON.stringify(s.auto.config.publication)
+                              : "公開先なし",
+                            JSON.stringify(w.definition.permissions),
+                            s.auto?.config.finalization?.autoMerge
+                              ? "自動マージ有効"
+                              : "自動マージ無効",
+                          ].join("\n"),
+                        )
+                      )
+                        send(s.auto?.enabled ? "auto.pause" : "auto.start", {
+                          workflowId,
+                        });
+                    }}
+                  >
+                    {s.auto.enabled ? (
+                      <>
+                        <Pause size={15} />
+                        新規着手を停止
+                      </>
+                    ) : (
+                      <>
+                        <Play size={15} />
+                        自動実行を開始・再開
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+              {count > 0 && (
+                <aside className="attention">
+                  <ShieldCheck size={18} />
+                  判断が必要な項目　{count} 件
+                  <button
+                    className="right"
+                    onClick={() =>
+                      approvals.length
+                        ? set({ page: "Review" })
+                        : inspect(needs[0].spec.id)
+                    }
+                  >
+                    {approvals.length ? "承認依頼を確認" : "保留中の作業を見る"}{" "}
+                    →
+                  </button>
+                </aside>
+              )}
+              <div className="progress">
+                <strong>
+                  進捗　{finished} / {tasks.length}
+                </strong>
+                <div className="track">
+                  {tasks.map((item) => (
+                    <span key={item.spec.id} className={item.status} />
+                  ))}
+                </div>
+                <span>
+                  {tasks.filter((x) => x.status === "running").length}{" "}
+                  実行中　·　
+                  {tasks.filter((x) => x.status === "blocked").length} 依存待ち
+                </span>
+                <small>更新 {stamp(q.dataUpdatedAt)}</small>
+              </div>
+              {page === "Orchestra" && (
+                <div className={"board " + (expanded ? "expanded" : "")}>
+                  <div className="work">
+                    <Desk tasks={tasks} />
+                  </div>
+                  <Inspector key={t.spec.id} />
+                </div>
+              )}
+              {page === "Workflow" && <Graph tasks={tasks} />}
+              {page === "Review" && <Review />}
+              {page === "Journal" && <Journal />}
+            </>
+          )}
+        </fieldset>
+      </main>
+    </C.Provider>
+  );
+}
+function TaskCard({ item }: { item: TaskState }) {
+  const { s, w, t, inspect } = useStudio();
+  const run = s.runs?.find((r) => r.taskId === item.spec.id);
+  const deps = item.spec.dependsOn.map((d) => w.tasks[d.taskId].spec.title);
+  return (
+    <button
+      className={"taskcard " + (item === t ? "current" : "")}
+      onClick={() => inspect(item.spec.id)}
+    >
+      <div className="line">
+        <span className={"avatar " + item.status}>
+          {done(item) ? (
+            <CheckCircle2 />
+          ) : item.status === "blocked" ? (
+            <Clock />
+          ) : (
+            <SquareTerminal />
+          )}
+        </span>
+        <small>
+          {roles[item.spec.role]}　/　{item.spec.id}
+        </small>
+        <Badge t={item} />
+      </div>
+      <h3>{item.spec.title}</h3>
+      <p>
+        {run?.latestText ||
+          item.spec.description ||
+          (item.status === "blocked"
+            ? "待機中　" + deps.join("、")
+            : done(item)
+              ? "品質確認を通過しました。"
+              : item.status === "running"
+                ? "担当が作業中です。"
+                : "依存条件を満たしています。")}
+      </p>
+      <footer>
+        <span>試行 {item.attempts}</span>
+        <span>
+          QC {item.qcRounds} / {item.qcBudget ?? w.definition.maxQcRounds}
+        </span>
+        <ArrowUpRight size={16} />
+      </footer>
+    </button>
+  );
+}
+const panels = {
+  run: ({ params }: { params: { id: string } }) => {
+    const { s } = useStudio();
+    const r = s.runs?.find((x) => x.runId === params.id);
+    return r ? <RunView run={r} /> : <p>実行終了</p>;
+  },
+};
+function Desk({ tasks }: { tasks: TaskState[] }) {
+  const { s } = useStudio();
+  const [filter, filterBy] = useState(""),
+    [only, setOnly] = useState(false);
+  const runs = (s.runs || []).filter(
+    (r) => !["failed", "sealed", "settled"].includes(r.phase),
+  );
+  const visible = tasks.filter(
+    (x) =>
+      (!only || !done(x)) &&
+      (x.spec.id + " " + x.spec.title)
+        .toLowerCase()
+        .includes(filter.toLowerCase()),
+  );
+  return (
+    <>
+      <div className="line toolbar">
+        <h2>
+          タスク <small>{visible.length}</small>
+        </h2>
+        <input
+          aria-label="タスクを検索"
+          placeholder="タスクを検索"
+          value={filter}
+          onChange={(e) => filterBy(e.target.value)}
+        />
+        <button
+          className={only ? "active" : ""}
+          aria-pressed={only}
+          onClick={() => setOnly(!only)}
+        >
+          未完了のみ
+        </button>
+      </div>
+      <div className="cards">
+        {visible.map((item) => (
+          <TaskCard key={item.spec.id} item={item} />
+        ))}
+        {!visible.length && <p>該当するタスクがありません。</p>}
+      </div>
+      {!!runs.length && (
+        <>
+          <h2>実行中の担当　{runs.length}</h2>
+          <div className="docks" key={JSON.stringify(runs.map((r) => r.runId))}>
+            <DockviewReact
+              components={panels}
+              onReady={({ api }) => {
+                let last: string | undefined;
+                runs.forEach((r, i) => {
+                  api.addPanel({
+                    id: r.runId,
+                    component: "run",
+                    title: roles[r.seat] + " / " + r.taskId,
+                    params: { id: r.runId },
+                    ...(last
+                      ? {
+                          position: {
+                            referencePanel: last,
+                            direction: i % 2 ? "right" : "below",
+                          },
+                        }
+                      : {}),
+                  });
+                  last = r.runId;
+                });
+              }}
+            />
+          </div>
+        </>
+      )}
+      <div className="line toolbar">
+        <h2>最近の動き</h2>
+        <button className="right" onClick={() => set({ page: "Journal" })}>
+          すべて見る <ChevronRight size={14} />
+        </button>
+      </div>
+      <Timeline items={s.journal!.events.slice(-4).reverse()} />
+    </>
+  );
+}
+function RunView({ run: r }: { run: Run }) {
+  const { send } = useStudio();
+  const [message, write] = useState(""),
+    [mode, change] = useState("steer"),
+    [receipt, show] = useState("");
+  const scope = {
+    workflowId: r.workflowId,
+    taskId: r.taskId,
+    runId: r.runId,
+    sessionId: r.sessionId,
+  };
+  const { data = [], error } = useQuery({
+    queryKey: ["messages", scope],
+    enabled: !!r.sessionId,
+    queryFn: () => api("agents.history", scope),
+    refetchInterval: r.phase === "running" ? 3000 : false,
+  });
+  return (
+    <div className="conversation">
+      <small>
+        {r.runId} · {r.phase} · {r.model}
+      </small>
+      {error && <p>{error.message}</p>}
+      <div className="feed">
+        {data.slice(0, 16).map((v: any) => (
+          <p key={v.id}>
+            <b>{v.kind}</b> {v.text}
+          </p>
+        ))}
+      </div>
+      {r.sessionId && r.phase === "running" && (
+        <>
+          <textarea
+            placeholder="この実行に指示する"
+            value={message}
+            onChange={(e) => write(e.target.value)}
+          />
+          <div className="line">
+            <select value={mode} onChange={(e) => change(e.target.value)}>
+              <option value="steer">今伝える</option>
+              <option value="followUp">次のターン</option>
+            </select>
+            <button
+              className="primary"
+              disabled={!message.trim()}
+              onClick={() =>
+                send(
+                  "agents.command",
+                  { ...scope, action: mode, text: message, requestId: uuid() },
+                  (result) => {
+                    show(result.status);
+                    if (result.status === "ok") write("");
+                  },
+                )
+              }
+            >
+              <Send size={14} />
+              送信
+            </button>
+            <button
+              onClick={() =>
+                confirm(r.runId + " を中断しますか？") &&
+                send(
+                  "agents.command",
+                  { ...scope, action: "abort", requestId: uuid() },
+                  (x) => show(x.status),
+                )
+              }
+            >
+              中断
+            </button>
+          </div>
+        </>
+      )}
+      {receipt && (
+        <p>
+          {r.runId} · {receipt}
+        </p>
+      )}
+    </div>
+  );
+}
+function Inspector() {
+  const { s, w, t, act, inspect } = useStudio();
+  const expanded = useUI((x) => x.expanded);
+  const taskId = t.spec.id;
+  const a = w.amendments.find(
+    (a) =>
+      a.targetTaskId === taskId &&
+      !["completed", "cancelled"].includes(a.status),
+  );
+  const [text, write] = useState("");
+  const [limit, budget] = useState(
+    (t.qcBudget ?? w.definition.maxQcRounds) + 1,
+  );
+  const pending = t.pendingWork;
+  return (
+    <section className="inspector">
+      <div className="line">
+        <PanelRight size={17} />
+        タスク詳細
+        <button
+          className="right"
+          title={expanded ? "元に戻す" : "拡大"}
+          onClick={() => set({ expanded: !expanded })}
+        >
+          {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+        </button>
+      </div>
+      <h2>{t.spec.title}</h2>
+      <Badge t={t} />　
+      <small>
+        {w.definition.id} / {taskId}
+      </small>
+      <dl>
+        <dt>担当</dt>
+        <dd>{roles[t.spec.role]}</dd>
+        <dt>実装の試行</dt>
+        <dd>{t.attempts} 回</dd>
+        <dt>品質確認</dt>
+        <dd>
+          {t.qcRounds} / {t.qcBudget ?? w.definition.maxQcRounds} 回
+        </dd>
+      </dl>
+      {t.spec.description && <p>{t.spec.description}</p>}
+      {t.spec.acceptanceCriteria?.map((x, i) => (
+        <p key={i}>・{x}</p>
+      ))}
+      {t.lastQc && (
+        <p>
+          直近の QC　{t.lastQc.verdict}　<code>{t.lastQc.headSha}</code>
+        </p>
+      )}
+      {t.spec.dependsOn.length > 0 && (
+        <>
+          <h4>依存先</h4>
+          {t.spec.dependsOn.map((d) => (
+            <button
+              key={d.taskId}
+              className="depends"
+              onClick={() => inspect(d.taskId)}
+            >
+              {w.tasks[d.taskId].spec.title}
+              <ChevronRight size={14} />
+            </button>
+          ))}
+        </>
+      )}
+      {s.demo && (
+        <>
+          <h4>シミュレーション</h4>
+          <div className="line">
+            {t.status === "ready" && (
+              <button
+                className="primary"
+                onClick={() => act({ type: "start", taskId })}
+              >
+                <Play size={14} />
+                作業を開始
+              </button>
+            )}
+            {t.status === "running" &&
+              (t.spec.kind === "implementation" ? (
+                <button
+                  className="primary"
+                  onClick={() =>
+                    act({
+                      type: "implementation_finished",
+                      taskId,
+                      headSha: "simulation-" + t.attempts,
+                      criteriaRevision: 0,
+                      testsPassed: true,
+                    })
+                  }
+                >
+                  テスト合格
+                </button>
+              ) : (
+                <button onClick={() => act({ type: "complete", taskId })}>
+                  作業を完了
+                </button>
+              ))}
+            {t.status === "awaiting_qc" &&
+              pending &&
+              (["pass", "fail"] as const).map((v) => (
+                <button
+                  key={v}
+                  onClick={() =>
+                    act({
+                      type: "qc_finalized",
+                      taskId,
+                      runId: "qc-" + uuid(),
+                      headSha: pending.headSha,
+                      attempt: pending.attempt,
+                      criteriaRevision: pending.criteriaRevision,
+                      verdict: v,
+                    })
+                  }
+                >
+                  QC {v === "pass" ? "合格" : "不合格"}
+                </button>
+              ))}
+            {t.status === "passed" && (
+              <button onClick={() => act({ type: "integrate", taskId })}>
+                統合を記録
+              </button>
+            )}
+            {t.status === "blocked" && (
+              <p>依存先の条件が満たされるまで待機します。</p>
+            )}
+          </div>
+        </>
+      )}
+      {a && (
+        <div className="note">
+          <b>追加調査 · {a.status}</b>
+          <p>{a.instruction}</p>
+          <p>{a.planRationale}</p>
+          {s.demo && a.status === "planning" && (
+            <button
+              onClick={() =>
+                act({
+                  type: "plan_intervention",
+                  interventionId: a.id,
+                  agents: [
+                    {
+                      id: "audit",
+                      title: "原因を調査",
+                      role: "architect",
+                      model: "demo",
+                    },
+                  ],
+                  rationale: "変更点を独立に確認",
+                })
+              }
+            >
+              調査を計画
+            </button>
+          )}
+          {["planning", "armed"].includes(a.status) && (
+            <button
+              onClick={() =>
+                act({ type: "cancel_amendment", amendmentId: a.id })
+              }
+            >
+              予約を取り消す
+            </button>
+          )}
+          {a.status === "activated" &&
+            a.synthesisTaskId &&
+            w.tasks[a.synthesisTaskId]?.status === "done" && (
+              <>
+                {s.journal?.runs
+                  .filter((r) => r.taskId === a.synthesisTaskId)
+                  .map((r) => (
+                    <p key={r.runId}>{r.evidence?.summary}</p>
+                  ))}
+                <button
+                  onClick={() =>
+                    act({
+                      type: "resume_after_diagnosis",
+                      amendmentId: a.id,
+                      decision: "rework",
+                    })
+                  }
+                >
+                  再作業を承認
+                </button>
+                {t.lastQc?.verdict === "pass" && (
+                  <button
+                    onClick={() =>
+                      act({
+                        type: "resume_after_diagnosis",
+                        amendmentId: a.id,
+                        decision: "accept_pass",
+                      })
+                    }
+                  >
+                    QC 合格を受理
+                  </button>
+                )}
+                {!s.demo && <p>決定後、上部から自動実行を再開してください。</p>}
+              </>
+            )}
+        </div>
+      )}
+      {!a &&
+        t.spec.kind === "implementation" &&
+        ["ready", "running", "awaiting_qc", "needs_human"].includes(
+          t.status,
+        ) && (
+          <>
+            <h4>追加調査</h4>
+            <textarea
+              placeholder="調査したいことを入力"
+              value={text}
+              onChange={(e) => write(e.target.value)}
+            />
+            <button
+              disabled={!text.trim()}
+              onClick={() =>
+                act({
+                  type: "request_intervention",
+                  targetTaskId: taskId,
+                  instruction: text,
+                  afterQcRunId: "next",
+                  interventionId: "human-" + uuid(),
+                }).then((ok) => ok && write(""))
+              }
+            >
+              {t.status === "needs_human"
+                ? "今回の QC を調査"
+                : "次の QC 後に止めて調査"}
+            </button>
+            {t.status === "needs_human" && (
+              <>
+                <label>
+                  QC の新しい上限
+                  <input
+                    type="number"
+                    max={100}
+                    value={limit}
+                    onChange={(e) => budget(+e.target.value)}
+                  />
+                </label>
+                <button
+                  disabled={!text.trim() || s.auto?.enabled}
+                  onClick={() =>
+                    act({
+                      type: "extend_qc_budget",
+                      taskId,
+                      maxRounds: limit,
+                      reason: text,
+                    })
+                  }
+                >
+                  入力した理由で上限を変更
+                </button>
+              </>
+            )}
+          </>
+        )}
+      {s.runs
+        ?.filter((r) => r.taskId === taskId)
+        .map((r) => (
+          <details key={r.runId}>
+            <summary>
+              {roles[r.seat]} · {r.phase}
+            </summary>
+            <RunView run={r} />
+          </details>
+        ))}
+    </section>
+  );
+}
+function Timeline({ items }: { items: WorkflowJournal["events"] }) {
+  return (
+    <div className="events">
+      {items.map((e) => (
+        <div key={e.revision}>
+          <time>{stamp(e.at)}</time>
+          <b>{e.type}</b>
+          <p>{e.message}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+function Graph({ tasks }: { tasks: TaskState[] }) {
+  const { inspect } = useStudio();
+  const [graph, list] = useState(true);
+  const { nodes, edges } = useMemo(() => {
+    const depths = new Map<string, number>(),
+      rows: number[] = [];
+    const depth = (id: string): number => {
+      if (depths.has(id)) return depths.get(id)!;
+      const d = Math.max(
+        0,
+        ...(tasks.find((t) => t.spec.id === id)?.spec.dependsOn || []).map(
+          (x) => 1 + depth(x.taskId),
+        ),
+      );
+      depths.set(id, d);
+      return d;
+    };
+    const nodes = tasks.map((t) => {
+      const x = depth(t.spec.id),
+        y = rows[x] || 0;
+      rows[x] = y + 1;
+      return {
+        id: t.spec.id,
+        position: { x: x * 274, y: y * 155 },
+        sourcePosition: Position.Right,
+        targetPosition: Position.Left,
+        data: {
+          label: (
+            <div>
+              <Badge t={t} />
+              <h4>{t.spec.title}</h4>
+            </div>
+          ),
+        },
+        style: { width: 215 },
+      };
+    });
+    return {
+      nodes,
+      edges: tasks.flatMap((t) =>
+        t.spec.dependsOn.map((d) => ({
+          id: d.taskId + ">" + t.spec.id,
+          source: d.taskId,
+          target: t.spec.id,
+          animated: t.status === "running",
+          style: { stroke: "#8064dd", strokeWidth: 2 },
+        })),
+      ),
+    };
+  }, [tasks]);
+  return (
+    <>
+      <div className="line toolbar">
+        <h2>依存関係</h2>
+        <button onClick={() => list(!graph)}>
+          {graph ? "一覧表示" : "図を開く"}
+        </button>
+      </div>
+      {graph ? (
+        <div className="graph">
+          <ReactFlow
+            fitView
+            nodes={nodes}
+            edges={edges}
+            nodesConnectable={false}
+            nodesDraggable={false}
+            onNodeClick={(_, n) => inspect(n.id)}
+          >
+            <Controls showInteractive={false} />
+            <Background />
+          </ReactFlow>
+        </div>
+      ) : (
+        tasks.map((t) => (
+          <button
+            className="depends"
+            key={t.spec.id}
+            onClick={() => inspect(t.spec.id)}
+          >
+            <Badge t={t} />
+            {t.spec.title}
+            <small>
+              {t.spec.dependsOn
+                .map((d) => d.taskId + " · " + d.gate)
+                .join(", ")}
+            </small>
+          </button>
+        ))
+      )}
+    </>
+  );
+}
+function Review() {
+  const { s, w, inspect, send } = useStudio();
+  const [diff, show] = useState("");
+  const workflowId = w.definition.id;
+  return (
+    <section className="paper">
+      <h2>承認と品質確認</h2>
+      {w.amendments
+        .filter((a) => a.status === "activated")
+        .map((a) => (
+          <div className="note" key={a.id}>
+            {a.planRationale}
+            <button onClick={() => inspect(a.targetTaskId)}>
+              調査と再開の判断
+            </button>
+          </div>
+        ))}
+      {!s.permissions?.approvals.some((a) => a.state === "pending") && (
+        <p>公開やコミットの承認待ちはありません。</p>
+      )}
+      {s.permissions?.approvals.map((a) => (
+        <div className="note" key={a.id}>
+          <b>
+            {workflowId} / {a.taskId}　{a.action}
+          </b>
+          <p>
+            {a.state} · {a.target} · {a.headSha}
+          </p>
+          {canDecide(workflowId, a) &&
+            (["approved", "rejected"] as const).map((decision) => (
+              <button
+                key={decision}
+                onClick={() =>
+                  confirm(
+                    [
+                      workflowId,
+                      a.taskId,
+                      a.action,
+                      a.target,
+                      a.headSha,
+                      decision === "approved"
+                        ? "承認しますか？"
+                        : "拒否しますか？",
+                    ].join("\n"),
+                  ) &&
+                  send("auto.permission.decide", {
+                    workflowId,
+                    approvalId: a.id,
+                    decision,
+                  })
+                }
+              >
+                {decision === "approved" ? "承認" : "拒否"}
+              </button>
+            ))}
+        </div>
+      ))}
+      {Object.values(w.tasks).map((t) => (
+        <div className="reviewrow" key={t.spec.id}>
+          <button onClick={() => inspect(t.spec.id)}>
+            <Badge t={t} />
+            {t.spec.title}
+          </button>
+          <code>{t.lastQc?.headSha}</code>
+          {!s.demo && t.lastQc && (
+            <button
+              onClick={() =>
+                send("diff", { workflowId, runId: t.lastQc!.runId }, (x) =>
+                  show(x.text),
+                )
+              }
+            >
+              QC の差分
+            </button>
+          )}
+        </div>
+      ))}
+      {diff && (
+        <>
+          <button onClick={() => show("")}>差分を閉じる</button>
+          <pre>{diff}</pre>
+        </>
+      )}
+      <h4>GitHub</h4>
+      {!s.permissions?.publication.length && <p>公開記録はありません。</p>}
+      {s.permissions?.publication.map((x) => (
+        <p key={x.id}>
+          {x.action} · {x.state} · {x.sha} · {x.result}
+        </p>
+      ))}
+    </section>
+  );
+}
+function Journal() {
+  const { s, w, send } = useStudio();
+  const j = s.journal!;
+  const [image, show] = useState(""),
+    [archive, read] = useState("");
+  return (
+    <section className="paper">
+      <h2>作業記録</h2>
+      {j.notes?.map((n) => (
+        <p key={n}>{n}</p>
+      ))}
+      {j.runs.map((r) => (
+        <details key={r.runId}>
+          <summary>
+            {r.taskId} / {r.seat} · {r.phase}
+          </summary>
+          <p>{r.evidence?.summary || "証跡なし"}</p>
+          <code>{r.evidence?.ref}</code>
+        </details>
+      ))}
+      {j.screenshots.map((x) => (
+        <button
+          key={x.id}
+          onClick={() =>
+            send(
+              "auto.screenshot.preview",
+              { workflowId: w.definition.id, artifactId: x.id },
+              (v) =>
+                v.dataUrl
+                  ? show(v.dataUrl)
+                  : set({ notice: "画像サイズが上限を超えています" }),
+            )
+          }
+        >
+          {x.relativePath}
+        </button>
+      ))}
+      {image && <img alt="QC の確認画像" src={image} />}
+      {j.local?.adrLinks.map((x, i) => (
+        <p key={i}>ADR · {x.path}</p>
+      ))}
+      {j.local?.artifacts.map((x) => (
+        <button
+          key={x.id}
+          disabled={x.state !== "ready"}
+          onClick={() =>
+            send("auto.journal.local.read", { artifactId: x.id }, (v) => {
+              show(v.dataUrl || "");
+              read(v.text || "");
+            })
+          }
+        >
+          {x.label} · {x.bytes} bytes · {x.state}
+        </button>
+      ))}
+      {archive && <pre>{archive}</pre>}
+      <Timeline items={[...j.events].reverse()} />
+    </section>
+  );
+}
+function Setup({ settings }: { settings: boolean }) {
+  const { s, w, send } = useStudio();
+  const [localGoal, describe] = useState(""),
+    [model, choose] = useState(0);
+  const [ref, refer] = useState<{
+    draftWorkflowId: string;
+    runId: string;
+  } | null>(() =>
+    s.demo ? null : JSON.parse(sessionStorage.getItem("proposal") || "null"),
+  );
+  const proposal = useQuery({
+    queryKey: ["proposal", ref],
+    enabled: !!ref,
+    queryFn: () => api("auto.proposal", ref),
+    refetchInterval: (q) =>
+      q.state.data?.canAccept || q.state.error ? false : 3000,
+  });
+  const [goal, write] = useState(""),
+    [text, edit] = useState(""),
+    [test, file] = useState(s.quick.profile?.config.test.file || "node");
+  const profile = s.quick.profile;
+  const active = s.quick.goals.some((g) => !available(g.phase));
+  const first = s.models[0],
+    destination = s.destinations[0];
+  const defaults = {
+    runtime: "durable",
+    workspaces: {},
+    managedWorktrees: true,
+    convergenceMode: "linearized",
+    maxConcurrentRuns: 4,
+    maxManagedWorktrees: 32,
+    models: Object.fromEntries(
+      ["qc", "planner", "implementer", "architect"].map((r) => [r, first]),
+    ),
+    test: {
+      file: "node",
+      args: ["--test"],
+      timeoutMs: 60000,
+      execution: "sandbox",
+    },
+    maxAttempts: 3,
+  };
+  const initial = {
+    config: {
+      ...defaults,
+      finalization: { workspaceId: "auto", autoMerge: false },
+      publication: {
+        remote: "origin",
+        baseBranch: destination?.baseBranch || "main",
+        draft: true,
+      },
+    },
+    permissions: {
+      default: "allow",
+      actions: {
+        "git.push": "ask",
+        "github.pr.create": "ask",
+        "github.pr.merge": "ask",
+        "deploy.production": "deny",
+      },
+    },
+  };
+  const [advanced, update] = useState(
+      JSON.stringify(profile || initial, null, 2),
+    ),
+    [manual, configure] = useState(
+      JSON.stringify(s.auto?.config || defaults, null, 2),
+    );
+  const manualFields = useMemo(() => {
+    try {
+      return JSON.parse(manual);
+    } catch {
+      return null;
+    }
+  }, [manual]);
+  const parse = (str: string, go: (x: any) => void) => {
+    try {
+      go(JSON.parse(str));
+    } catch {
+      set({ notice: "JSON の形式を確認してください" });
+    }
+  };
+  const opened = (result: any) => {
+    select(result.definition.id);
+    if (!s.demo) set({ page: "設定" });
+  };
+  const create = (definition: any) => send("create", definition, opened);
+  return (
+    <section className="paper setup">
+      <h2>{settings ? "実行設定" : "新しい作業"}</h2>
+      {!s.demo && settings && (
+        <>
+          <p>
+            許可されたモデル　
+            {s.models.map((m) => m.provider + "/" + m.model).join("、")}
+          </p>
+          <p>
+            公開先　
+            {s.destinations
+              .map((d) => d.repository + " → " + d.baseBranch)
+              .join("、") || "なし（ローカル実行のみ）"}
+          </p>
+          {destination && (
+            <>
+              <h4>目標から実行する設定</h4>
+              {profile && (
+                <label>
+                  テスト実行ファイル
+                  <input value={test} onChange={(e) => file(e.target.value)} />
+                  <button
+                    onClick={() =>
+                      send(
+                        "auto.quick.configure",
+                        {
+                          ...profile,
+                          config: editTest(
+                            { ...profile.config },
+                            test,
+                            profile.config.test.args,
+                          ),
+                        },
+                        (r) => update(JSON.stringify(r.profile, null, 2)),
+                      )
+                    }
+                  >
+                    テストだけ変更
+                  </button>
+                </label>
+              )}
+              <textarea
+                value={advanced}
+                rows={15}
+                onChange={(e) => update(e.target.value)}
+              />
+              <button
+                className="primary"
+                onClick={() =>
+                  parse(
+                    advanced,
+                    (x) =>
+                      confirm("公開とマージの権限を含む設定を保存しますか？") &&
+                      send("auto.quick.configure", x, () =>
+                        set({ page: "新規作成" }),
+                      ),
+                  )
+                }
+              >
+                目標の設定を保存
+              </button>
+            </>
+          )}
+          {w && (
+            <>
+              <h4>個別ワークフロー　{w.definition.id}</h4>
+              <label>
+                テスト実行ファイル
+                <input
+                  value={manualFields?.test?.file ?? ""}
+                  onChange={(e) =>
+                    parse(manual, (c) =>
+                      configure(
+                        JSON.stringify(
+                          { ...c, test: { ...c.test, file: e.target.value } },
+                          null,
+                          2,
+                        ),
+                      ),
+                    )
+                  }
+                />
+              </label>
+              <label>
+                引数（1行に1個）
+                <textarea
+                  value={manualFields?.test?.args?.join?.("\n") ?? ""}
+                  onChange={(e) =>
+                    parse(manual, (c) =>
+                      configure(
+                        JSON.stringify(
+                          {
+                            ...c,
+                            test: {
+                              ...c.test,
+                              args: e.target.value.split("\n"),
+                            },
+                          },
+                          null,
+                          2,
+                        ),
+                      ),
+                    )
+                  }
+                />
+              </label>
+              <details>
+                <summary>詳細設定（役割別モデル・実行上限・公開先）</summary>
+                <textarea
+                  value={manual}
+                  rows={12}
+                  onChange={(e) => configure(e.target.value)}
+                />
+              </details>
+              <button
+                disabled={s.auto?.enabled}
+                onClick={() =>
+                  parse(manual, (config) =>
+                    send(
+                      "auto.configure",
+                      { workflowId: w.definition.id, config },
+                      () => set({ page: "Orchestra" }),
+                    ),
+                  )
+                }
+              >
+                この作業に設定を保存
+              </button>
+            </>
+          )}
+        </>
+      )}
+      {s.demo && settings && (
+        <p>
+          デモはメモリ上だけで動作します。実行設定を利用するには local-owner
+          設定ファイルを指定して起動します。
+        </p>
+      )}
+      {!settings && (
+        <>
+          {!s.demo && (
+            <>
+              <h4>ローカルで開発</h4>
+              <p>
+                1件のタスクを作成し、モデルとテストを確認してから開始します。コミット前に確認し、公開は許可しません。
+              </p>
+              <textarea
+                rows={3}
+                maxLength={1500}
+                value={localGoal}
+                onChange={(e) => describe(e.target.value)}
+                placeholder="開発する内容と完了条件"
+              />
+              <button
+                className="primary"
+                disabled={!localGoal.trim()}
+                onClick={() =>
+                  create({
+                    id: "local-" + uuid().slice(0, 12),
+                    title: localGoal.trim().slice(0, 76),
+                    maxQcRounds: 3,
+                    maxParallelByRole: {
+                      planner: 1,
+                      implementer: 1,
+                      architect: 1,
+                      reviewer: 1,
+                    },
+                    permissions: {
+                      default: "deny",
+                      actions: { "git.commit": "ask" },
+                    },
+                    tasks: [
+                      {
+                        id: "implement",
+                        title: localGoal.trim().slice(0, 76),
+                        description: localGoal.trim(),
+                        acceptanceCriteria: [localGoal.trim().slice(0, 360)],
+                        kind: "implementation",
+                        role: "implementer",
+                        dependsOn: [],
+                      },
+                    ],
+                  })
+                }
+              >
+                公開なしでタスクを作成
+              </button>
+              <details>
+                <summary>Sol に読み取り専用の計画を依頼する</summary>
+                <p>
+                  モデルを呼び出します。計画の採用後も実行開始は別の操作です。
+                </p>
+                <select
+                  value={model}
+                  onChange={(e) => choose(Number(e.target.value))}
+                >
+                  {s.models.map((m, i) => (
+                    <option key={i} value={i}>
+                      {m.provider}/{m.model}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  disabled={!!ref || !localGoal.trim()}
+                  onClick={() =>
+                    send(
+                      "auto.propose",
+                      {
+                        ...s.models[model],
+                        goal: localGoal,
+                        runtime: "durable",
+                      },
+                      ({ draftWorkflowId, runId }) => {
+                        const target = { draftWorkflowId, runId };
+                        refer(target);
+                        sessionStorage.setItem(
+                          "proposal",
+                          JSON.stringify(target),
+                        );
+                      },
+                    )
+                  }
+                >
+                  計画だけ作成
+                </button>
+                {ref && (
+                  <>
+                    <p>
+                      {proposal.error?.message ||
+                        proposal.data?.notice ||
+                        proposal.data?.phase ||
+                        "計画中"}
+                    </p>
+                    <pre>
+                      {JSON.stringify(proposal.data?.proposal, null, 2)}
+                    </pre>
+                    <button
+                      disabled={!proposal.data?.canAccept}
+                      onClick={() =>
+                        send("auto.acceptProposal", ref, (r) => {
+                          sessionStorage.removeItem("proposal");
+                          refer(null);
+                          opened(r);
+                        })
+                      }
+                    >
+                      計画を採用
+                    </button>
+                    <button
+                      onClick={() => {
+                        sessionStorage.removeItem("proposal");
+                        refer(null);
+                      }}
+                    >
+                      表示を解除（実行は継続）
+                    </button>
+                  </>
+                )}
+              </details>
+            </>
+          )}
+          {s.demo || profile ? (
+            <>
+              <label>
+                開発目標
+                <textarea
+                  maxLength={s.demo ? 160 : 4000}
+                  value={goal}
+                  rows={4}
+                  placeholder="例　請求書に配送先の住所を追加"
+                  onChange={(e) => write(e.target.value)}
+                />
+              </label>
+              {profile && (
+                <>
+                  <p>
+                    {profile.config.publication?.remote} →{" "}
+                    {profile.config.publication?.baseBranch} ·{" "}
+                    {profile.config.convergenceMode ? "順次実装" : "並列実装可"}{" "}
+                    · 自動マージ{" "}
+                    {profile.config.finalization?.autoMerge ? "有効" : "無効"}
+                  </p>
+                  <p>
+                    {["git.push", "github.pr.create", "github.pr.merge"]
+                      .map(
+                        (k) =>
+                          k +
+                          "　" +
+                          ((profile.permissions.actions as any)?.[k] ??
+                            profile.permissions.default),
+                      )
+                      .join("　/　")}
+                  </p>
+                </>
+              )}
+              {active && (
+                <p>進行中または一時停止中の目標を先に完了してください。</p>
+              )}
+              <button
+                className="primary"
+                disabled={!goal.trim() || active}
+                onClick={() =>
+                  s.demo
+                    ? create({
+                        id: "demo-" + uuid(),
+                        title: goal,
+                        maxQcRounds: 3,
+                        maxParallelByRole: {
+                          planner: 1,
+                          implementer: 2,
+                          architect: 1,
+                          reviewer: 1,
+                        },
+                        tasks: [
+                          {
+                            id: "task",
+                            title: goal,
+                            kind: "implementation",
+                            role: "implementer",
+                            dependsOn: [],
+                          },
+                        ],
+                      })
+                    : confirm(
+                        "計画の検証後に実装を開始します。表示された権限で実行しますか？",
+                      ) &&
+                      send(
+                        "auto.quick.start",
+                        { goal, requestId: uuid() },
+                        (r) => select(r.workflowId),
+                      )
+                }
+              >
+                {s.demo ? "デモタスクを作成" : "計画して実行"}
+              </button>
+            </>
+          ) : (
+            <p>
+              {destination
+                ? "目標を実行するには設定を保存してください。"
+                : "公開を伴う自動実行は無効です。"}
+              <button onClick={() => set({ page: "設定" })}>設定を開く</button>
+            </p>
+          )}
+          <h4>ワークフローを取り込む</h4>
+          <textarea
+            rows={9}
+            placeholder="Workflow JSON"
+            value={text}
+            onChange={(e) => edit(e.target.value)}
+          />
+          <button disabled={!text.trim()} onClick={() => parse(text, create)}>
+            検証して取り込む
+          </button>
+        </>
+      )}
+      {w && (
+        <button onClick={() => set({ page: "Orchestra" })}>作業に戻る</button>
+      )}
+    </section>
+  );
+}
+createRoot(document.getElementById("root")!).render(
+  <QueryClientProvider client={cache}>
+    <App />
+  </QueryClientProvider>,
+);

@@ -676,3 +676,47 @@ test('ADR19 runtime capacity hint defers new sessions without changing operator 
   free=true;await engine.tick(x.status());assert.equal(count,1);assert.equal(x.status().enabled,false);await engine.stop();
  }finally{x.close();}
 });
+test("Profiled rework receives the failed evidence but the next QC stays independent",async()=>{
+  const {projectProfile}=await import("../studio/profiles.mjs");
+  const q=projectProfile({models:[{provider:"faux",model:"faux-1"}]},"sample");
+  const wf=structuredClone(definition);
+  wf.tasks[0].acceptanceCriteria=["works with zero","works with negatives"];
+  const x=setup(wf,{...config,...q});
+  try{
+    await x.tick(); await x.tick();x.settled("impl-api-1");await x.tick();await x.tick();
+    const qc=x.settled("qc-api-1");
+    x.ledger.recordReport(qc,{kind:"qc",runId:qc.runId,verdict:"fail",at:Date.now(),
+      summary:"Regression",counterexample:"negative inputs",checks:[
+        {id:1,verdict:"pass",file:"lib.js",line:1,evidence:"Handles zero"},
+        {id:2,verdict:"fail",file:"lib.js",line:2,evidence:"Drops signed values"}]});
+    await x.tick();await x.tick();await x.tick();
+    assert.match(x.launches[2].prompt,/Drops signed values/);
+    assert.match(x.launches[2].contract.instructions,/root cause/);
+    assert.notEqual(x.launches[0].contract.testFile,x.launches[2].contract.testFile);
+    x.settled("impl-api-2");await x.tick();await x.tick();
+    assert.doesNotMatch(x.launches[3].prompt,/Drops signed values/);
+    assert.equal(x.launches[3].contract.testFile,x.launches[2].contract.testFile);
+    const q2=x.settled("qc-api-2");
+    x.ledger.recordReport(q2,{kind:"qc",runId:q2.runId,verdict:"pass",at:Date.now(),summary:"No checks"});
+    await x.tick();
+    assert.match(x.status().status,/Incomplete criterion/);
+    assert.equal(x.wf().tasks.api.status,"awaiting_qc");
+  }finally{x.close();}
+});
+test("An inconclusive profile review pauses automation before another attempt",async()=>{
+  const {projectProfile}=await import("../studio/profiles.mjs");
+  const q=projectProfile({models:[{provider:"faux",model:"faux-1"}]},"sample");
+  const wf=structuredClone(definition);
+  wf.tasks[0].acceptanceCriteria=["A","B"];
+  const x=setup(wf,{...config,...q});
+  try{
+    await x.tick();await x.tick();x.settled("impl-api-1");await x.tick();await x.tick();
+    const qc=x.settled("qc-api-1");
+    x.ledger.recordReport(qc,{kind:"qc",runId:qc.runId,verdict:"inconclusive",at:Date.now(),
+      summary:"Cannot verify dependencies",counterexample:"Empty input",checks:[1,2].map(id=>({id,verdict:"inconclusive",file:"a.js",line:1,evidence:"Dependency unavailable"}))});
+    await x.tick();await x.tick();
+    assert.equal(x.status().enabled,false);
+    assert.match(x.status().status,/Inconclusive QC/);
+    assert.equal(x.launches.length,2);
+  }finally{x.close();}
+});

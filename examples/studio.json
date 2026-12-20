@@ -1,0 +1,7 @@
+{
+  "project": "/home/owner/projects/disposable-repo",
+  "state": "/home/owner/.local/state/micromanager/disposable-repo",
+  "models": [{"provider": "openai", "model": "REPLACE_WITH_AUTHORIZED_MODEL_ID"}],
+  "publication": [],
+  "localRetention": {"autoReclaimWorktrees": false}
+}

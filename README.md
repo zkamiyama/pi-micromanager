@@ -1,5 +1,29 @@
 # pi-micromanager
 
+## Multi-project Studio
+
+On Linux or WSL, install Node.js 22.19+, Git, Bubblewrap and Pi. Run `npm ci` and `npm run build`. Sign in with Pi and adapt [workspace.json](examples/workspace.json) to your own absolute paths. Start with `npm run studio -- /absolute/path/to/workspace.json` and open the private URL printed in the terminal. Keep the fragment secret.
+
+- The house opens the workspace chat and inbox. Select a project for context, describe changes across projects and inspect each proposed destination and dependency before choosing **Start**. **Manual** prepares a single task without calling the planner.
+- The planner sends the request, recent chat context, project IDs and task summaries to the selected planner model. Starting tasks may incur further charges. The planner cannot grant permissions. Review each commit request individually. Git integration and publication are separate from task completion.
+- For existing repositories set `projects` to a map such as `{"alpha":"/home/owner/code/alpha"}`. Omit `newProjectRoot` to forbid creation. Use disjoint directories for existing repositories, Studio, private state and new projects. State and creation directories must be owner-only (0700). Use a separate state directory per configuration. Keep the Pi auth file private and outside these roots.
+- Drag a node, scroll to zoom and double-click to maximize. Use **Now** to steer a running session or **Next** to queue a follow-up. Project and task records survive restart. Workspace chat, drafts and unstarted plans last only for the page session. Activity shows recent records (up to 60 per session). A task may have a separate QC run. The default Node profile requires a witnessed failing test, green rerun, sandboxed `node --test` and independent cited QC. See [quality profiles, Python, Lean and evidence](docs/adr/0022-workspace-quality.md) for role and project configuration.
+- Run `npm run test:studio` for browser tests. With explicit account authorization, `node tests/workspace-browser.mjs --use-luna` uses the signed-in owner's model to plan two temporary repositories, checks the UI and rejects one pending request. It removes the temporary repositories after the test.
+
+## Standalone Studio
+
+Try the Japanese UI on Linux or WSL with Node.js 22.19+ and npm. No running PI WEB server or model credentials are needed for the demo.
+
+```sh
+npm ci
+npm run build
+npm run studio
+```
+
+Open the private loopback URL printed in the terminal. Start a task in Orchestra, simulate tests and QC, then inspect dependencies in Workflow and events in Journal. For a portable simulation, run `npm run demo:html` and open `dist/micromanager-demo.html`. Reloading the file clears its state.
+
+For real local work, follow [Studio setup and verification](docs/adr/0021-standalone-studio.md) and adapt [the example configuration](examples/studio.json). Run `npm run studio -- /absolute/path/to/config.json`. This mode can change files and start paid model runs. Keep the printed URL private.
+
 > **Local-owner product scope:** [ADR-0020](docs/adr/0020-local-owner-durable-product.md) selects single-owner Windows/WSL, Durable-only supported automation, local artifacts and Git ADR links. The explicit `local-owner` profile provides the [local Journal and owned-resource lifecycle](docs/LOCAL_OWNER_OPERATION.md), tested by [CI-first acceptance](docs/LOCAL_OWNER_CI_ACCEPTANCE.md). Qualification of the owner's particular WSL installation remains a separate post-merge check; no blanket production-safety guarantee is implied.
 
 > **Current execution contract (ADR-0016):** host verification defaults to Linux Bubblewrap (`test.execution:"sandbox"`); there is no automatic privileged fallback. Final PR merges use synchronous exact-SHA REST requests rather than new deferred `--auto` reservations. `autoMerge:false` still observes a human merge. See [R01–R23 remediation](docs/AUDIT_REMEDIATION_R01_R23.md) for recovery, limits and migration.

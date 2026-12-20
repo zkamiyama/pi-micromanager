@@ -157,7 +157,7 @@ export async function runHosted(args){
      if(!final?.lastQc||final.lastQc.verdict!=='pass')fail('publication-qc-unproved');
      if(status.config.publication.baseBranch!==trial.base||status.config.publication.remote!=='origin')fail('publication-config-changed');
      assertApproval(a,trial,final.lastQc.headSha);observedFinalSha=a.headSha;
-     await host.peer('auto.permission.decide',{approvalId:a.id,decision:'approved'});
+     await host.peer('auto.permission.decide',{workflowId:a.workflowId,approvalId:a.id,decision:'approved'});
      facts.checks.publicationApproved=true;
     }
     if(Object.values(wf.tasks).every(t=>t.status==='integrated')){finished=true;break;}

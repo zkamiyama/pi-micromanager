@@ -1,0 +1,308 @@
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join, resolve, basename } from "node:path";
+import { secureControlPlane } from "../dist/pi-web/secure-control.js";
+import { createControlPlane } from "../dist/pi-web/control-plane.js";
+import { guardedHostExecution } from "../dist/security/host-execution.js";
+import { parseProductionPolicy, isWithin } from "../dist/security/policy.js";
+import { assertWorkspaceBoundary } from "../dist/security/workspace-boundary.js";
+import { gitValue } from "../dist/automation/git.js";
+import { AutopilotLedger, automationScope } from "../dist/automation/ledger.js";
+
+const digest = (s, n = 16, algorithm = "sha256") =>
+  createHash(algorithm).update(s).digest("hex").slice(0, n);
+function execute({
+  file,
+  args,
+  cwd,
+  env,
+  signal,
+  unsetEnv = [],
+  timeoutMs = 30000,
+}) {
+  const vars = { ...process.env, ...env };
+  for (const key of unsetEnv) delete vars[key];
+  return new Promise((done, fail) => {
+    const child = execFile(
+      file,
+      args,
+      {
+        cwd,
+        env: vars,
+        timeout: timeoutMs,
+        maxBuffer: 4194304,
+        killSignal: "SIGKILL",
+      },
+      (err, stdout, stderr) => {
+        signal.removeEventListener("abort", stop);
+        if (err && typeof err.code !== "number") return fail(err);
+        done({
+          exitCode: err?.code ?? 0,
+          signal: null,
+          stdout,
+          stderr,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+        });
+      },
+    );
+    function stop() {
+      child.kill("SIGKILL");
+    }
+    signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) stop();
+  });
+}
+export async function localHost({ project, state, ...settings }, notify) {
+  const root = realpathSync(project),
+    packageRoot = realpathSync(fileURLToPath(new URL("..", import.meta.url)));
+  const id = digest(root),
+    dataDirectory = resolve(state);
+  const productionSecurity = {
+    ...settings,
+    mode: "local-owner",
+    projectRoots: [root],
+  };
+  const policy = parseProductionPolicy(productionSecurity);
+  if (
+    isWithin(root, dataDirectory) ||
+    isWithin(dataDirectory, root) ||
+    isWithin(packageRoot, dataDirectory) ||
+    isWithin(root, packageRoot)
+  )
+    throw Error("Keep the project, state and Studio installation separate");
+  const controller = new AbortController(),
+    signal = controller.signal;
+  const host = {
+    packageRoot,
+    dataDirectory,
+    lifetimeSignal: signal,
+    settings: { productionSecurity },
+    logger: console,
+    execFile: execute,
+  };
+  const safe = { ...host, execFile: guardedHostExecution(execute, policy) };
+  if (
+    realpathSync(
+      await gitValue(safe, root, ["rev-parse", "--show-toplevel"]),
+    ) !== root
+  )
+    throw Error("Select the Git root");
+  const main = {
+    id: "main",
+    projectId: id,
+    path: root,
+    isMain: true,
+    name: basename(root),
+  };
+  const ctxProject = { id, path: root, name: basename(root) };
+  const prefix =
+    join(
+      dataDirectory,
+      "managed-worktrees",
+      digest(automationScope(id, main.id)),
+    ) + "/";
+  const key = (path) => digest(id + ":" + path, 12, "sha1");
+  async function lookup({ projectId, workspaceId }) {
+    if (projectId !== id) throw Error("Wrong project");
+    if (workspaceId === main.id)
+      return { project: ctxProject, workspace: main };
+    const data = await gitValue(safe, root, [
+      "worktree",
+      "list",
+      "--porcelain",
+      "-z",
+    ]);
+    const matches = data
+      .split("\0")
+      .filter((f) => f.startsWith("worktree "))
+      .map((f) => f.slice(9))
+      .filter((p) => p.startsWith(prefix) && key(p) === workspaceId);
+    if (matches.length !== 1) throw Error("Unregistered managed worktree");
+    const path = assertWorkspaceBoundary(
+      policy,
+      root,
+      matches[0],
+      dataDirectory,
+      packageRoot,
+    );
+    return {
+      project: ctxProject,
+      workspace: {
+        id: workspaceId,
+        projectId: id,
+        path,
+        isMain: false,
+        provider: { id: "git", metadata: { isGitWorktree: true } },
+      },
+    };
+  }
+  // Local capability identifiers are internal to this adapter. No native session transport.
+  const server = secureControlPlane(
+    createControlPlane({
+      sessions: { id: "pi-sessions" },
+      events: { id: "pi-session-events" },
+      workspaces: { id: "workspaces" },
+    }),
+  );
+  const runtime = await server.activate(host);
+  try {
+    assertWorkspaceBoundary(policy, root, root, dataDirectory, packageRoot);
+    await runtime.start({
+      signal,
+      capabilities: {
+        resolve: (cap) =>
+          cap.id === "workspaces" ? { version: 1, resolve: lookup } : undefined,
+      },
+    });
+    const ctx = { project: ctxProject, workspace: main, signal };
+    const events = await runtime.peer.openChannel({
+      ...ctx,
+      operation: "agents.events",
+      input: null,
+      send: notify,
+    });
+    const request = (operation, input) =>
+      runtime.peer.request({ ...ctx, operation, input });
+    return {
+      label: basename(root),
+      models: policy.models,
+      destinations: policy.publication,
+      request,
+      async workspace(path) {
+        const r = await lookup({ projectId: id, workspaceId: key(path) });
+        if (r.workspace.path !== path) throw Error("Workspace mismatch");
+        return r.workspace;
+      },
+      async metrics() {
+        const runs = await request("agents.list", { view: "all" });
+        const ledger = new AutopilotLedger(
+          join(dataDirectory, "autopilot.sqlite"),
+        );
+        try {
+          const revisions = new Map();
+          for (const b of runs) {
+            if (b.phase !== "sealed" || !["implementer", "qc"].includes(b.seat))
+              continue;
+            const ver = ledger.findLaunch(b)?.contract?.version;
+            if (
+              !ver ||
+              !b.evidenceRef ||
+              ledger.evidence(b)?.ref !== b.evidenceRef
+            )
+              continue;
+            const op = ledger.preparedTransition(b)?.action;
+            const row = revisions.get(ver) ?? {
+              version: ver,
+              attempts: 0,
+              green: 0,
+              reviews: 0,
+              passed: 0,
+              inconclusive: 0,
+            };
+            if (op?.type === "implementation_finished") {
+              row.attempts++;
+              if (op.testsPassed) row.green++;
+            }
+            if (op?.type === "qc_finalized") {
+              row.reviews++;
+              if (op.verdict === "pass") row.passed++;
+              if (op.verdict === "inconclusive") row.inconclusive++;
+            }
+            revisions.set(ver, row);
+          }
+          return [...revisions.values()];
+        } finally {
+          ledger.close();
+        }
+      },
+      async inspect(workflowId, taskId) {
+        const workflow = await request("get", workflowId);
+        if (!Object.hasOwn(workflow.tasks, taskId)) throw Error("Unknown task");
+        const runs = (await request("agents.list", { view: "all" })).filter(
+          (r) => r.workflowId === workflowId && r.taskId === taskId,
+        );
+        const ledger = new AutopilotLedger(
+          join(dataDirectory, "autopilot.sqlite"),
+        );
+        try {
+          const record = ledger.get(id, main.id, workflowId);
+          const cfg = record?.config;
+          return {
+            models: cfg?.models,
+            test: cfg?.test,
+            version: cfg?.quality?.version,
+            tdd: cfg?.quality?.tdd,
+            proof: cfg?.quality?.proof,
+            runs: runs.map((b) => {
+              const job = ledger.findLaunch(b);
+              const evidence = ledger.evidence(b);
+              const prepared = ledger.preparedTransition(b);
+              const report = ledger.report(b);
+              return {
+                id: b.runId,
+                phase: b.phase,
+                seat: b.seat,
+                contract: job?.contract,
+                model: job?.model,
+                prompt: job?.prompt,
+                sha: job?.headSha,
+                red: ledger.qualityReceipt(b, "red"),
+                verification:
+                  b.phase === "sealed" &&
+                  b.evidenceRef &&
+                  b.evidenceRef === evidence?.ref
+                    ? JSON.parse(
+                        ledger.qualityReceipt(b, "verification") ?? "null",
+                      )
+                    : null,
+                report: report?.kind === "qc" ? report : undefined,
+                evidence:
+                  evidence?.ref === b.evidenceRef ? evidence : undefined,
+                action: prepared?.action,
+              };
+            }),
+          };
+        } finally {
+          ledger.close();
+        }
+      },
+      async diff(workflowId, runId) {
+        const runs = await request("agents.list", { view: "all" });
+        const run = runs.find(
+          (r) => r.workflowId === workflowId && r.runId === runId,
+        );
+        if (!run) throw Error("Unknown run");
+        const ws = (
+          await lookup({ projectId: id, workspaceId: run.workspaceId })
+        ).workspace;
+        if (ws.isMain) throw Error("No isolated worktree");
+        const wf = await request("get", workflowId);
+        const sha = wf.tasks[run.taskId]?.lastQc?.headSha;
+        if (!sha || !/^[0-9a-f]{40,64}$/.test(sha))
+          throw Error("QC commit unavailable");
+        return (
+          await gitValue(safe, ws.path, [
+            "show",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--format=short",
+            sha,
+            "--",
+          ])
+        ).slice(0, 120000);
+      },
+      async close() {
+        events.close();
+        controller.abort();
+        await runtime.dispose(new AbortController().signal);
+      },
+    };
+  } catch (e) {
+    controller.abort();
+    await runtime.dispose(new AbortController().signal);
+    throw e;
+  }
+}
