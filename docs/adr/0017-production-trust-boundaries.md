@@ -14,6 +14,36 @@ Persist request/tool/input/deadline limits independently of model reports. At ru
 
 Pin CI actions to verified upstream full SHAs, do not persist checkout credentials, and distinguish mandatory successful isolation from portable refusal tests. Publish controls and unknowns through a readiness projection rather than an unconditional safe boolean.
 
+## Checking isolation after a restart
+
+Before a production or local-owner Run accepts its first input or resumes
+pending work, the Durable host checks the current Workspace and runs a
+read-only Bubblewrap probe. A refusal blocks dispatch. The original session
+and its limits remain in place. Resolving an already completed input requires
+no new execution. Keep the existing hold and approval rules when resolving a
+failed check.
+
+Run this drill on the intended Linux or WSL host after building the project.
+
+```sh
+MM_REQUIRE_SANDBOX=1 node --test --test-name-pattern='Production recovery' tests/production-runtime.test.mjs
+```
+
+All three tests must pass. Two reject a Workspace that grew beyond its limit
+before recovery. The third reopens a configured session, checks refusal,
+removes the oversized fixture, then runs a synthetic worker. It checks that
+the worker sees its own network namespace, cannot see a private host marker
+and writes exactly once across another reopen. This exercises a Durable host
+restart within the test process. It uses a simulated model and does not
+certify the full deployment.
+
+[Laadan and Nieh](https://www.usenix.org/conference/2007-usenix-annual-technical-conference/transparent-checkpoint-restart-multiple-processes)
+describe the operating system dependencies of checkpointed processes. The
+drill follows the [CRIU test pattern](https://www.criu.org/ZDTM_Test_Suite)
+of preparing a known state, restoring it and checking what survived. The
+[host capability check](https://www.criu.org/Check_the_kernel) is separate
+from the saved state. Micromanager restores application records in SQLite.
+
 ## Consequences
 
 Existing unsafe/YOLO profiles and old unproved input inventories require explicit migration. Production tools have a bounded subset of repository functionality; native arbitrary extensions, network-dependent tool setup, executable Git filters, and unrestricted Git commands are not supported there. Intentional refusal is preferable to a hidden privileged fallback.

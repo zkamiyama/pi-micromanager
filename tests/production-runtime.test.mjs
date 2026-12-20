@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,readlinkSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {parseProductionPolicy,installProductionPolicy} from '../dist/security/policy.js';
 import {createModels} from '@earendil-works/pi-ai/models';
 import {fauxProvider,fauxAssistantMessage,fauxToolCall,fauxText} from '@earendil-works/pi-ai/providers/faux';
 import {AgentRegistry} from '../dist/runtime/registry.js';
@@ -11,20 +12,105 @@ import {DurableRunHost} from '../dist/runtime/durable-runner.js';
 import {DEFAULT_LIMITS} from '../dist/security/run-safety.js';
 function fixture(limits,lifetimeSignal,tokensPerSecond=100000,kind='qc'){
  const root=mkdtempSync(join(tmpdir(),'mm-runtime-proof-')),cwd=join(root,'work');mkdirSync(cwd);writeFileSync(join(cwd,'source.txt'),'source');
- const agents=new AgentRegistry(join(root,'agents.sqlite')),ledger=new AutopilotLedger(join(root,'ledger.sqlite'));
+ const state=join(root,'state');mkdirSync(state,{mode:0o700});
+ const agents=new AgentRegistry(join(state,'agents.sqlite')),ledger=new AutopilotLedger(join(state,'ledger.sqlite'));
  const faux=fauxProvider({tokensPerSecond}),models=createModels();models.setProvider(faux.provider);
  const events=[];
- const callbacks={dataDirectory:root,agents,ledger,models,lifetimeSignal,...(limits?{limits}:{}),
+ const callbacks={dataDirectory:state,agents,ledger,models,lifetimeSignal,...(limits?{limits}:{}),
   activity(b,e){events.push(e);agents.record(b,e);},changed(){},report(b,r){ledger.recordReport(b,r);},wake(){}};
  let host=new DurableRunHost(callbacks);
- const planning=kind==='planning',runId=planning?'plan-a-1':'qc-a-1';
+ const seat=kind==='implementation'?'implementer':kind==='planning'?'planner':'qc';
+ const runId=seat==='implementer'?'impl-a-1':seat==='planner'?'plan-a-1':'qc-a-1';
  const reservation={projectId:'p',orchestraWorkspaceId:'o',workflowId:'wf',taskId:'a',
-  runId,workspaceId:'wt',seat:planning?'planner':'qc',requestId:'auto:'+runId};
+  runId,workspaceId:'wt',seat,requestId:'auto:'+runId};
  const launch={reservation,cwd,kind,model:{provider:'faux',model:'faux-1'},prompt:'Review source and report.'};
  const current=()=>agents.getRun('p','o','wf',runId);
  const wait=async f=>{const end=Date.now()+12000;while(Date.now()<end){const r=f();if(r)return r;await new Promise(r=>setTimeout(r,20));}throw Error('Runtime proof condition timed out');};
- return {agents,ledger,faux,events,launch,current,wait,get host(){return host;},async reopen(signal){await host.close();if(signal)callbacks.lifetimeSignal=signal;host=new DurableRunHost(callbacks);},async close(){await host.close();agents.close();ledger.close();rmSync(root,{recursive:true,force:true});}};
+ return {state,agents,ledger,faux,events,launch,current,wait,get host(){return host;},async reopen(signal){await host.close();if(signal)callbacks.lifetimeSignal=signal;host=new DurableRunHost(callbacks);},async close(){await host.close();agents.close();ledger.close();rmSync(root,{recursive:true,force:true});}};
 }
+
+function protectWorkspace(x){
+ const {cwd,model}=x.launch;
+ return installProductionPolicy(x.state,parseProductionPolicy({
+  mode:'production',projectRoots:[cwd],models:[model],maxWorkspaceBytes:1024*1024,
+ }));
+}
+
+async function parkBeforeInput(x){
+ await assert.rejects(x.host.launch({...x.launch,assertAdmitted(){
+  if(x.current()?.phase==='configured')throw Error('Pause before input');
+ }}),/Pause before input/);
+ assert.equal(x.faux.state.callCount,0);
+ return x.current();
+}
+
+for(const interrupted of [false,true]){
+ test('Production recovery rechecks Workspace before '+(interrupted?'pending work':'first input'),async()=>{
+  const x=fixture(undefined,undefined,10);
+  let uninstall;
+  try{
+   // Seed a real checkpoint without requiring namespaces on the portable job.
+   // The host being tested starts under the production policy below.
+   if(interrupted){
+    x.faux.setResponses([fauxAssistantMessage('Delayed response '.repeat(500))]);
+    await x.host.launch(x.launch);
+    await x.wait(()=>x.faux.state.callCount===1);
+    await x.host.stopRun(x.current());
+   }else await parkBeforeInput(x);
+   const original=x.current(),before=x.faux.state.callCount;
+   await x.host.close();
+   uninstall=protectWorkspace(x);
+   writeFileSync(join(x.launch.cwd,'oversized'),Buffer.alloc(1024*1024+1));
+   await x.reopen();
+   x.faux.setResponses([fauxAssistantMessage('Unexpected recovery')]);
+   await assert.rejects(interrupted
+    ?x.host.reconnect(original,x.launch.cwd,'qc')
+    :x.host.resumeUnstarted(original,x.launch),/Workspace byte budget/);
+   assert.equal(x.faux.state.callCount,before);
+   assert.equal(x.current().sessionId,original.sessionId);
+   assert.equal(x.current().phase,original.phase);
+   assert.equal(x.host.connected(original.sessionId),false);
+  }finally{await x.close();uninstall?.();}
+ });
+}
+
+if(process.env.MM_REQUIRE_SANDBOX==='1'){
+ test('Production recovery runs the original input once in a fresh isolated worker',async()=>{
+  const x=fixture(undefined,undefined,100000,'implementation'),uninstall=protectWorkspace(x);
+  const cwd=x.launch.cwd,marker=join(x.state,'host-only'),oversized=join(cwd,'oversized');
+  try{
+   writeFileSync(marker,'synthetic');
+   const original=await parkBeforeInput(x);
+   await x.reopen();
+   writeFileSync(oversized,Buffer.alloc(1024*1024+1));
+   await assert.rejects(x.host.resumeUnstarted(original,x.launch),/Workspace byte budget/);
+   assert.equal(x.faux.state.callCount,0);
+   rmSync(oversized);
+   writeFileSync(join(cwd,'probe.cjs'),`
+    const fs=require('node:fs'),assert=require('node:assert/strict');
+    assert.equal(process.cwd(),'/workspace');
+    assert.equal(fs.existsSync(${JSON.stringify(marker)}),false);
+    assert.notEqual(fs.readlinkSync('/proc/self/ns/net'),${JSON.stringify(readlinkSync('/proc/self/ns/net'))});
+    fs.appendFileSync('proof','isolated');
+   `);
+   x.faux.setResponses([
+    fauxAssistantMessage([fauxToolCall('bash',{command:'node probe.cjs'},{id:'probe'})],{stopReason:'toolUse'}),
+    fauxAssistantMessage('Finished'),
+   ]);
+   await x.host.resumeUnstarted(original,x.launch);
+   await x.wait(()=>x.current()?.phase==='settled');
+   x.host.assertProvedCompleted(x.current());
+   assert.equal(x.current().sessionId,original.sessionId);
+   // Reconciling an already settled input must not start work or require a new sandbox.
+   await x.reopen();
+   writeFileSync(oversized,Buffer.alloc(1024*1024+1));
+   assert.equal(await x.host.reconnect(x.current(),cwd,'implementation'),'settled');
+   assert.equal(x.faux.state.callCount,2);
+   assert.equal(readFileSync(join(cwd,'proof'),'utf8'),'isolated');
+  }finally{await x.close();uninstall();}
+ });
+}
+
 test('S01 real Harness: provisional QC PASS followed by terminal provider error never settles successfully',async()=>{
  const x=fixture();try{
  x.faux.setResponses([fauxAssistantMessage([fauxToolCall('mm_qc_report',{verdict:'pass',summary:'Provisional result'},{id:'report'})],{stopReason:'toolUse'}),

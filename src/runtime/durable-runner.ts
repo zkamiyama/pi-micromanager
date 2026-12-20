@@ -25,7 +25,7 @@ import {productionPolicy,assertProductionModel} from "../security/policy.js";
 import {validateModelAuthFile} from "../security/auth-source.js";
 import {verifyQuality} from "./quality-checks.js";
 import {productionTools} from "./production-tools.js";
-import {sandboxExec,inspectSandboxWorkspace} from "../security/sandbox.js";
+import {sandboxExec,type SandboxLimits} from "../security/sandbox.js";
 import {reportTools} from "./durable-reports.js";
 import {withModelBudget} from "../security/model-boundary.js";
 import {validateDiagnosticBudget} from "../core/automatic-diagnosis.js";
@@ -381,6 +381,13 @@ export class DurableRunHost {
     });
     return live.completion;
   }
+  // A saved conversation proves no capability of the current host.
+  // sandboxExec inspects the Workspace before starting the read-only probe.
+  private async checkSandbox(cwd:string,limits:SandboxLimits):Promise<void>{
+    const probe=await sandboxExec(cwd,["/bin/true"],true,limits,this.stopSignal.signal);
+    if(probe.exitCode!==0)throw new Error("Production sandbox preflight failed");
+    this.assertLive();
+  }
   async launch(spec:DurableLaunch):Promise<AgentBinding>{
     this.assertLive();
     const capacityPolicy=productionPolicy(this.options.dataDirectory);
@@ -395,11 +402,7 @@ export class DurableRunHost {
     if(!spec.prompt.trim()||spec.prompt.length>16000||!isAbsolute(spec.cwd)||realpathSync(spec.cwd)!==resolve(spec.cwd))
       throw new Error("Invalid bounded prompt or canonical Worktree");
     const production=productionPolicy(this.options.dataDirectory);
-    if(production){
-      inspectSandboxWorkspace(spec.cwd,production.maxWorkspaceBytes);
-      const probe=await sandboxExec(spec.cwd,["/bin/true"],true,production,this.stopSignal.signal);
-      if(probe.exitCode!==0)throw new Error("Production sandbox preflight failed");
-    }
+    if(production)await this.checkSandbox(spec.cwd,production);
     this.assertLive();spec.assertAdmitted?.();
     if(production)assertStorageAdmission(this.options.dataDirectory,production.storage);
     const startedAt=Date.now();
@@ -434,6 +437,7 @@ export class DurableRunHost {
       binding.effort&&binding.effort!==spec.model.effort)throw new Error("Recovery model identity changed");
     const live=await this.open(binding,spec.cwd,spec.kind,spec.model),key=sessionHash(spec.reservation);
     try{
+      if(capacityPolicy)await this.checkSandbox(spec.cwd,capacityPolicy);
       const entries=await live.root.entries({},1,undefined,BACKGROUND_CONTEXT);
       const inspection=await live.harness.inspect(BACKGROUND_CONTEXT);
       if(entries.items.length||inspection.tasks.length||inspection.submissions.length||live.verified)
@@ -475,9 +479,15 @@ export class DurableRunHost {
       });
       if(uncertain)throw new Error("Interrupted non-replay-safe Durable Tool requires human reconciliation");
       if(!this.safety.inputs(key).includes("mm:"+key))throw new Error("Legacy input inventory is unproved; no automatic replay");
-      if(inspection.tasks.length||inspection.submissions.length)this.safety.assertActive(key);
+      const pending=inspection.tasks.length>0||inspection.submissions.length>0;
+      if(pending){
+        const policy=productionPolicy(this.options.dataDirectory);
+        if(policy)await this.checkSandbox(cwd,policy);
+        if(live.closed)throw new Error("Durable Run stopped during recovery");
+        this.safety.assertActive(key);
+      }
       live.verified=true;
-      if(inspection.tasks.length||inspection.submissions.length){live.harness.resume();void this.supervise(live);return "running";}
+      if(pending){live.harness.resume();void this.supervise(live);return "running";}
       await this.supervise(live);
       const current=this.current(binding)!;
       return current.phase==="settled"||current.phase==="sealed"?"settled":"uncertain";
