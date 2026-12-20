@@ -336,13 +336,16 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
           !["PATH","SystemRoot","WINDIR","COMSPEC","PATHEXT","LANG","LC_ALL","TMPDIR","TEMP","TMP"].includes(key)),
       });
       assertTestEnvironment(config.test,result);
+      const suite=result.exitCode===0&&!result.signal&&!result.stdoutTruncated&&!result.stderrTruncated;
+      const required=config.quality&&task?.spec.kind==="implementation"&&!task.spec.systemPurpose;
+      if(required&&!options.durable)throw Error("Missing quality verifier");
+      const quality=required?await options.durable!.qualityCheck(binding,w.path,suite,host.lifetimeSignal):undefined;
       const after=await snapshot(w.path);
       const clean=before.clean&&after.clean&&before.sha===after.sha;
-      const testsPassed=result.exitCode===0&&!result.signal&&
-        !result.stdoutTruncated&&!result.stderrTruncated;
+      const testsPassed=quality?.passed??suite;
       // Output may contain credentials or proprietary code. Persist finite
       // fingerprints and exit metadata, NOT the raw stdout/stderr or arguments.
-      const details="file="+config.test.file.slice(0,100)+
+      const details=(quality?"quality="+quality.details+" ":"")+"file="+config.test.file.slice(0,100)+
         " argc="+config.test.args.length+
         " exit="+String(result.exitCode)+
         " truncated="+String(result.stdoutTruncated||result.stderrTruncated)+

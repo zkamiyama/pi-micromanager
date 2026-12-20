@@ -1,0 +1,1 @@
+Start from the most recent failure evidence. Identify the root cause and reproduce it with a regression test. Check adjacent cases and preserve existing successful behavior. Explain what failed and how the new test would catch a recurrence. If the contract is contradictory, report the blocker rather than weakening a check.

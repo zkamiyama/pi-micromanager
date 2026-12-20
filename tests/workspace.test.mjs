@@ -15,12 +15,26 @@ test("Cross-project plan, launch, approval isolation and restart", async (t) => 
     newProjectRoot: join(dir, "projects"),
     models: [{ provider: "faux", model: "faux-1" }],
   };
+  const spec = {
+    requirements: "Add fixture",
+    constraints: "No network",
+    nonGoals: "No publish",
+  };
   const tasks = ["alpha", "beta"].map((project) => ({
     project,
     goal: "Make a fixture",
     steps: [
-      { title: "Create fixture", check: "fixture exists" },
-      { title: "Document fixture", check: "readme exists", after: [1] },
+      {
+        ...spec,
+        title: "Create fixture",
+        criteria: ["fixture exists", "Contents are stable"],
+      },
+      {
+        ...spec,
+        title: "Document fixture",
+        criteria: ["readme exists", "References fixture"],
+        after: [1],
+      },
     ],
   }));
   let w = await workspace(

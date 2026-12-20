@@ -1,0 +1,207 @@
+import { createHash } from "node:crypto";
+import type { TaskSpec } from "../core/workflow.js";
+export const digest = (value: string) =>
+  createHash("sha256").update(value).digest("hex");
+export type Proof = { file: string; theorem: string; statement: string };
+export type Quality = {
+  version: string;
+  implementer: string;
+  qc: string;
+  verifier: string;
+  rework: string;
+  architect: string;
+  planner: string;
+  tdd: "node" | "python" | "off";
+  proof?: Proof;
+  profile: string;
+};
+export type Contract = {
+  version: string;
+  count: number;
+  instructions: string;
+  testFile: string;
+  tdd: Quality["tdd"];
+  proof?: Proof;
+  attempt: number;
+};
+export type Check = {
+  id: number;
+  verdict: "pass" | "fail" | "inconclusive";
+  file: string;
+  line: number;
+  evidence: string;
+};
+export type Review = {
+  count: number;
+  read: (file: string, line: number) => boolean;
+};
+function valid(ok: unknown): asserts ok {
+  if (!ok) throw new Error("Invalid quality contract or evidence");
+}
+export function parseQuality(value: unknown): Quality {
+  const q = value as Quality;
+  valid(q && ["node", "python", "off"].includes(q.tdd));
+  for (const body of [
+    q.planner,
+    q.implementer,
+    q.qc,
+    q.rework,
+    q.architect,
+    q.verifier,
+  ])
+    valid(
+      typeof body === "string" &&
+        body.trim() &&
+        body.length <= 1300 &&
+        !body.includes("\0"),
+    );
+  valid(typeof q.profile === "string" && /^[a-f0-9]{64}$/.test(q.profile));
+  if (q.proof !== undefined) {
+    const p = q.proof;
+    valid(
+      p &&
+        typeof p.file === "string" &&
+        /^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.lean$/.test(p.file) &&
+        p.file.length < 180 &&
+        typeof p.theorem === "string" &&
+        /^[a-zA-Z][\w.]{0,99}$/.test(p.theorem) &&
+        typeof p.statement === "string" &&
+        p.statement.trim() &&
+        p.statement.length <= 400 &&
+        !/[\r\n\0#]/.test(p.statement),
+    );
+  }
+  const data = {
+    planner: q.planner,
+    implementer: q.implementer,
+    qc: q.qc,
+    architect: q.architect,
+    verifier: q.verifier,
+    rework: q.rework,
+    tdd: q.tdd,
+    profile: q.profile,
+    ...(q.proof
+      ? {
+          proof: {
+            file: q.proof.file,
+            theorem: q.proof.theorem,
+            statement: q.proof.statement,
+          },
+        }
+      : {}),
+  };
+  const version = digest(JSON.stringify(data));
+  valid(q.version === undefined || q.version === version);
+  return { ...data, version };
+}
+export function makeContract(
+  q: Quality,
+  w: string,
+  s: TaskSpec,
+  attempt: number,
+  kind: string,
+): Contract {
+  const key = digest(JSON.stringify([w, s.id, attempt])).slice(0, 16);
+  const testFile =
+    q.tdd === "node"
+      ? "test/mm-" + key + ".test.mjs"
+      : q.tdd === "python"
+        ? "test_mm_" + key + ".py"
+        : "";
+  const count = s.acceptanceCriteria?.length ?? 0;
+  valid(count >= 2 && count <= 6);
+  const instructions =
+    kind === "qc" ? q.qc : q.implementer + (attempt > 1 ? "\n" + q.rework : "");
+  return {
+    version: q.version,
+    count,
+    attempt,
+    instructions,
+    tdd: q.tdd,
+    testFile,
+    ...(q.proof ? { proof: q.proof } : {}),
+  };
+}
+export function protocol(c: Contract, kind: string): string {
+  const proof = c.proof
+    ? "\nLean obligation in " +
+      c.proof.file +
+      ": theorem " +
+      c.proof.theorem +
+      " : " +
+      c.proof.statement +
+      ". Use only Std and no additional axioms, holes, directives or unsafe code. The host checks the exact type and axiom list."
+    : "";
+  const test = c.testFile ? "\nReproduction test: " + c.testFile + "." : "";
+  return (
+    test +
+    proof +
+    (kind === "qc"
+      ? "\nRead each cited source range with read. Include a concrete counterexample attempted in counterexample. In mm_qc_report provide checks for EVERY numbered criterion (id starts at 1, verdict, file, actual line number, factual evidence). Cite exact relative paths you read. For pass inspect the reproduction test too. Use inconclusive if facts are missing."
+      : c.testFile
+        ? "\nMANDATORY RED BEFORE IMPLEMENTATION. First create ONLY this new test file using " +
+          (c.tdd === "node"
+            ? "node:test and node:assert/strict"
+            : "Python unittest") +
+          ". Make a real assertion fail against the original checkout (handle missing initial files with an assertion). Call mm_red with no arguments before editing any other file. Wait for confirmed failure. Keep this test unchanged. Then implement, run the focused test and suite, refactor and commit."
+        : "")
+  );
+}
+export function validateReview(
+  verdict: string,
+  items: unknown,
+  count: number,
+  read: Review["read"],
+): Check[] {
+  valid(
+    Array.isArray(items) && items.length === count && count >= 1 && count <= 6,
+  );
+  const seen = new Set();
+  const result = items.map((raw: Check) => {
+    valid(
+      raw &&
+        Number.isInteger(raw.id) &&
+        raw.id >= 1 &&
+        raw.id <= count &&
+        !seen.has(raw.id),
+    );
+    seen.add(raw.id);
+    valid(
+      ["pass", "fail", "inconclusive"].includes(raw.verdict) &&
+        typeof raw.evidence === "string" &&
+        raw.evidence.trim().length > 0 &&
+        raw.evidence.length <= 400,
+    );
+    valid(
+      typeof raw.file === "string" &&
+        raw.file.length <= 240 &&
+        Number.isSafeInteger(raw.line) &&
+        raw.line >= 1 &&
+        read(raw.file, raw.line),
+    );
+    return {
+      id: raw.id,
+      verdict: raw.verdict,
+      file: raw.file,
+      line: raw.line,
+      evidence: raw.evidence,
+    };
+  });
+  valid(
+    verdict ===
+      (result.some((r) => r.verdict === "fail")
+        ? "fail"
+        : result.every((r) => r.verdict === "pass")
+          ? "pass"
+          : "inconclusive"),
+  );
+  return result;
+}
+export function qualityGate(
+  suite: boolean,
+  red: boolean,
+  green: boolean,
+  proof: boolean,
+) {
+  return suite && red && green && proof;
+}

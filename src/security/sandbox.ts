@@ -74,11 +74,18 @@ export async function boundedProcess(file:string,args:readonly string[],options:
   });
 }
 export async function sandboxExec(root:string,argv:readonly string[],readonly:boolean,
-  limits:SandboxLimits,signal?:AbortSignal,input?:string):Promise<ProcessResult>{
+  limits:SandboxLimits,signal?:AbortSignal,input?:string,lean=false):Promise<ProcessResult>{
   inspectSandboxWorkspace(root,limits.maxWorkspaceBytes);
   const empty=mkdtempSync(join(tmpdir(),"mm-git-mask-"));
   try{
     const invocation=sandboxInvocation(root,argv,readonly,empty,limits);
+    if(lean){
+      const root=process.env.MM_LEAN_ROOT;
+      if(!readonly||!root||!isAbsolute(root)||realpathSync(root)!==root||root==="/"||
+        !lstatSync(join(root,"bin/lean")).isFile()||!lstatSync(join(root,"lib/lean")).isDirectory())
+        throw Error("Configure the dedicated Lean distribution in MM_LEAN_ROOT");
+      invocation.args.splice(invocation.args.indexOf("--proc"),0,"--ro-bind",root,"/lean");
+    }
     const result=await boundedProcess(invocation.file,invocation.args,{cwd:root,timeoutMs:limits.maxCommandMs,
       ...(signal?{signal}:{}),...(input===undefined?{}:{input})});
     if(result.exitCode!==0&&/^bwrap:/m.test(result.stderr))throw new Error("Production sandbox refused to start; no host fallback: "+result.stderr.slice(0,250));
