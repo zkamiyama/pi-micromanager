@@ -1,3 +1,4 @@
+import { agyPlanner } from "./agy.mjs";
 import { projectProfile, normalizeStep } from "./profiles.mjs";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -192,7 +193,15 @@ function privateDir(path) {
   );
   return path;
 }
-export async function workspace(config, notify, planner = planWithPi) {
+export async function workspace(config, notify, planner) {
+  const useAgy = config.agyPlanner !== undefined;
+  planner ??= useAgy
+    ? agyPlanner(
+        config.agyPlanner,
+        proposal.parameters,
+        projectProfile(config, "").quality.planner,
+      )
+    : planWithPi;
   const state = privateDir(config.state),
     base = config.newProjectRoot ? privateDir(config.newProjectRoot) : null;
   projectProfile(config, "");
@@ -357,6 +366,7 @@ export async function workspace(config, notify, planner = planWithPi) {
     return {
       projects,
       model: preview("").models.planner,
+      ...(useAgy ? { homePlanner: "Antigravity (agy)" } : {}),
       canCreate: !!base,
       defaultProfile: preview(""),
       profiles: Object.fromEntries(

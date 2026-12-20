@@ -2225,9 +2225,9 @@ hubMessage(
 async function poll() {
   try {
     await refresh();
-    $("model").textContent = (
-      snapshot.profiles[current]?.models.planner || snapshot.model
-    ).model;
+    $("model").textContent =
+      snapshot.homePlanner ||
+      (snapshot.profiles[current]?.models.planner || snapshot.model).model;
   } catch (e) {
     $("model").textContent = e.message;
   }
