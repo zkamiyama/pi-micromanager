@@ -1,4 +1,4 @@
-import {ToolProgress,recoveryHint} from "./tool-progress.js";
+import {ToolProgress,recoveryHint,cycleHint} from "./tool-progress.js";
 import {agentInstructions} from "../automation/quality.js";
 /** Pi Durable one-shot sessions. Runtime success is proved from committed input
  * outcomes, not merely from an idle Harness or a model-authored report. */
@@ -280,8 +280,8 @@ export class DurableRunHost {
         const decision=progress.failure(name,args,error);
         if(!decision)return;
         if(decision==="stop")this.safety.finish(key,"failed");
-        const text=decision==="hint"?recoveryHint:"Repeated tool error limit reached. Inspect this Run before continuing.";
-        api.diagnostic({severity:decision==="hint"?"warn":"error",code:"repeated_tool_error",message:text});
+        const text=decision==="cycle"?cycleHint:decision==="hint"?recoveryHint:"Repeated tool error limit reached. Inspect this Run before continuing.";
+        api.diagnostic({severity:decision==="stop"?"error":"warn",code:decision==="cycle"?"tool_error_cycle":"repeated_tool_error",message:text});
         const live=this.active.get(sid),current=this.current(binding);
         if(live&&!live.closed&&current?.sessionId===sid)
           this.options.activity(current,{kind:"error",at:Date.now(),sequence:++live.seq,text});

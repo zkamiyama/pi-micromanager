@@ -43,12 +43,28 @@ deployed production host or waive ingress authentication, OS patching,
 cgroups/quotas or spending controls. See
 [the continuation matrix](../PRODUCTION_REMEDIATION_PROGRESS.md).
 
+## Alternating tool failures
+
+An agent can alternate between two or three failing operations and never hit
+the identical-error threshold. After three full cycles across separate model
+requests, the host sends one advisory to the model and the activity stream.
+It stores at most nine digests in memory. The detector compares the tool,
+arguments and error. A successful call, accepted operator input, a gap in
+the sequence or a fresh host clears the cycle. Mixed batches cannot supply
+multiple steps. The identical-error stop limit does not apply to cycles.
+
+[OpenHands](https://github.com/OpenHands/software-agent-sdk/blob/63e73d8d4e7512a898eae1ade6e19fb66251e717/openhands-sdk/openhands/sdk/conversation/stuck_detector.py)
+checks alternating actions and observations. [TokenEconomizer](https://arxiv.org/abs/2610.22732)
+considers progress alongside repeated errors. Here the cycles are a local
+heuristic. Polling can still be intentional, so this hint cannot stop a run,
+grant permission or authorize a retry.
+
 ## Recovering from repeated tool errors
 
 A Durable conversation issues one diagnostic to the model and one activity entry
 when the same tool, serialized arguments and error recur across three model
 requests. The diagnostic asks the agent to inspect the state, change its approach
-or report a blocker. The host keeps one digest and counters in memory. Activity
+or report a blocker. The host keeps a digest and counters in memory. Activity
 contains only the fixed diagnostic. Successful tools, changed errors or arguments,
 accepted user input and reopening a conversation break the streak. Duplicate
 calls in a single response count once. Alternating failures and failures before

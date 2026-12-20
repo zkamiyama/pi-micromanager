@@ -157,6 +157,26 @@ function readStep(id, path) {
   return fauxAssistantMessage([fauxToolCall("read", {path}, {id})], {stopReason:"toolUse"});
 }
 
+test("Durable delivers one advisory for alternating errors and allows recovery",async()=>{
+  const x=fixture({...DEFAULT_LIMITS,maxRepeatedToolErrors:4});
+  let context;
+  try{
+    x.faux.setResponses([
+      ...Array.from("abababab",(p,i)=>readStep("alt"+i,"private-"+p)),
+      ctx=>{context=ctx;return readStep("corrected","source.txt");},
+      fauxAssistantMessage("Recovered."),
+    ]);
+    await x.host.launch(x.launch);
+    await x.wait(()=>x.current()?.phase==="settled");
+    const results=context.messages.filter(m=>m.role==="toolResult"&&m.isError);
+    assert.equal(results.length,8);
+    assert.deepEqual(results.flatMap((r,i)=>JSON.stringify(r.content).includes("cycle of failing")?[i]:[]),[5]);
+    assert.equal(x.events.filter(e=>e.text.includes("cycle of failing")).length,1);
+    assert.doesNotMatch(JSON.stringify(x.events),/private-[ab]/);
+    x.host.assertProvedCompleted(x.current());
+  }finally{await x.close();}
+});
+
 test("Durable gives the model one recovery hint for repeated identical errors, then accepts progress", async () => {
   const x=fixture();
   let context;
