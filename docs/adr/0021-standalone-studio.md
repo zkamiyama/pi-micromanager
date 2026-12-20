@@ -19,6 +19,8 @@ Both entry points instantiate the same secured control plane. The plugin supplie
 
 Callers of auto.permission.decide must send workflowId with approvalId and decision. Missing or mismatched workflow identity fails before mutation. Deploy updated plugin and client together. Demo actions, permission prompts and draft inputs must stay scoped to the selected workflow and task.
 
+The standalone QC diff uses the requested run’s sealed evidence and prepared QC transition. Later reviews of the same task do not change the commit displayed for that run. If the original evidence or managed worktree is unavailable, Studio refuses the request. The recent activity limit does not apply to exact run lookups.
+
 Run npm run check before the following checks. Install Lean using the version in formal/lean-toolchain and install Playwright Chromium with its operating system dependencies.
 
 ```sh
