@@ -122,7 +122,9 @@ export class DurableRunHost {
     const contract=this.options.ledger.launchFor(binding).contract;
     const limits=productionPolicy(this.options.dataDirectory);
     if(!contract||!limits)throw Error("Missing frozen quality contract or host sandbox");
-    return verifyQuality({root,limits,contract,ledger:this.options.ledger,binding},suite,signal);
+    const result=await verifyQuality({root,limits,contract,ledger:this.options.ledger,binding},suite,signal);
+    this.options.ledger.recordQuality(binding,"verification",result.details);
+    return result;
   }
   constructor(private readonly options:DurableCallbacks){
     this.safety=new RunSafetyLedger(join(options.dataDirectory,"run-safety.sqlite"));

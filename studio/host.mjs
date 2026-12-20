@@ -250,6 +250,14 @@ export async function localHost({ project, state, ...settings }, notify) {
                 prompt: job?.prompt,
                 sha: job?.headSha,
                 red: ledger.qualityReceipt(b, "red"),
+                verification:
+                  b.phase === "sealed" &&
+                  b.evidenceRef &&
+                  b.evidenceRef === evidence?.ref
+                    ? JSON.parse(
+                        ledger.qualityReceipt(b, "verification") ?? "null",
+                      )
+                    : null,
                 report: report?.kind === "qc" ? report : undefined,
                 evidence:
                   evidence?.ref === b.evidenceRef ? evidence : undefined,

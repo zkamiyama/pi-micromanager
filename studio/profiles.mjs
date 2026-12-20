@@ -35,7 +35,15 @@ export function projectProfile(config, project) {
   ok(Object.keys(choices).every((k) => roles.includes(k)));
   const models = Object.fromEntries(
     roles.map((k) => {
-      const { model = 0, effort } = choices[k] ?? {};
+      const choice = choices[k] ?? {};
+      ok(
+        typeof choice === "object" &&
+          !Array.isArray(choice) &&
+          Object.keys(choice).every((name) =>
+            ["model", "effort"].includes(name),
+          ),
+      );
+      const { model = 0, effort } = choice;
       ok(
         Number.isInteger(model) &&
           config.models[model] &&
@@ -44,6 +52,10 @@ export function projectProfile(config, project) {
       );
       return [k, { ...config.models[model], ...(effort ? { effort } : {}) }];
     }),
+  );
+  ok(
+    p.requireDistinctQc === undefined ||
+      typeof p.requireDistinctQc === "boolean",
   );
   if (p.requireDistinctQc)
     ok(
@@ -65,9 +77,13 @@ export function projectProfile(config, project) {
     test: { ...cmd, execution: "sandbox" },
     maxAttempts: p.attempts ?? 3,
   });
+  ok(
+    JSON.stringify(test).length <= 900 &&
+      !JSON.stringify(test).includes("\\u0000"),
+  );
   const quality = parseQuality({
     ...bodies,
-    profile: digest(JSON.stringify({ models, test, maxAttempts })),
+    profile: digest(JSON.stringify({ protocol: 2, models, test, maxAttempts })),
     tdd: p.tdd ?? "node",
     proof: p.proof,
   });

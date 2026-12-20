@@ -34,7 +34,7 @@ try {
   const step = {
     title: "Implement increment",
     requirements:
-      "Export named inc(n) from inc.mjs returning n+1. For RED assert file existence with node:assert/strict before dynamic import. If a Lean obligation is specified write Identity.lean with theorem inc_strict : ∀ n : Nat, n < n + 1 := by intro n; exact Nat.lt_succ_self n",
+      "Export named inc(n) from inc.mjs returning n+1. Test the initial missing export with a failing assertion before importing it. If a Lean obligation is specified write Identity.lean with theorem inc_strict : ∀ n : Nat, n < n + 1 := by intro n; exact Nat.lt_succ_self n",
     constraints: "No dependencies. Test zero and a negative integer.",
     nonGoals: "No other operations.",
     criteria: ["inc(0) returns 1.", "inc(-2) returns -1."],
@@ -109,7 +109,25 @@ try {
     ]),
   );
   assert.ok(view.runs.some((x) => x.red));
-  assert.ok(view.runs.some((x) => x.report?.checks?.length === 2));
+  assert.ok(view.runs.some((x) => x.report?.checks?.length === 3));
+  const stats = await w.execute("metrics", {});
+  assert.deepEqual(
+    stats.rows.map((r) => [r.attempts, r.green, r.reviews, r.passed]),
+    [[1, 1, 1, 1]],
+  );
+  assert.ok(
+    view.runs.every(
+      (x) => x.verification?.passed && x.contract?.instructions && x.prompt,
+    ),
+  );
+  await w.close();
+  w = await workspace(cfg, () => {});
+  const restored = await w.execute("inspect", {
+    project,
+    workflowId,
+    taskId: "step-1",
+  });
+  assert.deepEqual(restored.runs, view.runs);
   assert.equal(t.workflow.tasks["step-1"].status, "passed");
   assert.equal(t.runs.filter((r) => r.phase === "sealed").length, 2);
   console.log(

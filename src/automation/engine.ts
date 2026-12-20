@@ -657,5 +657,8 @@ export class AutopilotEngine {
     // Seal the settled Pi Run only AFTER authoritative workflow/evidence persist.
     const sealed=this.agents.seal(p,o,binding.sessionId!,evidence.ref);
     this.port.onTransition?.(sealed);
+    if(record.config.quality&&prepared.action.type==="qc_finalized"&&prepared.action.verdict==="inconclusive"){
+      this.ledger.setProgress(record,false,"Inconclusive QC for "+task.spec.id+"; inspect evidence before resuming");
+    }
   }
 }

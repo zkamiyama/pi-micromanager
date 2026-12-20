@@ -59,10 +59,10 @@ test("Criteria and formal obligations are bound to the step", () => {
   assert.throws(() => normalizeStep({ ...step, criteria: ["x"] }));
   const task = definition("Validate names", [step], "alpha").tasks[0];
   assert.match(task.description, /No UI change/);
-  assert.equal(task.acceptanceCriteria.length, 2);
+  assert.equal(task.acceptanceCriteria.length, 3);
   const p = projectProfile(c, "alpha");
   const job = makeContract(p.quality, "alpha", task, 1, "qc");
-  assert.equal(job.count, 2);
+  assert.equal(job.count, 3);
   assert.match(job.testFile, /\.py$/);
 });
 test("No pass without one matching read and verdict per criterion", async () => {

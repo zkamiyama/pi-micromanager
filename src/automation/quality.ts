@@ -109,7 +109,7 @@ export function makeContract(
         ? "test_mm_" + key + ".py"
         : "";
   const count = s.acceptanceCriteria?.length ?? 0;
-  valid(count >= 2 && count <= 6);
+  valid(count >= 2 && count <= 7);
   const instructions =
     kind === "qc" ? q.qc : q.implementer + (attempt > 1 ? "\n" + q.rework : "");
   return {
@@ -137,7 +137,7 @@ export function protocol(c: Contract, kind: string): string {
     test +
     proof +
     (kind === "qc"
-      ? "\nThere are exactly " +
+      ? "\nFail any unmet requirement even if the behavior examples pass. There are exactly " +
         c.count +
         " numbered criteria. Use read on actual code and tests. Copy cite.file and a line in its range. Reuse a citation if two criteria share a line. Include a concrete counterexample attempted in counterexample. In mm_qc_report provide checks for EVERY numbered criterion (id starts at 1, verdict, file, actual line number, factual evidence). Cite exact relative paths you read. For pass inspect the reproduction test too. Use inconclusive if facts are missing. If validation rejects the report, fix and resubmit until one report is accepted."
       : c.testFile
@@ -155,7 +155,7 @@ export function validateReview(
   count: number,
   read: Review["read"],
 ): Check[] {
-  if (!Array.isArray(items) || items.length !== count || count < 1 || count > 6)
+  if (!Array.isArray(items) || items.length !== count || count < 1 || count > 7)
     throw Error(
       "Submit exactly " +
         count +

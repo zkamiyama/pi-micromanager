@@ -70,7 +70,10 @@ export function definition(goal, steps, id) {
           "Constraints: " + step.constraints,
           "Out of scope: " + step.nonGoals,
         ].join("\n"),
-        acceptanceCriteria: step.criteria,
+        acceptanceCriteria: [
+          ...step.criteria,
+          "The full requirements and constraints hold. No out-of-scope changes or weakened checks.",
+        ],
         dependsOn: deps.map((n) => ({
           taskId: "step-" + n,
           gate: "qc_passed",

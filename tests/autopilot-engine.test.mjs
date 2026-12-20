@@ -703,3 +703,20 @@ test("Profiled rework receives the failed evidence but the next QC stays indepen
     assert.equal(x.wf().tasks.api.status,"awaiting_qc");
   }finally{x.close();}
 });
+test("An inconclusive profile review pauses automation before another attempt",async()=>{
+  const {projectProfile}=await import("../studio/profiles.mjs");
+  const q=projectProfile({models:[{provider:"faux",model:"faux-1"}]},"sample");
+  const wf=structuredClone(definition);
+  wf.tasks[0].acceptanceCriteria=["A","B"];
+  const x=setup(wf,{...config,...q});
+  try{
+    await x.tick();await x.tick();x.settled("impl-api-1");await x.tick();await x.tick();
+    const qc=x.settled("qc-api-1");
+    x.ledger.recordReport(qc,{kind:"qc",runId:qc.runId,verdict:"inconclusive",at:Date.now(),
+      summary:"Cannot verify dependencies",counterexample:"Empty input",checks:[1,2].map(id=>({id,verdict:"inconclusive",file:"a.js",line:1,evidence:"Dependency unavailable"}))});
+    await x.tick();await x.tick();
+    assert.equal(x.status().enabled,false);
+    assert.match(x.status().status,/Inconclusive QC/);
+    assert.equal(x.launches.length,2);
+  }finally{x.close();}
+});

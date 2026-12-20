@@ -1712,7 +1712,7 @@ function renderInbox() {
     );
     if (
       alert ||
-      /paused safely|failed|needs_human|exhausted|rejected|awaiting human|denied|needs integration/i.test(
+      /paused safely|failed|inconclusive|needs_human|exhausted|rejected|awaiting human|denied|needs integration/i.test(
         s.data.status,
       )
     ) {
@@ -2040,6 +2040,12 @@ function preview(result, manual = false) {
       return () => area.value.trim();
     };
     const goal = field(row, "Goal", t.goal, 2000);
+    element(
+      row,
+      "small",
+      "QC also checks the full scope, constraints and test integrity.",
+      "muted",
+    );
     const steps = t.steps.map((s, i) => {
       const group = section(
         row,
@@ -2365,13 +2371,11 @@ function inspect(j) {
             c.testFile + (r.red ? "\nRED · " + r.red : ""),
           );
         const evidence = r?.evidence?.text;
-        const raw = evidence?.match(/quality=(\{[^}]*\}) file=/)?.[1];
-        if (raw)
-          try {
-            for (const [k, x] of Object.entries(JSON.parse(raw)))
-              if (x !== null)
-                fact(ev, k, x ? "Passed" : "Failed", x ? "pass" : "fail");
-          } catch {}
+        if (r?.verification) {
+          for (const [k, x] of Object.entries(r.verification))
+            if (x !== null)
+              fact(ev, k, x ? "Passed" : "Failed", x ? "pass" : "fail");
+        }
         if (report)
           fact(
             ev,

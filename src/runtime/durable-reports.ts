@@ -16,7 +16,7 @@ export function reportTools(kind:string,runId:string,emit:(report:RunReport)=>vo
   const summary=Type.String({minLength:1,maxLength:2000});
   const verdict=Type.Union([Type.Literal("pass"),Type.Literal("fail"),Type.Literal("inconclusive")]);
   const findings={
-    checks:Type.Array(Type.Object({id:Type.Integer({minimum:1,maximum:6}),verdict,file:Type.String({maxLength:240}),line:Type.Integer({minimum:1}),evidence:Type.String({minLength:1,maxLength:400})}),{minItems:1,maxItems:6}),
+    checks:Type.Array(Type.Object({id:Type.Integer({minimum:1,maximum:7}),verdict,file:Type.String({maxLength:240}),line:Type.Integer({minimum:1}),evidence:Type.String({minLength:1,maxLength:400})}),{minItems:1,maxItems:7}),
     counterexample:Type.String({minLength:1,maxLength:500})
   };
   const qc=defineTool({name:"mm_qc_report",
