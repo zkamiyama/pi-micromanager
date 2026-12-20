@@ -57,6 +57,18 @@ Project keys match the exact local project ID, including planned new projects. T
 3. QC must submit one accepted structured verdict, an attempted counterexample and one finding per criterion. The host checks criterion IDs, verdict consistency, and file and line ranges returned by successful reads in that session. A restart can require rereading a file. Passing profiles with a reproduction test must inspect both that test and another file. The host cannot establish that the model understood a line or that a test faithfully specifies intent.
 4. Failures feed bounded findings to a fresh writer and require another commit decision. The next QC does not receive the previous reviewer's verdict as its answer. Inconclusive profiled reviews pause automation. Review the evidence before resuming. A missing report, failed host proof or uncertain session cannot be counted as a pass. Passing QC alone does not publish changes.
 
+## Recovery after an inconclusive review
+
+The ledger records the pause and a receipt for that QC Run in one transaction.
+On restart, the scheduler checks the current attempt before admitting more work.
+If the process stopped after committing the verdict, it finishes sealing the
+Run and records any missing pause. An explicit restart after that pause
+allows work to continue under the existing policy.
+
+Older versions did not record this receipt. If the current attempt ended
+in an inconclusive review and rework has not started, upgrading may require
+one more explicit restart after reviewing the evidence.
+
 ## Lean boundaries
 
 The gate in [Studio.lean](../../formal/Studio.lean) requires all four admitted Boolean inputs. The executable conformance check covers all 16 combinations and the previous 18 UI cases. These theorems address the decision rule, not the operating system, database or entire scheduler.

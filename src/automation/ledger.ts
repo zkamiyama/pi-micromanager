@@ -336,6 +336,26 @@ export class AutopilotLedger {
       .run(automationScope(b.projectId,b.orchestraWorkspaceId),b.workflowId,b.runId,stage,receipt);
     if(this.qualityReceipt(b,stage)!==receipt)throw Error("Quality checkpoint already frozen");
   }
+  /** A restart must observe both the pause and its receipt, or neither.
+   * An explicit Start after a committed pause must not pause the same Run again. */
+  pauseInconclusiveOnce(record:AutopilotRecord,binding:AgentBinding):boolean{
+    if(binding.projectId!==record.projectId||binding.orchestraWorkspaceId!==record.orchestraWorkspaceId||
+      binding.workflowId!==record.workflowId||binding.seat!=="qc"||binding.phase!=="sealed")
+      throw new Error("Expected sealed QC in the current Workflow");
+    const stage="inconclusive-pause";
+    if(this.qualityReceipt(binding,stage))return false;
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      if(!this.setProgress(record,false,"Inconclusive QC for "+binding.taskId+"; inspect evidence before resuming"))
+        throw new StaleControlError();
+      this.recordQuality(binding,stage,String(record.generation));
+      this.db.exec("COMMIT");
+      return true;
+    }catch(error){
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
   recordLaunch(job:LaunchJob):void {
     const {controlGeneration:_,...frozen}=job;
     const json=JSON.stringify(frozen),scope=automationScope(job.projectId,job.orchestraWorkspaceId);

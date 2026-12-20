@@ -720,3 +720,48 @@ test("An inconclusive profile review pauses automation before another attempt",a
     assert.equal(x.launches.length,2);
   }finally{x.close();}
 });
+
+for(const alreadySealed of [false,true]){
+  test("Inconclusive QC survives a restart "+(alreadySealed?"after":"before")+" sealing and permits one explicit resume",async()=>{
+    const {projectProfile}=await import("../studio/profiles.mjs");
+    const q=projectProfile({models:[{provider:"faux",model:"faux-1"}]},"sample");
+    const wf=structuredClone(definition);
+    wf.tasks[0].acceptanceCriteria=["A","B"];
+    const x=setup(wf,{...config,...q});
+    try{
+      await x.tick();await x.tick();x.settled("impl-api-1");await x.tick();await x.tick();
+      const b=x.settled("qc-api-1");
+      x.ledger.recordReport(b,{kind:"qc",runId:b.runId,verdict:"inconclusive",at:Date.now(),
+        summary:"Cannot verify",counterexample:"Empty input",checks:[1,2].map(id=>({
+          id,verdict:"inconclusive",file:"a.js",line:1,evidence:"Dependency unavailable"}))});
+      const action={type:"qc_finalized",taskId:"api",runId:b.runId,
+        headSha:sha,criteriaRevision:0,attempt:1,verdict:"inconclusive"};
+      const prepared=x.ledger.prepareTransition(b,"qc",action,"QC inconclusive");
+      const evidence=x.ledger.sealEvidence(b,"qc",prepared.details);
+      x.store.act("project","orchestra","wf",x.wf().revision,"auto:complete:"+b.runId,action);
+      if(alreadySealed)x.registry.seal("project","orchestra",b.sessionId,evidence.ref);
+      // Lose the process here, before the separate pause write.
+      const reopened=new AutopilotLedger(join(x.dir,"auto.sqlite"));
+      const launched=[];
+      const restarted=new AutopilotEngine(x.store,x.registry,reopened,{
+        async launch(job){launched.push(job.runId);},
+        async verify(){assert.fail("Do not repeat the committed verification");}
+      });
+      try{
+        const before=x.status();
+        await restarted.tick(before);
+        await restarted.tick(before);
+        assert.equal(x.run(b.runId).evidenceRef,evidence.ref);
+        assert.equal(x.status().enabled,false);
+        assert.equal(x.status().generation,before.generation+1);
+        assert.match(x.status().status,/Inconclusive QC/);
+        assert.equal(x.wf().tasks.api.attempts,1);
+        assert.deepEqual(launched,[]);
+        x.ledger.setStatus("project","orchestra","wf",true,"Explicit resume");
+        await restarted.tick(x.status());await restarted.tick(x.status());
+        assert.equal(x.status().enabled,true);
+        assert.deepEqual(launched,["impl-api-2"]);
+      }finally{await restarted.stop();reopened.close();}
+    }finally{x.close();}
+  });
+}

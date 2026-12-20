@@ -291,9 +291,12 @@ export class AutopilotEngine {
       const evidence=this.ledger.evidence(binding);
       if(!evidence)throw new Error("Committed automation action has no evidence receipt");
       const sealed=this.agents.seal(p,o,binding.sessionId!,evidence.ref);
+      this.recoverInconclusivePause(record,current,[sealed]);
       this.port.onTransition?.(sealed);
       return;
     }
+    // A previous process may have sealed the Run just before the pause write.
+    if(this.recoverInconclusivePause(record,current,known))return;
     // Resolve the planner's typed proposal, even when the human QC hold was
     // armed before the QC completed.
     for(const amendment of current.amendments.filter(a=>a.status==="planning")){
@@ -587,6 +590,21 @@ export class AutopilotEngine {
       }
     }
   }
+  private recoverInconclusivePause(record:AutopilotRecord,current:WorkflowInstance,
+    bindings:readonly AgentBinding[]):boolean{
+    if(!record.config.quality)return false;
+    for(const task of Object.values(current.tasks)){
+      const qc=task.lastQc;
+      if(qc?.verdict!=="inconclusive"||qc.attempt!==task.attempts)continue;
+      const binding=bindings.find(b=>b.runId===qc.runId&&b.taskId===task.spec.id&&
+        b.phase==="sealed"&&b.seat==="qc"&&b.requestId.startsWith("auto:"));
+      if(!binding||(!task.spec.systemPurpose&&!this.ledger.findLaunch(binding)?.contract))continue;
+      if(!this.workflow.wasApplied(record.projectId,record.orchestraWorkspaceId,
+        record.workflowId,"auto:complete:"+qc.runId))continue;
+      if(this.ledger.pauseInconclusiveOnce(record,binding))return true;
+    }
+    return false;
+  }
   private async finalize(record:AutopilotRecord,current:WorkflowInstance,task:TaskState,
     binding:AgentBinding,kind:JobKind):Promise<void>{
     this.port.assertCompleted?.(binding);
@@ -656,9 +674,8 @@ export class AutopilotEngine {
     this.act(record,current,prepared.action,"auto:complete:"+binding.runId);
     // Seal the settled Pi Run only AFTER authoritative workflow/evidence persist.
     const sealed=this.agents.seal(p,o,binding.sessionId!,evidence.ref);
+    if(record.config.quality&&prepared.action.type==="qc_finalized"&&prepared.action.verdict==="inconclusive")
+      this.ledger.pauseInconclusiveOnce(record,sealed);
     this.port.onTransition?.(sealed);
-    if(record.config.quality&&prepared.action.type==="qc_finalized"&&prepared.action.verdict==="inconclusive"){
-      this.ledger.setProgress(record,false,"Inconclusive QC for "+task.spec.id+"; inspect evidence before resuming");
-    }
   }
 }
