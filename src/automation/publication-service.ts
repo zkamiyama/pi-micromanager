@@ -119,17 +119,19 @@ export class PublicationManager {
       " WHERE scope=? AND workflow_id=? AND task_id=? AND action=? AND qc_run_id=?")
       .get(automationScope(p,o),w,taskId,action,runId) as OperationRow|undefined;
   }
+  /** A matching receipt proves an operation exists. Only the caller whose
+   * INSERT won the unique key can dispatch its first external write. */
   private reserve(p:string,o:string,w:string,taskId:string,action:PublicationAction,
-    runId:string,sha:string,branch:string,destination:string):OperationRow{
+    runId:string,sha:string,branch:string,destination:string):OperationRow & {inserted:boolean}{
     const mark=fingerprint(action,runId,sha,branch,destination);
     const existing=this.existing(p,o,w,taskId,action,runId);
     if(existing){
       if(existing.fingerprint!==mark)
         throw new Error("Publication target changed after operation reservation; manual reconciliation required");
-      return existing;
+      return {...existing,inserted:false};
     }
     const id=randomUUID(),at=new Date().toISOString();
-    this.db.prepare(`INSERT INTO publication_operations
+    const claim=this.db.prepare(`INSERT INTO publication_operations
       (id,scope,workflow_id,task_id,action,qc_run_id,sha,branch,destination,
       fingerprint,state,result,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,'reserved','',?,?)
@@ -138,7 +140,7 @@ export class PublicationManager {
     const row=this.existing(p,o,w,taskId,action,runId);
     if(!row||row.fingerprint!==mark)
       throw new Error("Conflicting publication reservation");
-    return row;
+    return {...row,inserted:claim.changes===1};
   }
   private complete(row:OperationRow,result:string):void{
     if(result.length>500)throw new Error("Publication result exceeds 500 characters");
@@ -333,6 +335,7 @@ export class PublicationManager {
       // No ready-to-review transition is allowed until merge policy consent.
       const receipt=this.reserve(p,o,w,taskId,"github.pr.ready",
         qcRunId,sha,branch,destination);
+      if(!receipt.inserted)return "acted";
       this.assertAdmitted(record);
       if(this.options.agents.hasUnsealedWorkspace(p,
         record.config.finalization!.workspaceId)||
@@ -374,8 +377,14 @@ export class PublicationManager {
     // Synchronous REST merge pins the exact SHA and never creates a future
     // auto-merge/merge-queue authorization. Repository protection still applies.
     this.assertAdmitted(record);
-    this.db.prepare("UPDATE publication_operations SET state='reserved',updated_at=? WHERE id=? AND state='waiting'")
-      .run(new Date().toISOString(),receipt.id);
+    if(!receipt.inserted){
+      // Only a previously observed definite refusal permits a retry. A
+      // competing tick may have claimed it while we awaited the CI checks.
+      if(merge?.state!=="waiting"||receipt.state!=="waiting")return "acted";
+      const claim=this.db.prepare("UPDATE publication_operations SET state='reserved',updated_at=? WHERE id=? AND state='waiting'")
+        .run(new Date().toISOString(),receipt.id);
+      if(claim.changes!==1)return "acted";
+    }
     const result=await this.options.host.execFile({
       file:"gh",args:["api","--method","PUT","repos/"+repo+"/pulls/"+number+"/merge",
         "--include","-f","sha="+sha,"-f","merge_method=merge"],
@@ -388,7 +397,7 @@ export class PublicationManager {
     if(status==="405"){
       // A definite refusal has made no merge. Keep polling the same immutable
       // subject after required checks/reviews, not an irreversible reservation.
-      this.db.prepare("UPDATE publication_operations SET state='waiting',result=?,updated_at=? WHERE id=?")
+      this.db.prepare("UPDATE publication_operations SET state='waiting',result=?,updated_at=? WHERE id=? AND state='reserved'")
         .run(inspected.url,new Date().toISOString(),receipt.id);
       return "checks_pending";
     }
@@ -535,7 +544,7 @@ export class PublicationManager {
         if(donePush)
           throw new Error("Reserved Git push is uncertain; remote does not contain expected QC SHA");
         const receipt=this.reserve(p,o,w,task.spec.id,"git.push",qc.runId,sha,branch,dest);
-        if(receipt.state==="reserved"){
+        if(receipt.inserted){
           this.assertAdmitted(record);
           if(this.options.agents.hasUnsealedWorkspace(p,workspaceId)||
             await requireCleanGit(this.options.host,target.path)!==sha)
@@ -582,6 +591,7 @@ export class PublicationManager {
       const receipt=this.reserve(p,o,w,task.spec.id,"github.pr.create",
         qc.runId,sha,branch,dest);
       if(previous)throw new Error("Reserved PR creation is uncertain; inspect GitHub before retry");
+      if(!receipt.inserted)return "acted";
       this.assertAdmitted(record);
       if(this.options.agents.hasUnsealedWorkspace(p,workspaceId)||
         await requireCleanGit(this.options.host,target.path)!==sha||

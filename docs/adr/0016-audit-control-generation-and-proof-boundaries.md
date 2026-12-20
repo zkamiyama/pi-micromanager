@@ -26,3 +26,25 @@ The default Linux sandbox may expose missing build dependencies/toolchains previ
 Some expressible DAGs remain unsupported by automatic ff-only propagation. They now fail at admission, with deliberate optional linearization, rather than incurring implementation costs before stalling. Native prompt overflows also fail at admission; paged final contract retrieval is a Durable capability.
 
 Legacy configured Runs without frozen inputs remain manual-reconciliation cases. Actual browser/production-daemon E2E, kernel hardening and cross-host deployment are not inferred from CI. Broad arbitrary worker-tool isolation remains tracked separately in issue #36.
+
+## Concurrent publication checks
+
+Two publisher calls can both finish a remote read before either starts a
+write. Only the call that inserts the operation receipt may send the initial
+push, create, ready or merge request. The
+[SQLite uniqueness constraint](https://www.sqlite.org/lang_upsert.html)
+chooses that caller. A second call that loses the race yields to the next
+scheduler tick. On restart the host reconciles an existing reservation
+against remote evidence.
+
+A definite HTTP 405 allows the same merge request to wait for checks and
+reviews. Before retrying, exactly one caller must change the receipt from
+`waiting` to `reserved` after the normal admission checks. An uncertain
+response retains the reservation. A late refusal cannot reopen a completed
+operation.
+
+[RIFL, section 3](https://web.stanford.edu/~ouster/cgi-bin/papers/rifl.pdf)
+uses operation identities and completion records for duplicate detection.
+Our SQLite writes and remote Git or GitHub writes do not share a transaction.
+This decision prevents competing local dispatches. It cannot guarantee
+exactly-once execution on a remote service.
