@@ -83,7 +83,11 @@ is implemented.
 `git.commit` with `ask` holds admission **before** starting a new
 modifying Pi Session. A persisted approval binds the Task, intended
 attempt, Workflow revision and selected implementation Workspace ID.
-If the DAG revision changes before approval, the old request is stale.
+If the DAG revision changes before approval, the API reports the unanswered
+commit request as `stale`. The ledger retains the original record. The request
+no longer appears in the pending inbox or blocks activity retention on its own.
+The scheduler needs a separate decision for the current revision. Earlier
+approvals and rejections remain visible as recorded.
 
 `git.push` and `github.pr.create` with `ask` hold **only** their
 respective host-side external operation. The persisted request binds the
