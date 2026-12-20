@@ -462,7 +462,11 @@ function node(j) {
     esc(jobs[j]) +
     '</b></div></button><div class="meta">' +
     neighbors(j) +
-    '<span class="grow"></span><button type="button" class="fullButton" aria-label="Maximize node" data-action="full(' +
+    '<span class="grow"></span><button type="button" aria-label="Quality" data-action="inspect(' +
+    j +
+    ')">' +
+    icon("shield-check", 14) +
+    '</button><button type="button" class="fullButton" aria-label="Maximize node" data-action="full(' +
     j +
     ')">' +
     icon("maximize-2", 15) +
@@ -1093,7 +1097,13 @@ document
       "</button>",
   );
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !dlg.open && !overlay.open && page === 2) {
+  if (
+    e.key === "Escape" &&
+    !$("audit").open &&
+    !dlg.open &&
+    !overlay.open &&
+    page === 2
+  ) {
     if (big >= 0) collapse();
     else hideSide();
   }
@@ -1185,7 +1195,11 @@ function full(j) {
     icon("chevron-right") +
     '</span><select id="focusPick" aria-label="Node"></select>' +
     status(state(j)) +
-    '<span id="focusOp" class="clip num"></span><button class="icon" id="findChat" aria-label="Find">' +
+    '<span id="focusOp" class="clip num"></span><button class="icon" aria-label="Quality" data-action="inspect(' +
+    j +
+    ')">' +
+    icon("shield-check", 16) +
+    '</button><button class="icon" id="findChat" aria-label="Find">' +
     icon("search", 16) +
     '</button><button class="icon" id="focusLatest" aria-label="Latest">' +
     icon("arrow-up").replace(
@@ -1426,6 +1440,15 @@ const tipMap = {
   ],
 };
 const words = {
+  Quality: "指示・受入条件・検証の根拠を確認",
+  "Quality history": "プロンプトと設定の版ごとの合格率",
+  Run: "実行履歴",
+  Refresh: "最新の状態を取得",
+  Requirements: "要件",
+  Constraints: "制約",
+  "Out of scope": "対象外",
+  "Criteria · one per line": "受入条件を1行ずつ入力（2〜6件）",
+  Step: "ステップ名",
   "Two projects": "複数のプロジェクトへの指示例",
   "New project": "新規作成の例",
   "Test alert": "テスト失敗の通知例",
@@ -1472,7 +1495,8 @@ function hint(e) {
     if (!el.isConnected || drag) return;
     const r = el.getBoundingClientRect(),
       ja = $("lang").value === "ja";
-    if (overlay.open) overlay.append(tip);
+    if ($("audit").open) $("audit").append(tip);
+    else if (overlay.open) overlay.append(tip);
     else if (dlg.open) dlg.append(tip);
     else document.body.append(tip);
     tip.lang = ja ? "ja" : "en";
@@ -1769,7 +1793,8 @@ function syncGraph(fresh) {
       {
         who: j,
         at: "—",
-        text: x.description + "\n✓ " + x.acceptanceCriteria.join(" · "),
+        text:
+          x.description + "\nCriteria · " + x.acceptanceCriteria.join(" · "),
       },
     ];
   }
@@ -1963,6 +1988,7 @@ document.addEventListener("click", (e) => {
   const m = /^([a-zA-Z]+)\((selected|true|false|[-.0-9]*)\)$/.exec(cmd);
   if (!m) return;
   const actions = {
+    inspect,
     detail,
     eventDetail,
     fitGraph,
@@ -1998,43 +2024,69 @@ function preview(result, manual = false) {
   const panel = document.createElement("div");
   box.append(panel);
   const routes = result.tasks.map((t) => {
-    const row = packet(
-      panel,
-      t.create ? "New project" : "Project",
-      t.steps
-        .map(
-          (s, i) =>
-            i +
-            1 +
-            ". " +
-            s.title +
-            (s.after?.length ? " ← " + s.after.join(", ") : "") +
-            "\n   " +
-            s.check,
-        )
-        .join("\n"),
-    );
+    const row = packet(panel, "Project", "");
     const name = document.createElement("input");
     name.value = t.project;
     name.placeholder = "project-id";
     name.setAttribute("aria-label", "Target project");
-    const goal = document.createElement("textarea");
-    goal.setAttribute("aria-label", "Goal");
-    goal.maxLength = 2000;
-    goal.value = t.goal;
-    row.insertBefore(goal, row.firstChild.nextSibling);
     row.append(name);
-    name.oninput = () =>
-      (row.firstChild.textContent = snapshot.projects.some(
-        (p) => p.id === name.value.trim(),
-      )
-        ? "Project"
-        : "New project");
+    const meta = element(row, "small", "", "policy");
+    const field = (box, label, value, max, lines = 2) => {
+      const area = element(element(box, "label", label), "textarea", "");
+      area.rows = lines;
+      area.value = value;
+      area.maxLength = max;
+      area.setAttribute("aria-label", label);
+      return () => area.value.trim();
+    };
+    const goal = field(row, "Goal", t.goal, 2000);
+    const steps = t.steps.map((s, i) => {
+      const group = section(
+        row,
+        i +
+          1 +
+          ". " +
+          s.title +
+          (s.after?.length ? "  ← " + s.after.join(", ") : ""),
+        manual || i === 0,
+      );
+      const title = field(group, "Step", s.title, 150, 1);
+      const requirements = field(group, "Requirements", s.requirements, 750);
+      const constraints = field(group, "Constraints", s.constraints, 350, 1);
+      const nonGoals = field(group, "Out of scope", s.nonGoals, 350, 1);
+      const criteria = field(
+        group,
+        "Criteria · one per line",
+        s.criteria.join("\n"),
+        2105,
+        3,
+      );
+      return () => ({
+        title: title(),
+        requirements: requirements(),
+        constraints: constraints(),
+        nonGoals: nonGoals(),
+        criteria: criteria()
+          .split(/\n/)
+          .filter((x) => x.trim()),
+        after: s.after || [],
+      });
+    });
+    const creating = () =>
+      !snapshot.projects.some((p) => p.id === name.value.trim());
+    name.oninput = () => {
+      row.firstChild.textContent = creating() ? "New project" : "Project";
+      const p = Object.hasOwn(snapshot.profiles, name.value.trim())
+        ? snapshot.profiles[name.value.trim()]
+        : snapshot.defaultProfile;
+      meta.textContent = profileText(p);
+    };
+    name.oninput();
     return () => ({
-      ...t,
-      goal: goal.value.trim(),
+      goal: goal(),
       project: name.value.trim(),
-      create: !snapshot.projects.some((p) => p.id === name.value.trim()),
+      create: creating(),
+      steps: steps.map((f) => f()),
     });
   });
   action(
@@ -2086,7 +2138,15 @@ $("manual").onclick = () => {
           steps: [
             {
               title: goal.slice(0, 100),
-              check: "The requested change is implemented and verified.",
+              requirements: goal.slice(0, 750),
+              constraints:
+                "Preserve existing public behavior outside the request.",
+              nonGoals: "No unrelated changes.",
+              criteria: [
+                "The requested behavior is covered by a regression test.",
+                "Existing checks pass without removing or skipping tests.",
+              ],
+              after: [],
             },
           ],
         },
@@ -2159,7 +2219,9 @@ hubMessage(
 async function poll() {
   try {
     await refresh();
-    $("model").textContent = snapshot.model.model;
+    $("model").textContent = (
+      snapshot.profiles[current]?.models.planner || snapshot.model
+    ).model;
   } catch (e) {
     $("model").textContent = e.message;
   }
@@ -2175,4 +2237,215 @@ socket.onmessage = () => {
       debounce = null;
       poll();
     }, 300);
+};
+
+// The inspector loads only the selected task. Never reconstruct a historical prompt from current settings.
+function element(parent, tag, text, cls = "") {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  el.className = cls;
+  parent.append(el);
+  return el;
+}
+function section(parent, label, open = false) {
+  const el = element(parent, "details", "");
+  el.open = open;
+  element(el, "summary", label);
+  return el;
+}
+function fact(parent, key, value, state = "") {
+  const el = element(parent, "div", "", "fact " + state);
+  element(el, "b", key);
+  element(el, "span", value);
+  return el;
+}
+function modelLabel(m) {
+  return m
+    ? m.provider + "/" + m.model + (m.effort ? " · " + m.effort : "")
+    : "—";
+}
+function profileText(p) {
+  return (
+    "Dev " +
+    modelLabel(p.models.implementer) +
+    "    QC " +
+    modelLabel(p.models.qc) +
+    "\nTDD " +
+    p.tdd +
+    "  ·  " +
+    [p.test.file, ...p.test.args].join(" ") +
+    (p.proof
+      ? "  ·  Lean " + p.proof.theorem + " : " + p.proof.statement
+      : "") +
+    "  ·  " +
+    p.version.slice(0, 10)
+  );
+}
+const audit = $("audit"),
+  body = $("auditBody"),
+  picker = $("auditRun");
+let auditEpoch = 0;
+audit.onclose = () => {
+  auditEpoch++;
+  hideTip();
+  document.body.append(tip);
+};
+$("auditClose").onclick = () => audit.close();
+async function readAudit(title, load, display) {
+  const epoch = ++auditEpoch;
+  hideTip();
+  $("auditTitle").textContent = title;
+  picker.hidden = true;
+  body.textContent = "Loading…";
+  if (!audit.open) audit.showModal();
+  try {
+    const value = await load();
+    if (auditEpoch !== epoch) return;
+    body.replaceChildren();
+    display(value);
+  } catch (e) {
+    if (auditEpoch === epoch) body.textContent = e.message;
+  }
+}
+function inspect(j) {
+  const s = active,
+    spec = specs[j];
+  $("auditRefresh").onclick = () => inspect(j);
+  return readAudit(
+    id(j) + " · " + spec.title,
+    () => api("inspect", { ...target(s), taskId: spec.id }),
+    (v) => {
+      const runs = v.runs;
+      picker.replaceChildren(
+        ...runs.map(
+          (r) => new Option(r.seat + " · " + r.id + " · " + r.phase, r.id),
+        ),
+      );
+      picker.hidden = !runs.length;
+      function render() {
+        body.replaceChildren();
+        const r = runs.find((x) => x.id === picker.value),
+          c = r?.contract,
+          report = r?.report;
+        fact(body, "Scope", s.project + " / " + s.code + " / " + spec.id);
+        if (r) fact(body, "Model", modelLabel(r.model) + "   ·   " + r.phase);
+        else if (v.models)
+          fact(
+            body,
+            "Models",
+            "Dev " +
+              modelLabel(v.models.implementer) +
+              "   QC " +
+              modelLabel(v.models.qc),
+          );
+        if (v.version) fact(body, "Profile", profileText(v).split("\n").at(-1));
+        if (r?.action?.headSha || r?.sha)
+          fact(body, "Commit", r.action?.headSha || r.sha);
+        const criteria = section(
+          body,
+          "Criteria · " + spec.acceptanceCriteria.length,
+          true,
+        );
+        spec.acceptanceCriteria.forEach((x, i) => {
+          const f = report?.checks?.find((a) => a.id === i + 1);
+          fact(
+            criteria,
+            i + 1 + " · " + (f?.verdict || "pending"),
+            x + (f ? "\n" + f.file + ":" + f.line + "  " + f.evidence : ""),
+            f?.verdict,
+          );
+        });
+        if (report)
+          fact(criteria, "Challenge", report.counterexample || report.summary);
+        const ev = section(body, "Evidence", true);
+        if (c?.testFile)
+          fact(
+            ev,
+            "Regression",
+            c.testFile + (r.red ? "\nRED · " + r.red : ""),
+          );
+        const evidence = r?.evidence?.text;
+        const raw = evidence?.match(/quality=(\{[^}]*\}) file=/)?.[1];
+        if (raw)
+          try {
+            for (const [k, x] of Object.entries(JSON.parse(raw)))
+              if (x !== null)
+                fact(ev, k, x ? "Passed" : "Failed", x ? "pass" : "fail");
+          } catch {}
+        if (report)
+          fact(
+            ev,
+            "Model",
+            report.verdict + " · " + report.summary,
+            report.verdict,
+          );
+        if (r?.phase === "sealed" && r.action?.verdict)
+          fact(ev, "Final", r.action.verdict, r.action.verdict);
+        if (evidence)
+          element(
+            section(ev, "Host receipt"),
+            "pre",
+            evidence + "\n" + r.evidence.ref,
+          );
+        else fact(ev, "Host", r ? "No sealed evidence" : "No run yet");
+        const context = section(body, "Context", !r);
+        element(context, "pre", spec.description);
+        for (const dep of spec.dependsOn || [])
+          fact(
+            context,
+            dep.taskId,
+            dep.gate +
+              " · " +
+              (s.data.workflow.tasks[dep.taskId].lastQc?.headSha || "pending"),
+          );
+        if (r) {
+          const instructions = section(
+            body,
+            "Instructions · " + (c?.version?.slice(0, 12) || "legacy"),
+          );
+          element(
+            instructions,
+            "pre",
+            c?.instructions ||
+              "Fixed instructions were not archived for this run.",
+          );
+          element(
+            section(body, "Initial input"),
+            "pre",
+            r.prompt || "Unavailable",
+          );
+        }
+      }
+      picker.onchange = render;
+      render();
+    },
+  );
+}
+$("revisions").onclick = () => {
+  $("auditRefresh").onclick = $("revisions").onclick;
+  readAudit(
+    "Quality history",
+    () => api("metrics"),
+    ({ rows }) => {
+      element(
+        body,
+        "p",
+        "Sealed runs among the 200 most recent per project. A revision includes role instructions, models and verification settings.",
+      );
+      if (!rows.length)
+        fact(body, "History", "No sealed runs with versioned profiles yet.");
+      for (const r of rows) {
+        const group = section(
+          body,
+          r.project + " · " + r.version.slice(0, 12),
+          true,
+        );
+        const ratio = (n, d) =>
+          d ? Math.round((100 * n) / d) + "%  ·  " + n + " / " + d : "—";
+        fact(group, "Tests", ratio(r.green, r.attempts));
+        fact(group, "QC pass", ratio(r.passed, r.reviews));
+        fact(group, "Uncertain", r.inconclusive);
+      }
+    },
+  );
 };

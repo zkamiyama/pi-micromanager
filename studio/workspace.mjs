@@ -192,6 +192,11 @@ function privateDir(path) {
 export async function workspace(config, notify, planner = planWithPi) {
   const state = privateDir(config.state),
     base = config.newProjectRoot ? privateDir(config.newProjectRoot) : null;
+  projectProfile(config, "");
+  for (const id of Object.keys(config.profiles ?? {})) {
+    check(valid(id), "Invalid project profile");
+    projectProfile(config, id);
+  }
   const registry = join(state, "projects.json");
   const owned = existsSync(registry)
     ? JSON.parse(readFileSync(registry, "utf8"))
@@ -325,6 +330,8 @@ export async function workspace(config, notify, planner = planWithPi) {
         }
         tasks.push({
           workflow: w,
+          version: auto?.config?.quality?.version,
+          tdd: auto?.config?.quality?.tdd,
           enabled: auto?.enabled,
           status: auto?.status,
           approvals: perms.approvals,
@@ -334,10 +341,34 @@ export async function workspace(config, notify, planner = planWithPi) {
       }
       projects.push({ id, tasks });
     }
-    return { projects, model: config.models[0], canCreate: !!base };
+    const preview = (id) => {
+      const q = projectProfile(config, id);
+      return {
+        version: q.quality.version,
+        tdd: q.quality.tdd,
+        proof: q.quality.proof,
+        models: q.models,
+        test: q.test,
+      };
+    };
+    return {
+      projects,
+      model: preview("").models.planner,
+      canCreate: !!base,
+      defaultProfile: preview(""),
+      profiles: Object.fromEntries(
+        Object.keys(config.profiles ?? {}).map((id) => [id, preview(id)]),
+      ),
+    };
   }
   async function execute(op, i) {
     if (op === "overview") return snapshot();
+    if (op === "metrics") {
+      const rows = [];
+      for (const [project, h] of hosts)
+        for (const row of await h.metrics()) rows.push({ project, ...row });
+      return { rows };
+    }
     if (op === "plan") {
       const text = clean(i.text, 3000);
       check(!i.current || hosts.has(i.current), "Project unavailable");
@@ -395,9 +426,14 @@ export async function workspace(config, notify, planner = planWithPi) {
             (hosts.has(t.project) || (base && t.create === true)),
           "Explicit creation required",
         );
+        const profile = projectProfile(config, t.project);
+        check(
+          !profile.quality.proof || process.env.MM_LEAN_ROOT,
+          "Lean proof requires MM_LEAN_ROOT on the host",
+        );
         return {
           project: t.project,
-          profile: projectProfile(config, t.project),
+          profile,
           def: definition(
             clean(t.goal, 2000),
             t.steps,
@@ -443,7 +479,7 @@ export async function workspace(config, notify, planner = planWithPi) {
     }
     const h = hosts.get(i.project);
     check(h && typeof i.workflowId === "string", "Select a project and task");
-    if(op==="inspect")return h.inspect(i.workflowId,i.taskId);
+    if (op === "inspect") return h.inspect(i.workflowId, i.taskId);
     const { project, ...payload } = i;
     if (op === "agents.command") {
       const bindings = await h.request("agents.list", { view: "all" });

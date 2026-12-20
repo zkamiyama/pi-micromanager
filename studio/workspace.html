@@ -2155,6 +2155,104 @@ SOFTWARE.
     .packet .primary {
       display: inline-flex;
     }
+    #audit {
+      padding: 0;
+      width: min(780px, 96vw);
+      max-height: 90dvh;
+      background: #13151e;
+      border: 1px solid #45485a;
+      color: #e4e7f2;
+      overflow: auto;
+      box-shadow: 0 24px 100px #000b;
+      border-radius: 10px;
+    }
+    #audit::backdrop {
+      background: #070910a6;
+    }
+    #audit .head {
+      background: #1b1e2a;
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      padding: 5px 10px;
+    }
+    #auditBody {
+      padding: 5px 12px 12px;
+      font-size: 12px;
+    }
+    #auditBody details {
+      border-bottom: 1px solid #303342;
+    }
+    #auditBody summary {
+      padding: 7px 0;
+      cursor: pointer;
+      color: #c7bbff;
+      font-weight: 600;
+    }
+    #auditBody pre,
+    #auditBody .fact {
+      font:
+        12px/1.5 ui-monospace,
+        monospace;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      background: #10121b;
+      padding: 8px;
+      margin: 0 0 6px;
+      border-radius: 4px;
+    }
+    #auditBody .fact {
+      display: grid;
+      grid-template-columns: minmax(64px, 18%) 1fr;
+      gap: 8px;
+      padding: 5px 7px;
+    }
+    #auditBody .fact b {
+      color: #a9b1c7;
+    }
+    #auditBody .pass b {
+      color: #72dec3;
+    }
+    #auditBody .fail b {
+      color: #ffae85;
+    }
+    .packet details {
+      white-space: normal;
+      padding: 4px 0;
+      border-top: 1px solid #32364b;
+    }
+    .packet summary {
+      cursor: pointer;
+      color: #b7c4ee;
+      overflow-wrap: anywhere;
+    }
+    .packet label {
+      display: block;
+      color: #acb4d0;
+      font-size: 11px;
+      margin: 5px 0;
+    }
+    .packet label textarea {
+      min-height: 32px;
+      font: 12px/1.4 system-ui;
+      margin: 1px 0 3px;
+    }
+    .packet .policy {
+      display: block;
+      color: #92d5c4;
+      white-space: pre-wrap;
+      line-height: 1.45;
+      margin: 4px 0;
+    }
+    .packet input {
+      width: 210px;
+    }
+    #hubChat .msg:has(.packet) > div {
+      flex: 1;
+    }
+    #auditRun {
+      max-width: 48%;
+    }
   </style>
   <nav>
     <div class="crumb">
@@ -2191,6 +2289,8 @@ SOFTWARE.
       <div class="head">
         <b>Workspace</b><span id="hubStats" class="muted"></span
         ><span class="grow"></span
+        ><button id="revisions" aria-label="Quality history">
+          <i data-i="activity"></i></button
         ><button id="toggleInbox" aria-label="Inbox"></button
         ><button id="backDAG" aria-label="DAG">
           <i data-i="workflow"></i>
@@ -2251,5 +2351,15 @@ SOFTWARE.
     <div class="actions" id="actions"></div>
   </dialog>
   <dialog id="focusView" aria-label="Node workspace"></dialog>
+  <dialog id="audit" aria-label="Quality">
+    <div class="head">
+      <b id="auditTitle"></b><span class="grow"></span
+      ><select id="auditRun" aria-label="Run"></select
+      ><button id="auditRefresh" aria-label="Refresh">
+        <i data-i="rotate-ccw"></i></button
+      ><button id="auditClose" aria-label="Close"><i data-i="x"></i></button>
+    </div>
+    <div id="auditBody"></div>
+  </dialog>
   <script src="/workspace.js"></script>
 </html>

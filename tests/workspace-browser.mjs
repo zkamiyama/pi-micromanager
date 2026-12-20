@@ -81,6 +81,9 @@ try {
     .waitFor({ timeout: 18000 });
   await button("Open DAG").click();
   await p.locator("#cell0").waitFor();
+  await p.click("#cell0 [aria-label=Quality]");
+  await p.locator("#auditBody").getByText("No run yet").waitFor();
+  await p.click("#auditClose");
   assert.equal(await p.locator(".cell img").count(), 0);
   await p.click("#grid");
   await p.click("#free");
@@ -101,6 +104,9 @@ try {
     await p.selectOption("#project", "luna-alpha");
   }
   await p.click("#home");
+  await p.click("#revisions");
+  await p.locator("#auditBody").getByText("History", { exact: true }).waitFor();
+  await p.click("#auditClose");
   await button("Reject").click();
   await p.click("#actions button");
   await p.waitForFunction(

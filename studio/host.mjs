@@ -176,25 +176,90 @@ export async function localHost({ project, state, ...settings }, notify) {
         if (r.workspace.path !== path) throw Error("Workspace mismatch");
         return r.workspace;
       },
-      async inspect(workflowId,taskId) {
-        const workflow=await request("get",workflowId)
-        if(!Object.hasOwn(workflow.tasks,taskId))throw Error("Unknown task")
-        const runs=(await request("agents.list",{view:"all"})).filter(r=>r.workflowId===workflowId&&r.taskId===taskId)
-        const ledger=new AutopilotLedger(join(dataDirectory,"autopilot.sqlite"))
-        try{
-          const record=ledger.get(id,main.id,workflowId)
-          const cfg=record?.config
-          return {models:cfg?.models,test:cfg?.test,version:cfg?.quality?.version,tdd:cfg?.quality?.tdd,proof:cfg?.quality?.proof,
-            runs:runs.map(b=>{
-              const job=ledger.findLaunch(b)
-              const evidence=ledger.evidence(b)
-              const prepared=ledger.preparedTransition(b)
-              const report=ledger.report(b)
-              return {id:b.runId,phase:b.phase,seat:b.seat,contract:job?.contract,model:job?.model,
-                prompt:job?.prompt,sha:job?.headSha,red:ledger.qualityReceipt(b,"red"),report:report?.kind==="qc"?report:undefined,
-                evidence:evidence?.ref===b.evidenceRef?evidence:undefined,action:prepared?.action}
-            })}
-        }finally{ledger.close()}
+      async metrics() {
+        const runs = await request("agents.list", { view: "all" });
+        const ledger = new AutopilotLedger(
+          join(dataDirectory, "autopilot.sqlite"),
+        );
+        try {
+          const revisions = new Map();
+          for (const b of runs) {
+            if (b.phase !== "sealed" || !["implementer", "qc"].includes(b.seat))
+              continue;
+            const ver = ledger.findLaunch(b)?.contract?.version;
+            if (
+              !ver ||
+              !b.evidenceRef ||
+              ledger.evidence(b)?.ref !== b.evidenceRef
+            )
+              continue;
+            const op = ledger.preparedTransition(b)?.action;
+            const row = revisions.get(ver) ?? {
+              version: ver,
+              attempts: 0,
+              green: 0,
+              reviews: 0,
+              passed: 0,
+              inconclusive: 0,
+            };
+            if (op?.type === "implementation_finished") {
+              row.attempts++;
+              if (op.testsPassed) row.green++;
+            }
+            if (op?.type === "qc_finalized") {
+              row.reviews++;
+              if (op.verdict === "pass") row.passed++;
+              if (op.verdict === "inconclusive") row.inconclusive++;
+            }
+            revisions.set(ver, row);
+          }
+          return [...revisions.values()];
+        } finally {
+          ledger.close();
+        }
+      },
+      async inspect(workflowId, taskId) {
+        const workflow = await request("get", workflowId);
+        if (!Object.hasOwn(workflow.tasks, taskId)) throw Error("Unknown task");
+        const runs = (await request("agents.list", { view: "all" })).filter(
+          (r) => r.workflowId === workflowId && r.taskId === taskId,
+        );
+        const ledger = new AutopilotLedger(
+          join(dataDirectory, "autopilot.sqlite"),
+        );
+        try {
+          const record = ledger.get(id, main.id, workflowId);
+          const cfg = record?.config;
+          return {
+            models: cfg?.models,
+            test: cfg?.test,
+            version: cfg?.quality?.version,
+            tdd: cfg?.quality?.tdd,
+            proof: cfg?.quality?.proof,
+            runs: runs.map((b) => {
+              const job = ledger.findLaunch(b);
+              const evidence = ledger.evidence(b);
+              const prepared = ledger.preparedTransition(b);
+              const report = ledger.report(b);
+              return {
+                id: b.runId,
+                phase: b.phase,
+                seat: b.seat,
+                contract: job?.contract,
+                model: job?.model,
+                prompt: job?.prompt,
+                sha: job?.headSha,
+                red: ledger.qualityReceipt(b, "red"),
+                report: report?.kind === "qc" ? report : undefined,
+                evidence:
+                  evidence?.ref === b.evidenceRef ? evidence : undefined,
+                action: prepared?.action,
+              };
+            }),
+          };
+        } finally {
+          ledger.close();
+        }
       },
       async diff(workflowId, runId) {
         const runs = await request("agents.list", { view: "all" });

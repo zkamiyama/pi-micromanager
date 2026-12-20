@@ -116,7 +116,7 @@ export function makeContract(
     version: q.version,
     count,
     attempt,
-    instructions:instructions+"\n"+agentInstructions(kind,true),
+    instructions: instructions + "\n" + agentInstructions(kind, true),
     tdd: q.tdd,
     testFile,
     ...(q.proof ? { proof: q.proof } : {}),
@@ -137,7 +137,9 @@ export function protocol(c: Contract, kind: string): string {
     test +
     proof +
     (kind === "qc"
-      ? "\nRead each cited source range with read. Include a concrete counterexample attempted in counterexample. In mm_qc_report provide checks for EVERY numbered criterion (id starts at 1, verdict, file, actual line number, factual evidence). Cite exact relative paths you read. For pass inspect the reproduction test too. Use inconclusive if facts are missing."
+      ? "\nThere are exactly " +
+        c.count +
+        " numbered criteria. Use read on actual code and tests. Copy cite.file and a line in its range. Reuse a citation if two criteria share a line. Include a concrete counterexample attempted in counterexample. In mm_qc_report provide checks for EVERY numbered criterion (id starts at 1, verdict, file, actual line number, factual evidence). Cite exact relative paths you read. For pass inspect the reproduction test too. Use inconclusive if facts are missing. If validation rejects the report, fix and resubmit until one report is accepted."
       : c.testFile
         ? "\nMANDATORY RED BEFORE IMPLEMENTATION. First create ONLY this new test file using " +
           (c.tdd === "node"
@@ -153,9 +155,12 @@ export function validateReview(
   count: number,
   read: Review["read"],
 ): Check[] {
-  valid(
-    Array.isArray(items) && items.length === count && count >= 1 && count <= 6,
-  );
+  if (!Array.isArray(items) || items.length !== count || count < 1 || count > 6)
+    throw Error(
+      "Submit exactly " +
+        count +
+        " checks, one per criterion. Correct the report and retry.",
+    );
   const seen = new Set();
   const result = items.map((raw: Check) => {
     valid(
@@ -172,13 +177,19 @@ export function validateReview(
         raw.evidence.trim().length > 0 &&
         raw.evidence.length <= 400,
     );
-    valid(
-      typeof raw.file === "string" &&
-        raw.file.length <= 240 &&
-        Number.isSafeInteger(raw.line) &&
-        raw.line >= 1 &&
-        read(raw.file, raw.line),
-    );
+    if (
+      typeof raw.file !== "string" ||
+      !raw.file ||
+      raw.file.length > 240 ||
+      !Number.isSafeInteger(raw.line) ||
+      raw.line < 1 ||
+      !read(raw.file, raw.line)
+    )
+      throw Error(
+        "Check " +
+          raw.id +
+          " must cite a line returned by read. Copy cite.file and a line inside its actual range. Read again and retry.",
+      );
     return {
       id: raw.id,
       verdict: raw.verdict,
@@ -187,14 +198,17 @@ export function validateReview(
       evidence: raw.evidence,
     };
   });
-  valid(
-    verdict ===
-      (result.some((r) => r.verdict === "fail")
-        ? "fail"
-        : result.every((r) => r.verdict === "pass")
-          ? "pass"
-          : "inconclusive"),
-  );
+  if (
+    verdict !==
+    (result.some((r) => r.verdict === "fail")
+      ? "fail"
+      : result.every((r) => r.verdict === "pass")
+        ? "pass"
+        : "inconclusive")
+  )
+    throw Error(
+      "Verdict must match all checks. Fail on any failure, pass only if all pass. Correct and retry.",
+    );
   return result;
 }
 export function qualityGate(
@@ -206,7 +220,11 @@ export function qualityGate(
   return suite && red && green && proof;
 }
 
-export function agentInstructions(kind:string,production:boolean){return (kind==="implementation"?
-            (production?"All repository tools are sandboxed. Git metadata is not mounted in bash; use mm_git_status, mm_git_diff, mm_git_commit and, for final integration only, mm_git_merge_source. ":"")+
-            "Implement only in this isolated Git Worktree. Commit verified code. No direct git push, gh PR, remote merge or protected branch mutations; the Orchestrator publishes only after sealed QC.":
-            "READ ONLY. Do not edit source, create processes or write files. Inspect the exact provided commit. Submit the required mm_* report once.")}
+export function agentInstructions(kind: string, production: boolean) {
+  return kind === "implementation"
+    ? (production
+        ? "All repository tools are sandboxed. Git metadata is not mounted in bash; use mm_git_status, mm_git_diff, mm_git_commit and, for final integration only, mm_git_merge_source. "
+        : "") +
+        "Implement only in this isolated Git Worktree. Commit verified code. No direct git push, gh PR, remote merge or protected branch mutations; the Orchestrator publishes only after sealed QC."
+    : "READ ONLY. Do not edit source, create processes or write files. Inspect the exact provided commit. Submit the required mm_* report once.";
+}

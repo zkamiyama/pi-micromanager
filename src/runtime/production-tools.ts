@@ -27,7 +27,10 @@ export function productionTools(cwd:string,writable:boolean,allowedMergeShas:rea
       JSON.stringify({...args,path,op}));
     if(!r.exitCode&&op==="read"&&observe){
       const {firstLine,totalLines}=JSON.parse(r.stdout);
-      observe(path,firstLine,Math.min(totalLines,firstLine+Math.min(500,Number(args.limit??200))-1));
+      const end=Math.min(totalLines,firstLine+Math.min(500,Number(args.limit??200))-1);
+      const key=path.replace(/^\.\//,"");
+      observe(key,firstLine,end);
+      r.stdout=JSON.stringify({cite:{file:key,firstLine,lastLine:end},...JSON.parse(r.stdout)});
     }
     return result(r);
   };
