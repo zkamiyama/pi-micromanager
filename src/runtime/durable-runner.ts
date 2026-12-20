@@ -14,6 +14,7 @@ import type {Models} from "@earendil-works/pi-ai/models";
 import type {ModelThinkingLevel} from "@earendil-works/pi-ai";
 import {Harness,createRegistry,defineExtension,defineTool,watchEvents,
   type AgentEvent,type AgentEventStream,type Conversation,type ToolExecutionApi,type ToolRegistration} from "@earendil-works/pi-durable";
+import {IdleWatch} from "./idle-watch.js";
 import {CodingTools} from "@earendil-works/pi-durable/tools";
 import {NodeExecutionEnv} from "@earendil-works/pi-durable/env/node";
 import {openNodeSqliteStorage} from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -52,6 +53,7 @@ interface DurableCallbacks {
   wake(binding:AgentBinding):void;
 }
 type Active={
+  idle:IdleWatch;
   harness:Awaited<ReturnType<typeof Harness.open>>;root:Conversation;stream:AgentEventStream;
   progress:ToolProgress;binding:AgentBinding;closed:boolean;verified:boolean;finishing:boolean;seq:number;text:string;
   abortRequested:boolean;completion:Promise<void>|undefined;timer:ReturnType<typeof setTimeout>|undefined;
@@ -286,19 +288,33 @@ export class DurableRunHost {
         if(live&&!live.closed&&current?.sessionId===sid)
           this.options.activity(current,{kind:"error",at:Date.now(),sequence:++live.seq,text});
       };
+      const idleMs=record.limits.idleWarningMs??0;
+      const idle=new IdleWatch(idleMs,()=>{
+        const live=this.active.get(sid);
+        if(!live||live.idle!==idle||live.closed||this.closing||live.finishing||live.abortRequested)return;
+        // Activity is observational. A reporting error must never reject the
+        // provider call or change the authoritative outcome of a live Run.
+        try{
+          const current=this.current(binding);
+          if(current?.sessionId!==sid||current.phase!=="running"||current.abortRequested===1)return;
+          this.options.activity(current,{kind:"error",at:Date.now(),sequence:++live.seq,
+            text:"No model progress observed for "+idleMs+" ms. Check the active provider before intervening. The Run is still active."});
+        }catch{/* The normal supervisor remains responsible for terminal proof. */}
+      });
       const budgetedTools=(tools:readonly ToolRegistration[])=>tools.map(tool=>({
         ...tool,async execute(args:never,api:never,context:never){
           thisHost.assertLive();thisHost.safety.consume(key,"tool");
           const original=(context as {abortSignal?:AbortSignal}|undefined)?.abortSignal;
           const signal=original?AbortSignal.any([original,thisHost.stopSignal.signal]):thisHost.stopSignal.signal;
           let result;
+          idle.beginTool();
           try{
             result=await tool.execute(args,api,withAbortSignal(signal,context));
           }catch(error){
             if(!signal.aborted)failedTool(tool.name,args,
               ["throw",error instanceof Error?error.message:String(error)],api);
             throw error;
-          }
+          }finally{idle.endTool();}
           if(!signal.aborted){
             if(result.isError)failedTool(tool.name,args,["error",result.output,result.diagnostics],api);
             else progress.reset();
@@ -340,11 +356,13 @@ export class DurableRunHost {
           instructions:quality?.instructions??agentInstructions(kind,!!production),
         }});
         const stream=await watchEvents(harness,root.id,BACKGROUND_CONTEXT);
-        const live:Active={harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
+        const live:Active={idle,harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
           seq:0,text:"",abortRequested:false,completion:undefined,timer:undefined};
         stream.start(async events=>{
           if(live.closed)return;
           for(const event of events){
+            if(event.type==="message_start"||event.type==="message_end"||
+              (event.type==="message_update"&&event.changes.length>0))idle.progress();
             const v=durableActivity(event,live.text,++live.seq);if(!v)continue;live.text=v.text;
             const b=this.current(binding);
             if(b?.sessionId!==sid||b.phase==="sealed"||b.phase==="failed")continue;
@@ -374,9 +392,10 @@ export class DurableRunHost {
   }
   private supervise(live:Active):Promise<void>{
     if(live.completion)return live.completion;
+    live.idle.start();
     live.completion=live.root.waitForIdle(BACKGROUND_CONTEXT).then(async()=>{
       if(live.closed||this.closing)return;
-      live.finishing=true;
+      live.idle.close();live.finishing=true;
       const b=live.binding,key=sessionHash(this.reservation(b));
       let current=this.current(b);
       if(!current||["sealed","settled","failed"].includes(current.phase))return;
@@ -405,6 +424,7 @@ export class DurableRunHost {
       }
       this.options.wake(current);
     }).catch(()=>{
+      live.idle.close();
       if(live.closed||this.closing)return;
       const current=this.current(live.binding);
       if(current?.sessionId&&!["settled","sealed","failed"].includes(current.phase)){
@@ -531,7 +551,7 @@ export class DurableRunHost {
       if(!text||text.length>16000||!text.trim())throw new Error("Bounded nonempty Durable message required");
       this.safety.trackInput(sessionHash(this.reservation(binding)),requestId);
       await live.root.submit({type:"input",content:text,requestId,whenBusy:action},BACKGROUND_CONTEXT);
-      live.progress.reset();
+      live.progress.reset();live.idle.progress();
     }
     return {requestId,status:"ok",message:"Durable "+action+" admitted durably"};
   }
@@ -546,7 +566,7 @@ export class DurableRunHost {
     if(!binding.sessionId)return;
     const pending=this.stoppingRuns.get(binding.sessionId);if(pending)return pending;
     const live=this.active.get(binding.sessionId);if(!live){if(this.stopFailure)throw this.stopFailure;return;}
-    live.closed=true;if(live.timer)clearTimeout(live.timer);this.active.delete(binding.sessionId);
+    live.closed=true;live.idle.close();if(live.timer)clearTimeout(live.timer);this.active.delete(binding.sessionId);
     // A sealed Run remains a live shutdown obligation until close is proven.
     const flight=(async()=>{
       await live.stream.stop().catch(()=>{});
@@ -625,7 +645,7 @@ export class DurableRunHost {
     this.closeFlight=(async()=>{
       await Promise.allSettled([...this.opening.values()]);
       const closing=[...this.active.values()];
-      for(const live of closing){live.closed=true;if(live.timer)clearTimeout(live.timer);}
+      for(const live of closing){live.closed=true;live.idle.close();if(live.timer)clearTimeout(live.timer);}
       const results=await Promise.allSettled([
         ...this.stopping,
         ...closing.map(async live=>{

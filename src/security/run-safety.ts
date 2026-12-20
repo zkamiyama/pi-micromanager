@@ -5,10 +5,11 @@ import {dirname} from "node:path";
 export interface RunLimits {
   maxModelRequests:number;maxToolCalls:number;maxRunMs:number;maxConcurrentRuns:number;
   maxRepeatedToolErrors?:number;
+  idleWarningMs?:number;
   maxWorkflowModelRequests?:number;
 }
 export const DEFAULT_LIMITS:Readonly<RunLimits>=Object.freeze({
-  maxWorkflowModelRequests:0,
+  maxWorkflowModelRequests:0,idleWarningMs:0,
   maxModelRequests:120,maxToolCalls:500,maxRunMs:60*60_000,maxConcurrentRuns:16,maxRepeatedToolErrors:0,
 });
 export type RunOutcome="completed"|"aborted"|"failed"|"uncertain";
@@ -21,6 +22,9 @@ export function validateRunLimits(v:RunLimits):RunLimits{
     ["maxRunMs",1000,14_400_000],["maxConcurrentRuns",1,32]] as const){
     if(!Number.isSafeInteger(v[k])||v[k]<min||v[k]>max)throw new Error("Invalid run budget: "+k);
   }
+  const idle=v.idleWarningMs;
+  if(idle!==undefined&&idle!==0&&(!Number.isSafeInteger(idle)||idle<1000||idle>3_600_000))
+    throw new Error("Invalid run budget: idleWarningMs");
   const total=v.maxWorkflowModelRequests;
   if(total!==undefined&&(!Number.isSafeInteger(total)||total<0||total>1_000_000))
     throw new Error("Invalid run budget: maxWorkflowModelRequests");

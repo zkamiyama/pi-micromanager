@@ -86,6 +86,26 @@ test('#80 Durable API: lifetime loss joins a delayed provider and cannot resume 
  }finally{await x.close();}
 });
 
+test("Idle advisory observes a silent provider without stopping or resubmitting",async()=>{
+  const x=fixture({...DEFAULT_LIMITS,idleWarningMs:1000});
+  let release;
+  const pending=new Promise(resolve=>{release=resolve;});
+  const warnings=()=>x.events.filter(e=>e.text.includes("No model progress"));
+  try{
+    x.faux.setResponses([async()=>{await pending;return fauxAssistantMessage("Ready.");}]);
+    await x.host.launch(x.launch);
+    await x.wait(()=>warnings().length);
+    assert.equal(x.current().phase,"running");
+    assert.equal(x.current().abortRequested,0);
+    assert.equal(x.faux.state.callCount,1);
+    release();
+    await x.wait(()=>x.current()?.phase==="settled");
+    x.host.assertProvedCompleted(x.current());
+    assert.equal(warnings().length,1);
+    assert.equal(x.faux.state.callCount,1);
+  }finally{release();await x.close();}
+});
+
 test('S01 planning: provisional typed Plan followed by provider failure stays non-authoritative after restart',async()=>{
  const x=fixture(undefined,undefined,100000,'planning');
  try{

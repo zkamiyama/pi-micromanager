@@ -68,6 +68,25 @@ and [TokenEconomizer, sections 2 and 3](https://arxiv.org/abs/2610.22732)
 illustrate why a repeated action alone cannot establish failure. Three requests
 is a local heuristic. It has no measured success or cost guarantee on Pi.
 
+## Advising the operator when a live model goes quiet
+
+The owner can set `limits.idleWarningMs` to 1,000–3,600,000 milliseconds.
+The default is zero, which disables the warning. The value is frozen on
+admission. A supervised, running Durable conversation that stops producing
+observable progress emits one activity warning per quiet interval. Inspect
+the provider and current work before deciding whether to intervene.
+
+Message boundaries, streamed updates and admitted operator input reset the
+interval. Tool execution suspends it. A workflow waiting for approval without
+a live turn has no idle timer. Reconnecting starts a fresh observation window.
+The absolute deadline, request limits, hold and abort rules stay in force.
+The warning cannot cancel, retry, submit another message or publish a change.
+
+[LangGraph](https://docs.langchain.com/oss/python/langgraph/fault-tolerance#timeouts)
+separates elapsed time from progress. [Fail-Fast, Restart-Smart](https://arxiv.org/abs/2608.03222)
+discusses premature termination. Silent reasoning, provider queueing and
+missing progress events can look alike. This is why Pi only alerts the operator.
+
 ## Sharing a request ceiling across a workflow
 
 Set `limits.maxWorkflowModelRequests` to a positive integer up to 1,000,000
