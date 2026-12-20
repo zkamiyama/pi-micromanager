@@ -131,6 +131,66 @@ function harness(def,settings=configFor(def.tasks)){
    close(){ledger.close();registry.close();store.close();rmSync(dir,{recursive:true,force:true});}};
 }
 
+test("An intervention planner shares the only Workflow slot with both workers and QC",async()=>{
+ const tasks=[impl("alpha")];
+ for(const pendingQc of [false,true]){
+   const x=harness(defOf(tasks),{...configFor(tasks),maxConcurrentRuns:1});
+   try{
+     if(pendingQc){
+       await x.tick();await x.tick();
+       x.settle("impl-alpha-1");await x.tick();
+     }
+     x.act({type:"request_intervention",interventionId:"inspect",
+       targetTaskId:"alpha",afterQcRunId:"next",instruction:"Inspect alpha"});
+     await x.tick();
+     assert.equal(x.run("plan-inspect").phase,"running");
+     const revision=x.wf().revision;
+     await x.tick();await x.tick();
+     assert.equal(x.jobs().filter(b=>b.phase==="running").length,1);
+     assert.equal(x.wf().revision,revision,"No new Task reservation while full");
+     assert.equal(x.status().enabled,true);
+     x.settle("plan-inspect","planning");
+     for(let i=0;i<3;i++)await x.tick();
+     assert.equal(x.run("plan-inspect").phase,"sealed");
+     assert.equal(x.run(pendingQc?"qc-alpha-1":"impl-alpha-1").phase,"running");
+   }finally{x.close();}
+ }
+});
+
+test("A planner cannot claim a slot between Task reservation and Session launch",async()=>{
+ const tasks=[impl("alpha")];
+ const x=harness(defOf(tasks),{...configFor(tasks),maxConcurrentRuns:1});
+ try{
+   await x.tick();
+   x.act({type:"request_intervention",interventionId:"inspect",
+     targetTaskId:"alpha",afterQcRunId:"next",instruction:"Inspect alpha"});
+   await x.tick();await x.tick();
+   assert.deepEqual(x.launches.map(j=>j.runId),["impl-alpha-1"]);
+   x.settle("impl-alpha-1");
+   await x.tick();await x.tick();
+   assert.equal(x.run("plan-inspect").phase,"running");
+   assert.equal(x.wf().amendments[0].status,"planning");
+ }finally{x.close();}
+});
+
+test("Workflow capacity counts each Run once and safely drains old reservations",()=>{
+ const tasks=[impl("alpha"),impl("beta")];
+ const cfg={...configFor(tasks),maxConcurrentRuns:2};
+ let w=newWorkflow(defOf(tasks),NOW);
+ w=action(w,{type:"start",taskId:"alpha"});
+ const worker={workflowId:w.definition.id,taskId:"alpha",seat:"implementer",
+   runId:"impl-alpha-1",phase:"running"};
+ const plan={workflowId:w.definition.id,taskId:"alpha",seat:"planner",
+   runId:"plan-inspect",phase:"running"};
+ assert.deepEqual(planNext(w,[worker,{...plan,workflowId:"other"}],cfg),
+   {action:"start",taskId:"beta"});
+ assert.equal(planNext(w,[worker,plan],cfg),undefined);
+ w=action(w,{type:"start",taskId:"beta"});
+ assert.equal(planNext(w,[worker,plan],cfg),undefined,
+   "A pre-existing reservation still waits if all Sessions are occupied");
+ assert.equal(planNext(w,[worker,{...plan,phase:"settled"}],cfg).runId,"impl-beta-1");
+});
+
 test("Two concurrent human interventions use one planner seat, then recover the other",async()=>{
  const tasks=[impl("alpha"),impl("beta")],def=defOf(tasks,{...roles,planner:1},"two-interventions");
  const x=harness(def);

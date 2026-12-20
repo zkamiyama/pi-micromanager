@@ -186,14 +186,21 @@ function plannerSlots(workflow:WorkflowInstance,agents:readonly AgentBinding[]):
     !["settled","sealed","failed"].includes(a.phase)).length;
   return synthesis+plans;
 }
+/** A running DAG Task reserves its Run before Session creation. QC and Sol
+ * planning consume slots directly through bindings, outside those reservations. */
+function workflowCapacity(workflow:WorkflowInstance,agents:readonly AgentBinding[],limit?:number){
+  if(limit===undefined)return {full:false,sessionsFull:false};
+  const occupied=new Set(agents.filter(a=>a.workflowId===workflow.definition.id&&
+    !["settled","sealed","failed"].includes(a.phase)).map(a=>a.runId));
+  const sessionsFull=occupied.size>=limit;
+  for(const task of Object.values(workflow.tasks)){
+    if(task.status==="running")occupied.add(expectedRunId(task));
+  }
+  return {full:occupied.size>=limit,sessionsFull};
+}
 export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[],config:AutopilotConfig):
   {action:"start";taskId:string}|{action:"launch";taskId:string;runId:string;seat:Seat;kind:JobKind}|undefined {
-  const running=Object.values(workflow.tasks).filter(t=>t.status==="running").length;
-  const qcActive=agents.filter(a=>a.workflowId===workflow.definition.id&&a.seat==="qc"&&
-    !["settled","sealed","failed"].includes(a.phase)&&
-    workflow.tasks[a.taskId]?.spec.kind==="implementation").length;
-  const full=config.maxConcurrentRuns!==undefined&&
-    running+qcActive>=config.maxConcurrentRuns;
+  const {full,sessionsFull}=workflowCapacity(workflow,agents,config.maxConcurrentRuns);
   for(const task of Object.values(workflow.tasks)){
     if(full)break;
     if(task.status!=="ready")continue;
@@ -214,7 +221,9 @@ export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[
     const seat=kind==="qc"?"qc":roles[task.spec.role];
     const runId=expectedRunId(task);
     if(agents.some(a=>a.workflowId===workflow.definition.id&&a.runId===runId))continue;
-    if(kind==="qc"&&full)continue;
+    // Existing reservations may launch when space is available, even if a
+    // previous scheduler left more Task reservations than the current limit.
+    if(sessionsFull||(kind==="qc"&&full))continue;
     if(kind==="qc"&&
       reviewerSlots(workflow,agents)>=workflow.definition.maxParallelByRole.reviewer)continue;
     if(task.spec.kind==="implementation"&&kind==="implementation"&&!implementationWorkspace(task,config))continue;
@@ -337,8 +346,7 @@ export class AutopilotEngine {
         continue;
       // A human planner is a real Run too. Defer its admission while occupied,
       // then finalize completed workers below instead of pausing at the runtime.
-      const occupied=known.filter(b=>["reserved","created","connected","configured","running","uncertain","blocked"].includes(b.phase)).length;
-      if(record.config.maxConcurrentRuns!==undefined&&occupied>=record.config.maxConcurrentRuns)continue;
+      if(workflowCapacity(current,known,record.config.maxConcurrentRuns).full)continue;
       const roles=record.config.models;
       const prompt=boundedPrompt(
         "You are Sol, planning a human-requested Task-scoped QC investigation. READ ONLY. "+

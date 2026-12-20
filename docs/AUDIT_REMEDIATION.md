@@ -43,9 +43,10 @@ tool, and these tools are NOT an OS sandbox.
 
 ## Resource and evidence policy
 
-- `maxConcurrentRuns` (1–32, optional) limits new Task starts and QC
-  dispatch per Workflow, counting active QC Run leases. New one-command
-  setups request 8; legacy configurations keep their prior role limits.
+- `maxConcurrentRuns` (1–32, optional) counts running Task reservations,
+  QC sessions and intervention planners together per Workflow. A Task and
+  its matching Session share one slot. New one-command setups request 8.
+  Legacy configurations keep their prior role limits.
 - `maxManagedWorktrees` (1–64; default 32) is checked before **any** managed
   Git Worktree provisioning starts.
 - Existing run storage is retained; there is **no automatic destructive GC**

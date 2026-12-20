@@ -41,7 +41,7 @@ export interface AutopilotConfig {
   /** Configured publication target enables YOLO push + Draft PR creation.
    * Legacy saved configurations without this field never acquire new network effects. */
   publication?:PublicationConfig;
-  /** Workflow-local admission budget; running and QC sessions share it. */
+  /** Workflow-local concurrency limit shared by DAG Tasks, QC and intervention planners. */
   maxConcurrentRuns?:number;
   /** Cap opt-in managed Worktree creation before any Git mutation. */
   maxManagedWorktrees?:number;
