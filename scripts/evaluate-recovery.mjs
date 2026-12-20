@@ -1,4 +1,5 @@
 /** Read-only, paired comparison of owner-approved Durable trial snapshots. */
+import { pairedUsage, trialUsage } from "./paired-usage.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, statSync } from "node:fs";
 import { resolve, join } from "node:path";
@@ -95,6 +96,7 @@ function trial(ref, workflowId, seen) {
       "SELECT payload_hash FROM command_receipts WHERE scope=? AND workflow_id=? AND command_id=?",
     );
     const proofs = new Map();
+    const usage = trialUsage(safety, project, orchestra, workflowId);
     let limits,
       requests = 0,
       hasCounters = true,
@@ -132,6 +134,7 @@ function trial(ref, workflowId, seen) {
           .prepare("SELECT job_json FROM autopilot_launches WHERE scope=? AND workflow_id=? AND run_id=?")
           .get(scope, workflowId, id).job_json,
       );
+      usage.add(hash, record.requests, run.seat, job);
       if (job.kind === "implementation" || job.kind === "qc") {
         const frozen = {
           maxRepeatedToolErrors: 0,
@@ -212,6 +215,7 @@ function trial(ref, workflowId, seen) {
       result: {
         status: complete ? "verified" : failed || task.status === "needs_human" ? "failed" : "incomplete",
         requests: hasCounters ? requests : null,
+        usage: usage.summary(hasCounters ? requests : null),
         elapsedMs,
         interventions: hasCounters ? interventions : null,
         abortIntents: hasCounters ? abortIntents : null,
@@ -304,6 +308,7 @@ export function compare(plan, receipts) {
     matched,
     terminalPairs,
     pairedTotals,
+    pairedUsage: pairedUsage(rows),
     candidateOnly,
     controlOnly,
     possiblePrematureStops,

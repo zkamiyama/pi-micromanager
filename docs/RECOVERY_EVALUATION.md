@@ -60,3 +60,24 @@ The command rejects invalid digests, duplicate slots, repeated state roots and u
 - `hintSeen`, `cycleHintSeen`, `idleWarningSeen`, `handoffSeen` and `stopSeen` indicate retained text markers. Activity retention can remove a marker. Prompt text can contain a matching phrase. `possiblePrematureStops` counts candidate stop signals paired with verified control runs. Review these pairs individually. A different trial cannot establish what the stopped run would have done.
 
 The [SWE-bench report](https://github.com/SWE-bench/SWE-bench/blob/main/swebench/harness/reporting.py) and its [denominator issue](https://github.com/SWE-bench/SWE-bench/issues/666) motivate keeping a separate trial plan. [Agent Evaluation Reliability](https://arxiv.org/abs/2610.00651) motivates holding evaluation conditions fixed. [Fail-Fast, Restart-Smart](https://arxiv.org/abs/2608.03222) motivates tracking potentially costly stops alongside successful repairs.
+
+## Compare token use and estimated prices
+
+Snapshots with the Durable usage table can also show what each trial consumed.
+Check the counts before comparing amounts. A missing reply or an older snapshot
+leaves a gap, even if the workflow succeeded.
+
+- `usage.measured` and `usage.priced` count covered requests within one trial.
+  Token totals require all admitted requests, including retries. Input, output,
+  cache reads and cache writes stay separate. Unpriced usage can still have tokens.
+- `pairedUsage.measuredPairs` counts comparable terminal pairs where both trials
+  have complete token data. Both token totals use these same pairs.
+- `pairedUsage.pricedPairs` further requires complete pricing on both sides.
+  Both USD estimates use this subset. With no qualifying pairs the respective
+  totals are null. Incomplete pairs remain visible in the main report.
+
+Prices are the SDK estimates at request time. The report cannot verify an invoice,
+provider-internal retries or Studio planning before a workflow exists.
+[AI Agents That Matter](https://arxiv.org/abs/2407.01502) motivates comparing
+cost alongside success. [Six Pitfalls in Measuring the Cost of Coding Agents](https://arxiv.org/abs/2612.15434)
+shows why cache accounting matters when interpreting raw token totals.

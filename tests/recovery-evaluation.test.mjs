@@ -102,6 +102,20 @@ async function fixture(t, arm, options = {}) {
     agents.update(b, "running", launch.model);
     safety.reserve(hash, "frozen", { ...DEFAULT_LIMITS, ...options.limits }, Date.now());
     safety.consume(hash, "model");
+    if (options.usage) {
+      // Supply the optional price table even on builds predating usage collection.
+      const db = new DatabaseSync(join(state, "run-safety.sqlite"));
+      db.exec(`CREATE TABLE IF NOT EXISTS model_usage(
+        run_key TEXT, ordinal INTEGER, project TEXT, workspace TEXT, workflow TEXT,
+        seat TEXT, kind TEXT, provider TEXT, model TEXT, input INTEGER, output INTEGER,
+        cache_read INTEGER, cache_write INTEGER, usd REAL, PRIMARY KEY(run_key,ordinal))`);
+      const insert = db.prepare("INSERT INTO model_usage VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+      const put = (project, ordinal, amount) => insert.run(hash, ordinal, project, scope[1], scope[2],
+        seat, kind, launch.model.provider, launch.model.model, 100, 10, 20, 5, amount);
+      put(scope[0], 1, options.usage === "partial" && !writer ? null : 0.25);
+      put("unrelated", 2, 10000);
+      db.close();
+    }
     safety.trackInput(hash, "mm:" + hash);
     if (writer && options.steer) safety.trackInput(hash, "steer-user");
     if (writer && options.expire) {
@@ -184,6 +198,27 @@ test("Do not count incomplete or unverified runs as terminal comparisons", async
     assert.equal(report.controlOnly, 0);
   }
 });
+test("Paired prices require full coverage for the same terminal pairs, including cache usage", async (t) => {
+  const control = await fixture(t, "control", { usage: "priced" });
+  const candidate = await fixture(t, "candidate", { usage: "priced", retry: true });
+  const first = compare(plan, [control, candidate]);
+  assert.equal(first.pairedUsage.pricedPairs, 1);
+  assert.equal(first.pairedUsage.control.estimatedUsd, 0.5);
+  assert.equal(first.pairedUsage.candidate.estimatedUsd, 0.75);
+  assert.deepEqual(first.pairedUsage.candidate.tokens, { input: 300, output: 30, cacheRead: 60, cacheWrite: 15 });
+  const partial = await fixture(t, "candidate", { usage: "partial" });
+  const second = compare(plan, [control, partial]);
+  assert.equal(second.pairedUsage.measuredPairs, 1);
+  assert.equal(second.pairedUsage.pricedPairs, 0);
+  assert.equal(second.rows[0].candidate.usage.priced, 1);
+  assert.equal(second.pairedUsage.control.estimatedUsd, null);
+  assert.equal(second.pairedUsage.candidate.estimatedUsd, null);
+  const older = compare(plan, [control, await fixture(t, "candidate")]);
+  assert.equal(older.pairedUsage.measuredPairs, 0);
+  assert.equal(older.pairedUsage.candidate.tokens, null);
+  assert.equal(older.terminalPairs, 1);
+});
+
 test("A stopped candidate has an observable cost and a paired counterexample", async (t) => {
   const control = await fixture(t, "control");
   const stopped = await fixture(t, "candidate", { stop: true, limits: { maxRepeatedToolErrors: 4 } });
