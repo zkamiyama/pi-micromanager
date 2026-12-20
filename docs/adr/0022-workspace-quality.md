@@ -6,6 +6,8 @@ Accepted for new multi-project Studio tasks. Existing workflows keep their origi
 
 Open Home, select a project and submit a request. Check the target, scope, exclusions, constraints, dependencies and criteria before starting. Each step has two to six editable behavior checks and one host-added scope check. A commit still requires an explicit decision for the current attempt. The planning model has no permission tool.
 
+If a step joins independent branches, Git cannot guarantee a fast-forward from both. Studio adds QC dependencies to put the proposed steps in order and shows those dependencies in the preview. For example, if step 3 needs independent steps 1 and 2, step 2 will also wait for step 1. Plans that already support fast-forward integration keep their original dependencies. Before creating any project or workflow, Start checks every submitted graph in the batch and rejects unsupported joins. It never adds dependencies after review.
+
 Use the shield on a node or maximized chat to inspect the run. Choose an attempt to see the role instructions, initial input, selected model, context, criteria, citations and host evidence. The view excludes private reasoning and credentials. The initial input does not include later steering or an SDK's internal formatting. Use refresh for an open inspector. The activity icon on Home groups sealed runs by project and profile version within the 200 most recently updated runs per project. The test denominator is sealed implementation attempts. The QC denominator is sealed review attempts including inconclusive results. These are descriptive counts. Different tasks or models can change the rates.
 
 ## Policy ownership

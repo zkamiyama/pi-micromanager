@@ -14,7 +14,9 @@ import { join, resolve, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { localHost } from "./host.mjs";
 import { validateModelAuthFile } from "../dist/security/auth-source.js";
-import { parseDefinition } from "../dist/core/workflow.js";
+import { newWorkflow, parseDefinition } from "../dist/core/workflow.js";
+import { validateExecutionPlan } from "../dist/automation/admission.js";
+import { linearizeImplementationDag } from "../dist/automation/dag-linearization.js";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 const valid = (id) =>
   typeof id === "string" &&
@@ -81,6 +83,38 @@ export function definition(goal, steps, id) {
       };
     }),
   });
+}
+const workspaceSettings = {
+  runtime: "durable",
+  workspaces: {},
+  managedWorktrees: true,
+  convergenceMode: "linearized",
+  maxConcurrentRuns: 2,
+  maxManagedWorktrees: 32,
+};
+function preflight(def, profile) {
+  validateExecutionPlan(newWorkflow(def, new Date().toISOString()), {
+    ...workspaceSettings,
+    ...profile,
+  });
+}
+function previewSteps(goal, steps, profile) {
+  const def = definition(goal, steps, "validate");
+  try {
+    preflight(def, profile);
+    return steps.map(normalizeStep);
+  } catch (error) {
+    if (error.code !== "unsupported_fan_in") throw error;
+  }
+  // Only a proposal can gain dependencies. The owner reviews the resulting
+  // step numbers, and launch checks the submitted edges without rewriting them.
+  const chain = linearizeImplementationDag(def);
+  preflight(chain, profile);
+  const numbers = new Map(chain.tasks.map((task, i) => [task.id, i + 1]));
+  return steps.map((step, i) => ({
+    ...normalizeStep(step),
+    after: chain.tasks[i].dependsOn.map((d) => numbers.get(d.taskId)),
+  }));
 }
 // Only a structured response format. There is no execution handler.
 const fields = (properties) => ({
@@ -406,11 +440,14 @@ export async function workspace(config, notify, planner = planWithPi) {
             "Unknown project. Review project names.",
           );
           const goal = clean(t.goal, 2000);
-          definition(goal, t.steps, "validate");
           return {
             project: t.project,
             goal,
-            steps: t.steps.map(normalizeStep),
+            steps: previewSteps(
+              goal,
+              t.steps,
+              projectProfile(config, t.project),
+            ),
             create: !hosts.has(t.project),
           };
         }),
@@ -434,15 +471,13 @@ export async function workspace(config, notify, planner = planWithPi) {
           !profile.quality.proof || process.env.MM_LEAN_ROOT,
           "Lean proof requires MM_LEAN_ROOT on the host",
         );
-        return {
-          project: t.project,
-          profile,
-          def: definition(
-            clean(t.goal, 2000),
-            t.steps,
-            "wk-" + i.batch + "-" + k,
-          ),
-        };
+        const def = definition(
+          clean(t.goal, 2000),
+          t.steps,
+          "wk-" + i.batch + "-" + k,
+        );
+        preflight(def, profile);
+        return { project: t.project, profile, def };
       });
       busy = true;
       try {
@@ -454,12 +489,7 @@ export async function workspace(config, notify, planner = planWithPi) {
             const h = hosts.get(project);
             await h.request("create", def);
             const config = {
-              runtime: "durable",
-              workspaces: {},
-              managedWorktrees: true,
-              convergenceMode: "linearized",
-              maxConcurrentRuns: 2,
-              maxManagedWorktrees: 32,
+              ...workspaceSettings,
               ...profile,
             };
             await h.request("auto.configure", { ...scope, config });
