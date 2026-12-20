@@ -52,7 +52,7 @@ export class WorkflowStore {
   }
   list(projectId: string, workspaceId: string): WorkflowInstance[] {
     const scope = this.scope(projectId, workspaceId);
-    const rows = this.db.prepare("SELECT state_json FROM workflows WHERE scope = ? ORDER BY updated_at DESC LIMIT 100").all(scope) as { state_json: string }[];
+    const rows = this.db.prepare("SELECT state_json FROM workflows WHERE scope = ? ORDER BY updated_at DESC, rowid DESC LIMIT 100").all(scope) as { state_json: string }[];
     return rows.map(row => JSON.parse(row.state_json) as WorkflowInstance);
   }
   get(projectId: string, workspaceId: string, id: string): WorkflowInstance {
