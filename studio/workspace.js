@@ -1,0 +1,2123 @@
+const icons = {
+    layers:
+      '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/>',
+    "list-checks":
+      '<path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/>',
+    "messages-square":
+      '<path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/><path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"/>',
+    workflow:
+      '<rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/>',
+    "shield-check":
+      '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+    activity:
+      '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
+    "panel-right":
+      '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/>',
+    "settings-2":
+      '<path d="M14 17H5"/><path d="M19 7h-9"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
+    "chevron-down": '<path d="m6 9 6 6 6-6"/>',
+    "chevron-right": '<path d="m9 18 6-6-6-6"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    "circle-check":
+      '<circle cx="12" cy="12" r="10"/><path d="m16 9-5.5 5.5L8 12"/>',
+    "circle-dashed":
+      '<path d="M10.1 2.182a10 10 0 0 1 3.8 0"/><path d="M13.9 21.818a10 10 0 0 1-3.8 0"/><path d="M17.609 3.721a10 10 0 0 1 2.69 2.7"/><path d="M2.182 13.9a10 10 0 0 1 0-3.8"/><path d="M20.279 17.609a10 10 0 0 1-2.7 2.69"/><path d="M21.818 10.1a10 10 0 0 1 0 3.8"/><path d="M3.721 6.391a10 10 0 0 1 2.7-2.69"/><path d="M6.391 20.279a10 10 0 0 1-2.69-2.7"/>',
+    "circle-x":
+      '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
+    pause:
+      '<rect x="14" y="3" width="5" height="18" rx="1"/><rect x="5" y="3" width="5" height="18" rx="1"/>',
+    "circle-pause":
+      '<circle cx="12" cy="12" r="10"/><line x1="10" x2="10" y1="15" y2="9"/><line x1="14" x2="14" y1="15" y2="9"/>',
+    "circle-dot":
+      '<circle cx="12" cy="12" r="1"/><circle cx="12" cy="12" r="10"/>',
+    "clock-3": '<circle cx="12" cy="12" r="10"/><path d="M12 6v6h4"/>',
+    "git-branch":
+      '<path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>',
+    "git-commit-horizontal":
+      '<circle cx="12" cy="12" r="3"/><line x1="3" x2="9" y1="12" y2="12"/><line x1="15" x2="21" y1="12" y2="12"/>',
+    "git-pull-request":
+      '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" x2="6" y1="9" y2="21"/>',
+    search: '<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>',
+    "file-code":
+      '<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 12.5 8 15l2 2.5"/><path d="m14 12.5 2 2.5-2 2.5"/>',
+    files:
+      '<path d="M15 2h-4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8"/><path d="M16.706 2.706A2.4 2.4 0 0 0 15 2v5a1 1 0 0 0 1 1h5a2.4 2.4 0 0 0-.706-1.706z"/><path d="M5 7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 1.732-1"/>',
+    terminal: '<path d="M12 19h8"/><path d="m4 17 6-6-6-6"/>',
+    "code-xml":
+      '<path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/>',
+    "arrow-up": '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+    "arrow-right": '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+    "move-up-right": '<path d="M13 5h6v6"/><path d="M19 5 5 19"/>',
+    plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+    minus: '<path d="M5 12h14"/>',
+    "maximize-2":
+      '<path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/>',
+    x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    "rotate-ccw":
+      '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+    "send-horizontal":
+      '<path d="M22 12H6"/><path d="M3.1 5.43a1 1 0 0 1 1.28-1.35l17 7a1 1 0 0 1 0 1.84l-17 7a1 1 0 0 1-1.28-1.35l2.5-5.28a3 3 0 0 0 0-2.58z"/>',
+    "message-square":
+      '<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/>',
+    "user-round":
+      '<circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/>',
+    "bell-dot":
+      '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M11.68 2.009A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673c-.824-.85-1.678-1.731-2.21-3.348"/><circle cx="18" cy="5" r="3"/>',
+    diff: '<path d="M12 3v14"/><path d="M5 10h14"/><path d="M5 21h14"/>',
+    "arrow-left": '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+    "corner-down-right":
+      '<path d="m15 10 5 5-5 5"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/>',
+    play: '<path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/>',
+    box: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
+    "scan-eye":
+      '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="1"/><path d="M18.944 12.33a1 1 0 0 0 0-.66 7.5 7.5 0 0 0-13.888 0 1 1 0 0 0 0 .66 7.5 7.5 0 0 0 13.888 0"/>',
+    "clipboard-check":
+      '<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/>',
+    "list-filter": '<path d="M2 5h20"/><path d="M6 12h12"/><path d="M9 19h6"/>',
+    "sliders-horizontal":
+      '<path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/>',
+    "folder-git-2":
+      '<path d="M18 19a5 5 0 0 1-5-5v8"/><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"/><circle cx="13" cy="12" r="2"/><circle cx="20" cy="19" r="2"/>',
+    hash: '<line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/>',
+    timer:
+      '<line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/>',
+    "git-merge":
+      '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
+  },
+  $ = (id) => document.getElementById(id),
+  main = document.querySelector("main"),
+  dlg = document.querySelector("dialog");
+const icon = (n, s = 14) =>
+  '<svg aria-hidden="true" width="' +
+  s +
+  '" height="' +
+  s +
+  '" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+  icons[n] +
+  "</svg>";
+icons.house = '<path d="M3 10 12 3 21 10V21H15V14H9V21H3Z"/>';
+document
+  .querySelectorAll("[data-i]")
+  .forEach((e) => (e.innerHTML = icon(e.dataset.i)));
+const names = "Sol Luna Nova Iris Kai Mira Leo Eve".split(" "),
+  roles = "Plan Dev Dev QA Design Dev Research QA".split(" "),
+  colors = [
+    "ffd68e e09b63",
+    "bdc3ff 9282ed",
+    "a7e3ff 629de5",
+    "ffbbd9 e382ab",
+    "b4f0d1 5ac8a4",
+    "e4bcff a379d3",
+    "9de7f6 5bb9c6",
+    "ffeab1 e6b479",
+  ],
+  states = ["ok", "run", "err", "wait", "idle"],
+  labels = ["Done", "Running", "Attention", "Approval", "Blocked"],
+  glyph = ["circle-check", "circle-dot", "circle-x", "circle-pause", "clock-3"];
+const agent = (i) =>
+    '<span class="avatar" style="--a:#' +
+    colors[i].split(" ")[0] +
+    ";--b:#" +
+    colors[i].split(" ")[1] +
+    '">' +
+    names[i][0] +
+    "</span>",
+  person = (i) => '<span class="person">' + agent(i) + names[i] + "</span>",
+  status = (s) =>
+    '<span class="status ' +
+    states[s] +
+    '">' +
+    icon(glyph[s], 13) +
+    labels[s] +
+    "</span>",
+  id = (i) => "#" + String(i + 1).padStart(2, "0"),
+  stamp = (i) => new Date((52320 - i * 11) * 1000).toISOString().slice(11, 19),
+  esc = (s) =>
+    s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+const tabs = [
+  ["list-checks", "Nodes"],
+  ["workflow", "DAG"],
+  ["shield-check", "Review"],
+  ["activity", "Activity"],
+];
+$("tabs").innerHTML = tabs
+  .map(
+    ([n, t], i) =>
+      '<button class="nav" ' +
+      (i === 3 ? 'id="mobile"' : "") +
+      ' aria-label="' +
+      t +
+      '" data-action="go(' +
+      [0, 2, 3, 4][i] +
+      ')">' +
+      icon(n, 16) +
+      "</button>",
+  )
+  .join("");
+function show(t, d, buttons = []) {
+  hideTip();
+  $("title").textContent = t;
+  $("detail").textContent = d;
+  $("actions").replaceChildren();
+  for (const [txt, fn] of buttons) {
+    let b = document.createElement("button");
+    b.textContent = txt;
+    b.className = "outline";
+    b.onclick = () => {
+      dlg.close();
+      fn();
+    };
+    $("actions").append(b);
+  }
+  dlg.showModal();
+}
+function links(j) {
+  return [
+    [
+      "Node list",
+      () => {
+        go(0, j);
+        $("tasks")
+          .querySelector(".chosen")
+          ?.scrollIntoView({ block: "nearest" });
+      },
+    ],
+    ["Open node", () => go(1, j)],
+    ...(j === 0 ? [["Review", () => go(3)]] : []),
+  ];
+}
+function detail(j) {
+  selected = j;
+  highlight();
+  show(
+    id(j) + "　" + jobs[j],
+    names[j % 8] +
+      "　" +
+      roles[j % 8] +
+      "　" +
+      labels[state(j)] +
+      "　" +
+      logs[j].at(-1).at +
+      "\n\n" +
+      reason(j),
+    links(j),
+  );
+}
+function highlight() {
+  document
+    .querySelectorAll("[data-job]")
+    .forEach((b) => b.classList.toggle("chosen", +b.dataset.job === selected));
+}
+function rows() {
+  $("workspace").className = "task";
+  $("workspace").innerHTML =
+    '<div class="cols"><span>ID</span><span>Agent</span><span class="role">Role</span><span>Node</span><span>State</span><span>Updated</span><span class="num">Try</span></div><div class="list" id="tasks">' +
+    jobs
+      .map((job, j) => {
+        if (!slots.some(([k]) => k === j)) return "";
+        const a = j % 8,
+          s = state(j);
+        return actor !== -1 && a !== actor
+          ? ""
+          : '<button class="row" data-job="' +
+              j +
+              '" data-s="' +
+              s +
+              '" data-action="detail(' +
+              j +
+              ')"><small>' +
+              id(j) +
+              "</small>" +
+              person(a) +
+              '<span class="role">' +
+              roles[a] +
+              "</span><span>" +
+              esc(job) +
+              "</span>" +
+              status(s) +
+              "<time>" +
+              logs[j].at(-1).at +
+              '</time><span class="num">' +
+              active.data.runs.filter((r) => r.taskId === specs[j].id).length +
+              "</span></button>";
+      })
+      .join("") +
+    "</div>";
+}
+function feed(keep = false) {
+  const el = $("events"),
+    old = el.scrollTop,
+    hold = keep && el.scrollHeight - el.clientHeight - old > 2;
+  $("events").innerHTML =
+    events
+      .map(([j, s, g, t, d, a = j % 8, at], i) =>
+        (actor !== -1 && actor !== a) ||
+        ($("filter").selectedIndex && s < 2 && !events[i][7])
+          ? ""
+          : '<button class="row" data-s="' +
+            s +
+            '" data-job="' +
+            j +
+            '" data-action="eventDetail(' +
+            i +
+            ')"><time>' +
+            at +
+            '</time><span class="mark ' +
+            (s ? states[s] : g === "check" ? "ok" : "muted") +
+            '">' +
+            icon(g, 13) +
+            '</span><span class="eventname">' +
+            names[a] +
+            '</span><span class="' +
+            (s ? states[s] : "eventtext") +
+            '">' +
+            esc(t) +
+            '</span><span class="duration"><span class="track">' +
+            (d
+              ? '<i style="width:' + Math.min((d / 26) * 100, 100) + '%"></i>'
+              : "") +
+            "</span><small>" +
+            (d ? d + "s" : "—") +
+            "</small></span></button>",
+      )
+      .join("") || '<div class="empty">No matching events</div>';
+  el.scrollTop = hold ? old : el.scrollHeight;
+  highlight();
+}
+function eventDetail(i) {
+  let [j, s, g, t, d, a = j % 8, at] = events[i];
+  show(
+    t,
+    at +
+      "　" +
+      names[a] +
+      "　" +
+      (d ? d + "s" : "") +
+      "\n" +
+      id(j) +
+      "　" +
+      jobs[j] +
+      "\n\nStatus · " +
+      reason(j),
+    links(j),
+  );
+}
+let active,
+  jobs,
+  stack,
+  logs,
+  drafts,
+  modes,
+  anchors,
+  unseen,
+  events,
+  edges,
+  slots,
+  summary,
+  coords,
+  decision,
+  grid,
+  playing,
+  tick,
+  clock,
+  fit = true,
+  drawn = [],
+  viewKey;
+let page = 2,
+  selected = 1,
+  actor = -1,
+  expanded = false,
+  zoom = 1;
+function pinned(e) {
+  return e.scrollHeight - e.clientHeight - e.scrollTop < 4;
+}
+function miniLine(j, m) {
+  return (
+    '<div class="entry"><time>' +
+    m.at.slice(3) +
+    "</time><span>" +
+    (m.tool ? '<span class="tool">' + icon(m.tool, 12) + "</span>" : "") +
+    (m.who !== j % 8
+      ? "<strong>" + (m.who < 0 ? "You" : names[m.who]) + "</strong>"
+      : "") +
+    esc(m.text) +
+    "</span></div>"
+  );
+}
+function message(m) {
+  let i = m.who;
+  return (
+    '<div class="msg ' +
+    (i < 0 ? "you" : "") +
+    '">' +
+    (i < 0 ? icon("user-round", 19) : agent(i)) +
+    '<div><div class="flex"><b>' +
+    (i < 0 ? "You" : names[i]) +
+    '</b><span class="muted">' +
+    (i < 0 ? "Owner" : roles[i]) +
+    "</span><time>" +
+    m.at +
+    "</time></div><p>" +
+    esc(m.text) +
+    "</p>" +
+    (m.html || "") +
+    "</div></div>"
+  );
+}
+function notifyMini(j) {
+  const b = $("unread" + j);
+  if (b) {
+    b.hidden = !unseen[j];
+    b.textContent = "↓ new " + (unseen[j] || 0);
+  }
+}
+function follow(j) {
+  const e = $("mini" + j);
+  e.scrollTop = e.scrollHeight;
+  unseen[j] = 0;
+  notifyMini(j);
+}
+function motion() {
+  document.body.classList.toggle("paused", !playing);
+  if ($("motion")) {
+    $("motion").innerHTML = icon(playing ? "pause" : "play", 13);
+    $("motion").classList.toggle("off", !playing);
+    $("motion").setAttribute(
+      "aria-label",
+      playing ? "Pause task" : "Resume task",
+    );
+  }
+}
+let tx = 0,
+  ty = 0,
+  big = -1,
+  drag = null,
+  blockClick = false,
+  prior = null;
+const W = 294,
+  H = 222;
+function persist() {
+  try {
+    localStorage.setItem("node-pos:" + active.key, JSON.stringify(coords));
+  } catch {}
+}
+const at = (j) => {
+  let q = slots.find((s) => s[0] === j);
+  return grid
+    ? q
+      ? [q[1] * 354, q[2] * 270]
+      : [354, 810]
+    : coords[j] || [0, 510];
+};
+function content(j, m) {
+  return j === big ? message(m) : miniLine(j, m);
+}
+function node(j) {
+  const a = j % 8,
+    s = state(j),
+    [x, y] = at(j);
+  return (
+    '<article id="cell' +
+    j +
+    '" class="cell" data-job="' +
+    j +
+    '" data-s="' +
+    s +
+    '" style="left:' +
+    x +
+    "px;top:" +
+    y +
+    "px;width:" +
+    W +
+    "px;height:" +
+    H +
+    'px"><button class="cap" aria-label="Select or move node"><div class="flex">' +
+    person(a) +
+    '<span class="role">' +
+    roles[a] +
+    '</span><span class="status ' +
+    states[s] +
+    '">' +
+    icon(glyph[s], 13) +
+    labels[s] +
+    '</span></div><div class="title"><small>' +
+    id(j) +
+    '</small><b class="clip">' +
+    esc(jobs[j]) +
+    '</b></div></button><div class="meta">' +
+    neighbors(j) +
+    '<span class="grow"></span><button type="button" class="fullButton" aria-label="Maximize node" data-action="full(' +
+    j +
+    ')">' +
+    icon("maximize-2", 15) +
+    '</button><button type="button" data-action="openChat(' +
+    j +
+    ')" aria-label="Expand ' +
+    names[a] +
+    '">' +
+    icon("messages-square", 13) +
+    '</button></div><div class="mini" id="mini' +
+    j +
+    '" tabindex="0" aria-label="' +
+    names[a] +
+    " " +
+    id(j) +
+    ' log"></div><button hidden class="newest" id="unread' +
+    j +
+    '" data-action="follow(' +
+    j +
+    ')"></button><button class="now" aria-label="Expand conversation" data-action="openChat(' +
+    j +
+    ')">' +
+    (s === 1 ? '<i class="beacon"></i>' : icon(glyph[s], 13)) +
+    '<span class="clip" id="summary' +
+    j +
+    '">' +
+    esc(footer(j)) +
+    '</span><span class="more">' +
+    icon("messages-square", 14) +
+    '</span></button><form class="edit"><textarea rows="1" aria-label="Message ' +
+    names[a] +
+    '" placeholder="Message ' +
+    names[a] +
+    '"></textarea><select aria-label="Timing"><option>Now</option><option>Next</option></select><button type="submit" aria-label="Send to ' +
+    names[a] +
+    '">' +
+    icon("arrow-up") +
+    "</button></form></article>"
+  );
+}
+function neighbors(j) {
+  const prev = edges.filter((e) => e[1] === j).map((e) => e[0]),
+    next = edges.filter((e) => e[0] === j).map((e) => e[1]);
+  const link = (n, k) =>
+    '<button class="' +
+    k +
+    '" data-action="focusNode(' +
+    n +
+    ')">' +
+    id(n) +
+    "</button>";
+  return (
+    (prev.length ? "← " + prev.map((n) => link(n, "prev")).join("") : "") +
+      (next.length ? " → " + next.map((n) => link(n, "next")).join("") : "") ||
+    "No dependencies"
+  );
+}
+function saveScroll() {
+  for (const j of drawn) {
+    const e = $("mini" + j);
+    if (e && e.clientHeight) anchors[j] = pinned(e) ? null : e.scrollTop;
+  }
+}
+function graph() {
+  big = -1;
+  prior = null;
+  drawn = slots.map((p) => p[0]);
+  if (!drawn.includes(selected)) drawn.push(selected);
+  $("workspace").innerHTML =
+    '<div class="head"><button id="motion" data-action="toggleRun()"></button><button id="free" aria-label="Free layout" data-action="layout(false)">' +
+    icon("move-up-right") +
+    '</button><button id="grid" aria-label="Grid layout" data-action="layout(true)">' +
+    icon("layers") +
+    '</button><button id="reset" aria-label="Reset layout" data-action="resetLayout()">' +
+    icon("rotate-ccw", 13) +
+    '</button><span class="sep"></span><span id="chain"></span><span class="grow"></span><span id="help"></span><button class="icon" aria-label="Zoom out" data-action="zoomBy(-.12)">' +
+    icon("minus") +
+    '</button><small id="percent"></small><button class="icon" aria-label="Zoom in" data-action="zoomBy(.12)">' +
+    icon("plus") +
+    '</button><button id="fit" aria-label="Fit graph" data-action="fitGraph()">' +
+    icon("maximize-2") +
+    '</button><button id="read" data-action="readable()">1:1</button><button aria-label="Activity" data-action="toggleSide()">' +
+    icon("activity") +
+    '</button></div><div id="graph" class="graph" tabindex="0"><div id="board" class="board"><svg id="paths" width="1" height="1"></svg>' +
+    drawn.map(node).join("") +
+    "</div></div>";
+  const g = $("graph");
+  for (const j of drawn) {
+    const box = $("cell" + j),
+      mini = $("mini" + j),
+      form = box.querySelector("form"),
+      input = form.querySelector("textarea"),
+      timing = form.querySelector("select"),
+      send = form.querySelector("button");
+    mini.innerHTML = logs[j].map((m) => content(j, m)).join("");
+    mini.scrollTop = anchors[j] ?? mini.scrollHeight;
+    notifyMini(j);
+    mini.onscroll = () => {
+      if (pinned(mini)) {
+        unseen[j] = 0;
+        notifyMini(j);
+      }
+    };
+    box.ondblclick = (e) => {
+      if (e.target.closest("form,.meta button,.newest,.now") || drag) return;
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges();
+      full(j);
+    };
+    box.querySelector(".cap").onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        full(j);
+      }
+    };
+    box.querySelector(".cap").onclick = () => {
+      if (!blockClick) {
+        if (big >= 0 && big !== j) collapse();
+        selected = j;
+        mark();
+      }
+    };
+    box.addEventListener("focusin", () => {
+      if (!drag && big < 0 && selected !== j) {
+        selected = j;
+        mark();
+      }
+    });
+    input.value = drafts[j] || "";
+    send.disabled = !input.value.trim();
+    input.oninput = () => {
+      drafts[j] = input.value;
+      send.disabled = !input.value.trim();
+    };
+    timing.selectedIndex = modes[j] || 0;
+    timing.onchange = () => (modes[j] = timing.selectedIndex);
+    input.onkeydown = (e) => {
+      if (
+        e.key === "Enter" &&
+        !e.shiftKey &&
+        !e.isComposing &&
+        e.keyCode !== 229
+      ) {
+        e.preventDefault();
+        form.requestSubmit();
+      }
+    };
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      sendNode(j, input, timing);
+    };
+  }
+  g.addEventListener(
+    "wheel",
+    (e) => {
+      const local = e.target.closest(".mini,textarea");
+      if (
+        local &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        local.scrollHeight > local.clientHeight + 1
+      )
+        return;
+      e.preventDefault();
+      const r = g.getBoundingClientRect();
+      zoomAt(
+        zoom *
+          Math.exp(
+            -Math.max(
+              -350,
+              Math.min(
+                350,
+                e.deltaY *
+                  (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 500 : 1),
+              ),
+            ) * 0.0018,
+          ),
+        e.clientX - r.left,
+        e.clientY - r.top,
+      );
+    },
+    { passive: false },
+  );
+  g.onpointerdown = begin;
+  g.onpointermove = move;
+  g.onpointerup = end;
+  g.onpointercancel = end;
+  g.onpointerleave = (e) => {
+    if (drag && !drag.moved) drag = null;
+  };
+  g.addEventListener(
+    "click",
+    (e) => {
+      if (blockClick) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        blockClick = false;
+      }
+    },
+    true,
+  );
+  g.onscroll = () => {
+    if (g.scrollTop || g.scrollLeft) g.scrollTo(0, 0);
+  };
+  g.onkeydown = (e) => {
+    if (e.target.closest("input,select,textarea,.mini")) return;
+    if (e.key === "+" || e.key === "=") zoomBy(0.12);
+    if (e.key === "-") zoomBy(-0.12);
+    if (e.key === "0") fitGraph();
+    if (e.key.startsWith("Arrow")) {
+      e.preventDefault();
+      let dx = (e.key === "ArrowRight") - (e.key === "ArrowLeft"),
+        dy = (e.key === "ArrowDown") - (e.key === "ArrowUp");
+      if (!grid && e.target.closest(".cap")) {
+        let [x, y] = at(selected);
+        place(selected, x + dx * 12, y + dy * 12);
+        persist();
+      } else {
+        tx -= dx * 45;
+        ty -= dy * 45;
+        fit = false;
+        scale();
+      }
+    }
+  };
+  motion();
+  updateMode();
+  mark();
+  if (innerWidth < 900) readable();
+  else fitGraph();
+}
+function updateMode() {
+  for (const k of ["free", "grid"]) {
+    const on = grid === (k === "grid");
+    $(k).classList.toggle("active", on);
+    $(k).setAttribute("aria-pressed", on);
+  }
+  $("graph").classList.toggle("locked", grid);
+  $("reset").disabled = grid;
+}
+function layout(on) {
+  collapse();
+  grid = on;
+  for (const j of drawn) place(j, ...at(j), false);
+  updateMode();
+  fitGraph();
+}
+function resetLayout() {
+  coords = structuredClone(initial);
+  persist();
+  layout(false);
+}
+function begin(e) {
+  if (!e.isPrimary || e.button !== 0) return;
+  blockClick = false;
+  const box = e.target.closest(".cell");
+  if (box && (!e.target.closest(".cap") || grid)) return;
+  const j = box ? +box.dataset.job : -1;
+  if (big >= 0 && j >= 0 && big !== j) {
+    collapse();
+    return;
+  }
+  if (j >= 0) {
+    selected = j;
+    mark();
+  }
+  const [x, y] = box ? at(j) : [tx, ty];
+  drag = { j, x, y, X: e.clientX, Y: e.clientY, id: e.pointerId, moved: false };
+}
+function move(e) {
+  if (!drag || drag.id !== e.pointerId) return;
+  const dx = e.clientX - drag.X,
+    dy = e.clientY - drag.Y;
+  if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+  if (!drag.moved) {
+    $("graph").setPointerCapture(e.pointerId);
+    $("graph").classList.add("dragging");
+    drag.moved = true;
+  }
+  fit = false;
+  if (drag.j === -1) {
+    tx = drag.x + dx;
+    ty = drag.y + dy;
+    scale();
+  } else place(drag.j, drag.x + dx / zoom, drag.y + dy / zoom);
+}
+function end(e) {
+  if (!drag || drag.id !== e.pointerId) return;
+  if (drag.moved) {
+    blockClick = true;
+    setTimeout(() => (blockClick = false), 30);
+    if (drag.j >= 0) persist();
+  }
+  $("graph").classList.remove("dragging");
+  drag = null;
+}
+function place(j, x, y, redraw = true) {
+  if (!grid) coords[j] = [x, y];
+  const el = $("cell" + j);
+  el.style.left = x + "px";
+  el.style.top = y + "px";
+  if (redraw) paths();
+}
+function rect(j) {
+  const [x, y] = at(j),
+    el = $("cell" + j),
+    w = el.offsetWidth,
+    h = el.offsetHeight;
+  return { x, y, w, h, cx: x + w / 2, cy: y + h / 2 };
+}
+function paths() {
+  const colors = ["#7888a5", "#bbacff", "#73ccff"];
+  const defs = colors
+    .map(
+      (c, i) =>
+        '<marker id="tip' +
+        i +
+        '" markerWidth="9" markerHeight="9" refX="8" refY="4.5" markerUnits="userSpaceOnUse" orient="auto"><path fill="' +
+        c +
+        '" d="M0,0 L9,4.5 L0,9 Z"/></marker>',
+    )
+    .join("");
+  $("paths").innerHTML =
+    "<defs>" +
+    defs +
+    "</defs>" +
+    edges
+      .map(([i, j]) => {
+        const a = rect(i),
+          b = rect(j),
+          k = j === selected ? 1 : i === selected ? 2 : 0;
+        let dx = b.cx - a.cx,
+          dy = b.cy - a.cy,
+          horiz =
+            Math.abs(dx) >= (a.w + b.w) / 2 + 6 ||
+            (Math.abs(dy) < (a.h + b.h) / 2 && Math.abs(dx) > Math.abs(dy));
+        let sx = horiz ? Math.sign(dx) || 1 : 0,
+          sy = horiz ? 0 : Math.sign(dy) || 1;
+        let ox = sx && Math.abs(dy) > 90 ? Math.sign(dy) * 46 : 0;
+        let x = a.cx + sx * (a.w / 2 + 2),
+          y = a.cy + sy * (a.h / 2 + 2) + ox,
+          u = b.cx - sx * (b.w / 2 + 4),
+          v = b.cy - sy * (b.h / 2 + 4) - ox;
+        let t = Math.max(22, Math.abs(horiz ? u - x : v - y) * 0.55);
+        const d =
+          "M" +
+          x +
+          " " +
+          y +
+          " C" +
+          [x + t * sx, y + t * sy, u - t * sx, v - t * sy, u, v].join(" ");
+        return (
+          '<g><circle cx="' +
+          x +
+          '" cy="' +
+          y +
+          '" r="3.5" fill="' +
+          colors[k] +
+          '"/><path d="' +
+          d +
+          '" fill="none" stroke="' +
+          colors[k] +
+          '" stroke-width="' +
+          (k ? 2.6 : 2) +
+          '" marker-end="url(#tip' +
+          k +
+          ')"/>' +
+          (k
+            ? '<path class="flow" fill="none" d="' +
+              d +
+              '" stroke="#ffffff99" stroke-width="1.5"/>'
+            : "") +
+          "</g>"
+        );
+      })
+      .join("");
+}
+function mark() {
+  highlight();
+  $("chain").innerHTML =
+    '<button class="focus" data-action="focusNode(selected)">' +
+    id(selected) +
+    " " +
+    names[selected % 8] +
+    "</button>" +
+    neighbors(selected);
+  for (const j of drawn) {
+    const el = $("cell" + j);
+    el.classList.toggle(
+      "near",
+      edges.some(([a, b]) => a === j && b === selected),
+    );
+    el.classList.toggle(
+      "after",
+      edges.some(([a, b]) => a === selected && b === j),
+    );
+  }
+  paths();
+}
+function scale() {
+  const g = $("graph");
+  $("board").style.transform =
+    "translate(" + tx + "px," + ty + "px) scale(" + zoom + ")";
+  g.style.backgroundPosition = "center," + tx + "px " + ty + "px";
+  $("percent").textContent = Math.round(100 * zoom) + "%";
+}
+function zoomAt(z, x, y) {
+  fit = false;
+  const n = Math.min(2.6, Math.max(0.08, z));
+  tx = x - ((x - tx) * n) / zoom;
+  ty = y - ((y - ty) * n) / zoom;
+  zoom = n;
+  scale();
+}
+function zoomBy(d) {
+  zoomAt(
+    zoom * (1 + d),
+    $("graph").clientWidth / 2,
+    $("graph").clientHeight / 2,
+  );
+}
+function fitGraph() {
+  if (!$("graph")?.clientWidth) return;
+  collapse();
+  const rs = drawn.map(rect),
+    g = $("graph");
+  const x = Math.min(...rs.map((r) => r.x)),
+    y = Math.min(...rs.map((r) => r.y)),
+    w = Math.max(...rs.map((r) => r.x + r.w)) - x,
+    h = Math.max(...rs.map((r) => r.y + r.h)) - y;
+  zoom = Math.min(1.3, (g.clientWidth - 26) / w, (g.clientHeight - 26) / h);
+  tx = (g.clientWidth - w * zoom) / 2 - x * zoom;
+  ty = (g.clientHeight - h * zoom) / 2 - y * zoom;
+  fit = true;
+  scale();
+}
+function center(j) {
+  const r = rect(j),
+    g = $("graph");
+  tx = g.clientWidth / 2 - r.cx * zoom;
+  ty = g.clientHeight / 2 - r.cy * zoom;
+  fit = false;
+  scale();
+}
+function focusNode(j) {
+  collapse();
+  selected = j;
+  mark();
+  zoom = Math.max(0.94, zoom);
+  center(j);
+}
+function readable() {
+  zoom = 1;
+  focusNode(selected);
+}
+function collapse() {
+  if (big < 0) return;
+  const j = big,
+    el = $("cell" + j),
+    mini = $("mini" + j);
+  big = -1;
+  el.classList.remove("big");
+  el.querySelector(".meta button:last-child").innerHTML = icon(
+    "messages-square",
+    13,
+  );
+  el.querySelector(".now .more").innerHTML = icon("messages-square");
+  el.style.width = W + "px";
+  el.style.height = H + "px";
+  mini.innerHTML = logs[j].map((m) => miniLine(j, m)).join("");
+  mini.scrollTop = prior.scroll ?? mini.scrollHeight;
+  ({ zoom, tx, ty, fit } = prior);
+  prior = null;
+  scale();
+  mark();
+}
+function openChat(j) {
+  if (big === j) {
+    collapse();
+    return;
+  }
+  collapse();
+  selected = j;
+  const el = $("cell" + j),
+    mini = $("mini" + j),
+    g = $("graph");
+  prior = { zoom, tx, ty, fit, scroll: pinned(mini) ? null : mini.scrollTop };
+  big = j;
+  el.classList.add("big");
+  el.querySelector(".meta button:last-child").innerHTML = icon("x");
+  el.querySelector(".now .more").innerHTML = icon("x");
+  el.style.width = Math.min(478, g.clientWidth - 16) + "px";
+  el.style.height = Math.min(550, g.clientHeight - 18) + "px";
+  mini.innerHTML = logs[j].map(message).join("");
+  follow(j);
+  zoom = 1;
+  mark();
+  center(j);
+}
+function toggleSide() {
+  expanded = !expanded;
+  main.classList.toggle("full", !expanded);
+  if (expanded) feed();
+  if (fit) fitGraph();
+  else center(selected);
+}
+function hideSide() {
+  if (expanded) toggleSide();
+}
+states.push("ok", "err");
+labels.push("Approved", "Rejected");
+glyph.push("shield-check", "circle-x");
+function go(n, j = selected) {
+  if (big >= 0) collapse();
+  saveScroll();
+  const forced = n === 1;
+  if (forced) n = 2;
+  if (n === 2) {
+    expanded = false;
+  } else if (page === 2) expanded = true;
+  main.classList.toggle("live", n === 2);
+  main.classList.remove("talking");
+
+  if (forced && actor !== -1 && actor !== j % 8) actor = -1;
+  $("pick").value = String(actor);
+  if (n === 4 && innerWidth >= 960) {
+    expanded = true;
+    n = 0;
+  }
+  selected = j;
+  page = n;
+  if ((n === 0 || n === 1) && actor >= 0 && j % 8 !== actor) {
+    actor = -1;
+    $("pick").selectedIndex = 0;
+  }
+  document.querySelectorAll(".nav").forEach((e, i) => {
+    e.classList.toggle("active", [0, 2, 3, 4][i] === page);
+    e.setAttribute("aria-pressed", [0, 2, 3, 4][i] === page);
+  });
+  $("pending").innerHTML = icon("bell-dot") + pending(active.data).length;
+  $("pending").style.opacity = decision ? ".75" : "1";
+  main.classList.toggle("history", page === 4);
+  main.classList.toggle("full", !expanded && (page === 2 || innerWidth >= 960));
+  $("workspace").className = "";
+  if (n === 0) rows();
+  if (n === 2) {
+    graph();
+    if (forced) openChat(j);
+  }
+  if (n === 3) review();
+  feed(true);
+  if (n === 0 && selected > 28)
+    $("tasks").querySelector(".chosen")?.scrollIntoView({ block: "nearest" });
+}
+$("pick").onchange = () => {
+  actor = Number($("pick").value);
+  const j = actor < 0 ? selected : slots.find(([j]) => j % 8 === actor)[0];
+  if (page === 2) {
+    if (actor >= 0) focusNode(j);
+    else fitGraph();
+  } else go(page, j);
+  feed();
+};
+$("filter").onchange = () => {
+  if (page === 2) {
+    if (!expanded) toggleSide();
+    feed();
+  } else if (innerWidth < 960) go(4);
+  else {
+    expanded = true;
+    main.classList.remove("full");
+    feed();
+  }
+};
+$("size").onchange = () => {
+  document.body.classList.toggle("standard", !!$("size").selectedIndex);
+  feed();
+};
+$("pending").onclick = () => go(3);
+$("panel").onclick = () => {
+  if (page === 2) {
+    if (expanded) hideSide();
+    else toggleSide();
+    return;
+  }
+  expanded = !expanded;
+  main.classList.toggle("full", !expanded);
+  feed();
+};
+window.onresize = () => {
+  if (overlay.open || document.body.classList.contains("home")) return;
+  if (page === 2) {
+    if (big >= 0) {
+      const j = big;
+      collapse();
+      openChat(j);
+    } else if (fit) fitGraph();
+    else center(selected);
+    return;
+  }
+  if (innerWidth >= 960 && page === 4) go(0);
+  else {
+    main.classList.toggle(
+      "full",
+      !expanded && (page === 2 || innerWidth >= 960),
+    );
+    $("events").scrollTop = $("events").scrollHeight;
+  }
+};
+document.addEventListener("mouseover", (e) => {
+  let el = e.target.closest("[data-job]");
+  document
+    .querySelectorAll(".linked")
+    .forEach((x) => x.classList.remove("linked"));
+  if (el)
+    document
+      .querySelectorAll('[data-job="' + el.dataset.job + '"]:not(.chosen)')
+      .forEach((x) => {
+        if (x !== el) x.classList.add("linked");
+      });
+});
+document
+  .querySelector(".feed")
+  .insertAdjacentHTML(
+    "afterbegin",
+    '<button id="closeFeed" aria-label="Close activity" data-action="hideSide()">' +
+      icon("x") +
+      "</button>",
+  );
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !dlg.open && !overlay.open && page === 2) {
+    if (big >= 0) collapse();
+    else hideSide();
+  }
+});
+const overlay = $("focusView");
+let focusJob = -1,
+  focusReturn = null,
+  morph = null,
+  restoring = false;
+const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+function morphNode(opening) {
+  const cell = focusReturn?.closest(".cell");
+  if (!cell || reduced.matches || !overlay.animate) return null;
+  const r = cell.getBoundingClientRect();
+  const start = {
+    transform:
+      "translate(" +
+      r.left +
+      "px," +
+      r.top +
+      "px) scale(" +
+      r.width / overlay.offsetWidth +
+      "," +
+      r.height / overlay.offsetHeight +
+      ")",
+    borderRadius: "26px",
+    boxShadow: "inset 0 0 0 3px #b7abff,0 12px 36px #0006",
+  };
+  const end = {
+    transform: "translate(0px,0px) scale(1,1)",
+    borderRadius: "0px",
+    boxShadow: "inset 0 0 0 1px #34394a,0 0 0 #0000",
+  };
+  return overlay.animate(opening ? [start, end] : [end, start], {
+    duration: opening ? 205 : 165,
+    easing: opening ? "cubic-bezier(.2,.72,.25,1)" : "cubic-bezier(.4,0,.35,1)",
+    fill: "both",
+  });
+}
+function restoreNode() {
+  if (restoring || !overlay.open) return;
+  restoring = true;
+  hideTip();
+  const finish = () => {
+    overlay.close();
+    morph?.cancel();
+    morph = null;
+    restoring = false;
+  };
+  if (morph?.playState === "running" && !reduced.matches) {
+    morph.onfinish = finish;
+    morph.reverse();
+    return;
+  }
+  morph = morphNode(false);
+  if (morph) morph.onfinish = finish;
+  else finish();
+}
+overlay.oncancel = (e) => {
+  e.preventDefault();
+  restoreNode();
+};
+overlay.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    restoreNode();
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+    e.preventDefault();
+    searchOpen(true);
+  }
+});
+function full(j) {
+  if (!drawn.includes(j)) return;
+  hideTip();
+  if (!overlay.open) focusReturn = $("cell" + j).querySelector(".cap");
+  focusJob = j;
+  const a = j % 8;
+  const opening = !overlay.open;
+  overlay.innerHTML =
+    '<div id="focusBar">' +
+    person(a) +
+    '<span class="clip muted">' +
+    esc(active.project) +
+    " / " +
+    esc(active.code) +
+    '</span><span class="jumpArrow">' +
+    icon("chevron-right") +
+    '</span><select id="focusPick" aria-label="Node"></select>' +
+    status(state(j)) +
+    '<span id="focusOp" class="clip num"></span><button class="icon" id="findChat" aria-label="Find">' +
+    icon("search", 16) +
+    '</button><button class="icon" id="focusLatest" aria-label="Latest">' +
+    icon("arrow-up").replace(
+      "<svg ",
+      '<svg style="transform:rotate(180deg)" ',
+    ) +
+    '</button><button class="icon" id="focusExit" aria-label="Restore node"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 7V3H17V14H13"/><rect x="3" y="7" width="10" height="10" rx="1"/></svg></button></div>' +
+    '<section id="focusChat"><div id="focusSearchBar" hidden><input type="search" id="focusSearch" placeholder="Find in conversation" aria-label="Search"><small id="focusCount"></small><button class="icon" id="previousResult" aria-label="Previous">' +
+    icon("arrow-up") +
+    '</button><button class="icon" id="nextResult" aria-label="Next">' +
+    icon("arrow-up").replace(
+      "<svg ",
+      '<svg style="transform:rotate(180deg)" ',
+    ) +
+    '</button><button class="icon" id="clearFind" aria-label="Close search">' +
+    icon("x") +
+    '</button></div><div class="list" id="focusLog"></div><button class="purple" id="focusMore" hidden>↓ New messages</button>' +
+    '<form id="focusCompose"><textarea id="focusInput" rows="3" placeholder="Message ' +
+    names[a] +
+    '…" aria-label="Message"></textarea><div class="flex"><select id="focusTiming" aria-label="Timing"><option>Now</option><option>Next</option></select><small>Active runs only</small><span class="grow"></span><small class="key">Shift + Enter ↵</small><button class="primary" id="focusSend">' +
+    icon("send-horizontal") +
+    " Send</button></div></form></section>";
+  $("focusPick").replaceChildren(
+    ...drawn.map(
+      (k) => new Option(id(k) + " · " + names[k % 8] + " / " + jobs[k], k),
+    ),
+  );
+  $("focusPick").value = String(j);
+  $("focusPick").onchange = () => full(+$("focusPick").value);
+  $("focusExit").onclick = restoreNode;
+  $("focusBar").ondblclick = (e) => {
+    if (!e.target.closest("button,select")) restoreNode();
+  };
+  $("findChat").onclick = () => searchOpen($("focusSearchBar").hidden);
+  $("clearFind").onclick = () => searchOpen(false);
+  $("previousResult").onclick = () => findMessage(-1);
+  $("nextResult").onclick = () => findMessage(1);
+  $("focusSearch").oninput = () => findMessage(0);
+  $("focusSearch").onkeydown = (e) => {
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      findMessage(e.shiftKey ? -1 : 1);
+    }
+  };
+  const input = $("focusInput"),
+    timing = $("focusTiming"),
+    form = $("cell" + j).querySelector("form");
+  input.value = drafts[j] || "";
+  timing.selectedIndex = modes[j] || 0;
+  input.oninput = () => {
+    const source = form.querySelector("textarea");
+    source.value = input.value;
+    source.oninput();
+    $("focusSend").disabled = !input.value.trim();
+  };
+  input.oninput();
+  timing.onchange = () => {
+    const source = form.querySelector("select");
+    source.selectedIndex = timing.selectedIndex;
+    source.onchange();
+  };
+  $("focusCompose").onsubmit = (e) => {
+    e.preventDefault();
+    if (!input.value.trim()) return;
+    form.requestSubmit();
+  };
+  input.onkeydown = (e) => {
+    if (
+      e.key === "Enter" &&
+      !e.shiftKey &&
+      !e.isComposing &&
+      e.keyCode !== 229
+    ) {
+      e.preventDefault();
+      $("focusCompose").requestSubmit();
+    }
+  };
+  $("focusMore").onclick = $("focusLatest").onclick = focusEnd;
+  $("focusLog").onscroll = () => {
+    if (pinned($("focusLog"))) $("focusMore").hidden = true;
+  };
+  $("focusLog").innerHTML = logs[j].map(message).join("");
+  $("focusOp").textContent = footer(j);
+  if (!overlay.open) overlay.showModal();
+  focusEnd();
+  if (opening) {
+    morph = morphNode(true);
+    if (morph)
+      morph.onfinish = () => {
+        morph.cancel();
+        morph = null;
+      };
+  }
+  if (innerWidth > 760) input.focus({ preventScroll: true });
+}
+function focusEnd() {
+  const el = $("focusLog");
+  el.scrollTop = el.scrollHeight;
+  $("focusMore").hidden = true;
+}
+function searchOpen(on) {
+  $("focusSearchBar").hidden = !on;
+  if (on) {
+    $("focusSearch").focus();
+    $("focusSearch").select();
+  } else {
+    $("focusSearch").value = "";
+    findMessage(0);
+    $("focusInput").focus({ preventScroll: true });
+  }
+}
+function findMessage(delta, quiet = false) {
+  const q = $("focusSearch").value.trim().toLowerCase(),
+    items = [...$("focusLog").children],
+    hits = [];
+  const previous = $("focusLog").querySelector(".marked");
+  for (const item of items) {
+    const hit = !!q && item.textContent.toLowerCase().includes(q);
+    item.classList.toggle("found", hit);
+    item.classList.remove("marked");
+    if (hit) hits.push(item);
+  }
+  const idx = hits.indexOf(previous),
+    n = hits.length;
+  const k = n
+    ? idx < 0 || (!delta && !quiet)
+      ? 0
+      : (idx + delta + n) % n
+    : -1;
+  $("focusCount").textContent = q ? k + 1 + " / " + n : "";
+  $("previousResult").disabled = $("nextResult").disabled = !n;
+  if (n) {
+    hits[k].classList.add("marked");
+    if (!quiet) hits[k].scrollIntoView({ block: "center" });
+  }
+}
+function updateFocus(j, m) {
+  if (!overlay.open || focusJob !== j) return;
+  const log = $("focusLog"),
+    atEnd = pinned(log) && !$("focusSearch").value;
+  log.insertAdjacentHTML("beforeend", message(m));
+  if (log.children.length > 150) {
+    const first = log.firstChild,
+      h = first.offsetHeight;
+    first.remove();
+    log.scrollTop = Math.max(0, log.scrollTop - h);
+  }
+  $("focusOp").textContent = footer(j);
+  if ($("focusSearch").value) findMessage(0, true);
+  if (atEnd || m.who < 0) focusEnd();
+  else $("focusMore").hidden = false;
+}
+overlay.onclose = () => {
+  hideTip();
+  document.body.append(tip);
+  focusJob = -1;
+  focusReturn?.focus({ preventScroll: true });
+  focusReturn = null;
+  hideTip();
+};
+
+const tipMap = {
+  "#home": ["全プロジェクトのチャットと通知", "Workspace chat and inbox"],
+  "#backDAG": ["現在のタスクへ戻る", "Return to current task"],
+  "#toggleInbox": ["全体の通知を開く", "All notifications"],
+  "#closeInbox": ["チャットに戻る", "Back to chat"],
+  "#hubForm button": ["依頼を送る", "Send request"],
+  "#hubInput": [
+    "プロジェクト名を指定。改行で複数の依頼を分けます",
+    "Name a project. Use one line per request.",
+  ],
+  ".lineItem": ["対象のタスクを開く", "Open task"],
+  ".route button": ["依頼から外す", "Remove task"],
+  ".primary[type=submit]": ["作業を開始", "Start task"],
+  "#focusExit": ["元のノードに戻す（Esc）", "Restore node (Esc)"],
+  "#findChat": [
+    "会話内を検索（Ctrl / ⌘ + F）",
+    "Find in conversation (Ctrl / ⌘ + F)",
+  ],
+  "#previousResult": ["前の一致へ", "Previous match"],
+  "#nextResult": ["次の一致へ", "Next match"],
+  "#clearFind": ["検索を閉じる", "Close search"],
+  "#focusPick": ["表示するノードを切り替え", "Switch node"],
+  "#focusTiming": ["指示を送るタイミング", "Message timing"],
+  "#focusSend": ["実行中のエージェントに送信", "Send to active agent"],
+  "#focusInput": [
+    "Enter で送信、Shift + Enter で改行",
+    "Enter to send · Shift + Enter for a new line",
+  ],
+  "#focusLatest,#focusMore": ["最新のメッセージへ移動", "Jump to latest"],
+  ".fullButton": ["ノードを最大化", "Maximize node"],
+
+  "#project": ["プロジェクトを切り替え", "Switch project"],
+  "#task": ["監視するタスクを選択", "Select a task to monitor"],
+  "#pick": ["担当エージェントを選択", "Select agent"],
+  "#lang": ["ツールチップの言語", "Tooltip language"],
+  "#filter": ["操作履歴を絞り込む", "Filter activity"],
+  "#size": ["一覧の行の高さ", "Row height"],
+  "#panel": ["操作履歴の表示を切り替え", "Toggle activity panel"],
+  "#pending": ["このタスクの承認待ちを確認", "Pending approvals for this task"],
+  "#motion": ["タスクの更新を一時停止／再開", "Pause or resume task"],
+  "#free": [
+    "自由配置 · 見出しをドラッグして移動",
+    "Free layout · drag a node header",
+  ],
+  "#grid": ["グリッドに整列して固定", "Lock nodes to grid"],
+  "#reset": [
+    "このタスクのノード配置をリセット",
+    "Reset positions for this task",
+  ],
+  "#fit": ["全体を表示", "Fit graph"],
+  "#read": ["選択中のノードを等倍で表示", "Actual size at selection"],
+  "#closeFeed": ["履歴を閉じる", "Close activity"],
+  ".prev": ["前提ノードへ移動", "Go to prerequisite"],
+  ".next": ["後続ノードへ移動", "Go to successor"],
+  ".focus": ["選択中のノードに移動", "Center selection"],
+  ".cap": [
+    "ダブルクリックで最大化 · ドラッグで移動",
+    "Double-click to maximize · drag to move",
+  ],
+  ".meta button:last-child,.now": [
+    "ノード内で会話と差分を拡大／縮小",
+    "Expand or collapse node conversation",
+  ],
+  ".newest": ["最新のログへ移動", "Jump to latest"],
+  ".edit select": ["指示を送るタイミング", "Message timing"],
+  ".edit textarea": [
+    "Enter で送信、Shift + Enter で改行",
+    "Enter to send · Shift + Enter for a new line",
+  ],
+  ".edit button": ["実行中のエージェントに送信", "Send to active agent"],
+  ".row": ["詳細を開く", "Open details"],
+  ".demo": [
+    "サンプルデータ · 実際の操作は行いません",
+    "Simulation · no external actions",
+  ],
+  ".cell .status": ["ノードの実行状態", "Node status"],
+  "#percent": [
+    "ホイールで拡大・縮小、背景をドラッグして移動",
+    "Wheel to zoom · drag background to pan",
+  ],
+};
+const words = {
+  "Two projects": "複数のプロジェクトへの指示例",
+  "New project": "新規作成の例",
+  "Test alert": "テスト失敗の通知例",
+  Status: "状況を確認",
+  Cancel: "取り消す",
+  Task: "タスクを追加",
+  History: "履歴を見る",
+  Chat: "会話を見る",
+  Nodes: "ノード一覧",
+  DAG: "作業の依存関係を表示",
+  Review: "変更と承認を確認",
+  Activity: "操作履歴",
+  Close: "閉じる",
+  "Zoom in": "拡大",
+  "Zoom out": "縮小",
+  Approve: "承認する",
+  Reject: "拒否する",
+  Cancel: "キャンセル",
+  "Reset task": "この承認のタスクをリセット",
+  "Open node": "ノードの会話を開く",
+  "Node list": "ノード一覧へ移動",
+  "Close activity": "履歴を閉じる",
+};
+let timer, hovered;
+const tip = $("tooltip");
+function hideTip() {
+  clearTimeout(timer);
+  tip.hidden = true;
+  hovered = null;
+}
+function hint(e) {
+  const el = e.target.closest(
+    "button,select,textarea,.task,.cell .status,#percent",
+  );
+  if (!el) return hideTip();
+  if (hovered === el) return;
+  hideTip();
+  const key = Object.keys(tipMap).find((k) => el.matches(k)),
+    english = el.getAttribute("aria-label") || el.textContent.trim();
+  const pair = key ? tipMap[key] : [words[english] || english, english];
+  if (!pair[0]) return;
+  hovered = el;
+  timer = setTimeout(() => {
+    if (!el.isConnected || drag) return;
+    const r = el.getBoundingClientRect(),
+      ja = $("lang").value === "ja";
+    if (overlay.open) overlay.append(tip);
+    else if (dlg.open) dlg.append(tip);
+    else document.body.append(tip);
+    tip.lang = ja ? "ja" : "en";
+    tip.textContent =
+      pair[ja ? 0 : 1] +
+      (el.id === "task"
+        ? " · " + active?.title
+        : el.id === "project"
+          ? " · " + current
+          : "") +
+      (el.matches(".prev,.next")
+        ? " · " + jobs[Number(el.textContent.slice(1)) - 1]
+        : "");
+    tip.hidden = false;
+    tip.style.left =
+      Math.max(
+        5,
+        Math.min(
+          innerWidth - tip.offsetWidth - 5,
+          r.x + (r.width - tip.offsetWidth) / 2,
+        ),
+      ) + "px";
+    tip.style.top =
+      (r.bottom + tip.offsetHeight + 10 < innerHeight
+        ? r.bottom + 5
+        : Math.max(4, r.y - tip.offsetHeight - 5)) + "px";
+  }, 260);
+}
+document.addEventListener("pointerover", hint);
+document.addEventListener("pointerout", (e) => {
+  if (hovered && !hovered.contains(e.relatedTarget)) hideTip();
+});
+document.addEventListener("focusin", hint);
+dlg.addEventListener("close", () => {
+  hideTip();
+  document.body.append(tip);
+});
+for (const ev of ["pointerdown", "wheel", "keydown", "focusout", "change"])
+  document.addEventListener(ev, hideTip, true);
+try {
+  $("lang").value =
+    localStorage.getItem("studio-tip-language") === "en" ? "en" : "ja";
+} catch {}
+$("lang").onchange = () => {
+  try {
+    localStorage.setItem("studio-tip-language", $("lang").value);
+  } catch {}
+};
+const hub = $("hub"),
+  hubChat = $("hubChat"),
+  hubInput = $("hubInput");
+let serial = 100,
+  toastTimer,
+  lastAlert = "",
+  planForm = null;
+const activeHome = () => document.body.classList.contains("home");
+function showHome(open = true) {
+  document.body.classList.toggle("home", open);
+  hideTip();
+  if (open) {
+    $("hubToast").hidden = true;
+    hub.classList.remove("incoming");
+    renderInbox();
+    document.title = "Workspace · Micromanager";
+    hubChat.scrollTop = hubChat.scrollHeight;
+    if (innerWidth > 850) hubInput.focus({ preventScroll: true });
+  } else {
+    document.title = active.key + " · " + active.title;
+    if (page === 2 && fit) fitGraph();
+  }
+}
+function hubMessage(text, user = false) {
+  const row = document.createElement("div");
+  row.className = "msg" + (user ? " you" : "");
+  row.innerHTML =
+    (user
+      ? icon("user-round", 21)
+      : '<span class="avatar" style="--a:#d2c8ff;--b:#9682ed">' +
+        icon("house", 16) +
+        "</span>") +
+    '<div><div class="flex"><b>' +
+    (user ? "You" : "Workspace") +
+    "</b><time>" +
+    new Date().toLocaleTimeString("en-GB") +
+    "</time></div><p></p></div>";
+  row.querySelector("p").textContent = text;
+  hubChat.append(row);
+  hubChat.scrollTop = hubChat.scrollHeight;
+  return row.lastElementChild;
+}
+
+const token = location.hash.slice(1) || sessionStorage.getItem("owner");
+history.replaceState(null, "", "/");
+sessionStorage.setItem("owner", token);
+const scopes = new Map(),
+  conversation = [],
+  pending = (t) => t.approvals.filter((a) => a.state === "pending");
+let snapshot,
+  initial,
+  specs,
+  current = "",
+  previous = "",
+  refreshing,
+  queued = false;
+const state = (j) => stack[j],
+  footer = (j) => summary[j],
+  reason = footer;
+async function api(op, input = {}) {
+  const res = await fetch("/api/" + op, {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + token,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(input),
+  });
+  if (res.status === 403) throw Error("Reopen the private Studio URL.");
+  const data = await res.json();
+  if (!res.ok) throw Error(data.error);
+  return data;
+}
+function action(el, label, fn, primary = false) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = label;
+  if (primary) b.className = "primary";
+  b.onclick = async () => {
+    b.disabled = true;
+    try {
+      await fn(b);
+    } catch (e) {
+      show("Action failed", e.message);
+    } finally {
+      b.disabled = false;
+    }
+  };
+  el.append(b);
+  return b;
+}
+function packet(el, title, body) {
+  const box = document.createElement("div"),
+    heading = document.createElement("b");
+  box.className = "packet";
+  heading.textContent = title;
+  box.append(heading, "\n" + body + "\n");
+  el.append(box);
+  return box;
+}
+const target = (s) => ({ project: s.project, workflowId: s.code });
+function approval(el, s, a) {
+  const info = [s.title, a.taskId, a.action, a.target, a.headSha]
+    .filter(Boolean)
+    .join("\n");
+  const box = packet(el, s.project + " / " + s.code, info);
+  action(box, "Open DAG", () => openScope(s));
+  for (const v of ["Approve", "Reject"])
+    action(box, v, () =>
+      show(v + " · " + s.project, info, [
+        [
+          v,
+          async () => {
+            try {
+              await api("auto.permission.decide", {
+                ...target(s),
+                approvalId: a.id,
+                decision: v === "Approve" ? "approved" : "rejected",
+              });
+              await refresh();
+            } catch (e) {
+              show("Decision failed", e.message);
+            }
+          },
+        ],
+      ]),
+    );
+}
+function review() {
+  const el = $("workspace");
+  el.className = "review";
+  el.replaceChildren();
+  for (const a of pending(active.data)) approval(el, active, a);
+  if (!el.children.length) packet(el, active.project, "No pending approvals");
+}
+function renderInbox() {
+  const el = $("inboxList");
+  el.replaceChildren();
+  let count = 0,
+    notifications = [];
+  for (const s of scopes.values()) {
+    for (const a of pending(s.data)) {
+      approval(el, s, a);
+      count++;
+      notifications.push(s.key + a.id);
+    }
+    const alert = Object.values(s.data.workflow.tasks).find((t) =>
+      ["failed", "held", "needs_human", "rejected"].includes(t.status),
+    );
+    if (alert || ["held", "failed", "needs_human"].includes(s.data.status)) {
+      const label = alert?.status || s.data.status;
+      const b = packet(
+        el,
+        s.project + " · " + label,
+        s.title + "\n" + (alert?.spec.title || ""),
+      );
+      action(b, "Open DAG", () => openScope(s));
+      count++;
+      notifications.push(s.key + label);
+    }
+  }
+  for (const s of scopes.values()) {
+    const b = packet(
+      el,
+      s.project + " · " + (s.data.status || "Ready"),
+      s.title,
+    );
+    action(b, "Open DAG", () => openScope(s));
+  }
+  if (!el.children.length) packet(el, "No tasks", "Send a request to start.");
+  $("hubStats").textContent =
+    snapshot.projects.length + " projects · " + scopes.size + " tasks";
+  $("allCount").textContent = count || "";
+  $("toggleInbox").innerHTML = icon("bell-dot") + " " + count;
+  const k = notifications.join(" ");
+  if (count && k !== lastAlert && !activeHome()) {
+    const t = $("hubToast");
+    t.textContent = count + " items need attention · Open inbox";
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (t.hidden = true), 8000);
+  }
+  lastAlert = k;
+}
+function syncGraph(fresh) {
+  const t = active.data,
+    w = t.workflow;
+  specs = w.definition.tasks;
+  jobs = specs.map((x) => x.title);
+  const index = (id) => specs.findIndex((x) => x.id === id);
+  const level = [],
+    levels = {};
+  edges = [];
+  slots = [];
+  initial = {};
+  events = [];
+  stack = [];
+  summary = [];
+  playing = t.enabled;
+  const old = logs;
+  logs = [];
+  for (const [j, x] of specs.entries()) {
+    names[j] = "Agent " + (j + 1);
+    roles[j] = x.role.replace(/[^a-zA-Z]/g, "");
+    const deps = (x.dependsOn || []).map((a) => index(a.taskId));
+    for (const a of deps) edges.push([a, j]);
+    const col = (level[j] = Math.max(0, ...deps.map((a) => level[a] + 1))),
+      row = levels[col] || 0;
+    levels[col] = row + 1;
+    slots.push([j, col, row]);
+    initial[j] = [354 * col, 270 * row];
+    const run = t.runs.filter((r) => r.taskId === x.id).at(-1);
+    const st = w.tasks[x.id].status;
+    stack[j] = pending(t).some((a) => a.taskId === x.id)
+      ? 3
+      : run?.phase === "running"
+        ? 1
+        : ["passed", "done", "qc_passed"].includes(st)
+          ? 0
+          : ["held", "failed", "needs_human"].includes(st)
+            ? 2
+            : 4;
+    summary[j] = st + " · " + (run?.latestText || x.acceptanceCriteria[0]);
+    logs[j] = [
+      {
+        who: j,
+        at: "—",
+        text: x.description + "\n✓ " + x.acceptanceCriteria.join(" · "),
+      },
+    ];
+  }
+  for (const r of t.history) {
+    const j = index(r.taskId);
+    if (j < 0) continue;
+    const at = new Date(r.at).toLocaleTimeString("en-GB"),
+      text = String(r.text || r.kind);
+    logs[j].push({
+      who: /user|steer|followUp/i.test(r.kind) ? -1 : j,
+      at,
+      text,
+    });
+    events.push([j, stack[j], "activity", text, 0, j, at]);
+  }
+  if (fresh) {
+    coords = structuredClone(initial);
+    try {
+      const c = JSON.parse(localStorage.getItem("node-pos:" + active.key));
+      for (const [j] of slots)
+        if (
+          c?.[j]?.length === 2 &&
+          Array.isArray(c[j]) &&
+          c[j].every(Number.isFinite)
+        )
+          coords[j] = c[j];
+    } catch {}
+    $("pick").replaceChildren(
+      new Option("All agents", -1),
+      ...jobs.map((_, j) => new Option(names[j], j)),
+    );
+    go(2, 0);
+    return;
+  }
+  $("pending").innerHTML = icon("bell-dot") + pending(t).length;
+  if (page === 0) rows();
+  if (page === 3) review();
+  feed(true);
+  if (page !== 2) return;
+  motion();
+  for (const [j] of slots) {
+    const el = $("cell" + j);
+    el.dataset.s = stack[j];
+    el.querySelector(".status").outerHTML = status(stack[j]);
+    $("summary" + j).textContent = summary[j];
+    if (focusJob === j && overlay.open) {
+      $("focusOp").textContent = summary[j];
+      $("focusBar").querySelector(".status").outerHTML = status(stack[j]);
+    }
+    if (JSON.stringify(old[j]) === JSON.stringify(logs[j])) continue;
+    for (const box of [
+      $("mini" + j),
+      focusJob === j && overlay.open ? $("focusLog") : null,
+    ]) {
+      if (!box) continue;
+      const end = pinned(box),
+        top = box.scrollTop;
+      box.innerHTML = logs[j]
+        .map((m) => (box.id === "focusLog" ? message(m) : content(j, m)))
+        .join("");
+      box.scrollTop = end ? box.scrollHeight : top;
+      if (!end) {
+        if (box.id === "focusLog") $("focusMore").hidden = false;
+        else {
+          unseen[j]++;
+          notifyMini(j);
+        }
+      }
+    }
+  }
+}
+function choices() {
+  $("project").replaceChildren(
+    ...snapshot.projects.map((p) => new Option(p.id, p.id)),
+  );
+  $("project").value = current;
+  $("hubContext").textContent = current || "All projects";
+  const list = [...scopes.values()].filter((s) => s.project === current);
+  $("task").replaceChildren(...list.map((s) => new Option(s.title, s.code)));
+  $("task").disabled = !list.length;
+  $("backDAG").disabled = !list.length;
+  if (active?.project === current) $("task").value = active.code;
+}
+function openScope(s) {
+  if (!s) return;
+  if (active) {
+    saveScroll();
+    Object.assign(active, { drafts, modes, anchors, unseen, grid });
+  }
+  active = s;
+  current = s.project;
+  choices();
+  drawn = [];
+  big = -1;
+  actor = -1;
+  grid = s.grid || false;
+  drafts = s.drafts || [];
+  modes = s.modes || [];
+  anchors = s.anchors || [];
+  unseen = s.unseen || Array(8).fill(0);
+  document.body.classList.remove("home");
+  syncGraph(true);
+  showHome(false);
+}
+async function refresh() {
+  if (refreshing) {
+    queued = true;
+    return refreshing;
+  }
+  refreshing = (async () => {
+    do {
+      queued = false;
+      const data = await api("overview"),
+        key = JSON.stringify(data);
+      if (key === previous) continue;
+      snapshot = data;
+      current = current || data.projects[0]?.id || "";
+      for (const p of data.projects)
+        for (const t of p.tasks) {
+          const { id: code, title } = t.workflow.definition,
+            k = p.id + "/" + code;
+          const s = scopes.get(k) || { key: k, project: p.id, code, title };
+          s.data = t;
+          scopes.set(k, s);
+        }
+      $("model").textContent = data.model.model;
+      choices();
+      renderInbox();
+      if (active) syncGraph(false);
+      previous = key;
+    } while (queued);
+  })();
+  try {
+    await refreshing;
+  } finally {
+    refreshing = null;
+  }
+}
+async function toggleRun() {
+  try {
+    await api(playing ? "auto.pause" : "auto.start", target(active));
+    await refresh();
+  } catch (e) {
+    show("Run", e.message);
+  }
+}
+async function sendNode(j, input, timing) {
+  const text = input.value.trim();
+  if (!text || input.readOnly) return;
+  const s = active,
+    taskId = specs[j].id,
+    run = s.data.runs.find(
+      (r) => r.taskId === taskId && r.phase === "running" && r.sessionId,
+    );
+  if (!run)
+    return show(
+      "No active session",
+      "Send when this agent is running. Your draft is retained.",
+    );
+  input.readOnly = true;
+  try {
+    await api("agents.command", {
+      ...target(s),
+      taskId,
+      runId: run.runId,
+      sessionId: run.sessionId,
+      requestId: crypto.randomUUID(),
+      action: timing.selectedIndex ? "followUp" : "steer",
+      text,
+    });
+    if (active === s && input.value.trim() === text) {
+      input.value = "";
+      input.oninput();
+      if (overlay.open && focusJob === j) {
+        $("focusInput").value = "";
+        $("focusInput").oninput();
+      }
+    }
+    await refresh();
+  } catch (e) {
+    show("Message failed", e.message);
+  } finally {
+    input.readOnly = false;
+  }
+}
+document.addEventListener("click", (e) => {
+  const cmd = e.target.closest("[data-action]")?.dataset.action;
+  if (!cmd) return;
+  const m = /^([a-zA-Z]+)\((selected|true|false|[-.0-9]*)\)$/.exec(cmd);
+  if (!m) return;
+  const actions = {
+    detail,
+    eventDetail,
+    fitGraph,
+    focusNode,
+    follow,
+    full,
+    go,
+    hideSide,
+    layout,
+    openChat,
+    toggleRun,
+    readable,
+    resetLayout,
+    closeDialog: () => dlg.close(),
+    toggleSide,
+    zoomBy,
+  };
+  if (Object.hasOwn(actions, m[1]))
+    actions[m[1]](
+      m[2] === "selected"
+        ? selected
+        : m[2] === "true"
+          ? true
+          : m[2] === "false"
+            ? false
+            : Number(m[2]),
+    );
+});
+function preview(result, manual = false) {
+  const box = hubMessage(result.message);
+  if (!result.tasks.length) return;
+  const batch = "b" + crypto.randomUUID().slice(0, 12);
+  const panel = document.createElement("div");
+  box.append(panel);
+  const routes = result.tasks.map((t) => {
+    const row = packet(
+      panel,
+      t.create ? "New project" : "Project",
+      t.goal +
+        "\n" +
+        t.steps
+          .map(
+            (s, i) =>
+              i +
+              1 +
+              ". " +
+              s.title +
+              (s.after?.length ? " ← " + s.after.join(", ") : "") +
+              "\n   " +
+              s.check,
+          )
+          .join("\n"),
+    );
+    const name = document.createElement("input");
+    name.value = t.project;
+    name.placeholder = "project-id";
+    name.setAttribute("aria-label", "Target project");
+    name.disabled = !manual;
+    row.append(name);
+    return () => ({
+      ...t,
+      project: name.value.trim(),
+      create: manual
+        ? !snapshot.projects.some((p) => p.id === name.value.trim())
+        : t.create,
+    });
+  });
+  action(
+    panel,
+    "Start",
+    async () => {
+      const tasks = routes.map((f) => f());
+      if (
+        manual &&
+        tasks[0].create &&
+        !confirm("Create local Git project " + tasks[0].project + "?")
+      )
+        return;
+      const { results } = await api("launch", { batch, tasks });
+      panel.remove();
+      await refresh();
+      for (const r of results) {
+        const row = hubMessage(
+          r.project + " · " + (r.started ? "Started" : r.error),
+        );
+        const s = scopes.get(r.project + "/" + r.workflowId);
+        if (s) action(row, "Open DAG", () => openScope(s));
+      }
+      hubChat.scrollTop = hubChat.scrollHeight;
+    },
+    true,
+  );
+  action(panel, "Cancel", () => panel.remove());
+  hubChat.scrollTop = hubChat.scrollHeight;
+}
+$("manual").onclick = () => {
+  const goal = hubInput.value.trim();
+  if (!goal) return hubInput.focus();
+  preview(
+    {
+      message: "Review the target before starting.",
+      tasks: [
+        {
+          goal,
+          project: current,
+          create: !current,
+          steps: [
+            {
+              title: goal.slice(0, 100),
+              check: "The requested change is implemented and verified.",
+            },
+          ],
+        },
+      ],
+    },
+    true,
+  );
+};
+$("hubForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const text = hubInput.value.trim();
+  if (!text || hubInput.readOnly) return;
+  hubInput.readOnly = true;
+  hubMessage(text, true);
+  const waiting = hubMessage("Planning…");
+  try {
+    const r = await api("plan", {
+      text,
+      current,
+      context: conversation.slice(-6),
+    });
+    conversation.push(text, r.message.slice(0, 1000));
+    preview(r);
+    hubInput.value = "";
+  } catch (e) {
+    hubMessage(e.message);
+  } finally {
+    waiting.parentElement.remove();
+    hubInput.readOnly = false;
+  }
+};
+hubInput.onkeydown = (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    $("hubForm").requestSubmit();
+  }
+};
+$("home").onclick = () => showHome();
+$("hubToast").onclick = () => {
+  showHome();
+  hub.classList.add("incoming");
+};
+$("toggleInbox").onclick = () => hub.classList.add("incoming");
+$("closeInbox").onclick = () => hub.classList.remove("incoming");
+$("task").onchange = $("backDAG").onclick = () =>
+  openScope(scopes.get(current + "/" + $("task").value));
+$("project").onchange = () => {
+  current = $("project").value;
+  choices();
+  if ($("task").value) $("task").onchange();
+  else showHome();
+};
+Object.assign(words, {
+  Manual: "手動でタスクを作成",
+  Start: "作業を開始",
+  Approve: "承認",
+  Reject: "拒否",
+  "Open DAG": "作業グラフを開く",
+  Cancel: "キャンセル",
+});
+document.body.classList.add("home");
+hubMessage(
+  "What should we work on? Mention projects by name or ask to create one. Review the plan before starting.",
+);
+async function poll() {
+  try {
+    await refresh();
+    $("model").textContent = snapshot.model.model;
+  } catch (e) {
+    $("model").textContent = e.message;
+  }
+}
+poll();
+setInterval(poll, 3000);
+const socket = new WebSocket("ws://" + location.host + "/events");
+socket.onopen = () => socket.send(token);
+let debounce;
+socket.onmessage = () => {
+  if (!debounce)
+    debounce = setTimeout(() => {
+      debounce = null;
+      poll();
+    }, 300);
+};

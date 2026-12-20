@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { demoHost } from "./demo.mjs";
+import { workspace } from "./workspace.mjs";
 import { localHost } from "./host.mjs";
 
 const allowed = new Set([
@@ -31,13 +32,18 @@ export async function openStudio(config, port = 0) {
   const app = Fastify({ bodyLimit: 256000 }),
     peers = new Set(),
     secret = randomBytes(32).toString("hex");
-  const demo = !config.project;
+  const multi = !!config.projects;
+  const demo = !config.project && !multi;
   const notify = () => {
     for (const socket of peers)
       if (socket.readyState === 1 && socket.bufferedAmount < 4096)
         socket.send("refresh");
   };
-  const engine = demo ? demoHost() : await localHost(config, notify);
+  const engine = multi
+    ? await workspace(config, notify)
+    : demo
+      ? demoHost()
+      : await localHost(config, notify);
   const { request } = engine;
   Object.assign(app, { secret, workspace: engine.workspace });
   app.addHook("onClose", async () => {
@@ -82,6 +88,7 @@ export async function openStudio(config, port = 0) {
         i = req.body;
       if (!i || typeof i !== "object" || Array.isArray(i))
         throw Error("Object required");
+      if (multi) return await engine.execute(op, i);
       if (op === "snapshot") {
         const workflows = await request("list", null),
           quick = await request("auto.quick.status", null);
@@ -160,7 +167,17 @@ export async function openStudio(config, port = 0) {
     }
   });
   const root = fileURLToPath(new URL("../dist/studio", import.meta.url));
-  if (existsSync(root)) await app.register(files, { root });
+  if (multi) {
+    for (const [path, file, mime] of [
+      ["/", "workspace.html", "text/html"],
+      ["/workspace.js", "workspace.js", "text/javascript"],
+    ])
+      app.get(path, (_, res) =>
+        res
+          .type(mime + "; charset=utf-8")
+          .send(readFileSync(new URL(file, import.meta.url))),
+      );
+  } else if (existsSync(root)) await app.register(files, { root });
   try {
     await app.listen({ host: "127.0.0.1", port });
     app.authority = "127.0.0.1:" + app.server.address().port;
@@ -177,12 +194,12 @@ if (
   process.umask(0o077);
   const path = process.argv[2];
   const config = path ? JSON.parse(readFileSync(path, "utf8")) : {};
-  if (path && (!config.project || !config.state))
+  if (path && (!(config.project || config.projects) || !config.state))
     throw Error("Specify project and state");
   const app = await openStudio(config, Number(process.env.STUDIO_PORT || 0));
   console.log(
     "Studio " +
-      (path ? "local-owner" : "demo") +
+      (config.projects ? "workspace" : path ? "local-owner" : "demo") +
       " → http://" +
       app.authority +
       "/#" +
