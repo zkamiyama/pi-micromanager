@@ -92,7 +92,7 @@ function fixture(override={}){
        if(command==="pr list")return output(JSON.stringify(pr?[pr]:[]));
        if(command==="pr create"){
          creates++;pr={number:7,url:"https://github.com/acme/final-project/pull/7",
-           headRefName:"feature/final",baseRefName:"main",headRefOid:FINAL,
+           headRefName:"feature/final",baseRefName:"main",headRefOid:FINAL,isCrossRepository:false,
            isDraft:true,state:"OPEN",autoMergeRequest:null};
          return output(pr.url);
        }
@@ -357,5 +357,34 @@ test("Only one publisher can claim the retry after a definite merge refusal",asy
     assert.equal(x.publisher.hasIncomplete("p","o","all-done"),false);
     assert.equal(await x.tick(),"acted");
     assert.equal(x.workflows.get("p","o","all-done").tasks.api.status,"integrated");
+  }finally{x.close();}
+});
+
+test("A different PR with the same source and base cannot prove a lost merge",async()=>{
+  const x=fixture();
+  try{
+    await x.tick();await x.tick();await x.tick();x.loseMerge();
+    await assert.rejects(x.tick(),/Lost GitHub merge response/);
+    x.reopen();
+    Object.assign(x.pr,{number:8,url:"https://github.com/acme/final-project/pull/8"});
+    await assert.rejects(x.tick(),/GitHub PR identity/);
+    assert.equal(x.workflows.get("p","o","all-done").tasks.api.status,"passed");
+    assert.equal(x.mergeCount,1);
+    assert.equal(x.publisher.hasIncomplete("p","o","all-done"),true);
+  }finally{x.close();}
+});
+
+test("A replacement PR cannot receive a Ready request or legacy cancellation",async()=>{
+  const x=fixture();
+  try{
+    await x.tick();await x.tick();x.reopen();
+    Object.assign(x.pr,{number:8,url:"https://github.com/acme/final-project/pull/8"});
+    await assert.rejects(x.tick(),/GitHub PR identity/);
+    assert.equal(x.readyCount,0);
+    x.publisher.reserve("p","o","all-done","mm-final-integration","github.pr.merge",
+      "qc-mm-final-integration-1",FINAL,"feature/final","acme/final-project origin main");
+    x.pr.autoMergeRequest={enabledAt:new Date().toISOString()};
+    await assert.rejects(x.publisher.cancelScheduled(x.ledger.get("p","o","all-done")),/GitHub PR identity/);
+    assert.ok(!x.commands.some(c=>c.includes("--disable-auto")));
   }finally{x.close();}
 });

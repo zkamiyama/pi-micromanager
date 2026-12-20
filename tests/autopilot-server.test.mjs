@@ -207,7 +207,7 @@ function fakePluginHost(shared,options={}) {
         if(args[0]==="pr"&&args[1]==="create"){
           publication.createCount++;
           publication.pr={number:7,url:"https://github.com/acme/repo/pull/7",
-            headRefName:args[args.indexOf("--head")+1],
+            headRefName:args[args.indexOf("--head")+1],isCrossRepository:false,
             baseRefName:"main",headRefOid:finalization.settled?FINAL:SHA,
             isDraft:true,state:"OPEN",autoMergeRequest:null};
           return result(publication.pr.url);

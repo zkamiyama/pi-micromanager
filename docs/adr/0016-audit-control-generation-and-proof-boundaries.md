@@ -48,3 +48,33 @@ uses operation identities and completion records for duplicate detection.
 Our SQLite writes and remote Git or GitHub writes do not share a transaction.
 This decision prevents competing local dispatches. It cannot guarantee
 exactly-once execution on a remote service.
+
+## Recovering the original pull request
+
+[LangGraph](https://docs.langchain.com/oss/python/langgraph/fault-tolerance#protect-side-effects-with-an-idempotency-key)
+recommends saving an operation key before an external write.
+[The AWS Builders’ Library](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/)
+describes labeling the resulting resource with the caller's identifier.
+Use the existing publication receipt UUID as a correlation marker in the
+Draft PR description. Anyone who can read the PR can see the marker.
+It grants no permission and does not make GitHub deduplicate retries.
+
+The host checks the repository, PR URL and number, same-repository head
+branch, QC commit and base branch using the
+[CLI list](https://cli.github.com/manual/gh_pr_list) and
+[view](https://cli.github.com/manual/gh_pr_view) fields.
+
+- On a normal [create](https://cli.github.com/manual/gh_pr_create), save
+  the returned URL before checking GitHub. The receipt stays reserved until
+  exactly one matching open draft appears.
+- After a lost response, require the original operation marker in that
+  draft and the saved URL if available. Read the description only during
+  reconciliation and discard it. Older unresolved writes without a marker,
+  missing drafts, edited markers or conflicting results require operator
+  inspection. Never send a second create request to resolve uncertainty.
+- Once creation is complete, the saved URL identifies the PR for Ready,
+  merge, human merge observation and legacy auto-merge cancellation.
+  Editing a completed PR description does not invalidate its receipt.
+
+If the first inspection finds an existing matching open PR before the
+host attempts any creation, the existing adoption rule still applies.

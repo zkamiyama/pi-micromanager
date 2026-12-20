@@ -81,7 +81,8 @@ function fixture(policy){
       if(req.args.slice(0,2).join(" ")==="pr create"){
         creates++;
         pr={number:10,url:"https://github.com/acme/repo/pull/10",
-          headRefName:BRANCH,baseRefName:"main",isDraft:true,
+          headRefName:BRANCH,baseRefName:"main",isDraft:true,isCrossRepository:false,
+          body:req.args[req.args.indexOf("--body")+1],
           state:"OPEN",headRefOid:SHA};
         if(prUncertain)throw new Error("Lost GitHub PR response");
         return output(pr.url);
@@ -184,6 +185,9 @@ test("Lost PR response is recovered from GitHub's exact Draft PR head, not repea
     x.losePr();
     await assert.rejects(x.tick(),/Lost GitHub PR response/);
     assert.equal(x.creates,1);
+    const receipt=x.service.list("p","o","workflow").find(r=>r.action==="github.pr.create");
+    assert.equal(receipt.state,"reserved");
+    assert.ok(x.pr.body.includes(receipt.id));
     x.replace();x.clearPrLoss();
     assert.equal(await x.tick(),"acted");
     assert.equal(x.creates,1);
@@ -279,5 +283,53 @@ test("Audit F07: pausing during async Git preflight fences a new push",async()=>
     await assert.rejects(x.tick(),/paused or its destination changed/);
     assert.equal(x.pushes,0);
     assert.equal(x.ledger.get("p","o","workflow").enabled,false);
+  }finally{x.close();}
+});
+
+for(const [scenario,change] of [
+  ["missing operation marker",{body:"independent draft"}],
+  ["another operation",{body:"<!-- pi-micromanager:github.pr.create:another -->"}],
+  ["fork sharing the branch and commit",{isCrossRepository:true}],
+  ["missing repository identity",{isCrossRepository:undefined}],
+  ["other repository URL",{url:"https://github.com/other/repo/pull/10"}],
+  ["different PR number",{number:11}],
+  ["no longer a draft",{isDraft:false}],
+]){
+  test("A lost Draft PR response cannot be reconciled with "+scenario,async()=>{
+    const x=fixture();
+    try{
+      await x.tick();x.losePr();
+      await assert.rejects(x.tick(),/Lost GitHub PR response/);
+      x.replace();x.clearPrLoss();
+      Object.assign(x.pr,change);
+      await assert.rejects(x.tick(),/GitHub PR identity|operation marker/);
+      const receipt=x.service.list("p","o","workflow").find(r=>r.action==="github.pr.create");
+      assert.equal(receipt.state,"reserved");
+      assert.equal(receipt.result,"");
+      assert.equal(x.creates,1);
+    }finally{x.close();}
+  });
+}
+
+test("An acknowledged PR URL survives failure of the following remote read",async()=>{
+  const x=fixture();
+  try{
+    await x.tick();
+    const original=x.host.execFile;
+    x.host.execFile=async req=>{
+      if(x.pr&&req.file==="gh"&&req.args[1]==="list")throw Error("List unavailable");
+      return original(req);
+    };
+    await assert.rejects(x.tick(),/List unavailable/);
+    x.host.execFile=original;
+    x.replace();
+    const receipt=x.service.list("p","o","workflow").find(r=>r.action==="github.pr.create");
+    assert.equal(receipt.state,"reserved");
+    assert.equal(receipt.result,x.pr.url);
+    Object.assign(x.pr,{number:11,url:"https://github.com/acme/repo/pull/11"});
+    await assert.rejects(x.tick(),/GitHub PR identity/);
+    Object.assign(x.pr,{number:10,url:receipt.result});
+    assert.equal(await x.tick(),"acted");
+    assert.equal(x.creates,1);
   }finally{x.close();}
 });
