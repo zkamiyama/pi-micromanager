@@ -42,7 +42,7 @@ export function validateExecutionPlan(workflow:WorkflowInstance,config:Autopilot
     }
     return found;
   };
-  for(const task of sources){
+  if(config.convergenceMode!=="parallel")for(const task of sources){
     const parents=[...new Set(task.spec.dependsOn.filter(d=>
       workflow.tasks[d.taskId]?.spec.kind==="implementation").map(d=>d.taskId))];
     for(let i=0;i<parents.length;i++)for(let j=i+1;j<parents.length;j++){

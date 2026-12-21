@@ -89,6 +89,47 @@ try {
     await write(file, body + "\n");
     assert.equal((await verifyQuality(e, true, signal)).passed, false);
     assert.throws(() => ledger.recordQuality(binding, "red", "altered"));
+    await write(file, body);
+    await call("mm_git_commit", { message: "initial" });
+    const base = git("-C", root, "rev-parse", "HEAD").toString().trim();
+    const retry = {
+      ...e,
+      binding: { ...binding, runId: "impl-step-2" },
+      contract: {
+        ...makeContract(
+          quality,
+          "wf",
+          { id: "step", acceptanceCriteria: ["zero", "one"] },
+          2,
+          "implementation",
+        ),
+        coverageBase: base,
+      },
+    };
+    const again = productionTools(root, true, [], limits, () => {}, retry);
+    const run = (name, args = {}) =>
+      again
+        .find((t) => t.name === name)
+        .execute(args, {}, { abortSignal: signal });
+    await run("write", { path: retry.contract.testFile, content: body });
+    await run("mm_red");
+    await assert.rejects(
+      run("write", { path: "source", content: "change" }),
+      /mm_red/,
+    );
+    await run("mm_git_commit", { message: "coverage only" });
+    assert.equal((await verifyQuality(retry, true, signal)).passed, true);
+    assert.equal((await verifyQuality(retry, false, signal)).passed, false);
+    await assert.rejects(
+      verifyQuality(
+        {
+          ...retry,
+          contract: { ...retry.contract, coverageBase: "a".repeat(40) },
+        },
+        true,
+        signal,
+      ),
+    );
     console.log(
       tdd,
       "RED, lock, crash, green, restart and tamper checks passed",

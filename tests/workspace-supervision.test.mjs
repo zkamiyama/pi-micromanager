@@ -135,18 +135,19 @@ test("Home edits are bound to a reviewed generation, target and scope across ret
   await x.call("auto.start");
   assert.equal(git(x.path("writer"), "status", "--porcelain"), "");
 });
-test("Review rejects changed Git baselines, new fields and divergent joins before mutation", async (t) => {
+test("Review permits parallel joins but rejects changed Git baselines and new fields", async (t) => {
   const x = await fixture(t);
   await assert.rejects(x.preview({ ...split, source: "supervisor" }), /fields/);
-  await assert.rejects(
-    x.preview({
-      ...split,
-      add: [
-        { ...step, id: "a" },
-        { ...step, id: "b", after: ["step-1", "a"] },
-      ],
-    }),
-    /fan-in/,
+  assert.ok(
+    (
+      await x.preview({
+        ...split,
+        add: [
+          { ...step, id: "a" },
+          { ...step, id: "b", after: ["step-1", "a"] },
+        ],
+      })
+    ).ticket,
   );
   const preview = await x.preview(split);
   writeFileSync(join(x.path("step-2"), "local"), "uncommitted");

@@ -1,5 +1,7 @@
 # ADR-0006: Ephemeral execution runs, dynamic grid, evidence-gated retirement
 
+See [ADR 0026](0026-role-history.md) for the updated Durable context policy. Run identity and sealing remain per attempt.
+
 - Status: Accepted (one-shot dispatch implemented in ADR-0007; reviewed Git lifecycle in ADR-0008; native GC pending)
 - Date: 2026-10-09
 - Related: ADR-0001, ADR-0002, ADR-0005

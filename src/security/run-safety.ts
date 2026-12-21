@@ -97,10 +97,10 @@ export class RunSafetyLedger {
     return this.reserveSlot(key,fingerprint,limits,startedAt);
   }
   /** One paid, non-replayable consultation. It cannot become a Durable proof. */
-  reserveAdvice(scope:WorkflowScope,incidentId:string,limits:RunLimits):RunSafetyRecord{
+  reserveAdvice(scope:WorkflowScope,incidentId:string,limits:RunLimits,native=false):RunSafetyRecord{
     if(!incidentId.trim()||incidentId.length>512)throw Error("Invalid recovery incident");
     const key=advicePrefix(scope)+digest(incidentId);
-    return this.reserveSlot(key,"advice",validateRunLimits({...limits,maxModelRequests:1}),Date.now());
+    return this.reserveSlot(key,"advice",validateRunLimits({...limits,maxModelRequests:native?Math.min(2,limits.maxModelRequests):1}),Date.now());
   }
   private reserveSlot(key:string,fingerprint:string,limits:RunLimits,startedAt:number):RunSafetyRecord{
     this.db.exec("BEGIN IMMEDIATE");
@@ -117,11 +117,14 @@ export class RunSafetyLedger {
   }
   hasCapacity(limits:RunLimits):boolean{
     validateRunLimits(limits);
+    return this.occupied()<limits.maxConcurrentRuns;
+  }
+  occupied():number{
     // A crashed tool-free request cannot mutate a checkout or resume. Only its
     // concurrency lease expires. Its claim and all spent requests stay charged.
     const row=this.db.prepare(`SELECT COUNT(*) AS n FROM safety_runs WHERE outcome='uncertain'
       OR (outcome IS NULL AND (key NOT GLOB 'advice:*' OR deadline>?))`).get(Date.now()) as {n:number};
-    return row.n<limits.maxConcurrentRuns;
+    return row.n;
   }
   assertActive(key:string,now=Date.now()):RunSafetyRecord{
     const r=this.get(key);if(!r)throw new Error("Missing frozen runtime contract");

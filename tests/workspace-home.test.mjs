@@ -94,6 +94,8 @@ async function setup(t, follow = true) {
   });
   assert.equal(statSync(join(config.state, "home.sqlite")).mode & 0o777, 0o600);
   return {
+    config,
+    diagnostics: w.diagnostics,
     calls,
     call,
     home,
@@ -272,4 +274,42 @@ test("An approval after pausing cannot resume scheduling or redirect the origina
   );
   assert.match(after.history.at(-1).subject, /Allow attempt/);
   assert.deepEqual((await x.home()).history, []);
+});
+
+test("diagnostics correlate both active projects and send only a reviewed excerpt once", async (t) => {
+  const x = await setup(t);
+  const { collect } = await import("../studio/diagnostic-snapshot.mjs");
+  const { preview } = await import("../studio/diagnostic-export.mjs");
+  const s = collect(x.config.state);
+  assert.deepEqual(s.diagnostics.gaps, []);
+  assert.equal(s.workflow.length, 2);
+  assert.equal(s.diagnostics.routes.length, 2);
+  assert.ok(
+    s.diagnostics.routes.every(
+      (r) => r.received === r.sequence && r.sequence > 0,
+    ),
+  );
+  assert.ok(s.diagnostics.approvals.length >= 2);
+  assert.doesNotMatch(
+    JSON.stringify(s),
+    /Check both readers|Verify alpha|Reads files|faux-1/,
+  );
+  const data = preview(s);
+  const { ticket, payload } = x.diagnostics.preview(data, "ja");
+  await assert.rejects(x.diagnostics.ask({ ticket }), /preview/);
+  assert.equal(x.calls.length, 0);
+  x.setReply(() => ({
+    diagnosis: "Likely held",
+    evidence: "approval",
+    uncertainty: "timing",
+    repair: "verify",
+    regression: "simulate",
+  }));
+  const request = { ticket, confirm: true, payload: { injected: true } };
+  const result = await x.diagnostics.ask(request);
+  assert.equal(result.repair, "verify");
+  assert.deepEqual(x.calls[0].input, payload);
+  assert.equal(x.calls[0].model.model, "faux-1");
+  await assert.rejects(x.diagnostics.ask(request), /preview/);
+  assert.equal(x.calls.length, 1);
 });

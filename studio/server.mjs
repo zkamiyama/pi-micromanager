@@ -1,3 +1,5 @@
+import { recorder, context, choice } from "./diagnostics.mjs";
+import { snapshot } from "./diagnostic-export.mjs";
 import Fastify from "fastify";
 import websocket from "@fastify/websocket";
 import files from "@fastify/static";
@@ -39,14 +41,47 @@ export async function openStudio(config, port = 0) {
       if (socket.readyState === 1 && socket.bufferedAmount < 4096)
         socket.send("refresh");
   };
-  const engine = multi
-    ? await workspace(config, notify)
-    : demo
-      ? demoHost()
-      : await localHost(config, notify);
+  const log = demo ? { record() {} } : recorder(config.state);
+  const record = log.record;
+  let engine;
+  try {
+    engine = multi
+      ? await workspace(config, notify, undefined, record)
+      : demo
+        ? demoHost()
+        : await localHost(config, notify, record);
+  } catch (error) {
+    record("startup.error", { error });
+    throw error;
+  }
+  record("start");
+  let last = Date.now(),
+    usage = process.cpuUsage(),
+    collecting = false;
+  const monitor = (error) => record("crash", { error });
+  const sample = () => {
+    const now = Date.now(),
+      cpu = process.cpuUsage(),
+      memory = process.memoryUsage();
+    record("sample", {
+      rss: memory.rss,
+      heap: memory.heapUsed,
+      lag: Math.max(0, now - last - 60000),
+      cpuMs: Math.round(
+        (cpu.user + cpu.system - usage.user - usage.system) / 1000,
+      ),
+    });
+    last = now;
+    usage = cpu;
+  };
+  const timer = demo ? undefined : setInterval(sample, 60000).unref();
+  if (!demo) process.on("uncaughtExceptionMonitor", monitor);
   const { request } = engine;
   Object.assign(app, { secret, workspace: engine.workspace });
   app.addHook("onClose", async () => {
+    clearInterval(timer);
+    process.off("uncaughtExceptionMonitor", monitor);
+    record("stop");
     await engine.close();
   });
   app.addHook("onRequest", async (req, res) => {
@@ -74,104 +109,181 @@ export async function openStudio(config, port = 0) {
     socket.once("message", (data) => {
       if (data.toString() !== secret) return socket.close();
       clearTimeout(timer);
+      record("socket.open");
       peers.add(socket);
       socket.send("refresh");
     });
     socket.on("close", () => {
       clearTimeout(timer);
-      peers.delete(socket);
+      if (peers.delete(socket)) record("socket.close");
     });
   });
-  app.post("/api/:op", async (req, res) => {
-    try {
-      const op = req.params.op,
+  app.post("/api/:op", async (req, res) =>
+    context.run(randomBytes(8).toString("hex"), async () => {
+      const { op } = req.params,
         i = req.body;
-      if (!i || typeof i !== "object" || Array.isArray(i))
-        throw Error("Object required");
-      if (multi) return await engine.execute(op, i);
-      if (op === "snapshot") {
-        const workflows = await request("list", null),
-          quick = await request("auto.quick.status", null);
-        const workflow = i.workflowId
-          ? workflows.find((w) => w.definition.id === i.workflowId)
-          : workflows[0];
-        const scope = { workflowId: workflow?.definition.id };
-        const state = {
-          demo,
-          project: engine.label,
-          models: engine.models,
-          destinations: engine.destinations,
-          quick,
-          workflows: workflows.map((w) => ({
-            id: w.definition.id,
-            title: w.definition.title,
-          })),
-          workflow,
-        };
-        if (!workflow) return state;
-        const [auto, permissions, runs, journal] = await Promise.all([
-          request("auto.status", scope),
-          request("auto.permissions", scope),
-          request("agents.list", { view: "all" }),
-          request("auto.journal", scope),
-        ]);
-        return {
-          ...state,
-          auto,
-          permissions,
-          runs: runs.filter((r) => r.workflowId === scope.workflowId),
-          journal,
-        };
-      }
-      if (op === "diff" && !demo)
-        return { text: await engine.diff(i.workflowId, i.runId) };
-      if (!allowed.has(op)) throw Error("Unsupported operation");
-      if (
-        op === "act" &&
-        !demo &&
-        ![
-          "request_intervention",
-          "resume_after_diagnosis",
-          "cancel_amendment",
-          "extend_qc_budget",
-        ].includes(i.action?.type)
-      )
-        throw Error("Simulation is disabled");
-      if (op === "agents.command" || op === "agents.history") {
-        const runs = await request("agents.list", { view: "all" });
+      const began = Date.now();
+      const event = {
+        op,
+        action: req.headers["x-studio-action"],
+        project: i?.project ?? i?.current,
+        workflowId: i?.workflowId,
+        taskId: i?.taskId,
+        runId: i?.runId,
+      };
+      const noisy = ["overview", "snapshot", "diagnostics.event"].includes(op);
+      if (!noisy) record("api.begin", event);
+      res.header("x-studio-trace", context.getStore());
+      let failed = false;
+      try {
+        if (!i || typeof i !== "object" || Array.isArray(i))
+          throw Error("Object required");
+        if (multi && op === "diagnostics.event") {
+          const kind = choice(
+            i.kind,
+            "browser.click browser.error browser.rejection browser.disconnect browser.network",
+          );
+          if (kind)
+            record(kind, {
+              action: i.action,
+              name: i.name,
+              frames: i.frames,
+              control: i.control,
+              width: i.width,
+              height: i.height,
+              clientTime: i.clientTime,
+              op: i.op,
+            });
+          return {};
+        }
+        if (multi && op === "diagnostics.ask")
+          return await engine.diagnostics.ask(i);
         if (
-          !runs.some(
-            (r) =>
-              r.workflowId === i.workflowId &&
-              r.taskId === i.taskId &&
-              r.runId === i.runId &&
-              r.sessionId === i.sessionId &&
-              r.sessionId,
-          )
+          !demo &&
+          (op === "diagnostics.zip" || (multi && op === "diagnostics.preview"))
+        ) {
+          if (collecting) throw Error("Diagnostic export already running.");
+          collecting = true;
+          try {
+            const zip = op === "diagnostics.zip";
+            const data = await snapshot(
+              config.state,
+              multi ? engine.diagnosticProjects() : [""],
+              log.dropped,
+              zip,
+            );
+            if (zip)
+              return res
+                .type("application/zip")
+                .header(
+                  "Content-Disposition",
+                  'attachment; filename="studio-diagnostics.zip"',
+                )
+                .send(Buffer.from(data));
+            return engine.diagnostics.preview(data, i.lang);
+          } finally {
+            collecting = false;
+          }
+        }
+        if (multi) return await engine.execute(op, i);
+        if (op === "snapshot") {
+          const workflows = await request("list", null),
+            quick = await request("auto.quick.status", null);
+          const workflow = i.workflowId
+            ? workflows.find((w) => w.definition.id === i.workflowId)
+            : workflows[0];
+          const scope = { workflowId: workflow?.definition.id };
+          const state = {
+            demo,
+            project: engine.label,
+            models: engine.models,
+            destinations: engine.destinations,
+            quick,
+            workflows: workflows.map((w) => ({
+              id: w.definition.id,
+              title: w.definition.title,
+            })),
+            workflow,
+          };
+          if (!workflow) return state;
+          const [auto, permissions, runs, journal] = await Promise.all([
+            request("auto.status", scope),
+            request("auto.permissions", scope),
+            request("agents.list", { view: "all" }),
+            request("auto.journal", scope),
+          ]);
+          return {
+            ...state,
+            auto,
+            permissions,
+            runs: runs.filter((r) => r.workflowId === scope.workflowId),
+            journal,
+          };
+        }
+        if (op === "diff" && !demo)
+          return { text: await engine.diff(i.workflowId, i.runId) };
+        if (!allowed.has(op)) throw Error("Unsupported operation");
+        if (
+          op === "act" &&
+          !demo &&
+          ![
+            "request_intervention",
+            "resume_after_diagnosis",
+            "cancel_amendment",
+            "extend_qc_budget",
+          ].includes(i.action?.type)
         )
-          throw Error("Run target mismatch");
+          throw Error("Simulation is disabled");
+        if (op === "agents.command" || op === "agents.history") {
+          const runs = await request("agents.list", { view: "all" });
+          if (
+            !runs.some(
+              (r) =>
+                r.workflowId === i.workflowId &&
+                r.taskId === i.taskId &&
+                r.runId === i.runId &&
+                r.sessionId === i.sessionId &&
+                r.sessionId,
+            )
+          )
+            throw Error("Run target mismatch");
+        }
+        const result = await request(op, i);
+        if (
+          ![
+            "auto.proposal",
+            "agents.history",
+            "auto.screenshot.preview",
+            "auto.journal.local.read",
+          ].includes(op)
+        )
+          notify();
+        return result ?? {};
+      } catch (e) {
+        failed = true;
+        record("api.error", {
+          ...event,
+          error: e,
+          ms: Date.now() - began,
+          status: 400,
+        });
+        return res
+          .code(400)
+          .send({ error: e?.message?.slice(0, 600) ?? "Request failed" });
+      } finally {
+        const ms = Date.now() - began;
+        if (!failed && (!noisy || ms > 1000))
+          record("api.end", { ...event, ms, status: res.statusCode });
       }
-      const result = await request(op, i);
-      if (
-        ![
-          "auto.proposal",
-          "agents.history",
-          "auto.screenshot.preview",
-          "auto.journal.local.read",
-        ].includes(op)
-      )
-        notify();
-      return result ?? {};
-    } catch (e) {
-      return res.code(400).send({ error: e.message.slice(0, 600) });
-    }
-  });
+    }),
+  );
   const root = fileURLToPath(new URL("../dist/studio", import.meta.url));
   if (multi) {
     for (const [path, file, mime] of [
       ["/", "workspace.html", "text/html"],
+      ["/diagnostics-ui.js", "diagnostics-ui.js", "text/javascript"],
       ["/workspace.js", "workspace.js", "text/javascript"],
-      ["/home-ui.js","home-ui.js","text/javascript"],
+      ["/home-ui.js", "home-ui.js", "text/javascript"],
       ["/supervision-ui.js", "supervision-ui.js", "text/javascript"],
     ])
       app.get(path, (_, res) =>
@@ -185,6 +297,7 @@ export async function openStudio(config, port = 0) {
     app.authority = "127.0.0.1:" + app.server.address().port;
     return app;
   } catch (e) {
+    record("startup.error", { error: e });
     await app.close();
     throw e;
   }

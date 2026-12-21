@@ -51,7 +51,7 @@ test("Studio previews the QC edges required by a join and starts exactly that gr
   assert.deepEqual(readdirSync(newProjectRoot), []);
   assert.deepEqual(proposal.steps[1].after, []);
   const edges = plan.tasks[0].steps.map((s) => s.after);
-  assert.deepEqual(edges, [[], [1], [1, 2]]);
+  assert.deepEqual(edges, [[], [], [1, 2]]);
   const { results } = await call("launch", {
     batch: "join",
     tasks: plan.tasks,
@@ -68,7 +68,7 @@ test("Studio previews the QC edges required by a join and starts exactly that gr
   assert.equal(saved.permissions.actions["git.integrate"], "ask");
 });
 
-test("Studio preserves valid fan-out and rejects unreviewed joins before creating any project", async (t) => {
+test("Studio preserves valid fan-out and rejects invalid edges before creating any project", async (t) => {
   const fanOut = task("alpha", [[], [1], [1]]);
   const { call, newProjectRoot } = await fixture(t, [fanOut]);
   const plan = await call("plan", { text: "Keep sibling steps independent" });
@@ -76,9 +76,9 @@ test("Studio preserves valid fan-out and rejects unreviewed joins before creatin
   await assert.rejects(
     call("launch", {
       batch: "bad",
-      tasks: [fanOut, task("beta", [[], [], [1, 2]])],
+      tasks: [fanOut, task("beta", [[], [], [1, 3]])],
     }),
-    { code: "unsupported_fan_in" },
+    /Invalid dependency/,
   );
   assert.deepEqual(readdirSync(newProjectRoot), []);
   assert.deepEqual((await call("overview")).projects, []);

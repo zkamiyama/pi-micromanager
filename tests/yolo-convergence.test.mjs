@@ -22,7 +22,7 @@ function commit(cwd,filename,message){
 }
 const models=Object.fromEntries(["planner","implementer","qc","architect"]
   .map(role=>[role,{provider:"mock",model:"mock"}]));
-function fixture({policy,fanout=1}={}){
+function fixture({policy,fanout=1,joinMode=false,conflict=false}={}){
   const root=mkdtempSync(join(tmpdir(),"mm-yolo-convergence-"));
   const main=join(root,"project"),data=join(root,"plugin");
   const sourcePath=join(root,"source");
@@ -40,6 +40,13 @@ function fixture({policy,fanout=1}={}){
   writeFileSync(join(sourcePath,"feature.txt"),"Implementation accepted by QC\n");
   commit(sourcePath,"feature.txt","Implement upstream");
   const sourceSha=git(sourcePath,"rev-parse","HEAD");
+  const siblingPath=join(root,"sibling");
+  if(joinMode){
+    git(main,"worktree","add","-b","feature/sibling",siblingPath,baseline);
+    const file=conflict?"feature.txt":"other.txt";
+    writeFileSync(join(siblingPath,file),"Independent change\n");
+    commit(siblingPath,file,"Second parent");
+  }
   const workflow={
     id:"flow",title:"Multi Task fast-forward test",maxQcRounds:3,
     maxParallelByRole:{implementer:2,reviewer:2,architect:1,planner:1},
@@ -54,6 +61,10 @@ function fixture({policy,fanout=1}={}){
         dependsOn:[{taskId:"source",gate:"integrated"}]})),
     ],
   };
+  if(joinMode){
+    workflow.tasks.push({...workflow.tasks[0],id:"sibling"});
+    workflow.tasks[1].dependsOn.push({taskId:"sibling",gate:"integrated"});
+  }
   const workflows=new WorkflowStore(join(data,"workflow.sqlite"));
   const agents=new AgentRegistry(join(data,"agents.sqlite"));
   const ledger=new AutopilotLedger(join(data,"ledger.sqlite"));
@@ -77,13 +88,28 @@ function fixture({policy,fanout=1}={}){
   agents.seal("p","o","native-qc-source",qcReceipt.ref);
   const workspaces={source:"wt-source",...Object.fromEntries(
     children.map(child=>[child.id,child.workspaceId]))};
+  if(joinMode){
+    workspaces.sibling="wt-sibling";
+    const headSha=git(siblingPath,"rev-parse","HEAD");
+    const runId="qc-sibling-1",taskId="sibling";
+    for(const action of [{type:"start",taskId},{type:"implementation_finished",taskId,headSha,testsPassed:true,criteriaRevision:0},
+      {type:"qc_finalized",taskId,headSha,runId,attempt:1,criteriaRevision:0,verdict:"pass"}])
+      current=workflows.act("p","o","flow",current.revision,"sib-"+action.type,action);
+    const r={...reservation,taskId,runId,workspaceId:"wt-sibling",requestId:"auto:"+runId};
+    agents.reserve(r);
+    const b=agents.assign(r,"native-qc-sibling");
+    agents.record(b,{kind:"agent_settled",text:"Agent settled",sequence:1,at:Date.now()});
+    agents.seal("p","o",b.sessionId,ledger.sealEvidence(b,"qc","Checked "+headSha).ref);
+  }
   ledger.save("p","o","flow",{
+    ...(joinMode?{convergenceMode:"parallel"}:{}),
     workspaces,models,
     test:{execution:"trusted-host",file:"node",args:["--test"],timeoutMs:10000},maxAttempts:3,
   });
   ledger.setStatus("p","o","flow",true,"Running YOLO");
   const paths=new Map([["wt-source",sourcePath],
     ...children.map(child=>[child.workspaceId,child.path])]);
+  if(joinMode)paths.set("wt-sibling",siblingPath);
   const calls=[];
   let lostMergeReply=false,mergeCount=0;
   const controller=new AbortController();
@@ -314,4 +340,33 @@ test("an integrated parent sends its approved SHA only to a newly added edge",as
   assert.equal(await x.tick(),"none");
   assert.equal(git(x.children[1].path,"rev-parse","HEAD"),x.sourceSha);
   assert.equal(x.mergeCount,2);
+});
+
+test("a reviewed parallel join survives lost acknowledgement without remerging",async t=>{
+  const x=fixture({joinMode:true});
+  t.after(()=>x.close());
+  const path=x.children[0].path;
+  await x.tick();await x.tick();
+  x.loseMergeOnce();
+  await assert.rejects(x.tick(),/lost response/);
+  const head=git(path,"rev-parse","HEAD");
+  assert.equal(git(path,"show","-s","--format=%P",head),x.sourceSha+" "+git(x.paths.get("wt-sibling"),"rev-parse","HEAD"));
+  x.reopen();
+  await x.tick();await x.tick();
+  assert.equal(await x.tick(),"none");
+  assert.equal(x.mergeCount,2);
+  assert.equal(x.workflows.get("p","o","flow").tasks.consumer0.status,"ready");
+  assert.equal(git(path,"rev-parse","HEAD"),head);
+  assert.equal(git(x.main,"rev-parse","HEAD"),x.baseline);
+});
+
+test("an independent conflict leaves index, HEAD and working files intact",async t=>{
+  const x=fixture({joinMode:true,conflict:true});
+  t.after(()=>x.close());
+  const path=x.children[0].path;
+  await x.tick();await x.tick();
+  await assert.rejects(x.tick(),/Cannot join/);
+  assert.equal(git(path,"rev-parse","HEAD"),x.sourceSha);
+  assert.equal(git(path,"status","--porcelain"),"");
+  assert.equal(x.workflows.get("p","o","flow").tasks.consumer0.status,"blocked");
 });

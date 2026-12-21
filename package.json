@@ -1,6 +1,6 @@
 {
   "name": "pi-micromanager",
-  "version": "0.1.0-alpha.2",
+  "version": "0.1.0-alpha.3",
   "description": "A human-steerable control plane for Pi agent swarms",
   "private": true,
   "type": "module",
@@ -27,6 +27,7 @@
     "check": "npm run build && npm test",
     "test:adversarial": "npm run build && node --test tests/adversarial-interventions.test.mjs tests/adversarial-scheduler.test.mjs",
     "doctor": "node scripts/doctor.mjs",
+    "diagnostics": "node studio/diagnostic-cli.mjs",
     "test:e2e:faux": "node scripts/durable-auth-smoke.mjs --mode faux",
     "test:e2e:contracts": "node --test tests/e2e-contract.test.mjs",
     "test:e2e:local-luna": "node scripts/local-pi-oauth-smoke.mjs",
@@ -37,7 +38,7 @@
     "studio": "node studio/server.mjs",
     "build:studio": "tsc -p studio && vite build studio --outDir ../dist/studio --emptyOutDir",
     "demo:html": "node studio/preview.mjs",
-    "test:studio": "node tests/studio-browser.mjs && node tests/studio-owner.mjs && node tests/workspace-browser.mjs",
+    "test:studio": "node tests/studio-browser.mjs && node tests/studio-owner.mjs && node tests/workspace-browser.mjs && node tests/home-start-browser.mjs",
     "test:preview": "STUDIO_PREVIEW=1 node tests/studio-browser.mjs"
   },
   "devDependencies": {

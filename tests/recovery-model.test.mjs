@@ -149,3 +149,39 @@ test("Expired crashed advice releases only its host lease, never its claim or a 
   assert.equal(runs.hasCapacity(x.limits),false);
   assert.throws(()=>runs.reserveAdvice(scope,"next",x.limits),/Host-wide/);
 });
+
+test("DAG supervisor persists Pi turns, scoped by workflow and policy, without tools",async t=>{
+ const x=fixture(t),seen=[];
+ const call=(n,policy="fixed",workflowId="w")=>x.request({scope:{...scope,workflowId},role:"supervisor",incidentId:"plan-"+n,
+  conversation:{purpose:"dag",permissions:policy},prompt:"revision-"+n});
+ x.faux.setResponses([1,2,3,4].map(()=>ctx=>{
+  seen.push(ctx.messages);
+  return fauxAssistantMessage(answer);
+ }));
+ for(const args of [[1],[2],[3,"changed"],[4,"fixed","other"]])assert.equal(await call(...args),answer);
+ assert.match(JSON.stringify(seen[1]),/revision-1/);
+ assert.doesNotMatch(JSON.stringify(seen.slice(2)),/revision-1/);
+ assert.ok(seen.flat().every(m=>!m.toolsAdded?.length));
+ assert.equal(x.summary().requests,4);
+});
+
+test("Pi automatically compacts long DAG consultations and meters the summary",async t=>{
+ const x=fixture(t);
+ const faux=fauxProvider({tokensPerSecond:100000,models:[{id:"faux-1",contextWindow:36000,maxTokens:4096}]});
+ x.models.setProvider(faux.provider);
+ let compacted=0,restored=0;
+ faux.setResponses(Array.from({length:15},()=>ctx=>{
+  const transcript=JSON.stringify(ctx.messages);
+  if(transcript.includes("context summarization assistant")){
+   compacted++;
+   return fauxAssistantMessage("remember-checkpoint");
+  }
+  if(transcript.includes("remember-checkpoint"))restored++;
+  return fauxAssistantMessage(answer);
+ }));
+ for(let i=1;i<=6;i++)assert.equal(await x.request({role:"supervisor",conversation:{purpose:"dag",permissions:"same"},
+   incidentId:"large-"+i,prompt:"revision-"+i+"x".repeat(30000)}),answer);
+ assert.ok(compacted>0);
+ assert.ok(restored>0);
+ assert.equal(x.summary().requests,6+compacted);
+});

@@ -9,7 +9,7 @@ import {
 } from "../automation/quality.js";
 import type { AutopilotLedger } from "../automation/ledger.js";
 import { sandboxExec, type SandboxLimits } from "../security/sandbox.js";
-import { brokerGit } from "../security/git-broker.js";
+import { brokerGit, localGit } from "../security/git-broker.js";
 import type { AgentBinding } from "./registry.js";
 
 export type Environment = {
@@ -137,6 +137,8 @@ export function redTool(e: Environment, assertActive: () => void) {
       assertActive();
       const signal = ctx.abortSignal;
       const { root, limits, ledger, binding, contract: c } = e;
+      if (ledger.qualityReceipt(binding, "coverage"))
+        throw Error("Coverage frozen. Commit only the verified test.");
       const git = await brokerGit(
         root,
         "status",
@@ -154,9 +156,34 @@ export function redTool(e: Environment, assertActive: () => void) {
       const hash = await fingerprint(e, signal);
       const r = await sandboxExec(root, focused(c, true), true, limits, signal);
       const output = r.stdout + "\n" + r.stderr;
+      if (
+        c.coverageBase &&
+        c.attempt > 1 &&
+        r.exitCode === 0 &&
+        r.stdout === "pass" &&
+        !ledger.qualityReceipt(binding, "red") &&
+        hash === (await fingerprint(e, signal))
+      ) {
+        await assertCoverage(e, hash, false, signal);
+        assertActive();
+        ledger.recordQuality(binding, "coverage", hash);
+        return {
+          output: [
+            {
+              type: "text" as const,
+              text: "Coverage confirmed. Use mm_git_commit now for the new test only. Production edits remain locked.",
+            },
+          ],
+        };
+      }
       if (!hasFailure(c.tdd, r.exitCode, r.stdout))
         throw Error(
-          "Need a failing assertion. Resolve any errors, skips, TODOs or cancellations and retry. " +
+          "Need a failing assertion. Resolve errors, skips, TODOs or cancellations. Edit only " +
+            c.testFile +
+            " and retry mm_red. " +
+            (c.tdd === "node"
+              ? "Static imports of missing modules crash before tests run. Inside an async test, assert the module exists before dynamically importing it. "
+              : "") +
             output.slice(-800),
         );
       if (hash !== (await fingerprint(e, signal)))
@@ -210,6 +237,45 @@ export async function checkLean(
   );
   return r.exitCode === 0;
 }
+// A coverage-only retry must add exactly one test on top of the rejected
+// QC snapshot. Never infer a waiver from the agent's description of its work.
+export async function assertCoverage(
+  e: Environment,
+  hash: string,
+  committed: boolean,
+  signal?: AbortSignal,
+) {
+  const { coverageBase: base, testFile: file, attempt } = e.contract;
+  if (
+    !base ||
+    attempt < 2 ||
+    !file ||
+    !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base) ||
+    hash !== (await fingerprint(e, signal))
+  )
+    throw Error("Invalid coverage evidence");
+  const read = async (args: string[]) => {
+    const r = await localGit(e.root, args, signal);
+    if (r.exitCode !== 0 || r.truncated)
+      throw Error("Cannot verify coverage commit");
+    return r.stdout.trim();
+  };
+  const parent = await read(
+    committed ? ["show", "-s", "--format=%P", "HEAD"] : ["rev-parse", "HEAD"],
+  );
+  const diff = await read(
+    committed
+      ? ["diff", "--no-renames", "--name-status", base, "HEAD", "--"]
+      : [
+          "status",
+          "--porcelain",
+          "--untracked-files=all",
+          "--ignore-submodules=none",
+        ],
+  );
+  if (parent !== base || diff !== (committed ? "A\t" : "?? ") + file)
+    throw Error("Coverage-only rework may add only the frozen test");
+}
 export async function verifyQuality(
   e: Environment,
   suite: boolean,
@@ -218,11 +284,13 @@ export async function verifyQuality(
   const { contract: c, binding: b, ledger } = e;
   const writer = { ...b, runId: internalRunId("impl", b.taskId, c.attempt) };
   const redHash = ledger.qualityReceipt(writer, "red");
+  const coverage = ledger.qualityReceipt(writer, "coverage");
   let red = !c.testFile,
     green = red;
-  if (c.testFile && redHash) {
-    red = redHash === (await fingerprint(e, signal));
-    if (red) {
+  if (c.testFile && (redHash || coverage)) {
+    if (coverage) await assertCoverage(e, coverage, true, signal);
+    red = !!redHash && redHash === (await fingerprint(e, signal));
+    if (red || coverage) {
       const r = await sandboxExec(
         e.root,
         focused(c, true),
@@ -235,10 +303,11 @@ export async function verifyQuality(
   }
   const proof =
     !c.proof || (await checkLean(e.root, c.proof, e.limits, signal));
-  const passed = qualityGate(suite, red, green, proof);
+  const passed = qualityGate(suite, red || !!coverage, green, proof);
   const details = JSON.stringify({
     suite,
-    red: c.testFile ? red : null,
+    ...(coverage ? { coverageOnly: true } : {}),
+    red: c.testFile && !coverage ? red : null,
     green: c.testFile ? green : null,
     lean: c.proof ? proof : null,
     passed,

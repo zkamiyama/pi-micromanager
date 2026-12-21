@@ -92,6 +92,7 @@ export class RecoverySupervisor {
     this.reviewing.add(key);
     try {
       const text=await (this.deps.request??requestRecoveryAdvice)({
+        ...(i.role==="supervisor"?{conversation:{purpose:"recovery" as const,permissions:g.definition.permissions}}:{}),
         scope:r,role:i.role,incidentId,model:i.role==="architect"?r.config.models.architect:policy.supervisor,
         prompt,signal:this.signal,dataDirectory,agents,assertAdmitted:check,
       });

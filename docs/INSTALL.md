@@ -1,17 +1,17 @@
 # Install and run Studio
 
-These steps target [v0.1.0-alpha.2](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.2). Studio runs locally for one owner. It can run without a PI WEB server. For the separate plugin, see [Development](../README.md#development).
+These steps target [v0.1.0-alpha.3](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.3). Studio runs locally for one owner. It can run without a PI WEB server. For the separate plugin, see [Development](../README.md#development).
 
 ## Open the offline demo
 
-Download both [pi-micromanager-0.1.0-alpha.2.zip](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.2/pi-micromanager-0.1.0-alpha.2.zip) and [SHA256SUMS](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.2/SHA256SUMS) into one directory. The built ZIP contains the demo. GitHub's automatic source archives require a build.
+Download both [pi-micromanager-0.1.0-alpha.3.zip](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.3/pi-micromanager-0.1.0-alpha.3.zip) and [SHA256SUMS](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.3/SHA256SUMS) into one directory. The built ZIP contains the demo. GitHub's automatic source archives require a build.
 
 On Linux or WSL, run these commands in the download directory. Continue only if the checksum prints **OK**.
 
 ```sh
 sha256sum -c SHA256SUMS
-unzip pi-micromanager-0.1.0-alpha.2.zip
-cd pi-micromanager-0.1.0-alpha.2
+unzip pi-micromanager-0.1.0-alpha.3.zip
+cd pi-micromanager-0.1.0-alpha.3
 ```
 
 Open `dist/micromanager-demo.html` in a browser. Choose **作業を開始**, **テスト合格**, then **QC 合格**. Inspect the graph in **Workflow** and the event in **Journal**. Everything is simulated. Reloading clears the demo.
@@ -21,7 +21,7 @@ Open `dist/micromanager-demo.html` in a browser. Choose **作業を開始**, **�
 Use Linux or WSL 2 with Node.js 22.19 or later and npm. Under WSL keep the installation and projects in the Linux filesystem under your home directory. If you already extracted the ZIP there, skip the clone.
 
 ```sh
-git clone --branch v0.1.0-alpha.2 https://github.com/zkamiyama/pi-micromanager.git
+git clone --branch v0.1.0-alpha.3 https://github.com/zkamiyama/pi-micromanager.git
 cd pi-micromanager
 ```
 
@@ -92,7 +92,7 @@ Check the generated file. Adjust `models` and `modelAuthFile` to match your Pi s
 npm run studio -- "$lab/workspace.json"
 ```
 
-Look for **Studio workspace**. Open its private URL and select **Home** and **sample**. Try “Fix add.cjs so it adds two numbers. Cover positive and negative inputs with node:test.” Review the destination, scope and criteria before choosing **Start**. Use **Manual** to skip the planner. Starting a manual task still uses agents.
+Look for **Studio workspace**. Open its private URL and select **Home** and **sample**. Try “Fix add.cjs so it adds two numbers. Cover positive and negative inputs with node:test.” By default a valid new plan starts immediately. Turn off automatic start in Home before sending if you want to review the destination, scope and criteria before **Start**. Configure **Home** and **Planner** separately under **Role models**. Use **Manual** to skip the planner. Starting a manual task still uses agents.
 
 Scroll to zoom, drag to rearrange or double-click a node to maximize it. Open the shield to inspect test results and QC evidence. Review each commit request in the inbox. Approval applies to the current attempt. Git integration and publication are separate steps.
 
@@ -126,7 +126,7 @@ In builds that include multi-project run limits, add a top-level `limits` object
 }
 ```
 
-Each project has its own host. The example allows two concurrent runs in each project, so two projects could run four agents at once. Each new Durable run has its own request, tool and time limits. Existing reservations keep their saved limits. The workspace planner runs separately and does not count toward these limits. They do not cap total spending.
+Each project has its own host. In multi-project Studio the example allows at most two concurrent worker or QC runs across the workspace. Leave the default of four to let Studio choose how many ready tasks to start within that ceiling. CPU availability and free memory can lower admission further. Each new Durable run has its own request, tool and time limits. Existing reservations keep their saved limits. The workspace planner runs separately and does not count toward these limits. They do not cap total spending.
 
 | Field | Default | Allowed integers |
 | --- | ---: | ---: |
@@ -150,3 +150,21 @@ Before stopping, check for running tasks and save any drafts. Press **Ctrl+C** a
 | Unsafe host model credential source | Check that your private Pi file is owned by you, has mode 0600, has no links and lives outside all managed paths. Its parent must be private against writes by others. |
 | Bubblewrap reports Operation not permitted | Check namespace support and host policy. Use a compatible Linux environment. Keep sandboxing enabled. |
 | Model unavailable | Check the exact provider and model with Pi as the same OS user. Update the configuration and restart. |
+
+### Collect evidence for a bug
+
+In multi-project Studio, open **Diagnostics** next to the language selector. Choose **Download workspace ZIP** while the issue is recent. This step stays local. Record the approximate time, the last action, what you expected and what you saw. These details help distinguish a broken workflow from an intentional pause.
+
+If Studio cannot start, use the configured `state` directory and a new output filename. This also works for single-project Studio. The collector runs with Node alone, without the Studio build or model credentials.
+
+```sh
+npm run diagnostics -- /absolute/path/to/state /private/path/incident.zip
+```
+
+**Review the archive before sharing.** It covers multiple projects. The CLI also scans retained project directories. Commit hashes, stable hashed identifiers, timing, resource use and workflow structure may reveal sensitive information. Keep the ZIP outside repositories. Never send a state directory, account file or private Studio URL.
+
+Start with `summary.md` and `diagnostics.json`. Check missing sources and dropped events before drawing conclusions. Follow an action from a click to its API request in `timeline.jsonl`. Use the trace for related server events and the workflow, task and run references for database records. The databases are read separately, so repeat the export if a delivery appears to be in flight.
+
+To consult Home, review the smaller excerpt and the named Home model in **Diagnostics**. **Send excerpt for diagnosis** may incur model charges. Reopen the dialog if the five-minute preview expires, another preview replaces it or the planner changes. **Draft repair request** fills an empty Home composer. Check the target repository and proposed test before sending. Diagnosis grants no execution or approval rights.
+
+Studio keeps two local log segments of up to 256 KiB each in the private state directory. Browser events are rate-limited and may be lost if the tab closes during an outage. The export samples recent records with row and size limits. It excludes raw exception messages, request bodies, prompts, source code, test output, access keys and model reasoning. A hard crash before startup or a full disk can leave gaps. See [diagnostic boundaries](adr/0024-diagnostics.md).

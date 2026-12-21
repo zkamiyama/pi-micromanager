@@ -1,3 +1,6 @@
+import {continuePi} from "../core/memory.js";
+import {dependencyHistory,historyTool,manage,type Entry} from "./memory.js";
+import {compatibleAttempts,restoreDialogue} from "./dialogue.js";
 import {agyModels} from "./agy-model.js";
 import {validateAgyWorker} from "../security/agy-worker.js";
 import {ToolProgress,recoveryHint,cycleHint} from "./tool-progress.js";
@@ -168,6 +171,7 @@ export class DurableRunHost {
   usage(bindings:readonly AgentBinding[]){
     return this.safety.usage(bindings.map(b=>sessionHash(b)));
   }
+  occupied():number{return this.safety.occupied();}
   hasAdmissionCapacity():boolean{
     this.assertLive();
     return this.safety.hasCapacity(productionPolicy(this.options.dataDirectory)?.limits??this.options.limits??DEFAULT_LIMITS);
@@ -210,11 +214,40 @@ export class DurableRunHost {
     }
     return models;
   }
+  private rootKey(r:Reservation){
+    const key=this.options.ledger.qualityReceipt(r,"pi-root")??sessionHash(r);
+    if(!/^[a-f0-9]{64}$/.test(key))throw Error("Malformed Pi root");
+    return key;
+  }
+  private async bindRoot(binding:AgentBinding,cwd:string,spec:DurableLaunch){
+    const {ledger,agents}=this.options,job=ledger.findLaunch(binding);
+    if(!job?.dialogue?.native||job.runId.startsWith("recheck-"))return;
+    if(job.kind!==spec.kind||job.prompt!==spec.prompt||
+      (["provider","model","effort"] as const).some(k=>job.model[k]!==spec.model[k])||
+      (["projectId","orchestraWorkspaceId","workflowId","taskId","seat","workspaceId","runId"] as const)
+        .some(k=>binding[k]!==job[k]))throw Error("Pi continuation launch mismatch");
+    const prior=compatibleAttempts(job,agents,ledger).next().value;
+    const source=prior?.job.dialogue?.native?prior.binding:undefined;
+    let root=sessionHash(binding);
+    if(source){
+      this.assertProvedCompleted(source);
+      const key=this.rootKey(source);
+      const authority=ledger.qualityReceipt(source,"pi-authority");
+      if(continuePi(authority===hash(cwd),source.phase==="sealed",source.sessionId===identity(source),
+          !this.safety.retirement(sessionHash(source)),!!job.dialogue.reset)){
+        await this.stopRun(source);
+        if(existsSync(this.path(source)))root=key;
+      }
+    }
+    this.assertLive();
+    ledger.recordQuality(binding,"pi-authority",hash(cwd));
+    ledger.recordQuality(binding,"pi-root",root);
+  }
   private path(r:Reservation):string{
     const directory=join(resolve(this.options.dataDirectory),"durable-runs");
     mkdirSync(directory,{recursive:true,mode:0o700});
     if(realpathSync(directory)!==resolve(directory)||!lstatSync(directory).isDirectory())throw new Error("Unsafe Durable state directory");
-    const path=join(directory,sessionHash(r)+".sqlite");
+    const path=join(directory,this.rootKey(r)+".sqlite");
     if(existsSync(path)){const stat=lstatSync(path);if(!stat.isFile()||stat.nlink!==1)throw new Error("Unsafe Durable SQLite target");}
     return path;
   }
@@ -244,6 +277,7 @@ export class DurableRunHost {
     const r=this.reservation(binding),sid=identity(r),key=sessionHash(r);
     if(binding.sessionId!==null&&binding.sessionId!==sid)throw new Error("Durable session ID does not match its scoped Run");
     if(!cwd||!isAbsolute(cwd))throw new Error("Durable requires an absolute trusted Worktree");
+    if(this.safety.retirement(key))throw Error("Retired Run cannot reopen Pi storage");
     const canonical=realpathSync(cwd);
     if(canonical!==resolve(cwd))throw new Error("Durable Worktree path is not canonical");
     const found=this.active.get(sid);if(found&&!found.closed)return found;
@@ -298,6 +332,31 @@ export class DurableRunHost {
         (!allowedMerges.length||allowedMerges.length>64||allowedMerges.some(sha=>!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha))))
         throw new Error("Final integration lacks a frozen broker merge allowlist; legacy Run needs reconciliation");
       const environment=production&&quality?{root:canonical,contract:quality,binding,ledger,limits:production}:undefined;
+      const job=ledger.findLaunch(binding);
+      const profile=models.getModel(model.provider,model.model);
+      const window=profile?.contextWindow??0;
+      const restore=(archive?:Entry[])=>restoreDialogue(job,this.options.agents,ledger,b=>{
+        this.assertProvedCompleted(b);
+        if(b.sessionId!==identity(b))throw Error("Unexpected dialogue source");
+        if(this.rootKey(b)===this.rootKey(r)){
+          const root=this.active.get(sid)?.root;
+          if(!root)throw Error("Missing current conversation");
+          return root;
+        }
+        return this.active.get(b.sessionId!)?.root??this.path(this.reservation(b));
+      },window,archive);
+      const native=!!ledger.qualityReceipt(binding,"pi-root");
+      const shared=this.rootKey(r)!==key;
+      if(native&&ledger.qualityReceipt(binding,"pi-authority")!==hash(canonical))throw Error("Pi workspace changed");
+      if(shared&&!existsSync(this.path(r)))throw Error("Missing Pi continuation");
+      const history=native?undefined:await restore();
+      const inputs=job?.dialogue&&!job.runId.startsWith("recheck-")?dependencyHistory(job,this.options.agents,ledger):[];
+      const memory=native||history||inputs.length?[historyTool(async()=>{
+        const rows:Entry[]=[];
+        await restore(rows);
+        return [...rows,...inputs];
+      })]:[];
+      const trim=!native&&job?.dialogue&&window?manage(window,profile?.cost.input??0,profile?.cost.cacheRead??0,profile?.cost.cacheWrite??0):undefined;
       const coding=(production?productionTools(canonical,kind==="implementation",allowedMerges,
         production,()=>this.safety.assertActive(key),environment,review?observe:undefined):CodingTools.tools??[]).map(tool=>{
         if(tool.name==="read")return {...tool,replay:"safe" as const};
@@ -309,6 +368,7 @@ export class DurableRunHost {
           return tool.execute(args,api,context);
         }};
       }) as ToolRegistration[];
+      coding.push(...memory);
       registry.install(defineExtension({name:"micromanager-coding-tools",tools:coding}));
       registry.install(defineExtension({name:"micromanager-durable-reports",tools:[provided,...(contractTool?[contractTool]:[]),...discovery]}));
       // Enforce at the actual executable boundary; hook exceptions can be
@@ -379,7 +439,7 @@ export class DurableRunHost {
         },contract.maxOutputTokens,context=>capabilities(context,{
           kind,isolated:!!production,writeTestOnly:kind==="implementation"?restrictedTest(environment):"",
           submitted:!!ledger.report(contractBinding),passBlocked:kind==="qc"?passBlocked():"",
-        })),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
+        }),ctx=>{const view=trim?.(ctx)??ctx;return history?.(view)??view;}),registry,settings:{toolExecution:"sequential",compaction:{enabled:native},
           stream:{maxRetries:0,timeoutMs:120_000},retry:{maxRetries:2},
           progress:{partialIntervalMs:100,outputIntervalMs:100}},
         env:({cwd})=>{
@@ -391,13 +451,19 @@ export class DurableRunHost {
         chmodSync(this.path(r),0o600);
         if(this.closing)throw new Error("Durable host shutting down during Harness open");
         const read=coding.find(t=>t.name==="read");if(!read)throw new Error("Pi Durable CodingTools lacks the safe read tool");
-        const tools:ToolRegistration[]=(kind==="implementation"?coding:[...(production?coding:[read,...discovery]),...(contractTool?[contractTool]:[]),provided]) as ToolRegistration[];
-        const root=await harness.root(BACKGROUND_CONTEXT,{agent:{
+        const tools:ToolRegistration[]=(kind==="implementation"?coding:[...(production?coding:[read,...discovery,...memory]),...(contractTool?[contractTool]:[]),provided]) as ToolRegistration[];
+        const agent={
           model:{provider:model.provider,modelId:model.model},
           ...(model.effort?{thinkingLevel:model.effort as ModelThinkingLevel}:{}),
           cwd:canonical,tools,modelTools:tools,
           instructions:quality?.instructions??agentInstructions(kind,!!production),
-        }});
+        };
+        const root=await harness.root(BACKGROUND_CONTEXT,{agent});
+        if(shared&&binding.phase==="reserved"){
+          const snapshot=await harness.inspect(BACKGROUND_CONTEXT);
+          if(snapshot.tasks.length||snapshot.submissions.length)throw Error("Prior Pi work still pending");
+          await root.configure(agent,BACKGROUND_CONTEXT);
+        }
         const stream=await watchEvents(harness,root.id,BACKGROUND_CONTEXT);
         const live:Active={idle,liveness,kind,workflowBudget,harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
           seq:0,text:"",abortRequested:false,completion:undefined,timer:undefined};
@@ -462,7 +528,8 @@ export class DurableRunHost {
       const own=new Set<SubmissionId>();
       const admitted:string[]=[];
       let uncertain=false;
-      for(const request of REMINDER_IDS){
+      const ids=REMINDER_IDS.map(id=>this.rootKey(b)===key?id:id+":"+key);
+      for(const request of ids){
         const previous=await tx.submissionByRequest(conversationId,request);
         if(previous?.type==="input"&&previous.status!=="unanswered"){
           own.add(previous.id);admitted.push(request);
@@ -474,12 +541,12 @@ export class DurableRunHost {
       if(!current||!decision||current.state==="waiting")return;
       const safety=this.safety.assertActive(key);
       const inputs=this.safety.inputs(key);
-      const tracked=REMINDER_IDS.filter(id=>inputs.includes(id));
+      const tracked=ids.filter(id=>inputs.includes(id));
       if(uncertain||own.size!==tracked.length||own.size!==current.reminders||
-        tracked.some((id,i)=>id!==admitted[i]||id!==REMINDER_IDS[i]))
+        tracked.some((id,i)=>id!==admitted[i]||id!==ids[i]))
         return "uncertain_input";
       if(decision==="escalate")return "silent";
-      const requestId=REMINDER_IDS[current.reminders];
+      const requestId=ids[current.reminders];
       if(!requestId)return "uncertain_input";
       const block=this.safety.reminderBlock(safety,live.workflowBudget,inbox.items.length);
       if(block==="inventory")return "uncertain_input";
@@ -586,6 +653,7 @@ export class DurableRunHost {
     this.safety.reserve(key,contract.fingerprint,contract.limits,startedAt);
     this.safety.assertActive(key);
     const reserved=this.options.agents.reserve(r,new Date(startedAt).toISOString());this.options.changed(reserved);
+    await this.bindRoot(reserved,spec.cwd,spec);
     const active=await this.open(reserved,spec.cwd,spec.kind,spec.model);
     if(this.closing)throw new Error("Durable host closed before Run admission");
     let current=this.options.agents.assign(r,identity(r));this.options.changed(current);
@@ -616,7 +684,9 @@ export class DurableRunHost {
       if(capacityPolicy)await this.checkSandbox(spec.cwd,capacityPolicy);
       const entries=await live.root.entries({},1,undefined,BACKGROUND_CONTEXT);
       const inspection=await live.harness.inspect(BACKGROUND_CONTEXT);
-      if(entries.items.length||inspection.tasks.length||inspection.submissions.length||live.verified)
+      const shared=this.rootKey(spec.reservation)!==key;
+      const submitted=shared&&await live.root.commit(tx=>tx.submissionByRequest(live.root.id,"mm:"+key),BACKGROUND_CONTEXT);
+      if((shared?submitted||this.safety.inputs(key).length:entries.items.length)||inspection.tasks.length||inspection.submissions.length||live.verified)
         throw new Error("Durable Session has accepted input/work; zero-input continuation refused");
       this.assertLive();spec.assertAdmitted?.();this.safety.assertActive(key);
       if(capacityPolicy)assertStorageAdmission(this.options.dataDirectory,capacityPolicy.storage);
@@ -632,6 +702,7 @@ export class DurableRunHost {
   async reconnect(binding:AgentBinding,cwd:string,kind:DurableKind):Promise<"running"|"settled"|"uncertain">{
     this.assertLive();
     if(!isDurableSession(binding.sessionId))throw new Error("Not a Pi Durable Run");
+    if(this.current(binding)?.phase==="sealed")throw Error("Sealed Run cannot reconnect to a later Pi turn");
     if(this.connected(binding.sessionId!)){
       const active=this.active.get(binding.sessionId!)!;
       if(!active.verified)throw new Error("Durable reconnect is not yet verified");
@@ -648,6 +719,8 @@ export class DurableRunHost {
       const state=this.safety.get(key);
       if(state?.outcome==="failed"||state?.outcome==="uncertain")throw new Error("Persisted runtime input outcome is not successful");
       const inspection=await live.harness.inspect(BACKGROUND_CONTEXT);
+      if(this.rootKey(binding)!==key&&!await live.root.commit(tx=>tx.submissionByRequest(live.root.id,"mm:"+key),BACKGROUND_CONTEXT))
+        throw Error("Missing input for current Pi attempt");
       const uncertain=inspection.tasks.some(task=>{
         if(task.record.kind!=="pi.tool"||task.record.state.status==="terminal"||task.record.state.status==="completing")return false;
         const checkpoint=task.record.state.checkpoint as {phase?:string;replay?:string}|undefined;
@@ -682,7 +755,8 @@ export class DurableRunHost {
       await live.root.abort(BACKGROUND_CONTEXT);
     }else{
       if(!text||text.length>16000||!text.trim())throw new Error("Bounded nonempty Durable message required");
-      if(REMINDER_IDS.some(id=>id===requestId))throw new Error("Reserved Durable reminder identity");
+      if(requestId.startsWith("mm:"))throw new Error("Reserved Durable reminder identity");
+      if(this.rootKey(binding)!==sessionHash(binding))requestId=sessionHash(binding)+":"+requestId;
       this.safety.trackInput(sessionHash(this.reservation(binding)),requestId);
       await live.root.submit({type:"input",content:text,requestId,whenBusy:action},BACKGROUND_CONTEXT);
       live.progress.reset();live.idle.progress();live.liveness.progress();
@@ -711,7 +785,7 @@ export class DurableRunHost {
     try{await flight;}catch(error){this.stopFailure=error;throw error;}
     finally{this.stopping.delete(flight);this.stoppingRuns.delete(binding.sessionId);}
   }
-  /** Retire only OUR closed one-shot database, not PI WEB native session files.
+  /** Retire a Run reference. Only the final reference releases shared Pi storage.
    * Minimal safety/input/evidence records survive; tombstones fence every reopen. */
   async retireCompleted(binding:AgentBinding,artifactId:string,assertAuthority:()=>void,assertArchive:()=>void):Promise<string>{
     this.assertLive();
@@ -732,6 +806,13 @@ export class DurableRunHost {
     };
     check();assertArchive();await this.stopRun(binding);check();assertArchive();
     if(this.opening.has(binding.sessionId!))throw new Error("Run Harness is opening; retain database");
+    const other=this.options.agents.listWorkflow(binding.projectId,binding.orchestraWorkspaceId,binding.workflowId)
+      .some(b=>b.runId!==binding.runId&&this.rootKey(b)===this.rootKey(binding)&&this.safety.retirement(sessionHash(b))?.state!=="completed");
+    if(other){
+      // Retire this logical Run only. The last reference owns physical cleanup.
+      this.safety.reserveRetirement(key,binding.evidenceRef!,artifactId);
+      this.safety.completeRetirement(key);return "completed";
+    }
     const path=this.path(this.reservation(binding));
     if(!existsSync(path))throw new Error("Original Run database missing without retirement receipt");
     // Validate BEFORE SQLite opens a path (opening a writeable alias could

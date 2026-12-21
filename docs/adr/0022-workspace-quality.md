@@ -4,9 +4,9 @@ Accepted for new multi-project Studio tasks. Existing workflows keep their origi
 
 ## What changes for an owner
 
-Open Home, select a project and submit a request. Check the target, scope, exclusions, constraints, dependencies and criteria before starting. Each step has two to six editable behavior checks and one host-added scope check. A commit still requires an explicit decision for the current attempt. The planning model has no permission tool.
+Open Home, select a project and submit a request. See [ADR 0029](0029-home-planner.md) for the default automatic start and optional review. Each step has two to six editable behavior checks and one host-added scope check. A commit still requires an explicit decision for the current attempt. The planning model has no permission tool.
 
-If a step joins independent branches, Git cannot guarantee a fast-forward from both. Studio adds QC dependencies to put the proposed steps in order and shows those dependencies in the preview. For example, if step 3 needs independent steps 1 and 2, step 2 will also wait for step 1. Plans that already support fast-forward integration keep their original dependencies. Before creating any project or workflow, Start checks every submitted graph in the batch and rejects unsupported joins. It never adds dependencies after review.
+New multi-project Studio plans preserve independent branches through joins. See [ADR 0025](0025-parallel-dag.md) for scheduling, Git integration and compatibility.
 
 Use the shield on a node or maximized chat to inspect the run. Choose an attempt to see the role instructions, initial input, selected model, context, criteria, citations and host evidence. The view excludes private reasoning and credentials. The initial input does not include later steering or an SDK's internal formatting. Use refresh for an open inspector.
 
@@ -23,13 +23,13 @@ Home reports the selected steps and their reviewed commits only after the host c
 
 ### Provider calls and local records
 
-For a new model-generated plan, **Let Home** starts checked. While Studio is open, Home can send the filtered request excerpt, approved goal, recent decisions and selected evidence to the original planning provider for an explanation or recommendation. Each update may incur a charge. Clear the checkbox before **Start** to receive local updates only. Manual plans, restored drafts and older workflows also start with local updates only. If the original provider is unavailable, the local choices still work. Studio does not substitute another model or automatically retry a lost briefing.
+For a new model-generated plan, **Let Home** starts checked. While Studio is open, Home can send the filtered request excerpt, approved goal, recent decisions and selected evidence to the original Home provider for an explanation or recommendation. Each update may incur a charge. Clear the checkbox before **Start** to receive local updates only. Manual plans, restored drafts and older workflows also start with local updates only. If the original provider is unavailable, the local choices still work. Studio does not substitute another model or automatically retry a lost briefing.
 
 The private workspace database `home.sqlite` keeps the assignment mapping, approved goal, filtered request excerpt, planner identity, automatic summaries and decision receipts. These records belong to started assignments and survive clearing drafts. Keep secrets out of requests. Follow-up questions and replies are transient. The browser reopens the current questions, latest six decisions per assignment and verified results from local state.
 
 ## Change future steps
 
-In multi-project Studio, choose **Edit DAG** from Home or the graph. Select the workflow and check the reason beside each locked step. For example, to split `parse` into `decode` and `validate`, remove `parse`, add the two new IDs, and redirect consumers to `validate` in the same edit. Give `decode` the original prerequisites and make `validate` depend on `decode`. Keep Git history linear at joins. The editor rejects independent fan-in so the reviewed dependencies remain exact.
+In multi-project Studio, choose **Edit DAG** from Home or the graph. Select the workflow and check the reason beside each locked step. For example, to split `parse` into `decode` and `validate`, remove `parse`, add the two new IDs, and redirect consumers to `validate` in the same edit. Give `decode` the original prerequisites and make `validate` depend on `decode`. In parallel mode, keep independent prerequisites as separate inputs to the step that consumes them.
 
 The owner can edit manually or ask Home or the configured Supervisor for a proposal. A request may send the current plan, requirements and selected evidence to that provider and incur charges. The owner reviews a preview tied to one project, workflow, graph revision and scheduling generation. It expires after ten minutes or a Studio restart. Applying the same preview twice shares one operation. If work advances, refresh and review again. A failed restart after a saved change leaves scheduling paused.
 
@@ -37,7 +37,7 @@ Only unstarted implementation steps can change. A pending intervention, a held t
 
 ### Compare implementations
 
-Select one editable step and describe two or three approaches, one per line. Each candidate has its own branch, worktree, attempts and independent QC. They share the starting commit, requirements, criteria, models and test policy. Only the writer sees its assigned approach. Approving the comparison lets two sibling writers run concurrently within Studio's two-run limit. Other steps retain their usual role limits. Each attempt can incur charges and still requires commit permission.
+Select one editable step and describe two or three approaches, one per line. Each candidate has its own branch, worktree, attempts and independent QC. They share the starting commit, requirements, criteria, models and test policy. Only the writer sees its assigned approach. Approving the comparison lets two sibling writers run concurrently when capacity permits. Other steps retain their usual role limits. Each attempt can incur charges and still requires commit permission.
 
 Dependent work waits for a decision. After the reviews settle or the attempt limits are reached, the inbox opens a side-by-side comparison. It includes findings, citations, attempt and model request counts, and an estimated cost for writer and QC calls when all prices are available. A failed candidate can never win. The host requires sealed writer and QC runs, matching durable outcomes, successful verification, a current QC pass and a clean checkout at the reviewed commit. If no candidate qualifies, inspect the failed attempts.
 
@@ -61,7 +61,7 @@ Studio reads the full project and orchestra workspace registry on demand. It joi
 
 ## Policy ownership
 
-Edit the six Markdown files in [studio/agents](../../studio/agents) on the trusted Studio installation and restart Studio. The planner handles routing. The implementer and independent QC worker use separate Durable sessions. Rework adds root-cause instructions to a fresh implementation session. The architect instructions apply to diagnostic jobs. The verifier text describes the host checks. It is not a model that can waive them. Editing the target repository cannot select roles, commands or models.
+Edit the six Markdown files in [studio/agents](../../studio/agents) on the trusted Studio installation and restart Studio. The planner handles routing. The implementer and independent QC worker use separate Durable sessions. Rework adds root-cause instructions and [bounded role history](0026-role-history.md) to a fresh implementation session. The architect instructions apply to diagnostic jobs. The verifier text describes the host checks. It is not a model that can waive them. Editing the target repository cannot select roles, commands or models.
 
 Each new workflow saves a copy of its policy. The profile fingerprint includes role files, protocol revision, model choices, effort, attempt budget, test configuration and optional proof. The launch ledger separately freezes the actual prompt and worker instructions before session creation. Change the protocol revision when shared prompt semantics change. Evidence remains scoped to a specific project, workflow, run and session. Do not put secrets in role files, goals, test arguments or model IDs.
 
