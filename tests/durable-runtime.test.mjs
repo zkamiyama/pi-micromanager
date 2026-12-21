@@ -620,11 +620,15 @@ test("Durable QC resumes public dialogue after reopen without inheriting tool re
    await x.durable.close();
    x.durable=new DurableRunHost(x.options);
    let seen;
-   x.faux.setResponses([ctx=>{seen=JSON.stringify(ctx.messages);return fauxAssistantMessage("Review complete.");}]);
+   let lookup;
+   x.faux.setResponses([ctx=>{seen=JSON.stringify(ctx.messages);return fauxAssistantMessage([fauxToolCall("mm_history",{query:"casing"},{id:"lookup"})],{stopReason:"toolUse"});},
+     ctx=>{lookup=JSON.stringify(ctx.messages.filter(m=>m.role==="toolResult"));return fauxAssistantMessage("Review complete.");}]);
    const next={...x.launch,prompt:"Check updated response.",reservation:{...x.r,runId:"qc-alpha-2",requestId:"auto:qc-alpha-2"}};
    save(next,2);
    const run=await x.durable.launch(next);
-   await x.waitFor(()=>seen);
+   await x.waitFor(()=>lookup);
+   assert.match(lookup,/qc-alpha-1/);
+   assert.doesNotMatch(lookup,/old-call/);
    assert.notEqual(run.sessionId,b.sessionId);
    assert.match(seen,/Inspect response casing again/);
    assert.match(seen,/missing header/);

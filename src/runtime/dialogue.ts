@@ -1,3 +1,5 @@
+import { mayRecall } from "../core/memory.js";
+import type { Entry } from "./memory.js";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -70,8 +72,8 @@ export function attach(rounds: Round[], window: number) {
   return (context: Context): Context => {
     // Reserve space for generation and current tools. Drop old detail first.
     const budget = Math.min(
-      16000,
-      Math.floor(window / 3),
+      Math.floor(window / 5),
+
       window - 4096 - Buffer.byteLength(JSON.stringify(context)),
     );
     const prefix =
@@ -123,6 +125,7 @@ export async function restoreDialogue(
   ledger: AutopilotLedger,
   verifiedPath: (b: AgentBinding) => string | Conversation,
   window: number,
+  archive?: Entry[],
 ) {
   if (
     !job?.dialogue ||
@@ -144,7 +147,11 @@ export async function restoreDialogue(
   )
     return;
   const rounds: Round[] = [];
-  for (let i = job.dialogue.attempt - 1; i >= 1 && rounds.length < 4; i--) {
+  for (
+    let i = job.dialogue.attempt - 1;
+    i >= 1 && (archive || !rounds.length);
+    i--
+  ) {
     const id = internalRunId(prefix, job.taskId, i);
     const b = agents.getRun(
       job.projectId,
@@ -165,26 +172,31 @@ export async function restoreDialogue(
       receipt = ledger.evidence(b);
     if (
       !old ||
-      old.dialogue?.scope !== job.dialogue.scope ||
-      old.dialogue?.attempt !== i ||
-      old.kind !== job.kind ||
-      old.runId !== id ||
-      receipt?.ref !== b.evidenceRef ||
-      receipt.sessionId !== b.sessionId ||
-      receipt.kind === "missing-qc" ||
-      (
-        [
-          "projectId",
-          "orchestraWorkspaceId",
-          "workflowId",
-          "taskId",
-          "seat",
-          "workspaceId",
-        ] as const
-      ).some((k) => b[k] !== job[k] || old[k] !== job[k]) ||
-      (["provider", "model", "effort"] as const).some(
-        (k) =>
-          old.model[k] !== job.model[k] || (b[k] ?? undefined) !== job.model[k],
+      !receipt ||
+      !mayRecall(
+        old.runId === id &&
+          (
+            [
+              "projectId",
+              "orchestraWorkspaceId",
+              "workflowId",
+              "taskId",
+              "seat",
+              "workspaceId",
+            ] as const
+          ).every((k) => b[k] === job[k] && old[k] === job[k]),
+        b.phase === "sealed" &&
+          receipt.ref === b.evidenceRef &&
+          receipt.sessionId === b.sessionId &&
+          receipt.kind !== "missing-qc",
+        old.dialogue?.scope === job.dialogue.scope &&
+          old.dialogue?.attempt === i &&
+          old.kind === job.kind &&
+          (["provider", "model", "effort"] as const).every(
+            (k) =>
+              old.model[k] === job.model[k] &&
+              (b[k] ?? undefined) === job.model[k],
+          ),
       )
     )
       break;
@@ -195,6 +207,7 @@ export async function restoreDialogue(
       break;
     }
     const report = ledger.report(b);
+    const action = ledger.preparedTransition(b)?.action;
     const details =
       report?.kind === "qc"
         ? report.checks
@@ -205,12 +218,25 @@ export async function restoreDialogue(
       id +
       ": " +
       JSON.stringify({
+        ...(action?.type === "implementation_finished"
+          ? { sha: action.headSha, passed: action.testsPassed }
+          : action?.type === "qc_finalized"
+            ? { sha: action.headSha, verdict: action.verdict }
+            : {}),
         summary: report?.summary ?? text.slice(-500),
         details,
       }).slice(0, 1800);
     if (!text && !report) break;
-    rounds.push({ text, summary });
-    if (old.dialogue.reset) break;
+    archive?.push({ id, text, summary });
+    // The new assignment already contains the current task and policy.
+    rounds.push({
+      text: text
+        .replace("user: " + old.prompt.slice(0, 6000), "")
+        .trim()
+        .slice(-2400),
+      summary,
+    });
+    if (old.dialogue?.reset) break;
   }
   return rounds.length ? attach(rounds, window) : undefined;
 }

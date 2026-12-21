@@ -58,3 +58,4 @@ for (const line of lines) {
 console.log("34 Lean / TypeScript conformance cases passed");
 await import("./report-routing.mjs");
 import "./parallel.mjs";
+import "./memory.mjs";

@@ -1,5 +1,6 @@
 # 0026. Continue role history across Durable retries
 
+See [ADR 0027](0027-recall-and-cache.md) for the current automatic history, lookup and context-edit policies.
 Accepted. Updates the context policy in ADR 0006 and ADR 0022.
 
 ## Scope

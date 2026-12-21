@@ -306,6 +306,7 @@ test("A failed QC becomes bounded evidence in a fresh implementation attempt",as
     const rerun=x.launches.find(j=>j.runId==="impl-api-2");
     assert.ok(rerun,"New Pi session starts with next attempt identity");
     assert.match(rerun.prompt,/Contract header missing in response/);
+    assert.match(rerun.prompt,/every subcase/);
     assert.equal(rerun.dialogue.attempt,2);
     assert.equal(rerun.dialogue.scope,x.launches[0].dialogue.scope);
     assert.match(rerun.prompt,/Prior evidence\/QC feedback/);

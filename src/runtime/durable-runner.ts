@@ -1,3 +1,4 @@
+import {dependencyHistory,historyTool,manage,type Entry} from "./memory.js";
 import {restoreDialogue} from "./dialogue.js";
 import {agyModels} from "./agy-model.js";
 import {validateAgyWorker} from "../security/agy-worker.js";
@@ -300,6 +301,22 @@ export class DurableRunHost {
         (!allowedMerges.length||allowedMerges.length>64||allowedMerges.some(sha=>!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha))))
         throw new Error("Final integration lacks a frozen broker merge allowlist; legacy Run needs reconciliation");
       const environment=production&&quality?{root:canonical,contract:quality,binding,ledger,limits:production}:undefined;
+      const job=ledger.findLaunch(binding);
+      const profile=models.getModel(model.provider,model.model);
+      const window=profile?.contextWindow??0;
+      const restore=(archive?:Entry[])=>restoreDialogue(job,this.options.agents,ledger,b=>{
+        this.assertProvedCompleted(b);
+        if(b.sessionId!==identity(b))throw Error("Unexpected dialogue source");
+        return this.active.get(b.sessionId!)?.root??this.path(this.reservation(b));
+      },window,archive);
+      const history=await restore();
+      const inputs=job?.dialogue&&!job.runId.startsWith("recheck-")?dependencyHistory(job,this.options.agents,ledger):[];
+      const memory=history||inputs.length?[historyTool(async()=>{
+        const rows:Entry[]=[];
+        await restore(rows);
+        return [...rows,...inputs];
+      })]:[];
+      const trim=job?.dialogue&&window?manage(window,profile?.cost.input??0,profile?.cost.cacheRead??0,profile?.cost.cacheWrite??0):undefined;
       const coding=(production?productionTools(canonical,kind==="implementation",allowedMerges,
         production,()=>this.safety.assertActive(key),environment,review?observe:undefined):CodingTools.tools??[]).map(tool=>{
         if(tool.name==="read")return {...tool,replay:"safe" as const};
@@ -311,6 +328,7 @@ export class DurableRunHost {
           return tool.execute(args,api,context);
         }};
       }) as ToolRegistration[];
+      coding.push(...memory);
       registry.install(defineExtension({name:"micromanager-coding-tools",tools:coding}));
       registry.install(defineExtension({name:"micromanager-durable-reports",tools:[provided,...(contractTool?[contractTool]:[]),...discovery]}));
       // Enforce at the actual executable boundary; hook exceptions can be
@@ -372,11 +390,6 @@ export class DurableRunHost {
         members:()=>this.options.agents.listWorkflow(r.projectId,r.orchestraWorkspaceId,r.workflowId)
           .filter(b=>isDurableSession(b.sessionId)).map(b=>sessionHash(b)),
       };
-      const history=await restoreDialogue(ledger.findLaunch(binding),this.options.agents,ledger,b=>{
-        this.assertProvedCompleted(b);
-        if(b.sessionId!==identity(b))throw Error("Unexpected dialogue source");
-        return this.active.get(b.sessionId!)?.root??this.path(this.reservation(b));
-      },models.getModel(model.provider,model.model)?.contextWindow??0);
       const harness=await Harness.open(await openNodeSqliteStorage(this.path(r)),{
         models:withModelBudget(models,()=>{
           this.assertLive();
@@ -386,7 +399,7 @@ export class DurableRunHost {
         },contract.maxOutputTokens,context=>capabilities(context,{
           kind,isolated:!!production,writeTestOnly:kind==="implementation"?restrictedTest(environment):"",
           submitted:!!ledger.report(contractBinding),passBlocked:kind==="qc"?passBlocked():"",
-        }),history),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
+        }),ctx=>{const view=trim?.(ctx)??ctx;return history?.(view)??view;}),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
           stream:{maxRetries:0,timeoutMs:120_000},retry:{maxRetries:2},
           progress:{partialIntervalMs:100,outputIntervalMs:100}},
         env:({cwd})=>{
@@ -398,7 +411,7 @@ export class DurableRunHost {
         chmodSync(this.path(r),0o600);
         if(this.closing)throw new Error("Durable host shutting down during Harness open");
         const read=coding.find(t=>t.name==="read");if(!read)throw new Error("Pi Durable CodingTools lacks the safe read tool");
-        const tools:ToolRegistration[]=(kind==="implementation"?coding:[...(production?coding:[read,...discovery]),...(contractTool?[contractTool]:[]),provided]) as ToolRegistration[];
+        const tools:ToolRegistration[]=(kind==="implementation"?coding:[...(production?coding:[read,...discovery,...memory]),...(contractTool?[contractTool]:[]),provided]) as ToolRegistration[];
         const root=await harness.root(BACKGROUND_CONTEXT,{agent:{
           model:{provider:model.provider,modelId:model.model},
           ...(model.effort?{thinkingLevel:model.effort as ModelThinkingLevel}:{}),

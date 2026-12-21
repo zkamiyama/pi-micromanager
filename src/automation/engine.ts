@@ -16,6 +16,7 @@ import { finalMergeShas } from "./final-sources.js";
 export type JobKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning";
 export interface LaunchJob {
   contract?:Contract;
+  inputs?:{taskId:string;runId:string;sha:string}[];
   dialogue?:{attempt:number;scope:string;reset?:boolean};
   projectId:string; orchestraWorkspaceId:string;workflowId:string;taskId:string;
   runId:string;workspaceId:string;seat:Seat;kind:JobKind;model:ModelProfile;prompt:string;
@@ -132,6 +133,7 @@ export function buildJobPrompt(workflow:WorkflowInstance,task:TaskState,kind:Job
       sourceSHAs.join("\n")+"\nFinish only after integrated code is committed.");
   }
   if(kind==="implementation")return boundedPrompt(common+feedback+
+    (task.attempts>1?"\nRework checklist: current criteria supersede earlier drafts. Identify every subcase of each failed criterion, inspect existing coverage, and address ALL missing cases together before committing. Verify each against the current files.\n":"")+
     "Implement the Task, run the configured project checks if available, and COMMIT all intended changes in this worktree. "+
     "The Orchestrator separately verifies Git HEAD, clean state and configured tests before QC. "+
     "Never merge, rewrite protected branches or delete worktrees. "+
@@ -700,7 +702,10 @@ export class AutopilotEngine {
           ...(repeatedFailure(task,known,this.ledger)?{reset:true}:{})
         }:undefined;
       await this.launch({projectId:p,orchestraWorkspaceId:o,workflowId,
-        ...(dialogue?{dialogue}:{}),
+        ...(dialogue?{dialogue,inputs:task.spec.dependsOn.flatMap(d=>{
+          const qc=current.tasks[d.taskId]?.lastQc;
+          return qc?.verdict==="pass"?[{taskId:d.taskId,runId:qc.runId,sha:qc.headSha}]:[];
+        })}:{}),
         controlGeneration:record.generation,
         taskId:next.taskId,runId:next.runId,seat:next.seat,kind:next.kind,workspaceId,
         ...(requiredAncestors.length?{requiredAncestors}:{}),

@@ -549,7 +549,7 @@ MIT, see [LICENSE](LICENSE).
 
 ## Role history across attempts
 
-Durable automatically carries recent public dialogue into retries of the same task and role. Writers see their own conversation and bounded QC feedback. Reviewers see their own earlier findings and must check the new revision again. Changing the model, effort, workspace or permission policy starts a new history. Two consecutive matching QC failures also reset dialogue. See [ADR 0026](docs/adr/0026-role-history.md).
+Durable automatically carries recent public dialogue into retries of the same task and role. Writers see their own conversation and bounded QC feedback. Reviewers see their own earlier findings and must check the new revision again. Changing the model, effort, workspace or permission policy starts a new history. Two consecutive matching QC failures also reset dialogue. Use `mm_history` to search earlier compatible attempts and verified direct dependency summaries. See [ADR 0027](docs/adr/0027-recall-and-cache.md).
 
 Each attempt still gets a separate Pi Session, approval checks and evidence. The dynamic **Live Runs** PI WEB panel shows running/pending sessions; settled runs move to History (no steer). The Workflow Task, not the Agent role, remains the durable object. Evidence must be sealed before a modifying worktree can even become eligible for separate, manual lifecycle cleanup. See [ADR-0006](docs/adr/0006-ephemeral-execution-runs.md).
 
