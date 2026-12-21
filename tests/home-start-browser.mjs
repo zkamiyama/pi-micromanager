@@ -13,6 +13,7 @@ import { openStudio } from "../studio/server.mjs";
 const dir = mkdtempSync(join(tmpdir(), "home-auto-"));
 const original = ModelRuntime.create;
 const calls = [];
+const inputs = [];
 let browser, app;
 try {
   ModelRuntime.create = async () => ({
@@ -22,6 +23,7 @@ try {
     async completeSimple(model, context) {
       const tool = context.tools[0].name;
       calls.push([model.id, tool]);
+      inputs.push(JSON.parse(context.messages[0].content));
       const result =
         tool === "home_intake"
           ? { delegate: true, message: "Planning" }
@@ -53,6 +55,9 @@ try {
       };
     },
   });
+  // Keep the word-only path reproducible even if the owner installed the model.
+  const home = process.env.HOME;
+  process.env.HOME = dir;
   app = await openStudio({
     projects: {},
     state: join(dir, "state"),
@@ -62,6 +67,9 @@ try {
       { provider: "faux", model: "home-test" },
     ],
     defaults: { roles: { home: { model: 1 }, planner: { model: 0 } } },
+  }).finally(() => {
+    if (home === undefined) delete process.env.HOME;
+    else process.env.HOME = home;
   });
   browser = await chromium.launch({ chromiumSandbox: true });
   const page = await browser.newPage();
@@ -69,6 +77,7 @@ try {
   await page.goto("http://" + app.authority + "/#" + app.secret);
   await page.getByText("home-test", { exact: true }).waitFor();
   assert.ok(await page.isChecked("#autoStart"));
+  assert.equal(await page.isVisible("#memory"), false);
   await testMedia(page);
   await testMarkdown(page);
   await page.uncheck("#autoFollow");
@@ -100,6 +109,7 @@ try {
   console.log(
     "PASS separate Home and Planner, automatic start and persisted review preference",
   );
+  await checkProjectMemory(page, send);
   await checkHomeScope(page);
   await testProjectMedia(browser, dir);
   await testOpenUI(browser, dir);
@@ -108,6 +118,82 @@ try {
   await browser?.close();
   await app?.close();
   rmSync(dir, { recursive: true, force: true });
+}
+
+async function checkProjectMemory(page, send) {
+  const note = "出力には UTF-8 を使う";
+  const updated = "Parser fixtures use JSON lines.";
+  const saved = page.locator("#memoryList article");
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.inputValue("#project"), "parser");
+  await page.click("#memory");
+  assert.match(await page.textContent("#memoryTitle"), /parser/);
+  await page.fill("#memoryText", note);
+  await page.check("#memoryPinned");
+  await page.click("#memorySave");
+  await saved.getByText(note, { exact: true }).waitFor();
+  assert.ok(await page.locator("#memoryDialog").evaluate(
+    (dialog) => dialog.scrollWidth <= dialog.clientWidth,
+  ));
+  await page.reload();
+  await page.click("#memory");
+  await saved.getByText(note, { exact: true }).waitFor();
+  await page.click("#memoryClose");
+  const checkRecall = async (text, pinned) => {
+    const before = inputs.length;
+    const response = await send();
+    assert.equal(response.tasks?.length, 1, JSON.stringify(response));
+    await page.locator("#hubInput:not([readonly])").waitFor();
+    assert.equal(inputs.length, before + 2);
+    const [home, planner] = inputs.slice(before);
+    assert.equal(home.current, "parser");
+    assert.deepEqual(
+      home.projectMemory?.map(({ text, pinned }) => ({ text, pinned })),
+      text ? [{ text, pinned }] : undefined,
+    );
+    assert.equal(planner.projectMemory, undefined);
+    assert.ok(!JSON.stringify(planner).includes(note));
+    assert.ok(!JSON.stringify(planner).includes(updated));
+  };
+  await checkRecall(note, true);
+  await page.click("#memory");
+  await saved.locator(".memoryEdit").click();
+  assert.ok(await page.isChecked("#memoryPinned"));
+  await page.uncheck("#memoryPinned");
+  await page.fill("#memoryText", updated);
+  await page.click("#memorySave");
+  await saved.getByText(updated, { exact: true }).waitFor();
+  assert.equal(await saved.count(), 1);
+  assert.match(await page.textContent("#memorySearchMode"), /npm run memory:setup/);
+  const before = inputs.length;
+  const draft = await page.inputValue("#hubInput");
+  const matches = page.locator("#memoryMatches");
+  await page.click("#memoryPreviewLabel");
+  await page.fill("#memoryQuery", "Build parser");
+  await page.press("#memoryQuery", "Enter");
+  await matches.getByText(updated, { exact: true }).waitFor();
+  assert.ok(await page.locator("#memoryDialog").evaluate(
+    (dialog) => dialog.scrollWidth <= dialog.clientWidth,
+  ));
+  await page.fill("#memoryQuery", "Unrelated");
+  assert.equal(await matches.textContent(), "");
+  await page.click("#memoryCheck");
+  await matches.filter({ hasText: /^(No matching notes[.]|該当するメモはありません。)$/ }).waitFor();
+  assert.equal(inputs.length, before);
+  assert.equal(await page.inputValue("#hubInput"), draft);
+  await page.click("#memoryClose");
+  await checkRecall(updated, false);
+  await page.click("#memory");
+  assert.equal(await page.inputValue("#memoryQuery"), "");
+  assert.equal(await matches.textContent(), "");
+  page.once("dialog", (dialog) => dialog.accept());
+  await saved.locator(".memoryForget").click();
+  await saved.waitFor({ state: "detached" });
+  await page.click("#memoryClose");
+  await checkRecall();
+  await page.setViewportSize(viewport);
+  console.log("PASS project memory save, reload, word preview, Home-only recall, edit and deletion");
 }
 
 async function checkHomeScope(page) {

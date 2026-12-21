@@ -1440,6 +1440,7 @@ const tipMap = {
     "役割別モデルとPi認証を設定",
     "Choose models and sign in to Pi providers",
   ],
+  "#memory": ["このプロジェクトの記憶を管理", "Manage project memory"],
   "#project": ["プロジェクトを切り替え", "Switch project"],
   "#task": ["監視するタスクを選択", "Select a task to monitor"],
   "#pick": ["担当エージェントを選択", "Select agent"],
@@ -2295,6 +2296,218 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pagehide", flushDrafts);
 hubInput.oninput = () =>
   editDraft(homeKey, hubInput.value ? { text: hubInput.value } : null);
+// Memory editing stays outside chat, drafts and the activity feed.
+{
+  const dialog = $("memoryDialog"),
+    panel = $("memoryPanel"),
+    query = $("memoryQuery"),
+    check = $("memoryCheck"),
+    matches = $("memoryMatches"),
+    input = $("memoryText"),
+    pin = $("memoryPinned"),
+    status = $("memoryStatus"),
+    reload = $("memoryReload");
+  let generation = 0;
+  const label = () => {
+    $("memoryLabel").textContent = $("lang").value === "ja" ? "記憶" : "Memory";
+  };
+  label();
+  $("lang").addEventListener("change", label);
+  $("memory").onclick = () => {
+    if (!current || dialog.open) return;
+    const project = current;
+    const session = ++generation;
+    dialog.dataset.project = project;
+    dialog.lang = $("lang").value;
+    const t = (en, ja) => dialog.lang === "ja" ? ja : en;
+    const active = () => dialog.open && current === project && session === generation;
+    $("memoryTitle").textContent = t("Project memory", "プロジェクトの記憶") + " · " + project;
+    $("memoryClose").ariaLabel = t("Close memory", "記憶を閉じる");
+    $("memoryHelp").textContent = t(
+      "Studio sends pinned and relevant notes to the Pi Home provider. Unpinned notes lose half their weight every 30 days. After 90 days they stay listed here. Edit one to use it again.",
+      "Pi の Home に、このプロジェクトの固定メモと依頼に関連するメモを送ります。未固定のメモは30日ごとに重みが半減し、90日後は一覧に残りますが、編集するまで送信を休止します。",
+    );
+    $("memoryPrivacy").textContent = t(
+      "Studio stores notes in plain text in its private folder. Keep secrets out. Replies and handoffs may quote notes and persist after deletion. Antigravity does not retrieve notes directly.",
+      "Studio の非公開フォルダに平文で保存します。機密情報は入力しないでください。返信や Planner への引き継ぎにメモの内容が含まれ、削除後も残る場合があります。Antigravity はメモを直接取得しません。",
+    );
+    reload.textContent = t("Reload", "再読み込み");
+    $("memoryPreviewLabel").textContent = t("Preview locally without sending to Pi", "Pi に送らずにメモの選択を試す");
+    query.ariaLabel = query.placeholder = t("Sample request", "依頼文の例");
+    check.textContent = t("Preview", "確認");
+    input.placeholder = t("A project convention or lesson to remember", "覚えておく開発方針や教訓");
+    $("memorySave").textContent = t("Save", "保存");
+    let data, editing;
+    let previewVersion = 0;
+    const searchModes = {
+      local: t(
+        "Word matching and local semantic search (EmbeddingGemma 2 Q4, 256 dimensions).",
+        "単語と意味で検索します（ローカルの EmbeddingGemma 2 Q4、256次元）。",
+      ),
+      disabled: t(
+        "Word matching only. Semantic search is disabled in settings.",
+        "設定で意味検索が無効なため、単語だけで検索します。",
+      ),
+      unavailable: t(
+        "Local semantic search is temporarily unavailable. Using word matching.",
+        "意味検索を一時的に利用できないため、単語だけで検索します。",
+      ),
+      keyword: t(
+        "Word matching only. To enable local semantic search, run npm run memory:setup and restart Studio.",
+        "単語だけで検索します。ローカルで意味検索を使うには npm run memory:setup を実行し、Studio を再起動してください。",
+      ),
+    };
+    function clearMatches() {
+      previewVersion++;
+      matches.replaceChildren();
+      check.disabled = !query.value.trim();
+    }
+    query.oninput = clearMatches;
+    $("memoryPreviewForm").onsubmit = async (e) => {
+      e.preventDefault();
+      if (panel.disabled || check.disabled) return;
+      const version = ++previewVersion;
+      check.disabled = true;
+      matches.textContent = t("Searching…", "検索中…");
+      try {
+        const { hints, search } = await api("memory.preview", {
+          project, text: query.value.trim(), revision: data.revision,
+        });
+        if (!active() || version !== previewVersion) return;
+        $("memorySearchMode").textContent = searchModes[search];
+        matches.textContent = hints.length ? "" : t("No matching notes.", "該当するメモはありません。");
+        if (hints.length) {
+          const list = element(matches, "ol", "");
+          for (const hint of hints)
+            element(list, "li", (hint.pinned ? t("Pinned · ", "固定中 · ") : "") + hint.text);
+        }
+      } catch (error) {
+        if (!active() || version !== previewVersion) return;
+        matches.textContent = t("Preview failed. ", "確認できませんでした。") + error.message;
+        reload.hidden = false;
+      } finally {
+        if (active() && version === previewVersion) check.disabled = false;
+      }
+    };
+    const discard = () => !data || panel.disabled ||
+      (input.value === (editing?.text ?? "") && pin.checked === !!editing?.pinned) ||
+      confirm(t("Discard unsaved changes?", "未保存の変更を破棄しますか？"));
+    const update = () => {
+      $("memoryCount").textContent = input.value.length + "/360";
+      $("memorySave").disabled = !input.value.trim() || input.value.length > 360;
+    };
+    function edit(note) {
+      clearMatches();
+      editing = note;
+      const count = data.items.filter((item) => item.pinned).length;
+      $("memoryPrompt").textContent = note?.id ? t("Edit note", "メモを編集") :
+        note ? t("Review the QC lesson before saving", "QC の教訓を確認して保存") :
+        t("New note", "メモを追加");
+      $("memorySource").hidden = !note?.source;
+      $("memorySource").textContent = note?.source ?? "";
+      $("memoryPinLabel").textContent = t("Always include", "常に送信") + " (" + count + "/4)";
+      $("memoryCancel").hidden = !note;
+      input.value = note?.text ?? "";
+      pin.checked = !!note?.pinned;
+      pin.disabled = !pin.checked && count >= 4;
+      update();
+      if (note) input.focus();
+    }
+    function render() {
+      $("memorySearchMode").textContent = searchModes[data.search];
+      const list = $("memoryList"), suggestions = $("memorySuggestions");
+      list.replaceChildren();
+      suggestions.replaceChildren();
+      if (data.suggestions.length) {
+        element(suggestions, "h2", t("Recent QC failures", "最近の QC 不合格"));
+        element(suggestions, "p", t("Review and save to add a lesson.", "内容を確認し、教訓として残すものだけ保存してください。"), "muted");
+      }
+      element(list, "h2", t("Saved notes", "保存したメモ") + " · " + data.items.length + "/128");
+      for (const note of [...data.suggestions, ...data.items]) {
+        const saved = !!note.id;
+        const row = element(saved ? list : suggestions, "article", "");
+        element(row, "p", note.text);
+        if (note.source) element(row, "p", note.source, "muted");
+        const actions = element(row, "div", "", "actions");
+        if (saved) {
+          const date = new Date(note.updatedAt);
+          const state = note.pinned ? t("Pinned", "固定中") :
+            Date.now() - date >= 90 * 86400000 ? t("Inactive", "休止中") : "";
+          element(actions, "span", [state, date.toLocaleDateString(dialog.lang)].filter(Boolean).join(" · "), "grow muted");
+        }
+        action(actions, saved ? t("Edit", "編集") : t("Review", "確認"), () => {
+          if (discard()) edit(note);
+        }).className = saved ? "memoryEdit" : "memoryReview";
+        if (saved) action(actions, t("Delete", "削除"), () => {
+          if (discard() && confirm(t("Delete this note from project memory?", "このメモをプロジェクトの記憶から削除しますか？")))
+            return request("forget", { id: note.id });
+        }).className = "memoryForget";
+      }
+    }
+    async function request(op, fields) {
+      if (!active()) return;
+      query.value = "";
+      clearMatches();
+      panel.disabled = true;
+      reload.hidden = true;
+      status.className = "muted grow";
+      status.textContent = op === "list" ? t("Loading…", "読み込み中…") : t("Updating…", "更新中…");
+      dialog.scrollTop = 0;
+      try {
+        const result = await api("memory." + op, op === "list" ? { project } :
+          { project, revision: data.revision, ...fields });
+        if (!active()) return;
+        data = result;
+        edit();
+        render();
+        panel.hidden = false;
+        status.className = "ok grow";
+        status.textContent = op === "list" ? "" :
+          op === "forget" ? t("Note deleted.", "削除しました。") : t("Note saved.", "保存しました。");
+      } catch (error) {
+        if (!active()) return;
+        status.className = "err grow";
+        status.textContent = t("Could not update memory. ", "記憶を更新できませんでした。") + error.message;
+        reload.hidden = false;
+      } finally {
+        if (active()) panel.disabled = false;
+      }
+    }
+    input.oninput = () => { clearMatches(); update(); };
+    pin.onchange = clearMatches;
+    reload.onclick = () => { if (discard()) void request("list"); };
+    $("memoryCancel").textContent = t("Cancel", "キャンセル");
+    $("memoryCancel").onclick = () => edit();
+    $("memoryForm").onsubmit = (e) => {
+      e.preventDefault();
+      if (!panel.disabled && !$("memorySave").disabled)
+        void request("save", {
+          id: editing?.id,
+          runId: editing?.id ? undefined : editing?.runId,
+          text: input.value.trim(),
+          pinned: pin.checked,
+        });
+    };
+    $("memoryClose").onclick = () => { if (discard()) dialog.close(); };
+    dialog.oncancel = (e) => { if (!discard()) e.preventDefault(); };
+    dialog.onclose = () => {
+      if (dialog.open) return;
+      data = editing = undefined;
+      query.value = "";
+      clearMatches();
+      $("memoryForm").reset();
+      $("memorySource").textContent = status.textContent = "";
+      $("memorySuggestions").replaceChildren();
+      $("memoryList").replaceChildren();
+      panel.hidden = true;
+      dialog.dataset.project = "";
+    };
+    panel.hidden = true;
+    $("memoryPreview").open = false;
+    dialog.showModal();
+    void request("list");
+  };
+}
 function renderDrafts() {
   const list = $("draftList");
   list.replaceChildren();
@@ -2436,6 +2649,9 @@ function choices() {
   );
   $("task").disabled = !list.length;
   $("backDAG").disabled = !list.length;
+  $("memory").hidden = !current;
+  if ($("memoryDialog").open && $("memoryDialog").dataset.project !== current)
+    $("memoryDialog").close();
   $("manageDag").disabled = !scopes.size;
   if (active?.project === current) $("task").value = active.code;
 }
