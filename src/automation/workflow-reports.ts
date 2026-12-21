@@ -5,6 +5,7 @@ import {
   type ReportVersion,
 } from "../core/report-routing.js";
 import { automationScope } from "./ledger.js";
+import { boundedInput } from "../security/clarification.js";
 import { digest } from "./quality.js";
 import {
   questions,
@@ -53,6 +54,7 @@ interface Reply extends ReportVersion {
   conversationId: string;
   id: string;
   choice: string;
+  answer?: unknown;
 }
 type Apply = (post: Offered, choice: string) => Promise<void>;
 
@@ -72,6 +74,7 @@ export class WorkflowReports {
     private readonly evidence?: {
       decided(w: string, id: string, choice: string): boolean;
       applied(w: string, commandId: string): boolean;
+      clarified?(w: string, run: string, input: string, answerDigest: string): boolean;
     },
   ) {
     this.scope = automationScope(port.projectId, port.workspaceId);
@@ -86,6 +89,9 @@ export class WorkflowReports {
       CREATE TABLE IF NOT EXISTS report_answers(
         scope TEXT NOT NULL,workflow_id TEXT NOT NULL,id TEXT NOT NULL,at INTEGER NOT NULL,
         label TEXT NOT NULL,subject TEXT NOT NULL,PRIMARY KEY(scope,workflow_id,id));
+      CREATE TABLE IF NOT EXISTS report_clarifications(
+        scope TEXT NOT NULL,workflow_id TEXT NOT NULL,id TEXT NOT NULL,run_id TEXT NOT NULL,
+        input_id TEXT NOT NULL,answer_digest TEXT NOT NULL,PRIMARY KEY(scope,workflow_id,id));
       CREATE TABLE IF NOT EXISTS report_intents(
         scope TEXT NOT NULL,workflow_id TEXT NOT NULL,id TEXT NOT NULL,at INTEGER NOT NULL,
         label TEXT NOT NULL,subject TEXT NOT NULL,approval_id TEXT,resumed INTEGER NOT NULL DEFAULT 0,
@@ -143,6 +149,12 @@ export class WorkflowReports {
       .prepare("INSERT OR IGNORE INTO report_answers VALUES(?,?,?,?,?,?)")
       .run(this.scope, w, r.id, r.at, r.label, r.subject);
   }
+  private clarification(w: string, id: string) {
+    return this.db.prepare(
+      "SELECT run_id,input_id,answer_digest FROM report_clarifications WHERE scope=? AND workflow_id=? AND id=?",
+    ).get(this.scope, w, id) as
+      { run_id: string; input_id: string; answer_digest: string } | undefined;
+  }
   /** The workflow, permissions and scheduling ledgers are separate commits.
    * Recover only a receipt with exact host evidence. Never replay the action. */
   private reconcile(w: string, applied = false) {
@@ -151,10 +163,13 @@ export class WorkflowReports {
       .get(this.scope, w) as unknown as
       (Receipt & { resumed: number; approval_id: string | null }) | undefined;
     if (!intent) return;
+    const q = intent.label === "clarify" && this.clarification(w, intent.id);
     if (
       applied ||
       intent.resumed ||
-      (intent.approval_id
+      (intent.label === "clarify"
+        ? q && this.evidence?.clarified?.(w, q.run_id, q.input_id, q.answer_digest)
+        : intent.approval_id
         ? this.evidence?.decided(w, intent.approval_id, intent.label)
         : intent.label !== "resume" &&
           this.evidence?.applied(w, "home-" + intent.id.slice(0, 36)))
@@ -320,6 +335,8 @@ export class WorkflowReports {
   answer(i: Reply, apply: Apply) {
     const w = i.workflowId;
     return this.serial(w, async () => {
+      this.reconcile(w);
+      const answerDigest = i.choice === "clarify" ? digest(boundedInput(i.answer)) : undefined;
       const previous = this.db
         .prepare(
           "SELECT label FROM report_answers WHERE scope=? AND workflow_id=? AND id=?",
@@ -328,6 +345,7 @@ export class WorkflowReports {
       if (previous) {
         if (
           previous.label !== i.choice ||
+          (answerDigest !== undefined && this.clarification(w, i.id)?.answer_digest !== answerDigest) ||
           this.row(w)?.conversation_id !== i.conversationId
         )
           throw Error("This decision has already been recorded.");
@@ -349,6 +367,13 @@ export class WorkflowReports {
         !option
       )
         throw Error("This request changed. Review the current Home message.");
+      if (answerDigest !== undefined) {
+        if (!post.runId || !post.inputId) throw Error("Missing clarification identity");
+        // No reply text in the report DB. Persist the binding before the
+        // intent so a crash after applying it can be reconciled exactly.
+        this.db.prepare("INSERT OR REPLACE INTO report_clarifications VALUES(?,?,?,?,?,?)")
+          .run(this.scope, w, i.id, post.runId, post.inputId, answerDigest);
+      }
       const subject = [
         post.taskId,
         post.approval?.runId ?? post.runId,

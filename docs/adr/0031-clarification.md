@@ -14,6 +14,10 @@ Home shows the impact, local evidence and alternative. The owner can review an e
 
 The runtime records the answer before scheduling. On admission it checks the current task, worktree, ancestors, QC snapshot when applicable, policy and capacity. A transaction consumes the answer once, charges an input and restores elapsed waiting time. Pi continues in its existing session. An unproved submission needs reconciliation. Only owner answers from completed and sealed runs can inform later implementation and QC of the same task. Up to three recent answers travel as data. Permissions, acceptance criteria, attempts and request counters remain unchanged.
 
+On restart, an idle turn can enter the waiting state only after the runtime verifies all submitted inputs. If all execution slots are busy, the answered question stays queued. A pending answer consumes no additional attempt.
+
+Home confirms a repeated answer only when its text matches the accepted answer after trimming whitespace. A different answer for the same question is rejected. The reporting ledger stores the run ID, question ID and answer digest so it can recover an interrupted receipt from the runtime, even after the worker has consumed the answer. A receipt from an older installation without this binding cannot confirm a resubmission.
+
 ## Verification limits
 
 Lean checks admission, retry and local investigation predicates. Tests cover storage, scope, restart and scheduling. These checks cannot prove that a search was exhaustive or that an agent correctly identified the missing fact. The public text filter is a precaution. Keep secrets out of questions and answers.

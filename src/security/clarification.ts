@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { publicText } from "../automation/public-evidence.js";
+import { digest } from "../automation/quality.js";
 
 export interface Request {
   category: "missing" | "ambiguous" | "conflict" | "access";
@@ -122,6 +123,13 @@ export class Clarifications {
         "UPDATE owner_questions SET body=json_set(body,'$.review',?) WHERE id=? AND run_key=? AND answer IS NULL AND spent=0",
       )
       .run(boundedInput(review), id, key);
+  }
+  // A consumed answer still proves delivery after an interrupted Home receipt.
+  ownerAnswerMatches(key: string, id: string, answerDigest: string) {
+    const row = this.db
+      .prepare("SELECT answer FROM owner_questions WHERE run_key=? AND id=? AND source='owner'")
+      .get(key, id);
+    return typeof row?.answer === "string" && digest(row.answer) === answerDigest;
   }
   answer(key: string, id: string, text: string, source = "owner") {
     if (

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { impact } from "../dist/core/clarification.js";
 import { validatedInput } from "../dist/security/clarification.js";
 import {
   RunSafetyLedger,
@@ -66,4 +67,29 @@ test("an answered question holds no capacity and can be consumed only once with 
   db.questions.take(k2, "other");
   db.finish(k2, "completed");
   assert.deepEqual(db.questions.decisions([k2]), []);
+});
+
+test("downstream impact counts shared descendants once with a single dependency scan", () => {
+  let reads = 0;
+  const task = (...ids) => ({
+    spec: {
+      get dependsOn() {
+        reads++;
+        return ids.map((taskId) => ({ taskId }));
+      },
+    },
+  });
+  const graph = {
+    join: task("a", "b"),
+    last: task("join", "root"),
+    other: task(),
+    b: task("root"),
+    a: task("root"),
+    root: task(),
+  };
+  assert.equal(impact(graph, "root"), 4);
+  assert.equal(reads, Object.keys(graph).length);
+  assert.equal(impact(graph, "a"), 2);
+  assert.equal(impact(graph, "other"), 0);
+  assert.equal(impact(graph, "last"), 0);
 });

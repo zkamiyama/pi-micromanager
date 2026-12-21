@@ -512,6 +512,10 @@ const plugin:PiWebServerPlugin={
       ()=>host.logger.error("Workflow report delivery deferred"),{
         decided:(w,id,choice)=>permissions.recorded(port.projectId,port.workspaceId,w,id,choice),
         applied:(w,id)=>store.wasApplied(port.projectId,port.workspaceId,w,id),
+        clarified:(w,run,input,hash)=>{
+          const b=agents.getRun(port.projectId,port.workspaceId,w,run);
+          return !!b&&durable.ownerAnswerMatches(b,input,hash);
+        },
       });
   }
   function reportChange(p:string,o:string,w:string) {
@@ -890,7 +894,7 @@ const plugin:PiWebServerPlugin={
             await bootstrap;
             if(ctx.operation==="auto.report.answer"){
               return j(await reports.answer({workflowId:w,id:id(input.id),choice:id(input.choice),
-                conversationId:id(input.conversationId),
+                conversationId:id(input.conversationId),answer:input.answer,
                 revision:typeof input.revision==="number"?input.revision:NaN,
                 generation:typeof input.generation==="number"?input.generation:NaN,
               },async(post,choice)=>{

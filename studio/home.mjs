@@ -55,7 +55,10 @@ export function homeDesk({
     CREATE TABLE IF NOT EXISTS report_inbox(scope TEXT PRIMARY KEY,sequence INTEGER NOT NULL,payload TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS answers (id TEXT PRIMARY KEY, scope TEXT, at INTEGER, label TEXT, subject TEXT);
     CREATE TABLE IF NOT EXISTS clarifications(id TEXT PRIMARY KEY, scope TEXT, question TEXT, reply TEXT, at INTEGER);
-    CREATE INDEX IF NOT EXISTS history ON answers(scope,at);`);
+    CREATE INDEX IF NOT EXISTS history ON answers(scope,at);
+    CREATE INDEX IF NOT EXISTS routes_batch ON routes(batch);
+    CREATE INDEX IF NOT EXISTS routes_pending ON routes(project,root) WHERE done=0;
+    CREATE INDEX IF NOT EXISTS prior_reply ON clarifications(scope,question,at);`);
   const origins = new Map(),
     inFlight = new Map();
   const rootKey = (project) => hash(roots.get(project));
@@ -244,7 +247,7 @@ export function homeDesk({
         })),
     };
   }
-  async function current(i) {
+  async function current(i, allowReceipt = false) {
     const { project, workflowId: w, id } = i;
     const host = hosts.get(project);
     requireValue(
@@ -254,6 +257,11 @@ export function homeDesk({
     const status = await host.request("auto.report.inspect", { workflowId: w });
     const home = present(project, status);
     const post = home.posts.find((m) => m.id === id);
+    if (!post && allowReceipt) {
+      // Inspect may just have recovered a receipt from an interrupted write.
+      const receipt = answered(id);
+      if (receipt?.scope === key(project, w)) return { receipt };
+    }
     requireValue(post, stale);
     return { host, home, post, scope: key(project, w), status };
   }
@@ -355,14 +363,26 @@ export function homeDesk({
     const { project, workflowId, id } = i;
     const scope = key(project, workflowId);
     const old = op === "home.decide" && typeof id === "string" && answered(id);
-    if (old && old.scope === scope) {
+    const ctx = old && old.scope === scope
+      ? { receipt: old }
+      : await current(i, op === "home.decide");
+    if (ctx.receipt) {
+      const { label } = ctx.receipt;
       requireValue(
-        old.label === i.choice,
+        label === i.choice,
         "This decision has already been recorded.",
       );
-      return { choice: old.label, recorded: true };
+      // The action label alone cannot distinguish two conflicting answers.
+      // Send only the receipt identity, never a revision that can admit new work.
+      if (label === "clarify") {
+        const host = hosts.get(project);
+        requireValue(host, stale);
+        return host.request("auto.report.answer", {
+          workflowId, conversationId: scope, id, choice: label, answer: i.answer,
+        });
+      }
+      return { choice: label, recorded: true };
     }
-    const ctx = await current(i);
     const { host, post } = ctx;
     if (op === "home.brief" || op === "home.ask") {
       const automatic = op === "home.brief";
@@ -440,8 +460,9 @@ export function homeDesk({
       revision: post.revision,
       generation: post.generation,
     });
-    if(choice.id==="clarify")
-      db.prepare("INSERT OR IGNORE INTO clarifications VALUES(?,?,?,?,?)").run(id,scope,post.question,publicText(i.answer,700),Date.now());
+    if (choice.id === "clarify")
+      db.prepare("INSERT OR IGNORE INTO clarifications VALUES(?,?,?,?,?)")
+        .run(id, scope, post.question, publicText(i.answer.trim(), 700), Date.now());
     return decision;
   }
   return {
