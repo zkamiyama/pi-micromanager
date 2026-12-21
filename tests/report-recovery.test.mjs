@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {createModels} from "@earendil-works/pi-ai/models";
+import {fauxProvider,fauxToolCall,fauxAssistantMessage} from "@earendil-works/pi-ai/providers/faux";
+import {DurableRunHost} from "../dist/runtime/durable-runner.js";
 import {WorkflowStore} from "../dist/core/store.js";
 import {AgentRegistry} from "../dist/runtime/registry.js";
 import {AutopilotLedger} from "../dist/automation/ledger.js";
@@ -17,19 +20,28 @@ const models=Object.fromEntries(["implementer","qc","architect","planner"].map(m
 
 // Real reservation, launch, handoff, CAS and restart paths. Model, Git and test
 // execution are simulated to inject specific faults without using credentials.
-async function setup(t,{dropAck=false}={}){
+async function setup(t,{dropAck=false,faux}={}){
   const dir=mkdtempSync(join(tmpdir(),"mm-reinspection-"));
-  let engine,store,registry,ledger,port;
+  let engine,store,registry,ledger,port,durable;
   const x={head:sha,admit:true,launches:[],escalations:[],testsPassed:true};
   const state=()=>ledger.get(...scope);
   const wf=()=>store.get(...scope);
   const run=id=>registry.getRun(...scope,id);
   const tick=()=>engine.tick(state());
-  const close=async()=>{await engine.stop();store.close();registry.close();ledger.close();};
+  const close=async()=>{await engine.stop();await durable?.close();store.close();registry.close();ledger.close();};
   function start(){
     store=new WorkflowStore(join(dir,"workflow.sqlite"));
     registry=new AgentRegistry(join(dir,"runs.sqlite"));
     ledger=new AutopilotLedger(join(dir,"auto.sqlite"));
+    if(faux){
+      const catalog=createModels();
+      catalog.setProvider(faux.provider);
+      durable=new DurableRunHost({
+        dataDirectory:dir,agents:registry,ledger,models:catalog,
+        activity:(b,e)=>registry.record(b,e),changed:()=>{},wake:()=>{},
+        report:(b,value)=>ledger.recordReport(b,value),
+      });
+    }
     port=createHostExecutor({
       host:{lifetimeSignal:new AbortController().signal,execFile:async({args})=>({
         exitCode:0,signal:null,stderr:"",stdout:args.includes("--show-toplevel")?dir:args.includes("HEAD")?x.head:"",
@@ -38,7 +50,7 @@ async function setup(t,{dropAck=false}={}){
         workspace:{id:workspaceId,projectId,path:dir,isMain:false,provider:{metadata:{isGitWorktree:true}}}})}),
       validateRun:task=>task.status==="awaiting_qc"?review:writer,notify:()=>{},
       assertAdmitted:job=>assert.equal(job.controlGeneration,state().generation),
-      durable:{
+      durable:durable??{
         hasAdmissionCapacity:()=>x.admit,
         assertProvedCompleted:b=>{if(b.runId===x.unproved)throw Error("Missing durable proof");},
         async launch({reservation:r,assertAdmitted,kind,model}){
@@ -64,10 +76,19 @@ async function setup(t,{dropAck=false}={}){
   store.create("p","o",{id:"wf",title:"Review",maxQcRounds:1,
     maxParallelByRole:{implementer:1,reviewer:1,architect:1,planner:1},
     tasks:[{id:"api",title:"API",kind:"implementation",role:"implementer",dependsOn:[]}]});
-  ledger.save(...scope,{models,maxAttempts:1,maxConcurrentRuns:1,workspaces:{api:"linked"},
+  const model={provider:"faux",model:"faux-1"};
+  ledger.save(...scope,{models:faux?{...models,implementer:model,qc:model}:models,maxAttempts:1,maxConcurrentRuns:1,workspaces:{api:"linked"},
     recovery:{supervisor:models.architect},test:{file:"node",args:["--test"]}});
   ledger.setStatus(...scope,true,"running");
-  await tick();await tick();settle(writer);await tick();
+  const awaitSettlement=async id=>{
+    const end=Date.now()+15000;
+    while(Date.now()<end&&run(id)?.phase!=="settled")await new Promise(resolve=>setTimeout(resolve,20));
+    assert.equal(run(id)?.phase,"settled",state().status);
+    durable.assertProvedCompleted(run(id));
+  };
+  await tick();await tick();
+  if(faux)await awaitSettlement(writer);else settle(writer);
+  await tick();
   if(dropAck){
     const save=ledger.recordQuality.bind(ledger);
     ledger.recordQuality=(binding,stage,text)=>{
@@ -76,8 +97,8 @@ async function setup(t,{dropAck=false}={}){
     };
   }
   await tick();
-  assert.equal(run(review)?.phase,"running",state().status);
-  return Object.assign(x,{run,wf,tick,state,settle,restart:async()=>{await close();start();}});
+  if(faux)await awaitSettlement(review);else assert.equal(run(review)?.phase,"running",state().status);
+  return Object.assign(x,{run,wf,tick,state,settle,awaitSettlement,restart:async()=>{await close();start();}});
 }
 
 test("A proven missing QC report gets one independent review, preserving the author's commit and budget",async t=>{
@@ -224,4 +245,26 @@ test("An ACK for a different commit pauses and cannot advance QC",async t=>{
   assert.match(x.state().status,/conflicts with this handoff/);
   assert.equal(x.wf().tasks.api.status,"awaiting_qc");
   assert.equal(x.launches.length,2);
+});
+
+test("Pi Durable can recheck a missing verdict across a real SQLite host restart without replaying the writer",async t=>{
+  const faux=fauxProvider({tokensPerSecond:100000});
+  faux.setResponses([
+    fauxAssistantMessage("Implementation finished."),
+    fauxAssistantMessage("The first QC omitted the required tool."),
+    fauxAssistantMessage([fauxToolCall("mm_qc_report",{verdict:"pass",summary:"Replacement report"},{id:"recheck"})],
+      {stopReason:"toolUse"}),
+    fauxAssistantMessage("Verdict submitted."),
+  ]);
+  const x=await setup(t,{faux});
+  assert.equal(x.ledger.report(x.run(review)),undefined);
+  await x.restart();
+  await x.tick();
+  await x.awaitSettlement(repeat);await x.tick();
+  assert.equal(x.wf().tasks.api.status,"passed",x.state().status);
+  assert.equal(x.wf().tasks.api.lastQc.runId,repeat);
+  assert.equal(x.registry.listWorkflow(...scope).length,3);
+  assert.equal(faux.state.callCount,4);
+  assert.deepEqual(recoveryHandoffs(x.ledger,x.registry.listWorkflow(...scope)).map(e=>e.event).sort(),
+    ["qc_ack","qc_ack","recheck","recovered"]);
 });

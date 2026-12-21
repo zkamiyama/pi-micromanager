@@ -106,7 +106,7 @@ export function recoveryOutcomes(
   history: readonly Observation[], workflow: WorkflowInstance,
   proofs: ReadonlyMap<string, Pass> = new Map(),
 ) {
-  const events = { nudge:0, review:0, advise:0, pause:0, failed:0, stale:0, recovered:0, qc_ack:0, recheck:0 };
+  const events = { nudge:0, review:0, advise:0, wait:0, pause:0, failed:0, stale:0, recovered:0, qc_ack:0, recheck:0 };
   const tasks = { intervened:0, qcAcknowledged:0, reportRecovered:0,
     verifiedPassed:0, held:0, needsHuman:0, pending:0, unknown:0 };
   const windows = new Map<string,{ first:number; last:number; ack:number; recovered:number }>();

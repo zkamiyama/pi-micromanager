@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { AutopilotEngine } from "../dist/automation/engine.js";
 import { AutopilotLedger } from "../dist/automation/ledger.js";
 import { digest } from "../dist/automation/quality.js";
+import { recoveryHandoffs } from "../dist/automation/report-recovery.js";
 import { recoveryOutcomes, recoveryProofs } from "../dist/automation/recovery-outcomes.js";
 import { WorkflowStore } from "../dist/core/store.js";
 import { AgentRegistry } from "../dist/runtime/registry.js";
@@ -21,6 +22,7 @@ const history = [row("recovered",9),row("recheck",8),row("qc_ack",7),row("nudge"
 // Exercise actual workflow commits and evidence joins. The model, host test
 // results, intervention events and Durable completion records are simulated.
 async function fixture(t, fault) {
+  const missing = fault === "missing";
   const dataDirectory = mkdtempSync(join(tmpdir(),"recovery-outcomes-"));
   const store = new WorkflowStore(join(dataDirectory,"workflows.sqlite"));
   const ledger = new AutopilotLedger(join(dataDirectory,"autopilot.sqlite"));
@@ -35,7 +37,8 @@ async function fixture(t, fault) {
     tasks:[{id:"api",title:"API",role:"implementer",kind:"implementation",dependsOn:[]}],
   });
   ledger.save(...scope,{
-    runtime:"durable",models:{implementer:model,architect:model,qc:model,planner:model},
+    runtime:"durable",models:{implementer:model,architect:{...model,model:"advisor"},qc:model,planner:model},
+    ...(missing?{recovery:{supervisor:model}}:{}),
     workspaces:{api:"work"},test:{file:"node",args:["--test"]},maxAttempts:1,
   });
   ledger.setStatus(...scope,true,"Enabled");
@@ -48,12 +51,16 @@ async function fixture(t, fault) {
       agents.update(b,"running",model);
       safety.reserve(key,"fixture",DEFAULT_LIMITS,Date.now());
       safety.finish(key,fault === "uncertain" && job.kind === "qc" ? "uncertain" : "completed");
-      if(job.kind === "qc") ledger.recordReport(b,{
+      if(job.kind === "qc" && !(missing && job.runId==="qc-api-1")) ledger.recordReport(b,{
         kind:"qc",runId:b.runId,verdict:"pass",summary:"Synthetic result",at:Date.now(),
       });
       agents.record(b,{kind:"agent_settled",text:"done",sequence:1,at:Date.now()});
       return agents.getRun(...scope,b.runId);
     },
+    ...(missing?{
+      assertCompleted:b=>durable.assertProvedCompleted(b),
+      checkSnapshot:async(_b,sha)=>assert.equal(sha,"a".repeat(40)),
+    }:{}),
     async verify(b){
       return {headSha:"a".repeat(40),clean:true,testsCompleted:true,
         testsPassed:!(fault === "hostFail" && b.seat === "qc"),details:"Synthetic suite"};
@@ -67,9 +74,14 @@ async function fixture(t, fault) {
   });
   const record = ledger.get(...scope);
   for(let i=0;i<5;i++) await engine.tick(record);
+  if(missing){
+    t.mock.timers.tick(10);
+    await engine.tick(record);
+  }
   const workflow = store.get(...scope), known = agents.listWorkflow(...scope,"all");
-  const prove = (runs=known) => recoveryProofs(record,workflow,runs,ledger,store,history,durable);
-  return { workflow,known,prove };
+  const observed = recoveryHandoffs(ledger,known,Infinity);
+  const prove = (runs=known) => recoveryProofs(record,workflow,runs,ledger,store,missing?observed:history,durable);
+  return { workflow,known,prove,observed };
 }
 
 test("Recovery counts unique intervened Tasks and later sealed QC independently of activity retention",async t=>{
@@ -117,8 +129,23 @@ test("A host failure overrides PASS and an uncertain Durable result never earns 
 test("Queued reminders, acknowledgments, holds and missing Tasks cannot inflate pass counts",()=>{
   const task = status=>({status,spec:{kind:"implementation"}});
   const workflow = { tasks:{ api:task("held"), other:task("running") } };
-  const rows = [row("nudge"),row("qc_ack",3),row("pause",4),row("nudge",2,"other"),
+  const rows = [row("nudge"),row("qc_ack",3),row("wait",3),row("pause",4),row("nudge",2,"other"),
     row("qc_ack",1,"other"),row("review",5,"missing"),row("advise",1,"toString")];
+  assert.equal(recoveryOutcomes(rows,workflow).events.wait,1);
   assert.deepEqual(recoveryOutcomes(rows,workflow).tasks,{intervened:4,qcAcknowledged:1,
     reportRecovered:0,verifiedPassed:0,held:1,needsHuman:0,pending:1,unknown:2});
+});
+
+
+test("One missing report followed by a successful read-only retry counts once from real handoff receipts",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const {workflow,observed,prove} = await fixture(t,"missing");
+  const {events,tasks} = recoveryOutcomes(observed,workflow,prove());
+  assert.equal(events.qc_ack,2);
+  assert.equal(events.recheck,1);
+  assert.equal(events.recovered,1);
+  assert.equal(tasks.intervened,1);
+  assert.equal(tasks.reportRecovered,1);
+  assert.equal(tasks.verifiedPassed,1);
+  assert.equal(workflow.tasks.api.attempts,1);
 });
