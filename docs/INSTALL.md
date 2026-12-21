@@ -169,7 +169,9 @@ To consult Home, review the smaller excerpt and the named Home model in **Diagno
 
 Studio keeps two local log segments of up to 256 KiB each in the private state directory. Browser events are rate-limited and may be lost if the tab closes during an outage. The export samples recent records with row and size limits. It excludes raw exception messages, request bodies, prompts, source code, test output, access keys and model reasoning. A hard crash before startup or a full disk can leave gaps. See [diagnostic boundaries](adr/0024-diagnostics.md).
 
-### Optional cascade review
+### Cascade review
+
+New Studio assignments with recovery enabled use the configured Supervisor as one independent auditor by default. The default six-attempt limit stays in place. At the usual thresholds the Architect advises after three failures, the auditor reviews after four and Home asks after five. Shorter budgets that cannot accommodate the audit keep ordinary recovery. Set `"cascade": false` to disable the cascade.
 
 For new Studio assignments, merge this example into workspace defaults. Replace all indices with entries from your own Pi model list. Choose an Architect distinct from QC and enable the Supervisor. Model selection stays explicit.
 
@@ -188,4 +190,4 @@ For new Studio assignments, merge this example into workspace defaults. Replace 
 }
 ```
 
-The Architect advises after three failed attempts. The next two failures trigger independent audits. After six unsuccessful attempts Home asks for a decision. Two attempts remain for individual owner-authorized retries. Choose one to three auditors. With cascade enabled the default lifetime cap is ten. The usual Supervisor failure threshold is replaced by the audit sequence. Stalled handoffs still use the Supervisor. Extra calls and automatic compaction can incur charges. Omit cascade to retain ordinary recovery. See [review rules and limits](adr/0030-cascade.md).
+The Architect advises after three failed attempts. The next two failures trigger independent audits. After six unsuccessful attempts Home asks for a decision. Two attempts remain for individual owner-authorized retries. Choose one to three auditors. With an explicit auditor list the default lifetime cap is ten. The usual Supervisor failure threshold is replaced by the audit sequence. Stalled handoffs still use the Supervisor. Extra calls and automatic compaction can incur charges. See [review rules and limits](adr/0030-cascade.md).

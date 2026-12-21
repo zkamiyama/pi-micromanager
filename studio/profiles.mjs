@@ -61,7 +61,7 @@ export function homeModel(config, project) {
   }.home;
   return choice == null ? undefined : resolveRole(config, "home", choice);
 }
-export function projectProfile(config, project, { legacyBatch = false } = {}) {
+export function projectProfile(config, project, { legacyBatch = false, previousRouting = false } = {}) {
   const settings = Object.hasOwn(config.profiles ?? {}, project)
     ? config.profiles[project]
     : {};
@@ -98,11 +98,13 @@ export function projectProfile(config, project, { legacyBatch = false } = {}) {
     legacyBatch && choices.supervisor === undefined
       ? null
       : supervisorChoice(config, choices);
-  if(p.cascade!==undefined)ok(supervisor&&Array.isArray(p.cascade));
+  const defaultAudit = p.cascade === undefined && !previousRouting && !legacyBatch &&
+    (p.attempts ?? 6) >= (p.architectAfter ?? 3) + 2;
+  if(p.cascade!==undefined && p.cascade!==false)ok(supervisor&&Array.isArray(p.cascade));
   const recovery = supervisor
     ? {
         supervisor: resolve("supervisor", supervisor),
-        ...(p.cascade ? { cascade: p.cascade.map(choice=>{
+        ...(defaultAudit ? { cascade: [resolve("supervisor", supervisor)] } : p.cascade ? { cascade: p.cascade.map(choice=>{
           ok(Number.isInteger(choice?.model));
           return resolve("architect",choice);
         }) } : {}),
