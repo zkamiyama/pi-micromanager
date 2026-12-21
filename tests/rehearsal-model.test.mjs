@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ModelRuntime} from '@earendil-works/pi-coding-agent';
-import {InMemoryCredentialStore,Type} from '@earendil-works/pi-ai';
+import {InMemoryCredentialStore} from '@earendil-works/pi-ai';
+import {Type} from 'typebox';
 import {installRehearsalModels} from './helpers/rehearsal-model.mjs';
 
 const fixture='examples/acceptance/12345678';

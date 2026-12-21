@@ -1,7 +1,8 @@
 /** Thin public-Pi-SDK test adapter. No shell/filesystem/model-selected tools. */
 import {join} from 'node:path';
 import {ModelRuntime} from '@earendil-works/pi-coding-agent';
-import {Type,InMemoryCredentialStore} from '@earendil-works/pi-ai';
+import {InMemoryCredentialStore} from '@earendil-works/pi-ai';
+import {Type} from "typebox";
 import {createModels} from '@earendil-works/pi-ai/models';
 import {fauxProvider,fauxAssistantMessage,fauxToolCall} from '@earendil-works/pi-ai/providers/faux';
 import {Harness,createRegistry,defineExtension,defineTool} from '@earendil-works/pi-durable';

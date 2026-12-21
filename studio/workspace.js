@@ -2948,7 +2948,7 @@ $("hubForm").onsubmit = async (e) => {
     });
     attachments.clear(originProject,items);
     for(const file of r.files??[]){
-      const info=section(sent,file.name+(file.truncated?" · truncated":"")+(file.original?" · Home: original":"")+(file.plannerOriginal?" · Planner: original":""));
+      const info=section(sent,file.name+(file.truncated?" · truncated":"")+(file.segments?" · Home: video_read":file.original?" · Home: original":"")+(file.plannerSegments?" · Planner: video_read":file.plannerOriginal?" · Planner: original":""));
       element(info,"p",file.excerpt);
       if(file.excerpt.includes("No transcript available."))
         element(sent,"small",$("lang").value==="ja"?"文字起こし未設定。音声は音量の解析のみ。":"No transcript. Audio levels only.");

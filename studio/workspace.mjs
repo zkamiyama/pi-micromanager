@@ -181,7 +181,6 @@ export async function planWithPi(
   });
   const selected = runtime.getModel(provider, model);
   check(selected, "Planner model unavailable");
-  const delivery=mediaRuntime(runtime,selected,payload);
   const images = payload[imageInput];
   const content = (text) => images?.length && selected.input?.includes("image")
     ? [{ type: "text", text }, ...images]
@@ -213,6 +212,7 @@ export async function planWithPi(
       }
     };
   };
+  const delivery=mediaRuntime(runtime,selected,payload,reserve);
   const reader = native && !payload[originalMedia]?.length
     ? payload[fileReader]?.(selected.input?.includes("image")) : undefined;
   let rounds=0;
@@ -283,7 +283,9 @@ export async function planWithPi(
     }
   } catch {
     throw Error(
-      "Pi planner request failed. Check model login and connectivity.",
+      payload[originalMedia]?.length
+        ? "Native media failed. Check model access and file formats or turn off native media and retry."
+        : "Pi planner request failed. Check model login and connectivity.",
     );
   } finally {
     for (const usage of pending) usage.close();
@@ -669,7 +671,7 @@ export async function workspace(config, notify, planner, record) {
         "Home or Planner changed. Review the selected models and send again.",
       );
       const contact = homePlanner(i.current || "");
-      const originals = model => i.originalMedia===true && !custom && supportsMedia(model);
+      const originals = model => i.originalMedia===true && !custom && supportsMedia(model) ? model.provider : false;
       const attached = i.attachments === undefined ? null :
         await files.read(fileScope(i.current ?? ""), i.attachments, originals(contact));
       const info = [];
@@ -703,8 +705,8 @@ export async function workspace(config, notify, planner, record) {
       unchanged();
       const separate = homeModel(config, i.current || "");
       const receipt = attached ? {
-        files: attached.files.map(({name,text,truncated,images,original}) => ({
-          name,truncated,images, original,excerpt:text.slice(0,700),
+        files: attached.files.map(({name,text,truncated,images,original,segments}) => ({
+          name,truncated,images,original,segments,excerpt:text.slice(0,700),
         })),
       } : {};
       if (separate) {
@@ -726,7 +728,7 @@ export async function workspace(config, notify, planner, record) {
           request.attachments=other.files;
           request[imageInput]=other.images;
           request[originalMedia]=other.parts;
-          other.files.forEach((f,index)=>{receipt.files[index].plannerOriginal=!!f.original});
+          other.files.forEach((f,index)=>{receipt.files[index].plannerOriginal=!!f.original;receipt.files[index].plannerSegments=f.segments});
         }
       }
       const result = await planner(config, {

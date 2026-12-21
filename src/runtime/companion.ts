@@ -3,7 +3,7 @@
  * Companions expose only public text/tool names; no hidden reasoning or tool args.
  */
 import { createHash } from "node:crypto";
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { REPORT_CHANNEL, parseRunReport, type RunReport } from "../automation/report.js";
 import {directPublicationCommand} from "./publication-guard.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";

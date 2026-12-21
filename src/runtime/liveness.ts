@@ -1,4 +1,5 @@
-import type { AgentEvent, InboxState, LiveState, SubmissionId } from "@earendil-works/pi-durable";
+import type {Progress} from "./conversation-progress.js";
+import type { InboxState, LiveState, SubmissionId } from "@earendil-works/pi-durable";
 
 export const CHECK_INTERVAL_MS = 15_000;
 const OBSERVE_MS = 5 * 60_000;
@@ -42,7 +43,7 @@ export class RunLiveness {
     this.lastProgressAt = now;
   }
 
-  observe(event: AgentEvent, now = Date.now()): void {
+  observe(event: Progress, now = Date.now()): void {
     if (event.type === "snapshot")
       this.providerWait = !!(event.generation?.retry || event.generation?.deferred);
     if (event.type === "auto_retry_start" || event.type === "deferred_poll")

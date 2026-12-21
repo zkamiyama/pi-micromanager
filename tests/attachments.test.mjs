@@ -237,6 +237,7 @@ test("Gemini adapter sends original audio and video only on the requested turn",
   const original = ModelRuntime.create;
   ModelRuntime.create = async () => ({
     getModel: (p, id) => ({ ...models.getModel(p, id), baseUrl }),
+    getAuth: models.getAuth.bind(models),
     streamSimple: (model, context, options) =>
       google.streamSimple({ ...model, baseUrl }, context, {
         ...options,

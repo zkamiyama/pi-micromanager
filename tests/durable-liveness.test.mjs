@@ -90,3 +90,13 @@ test("Progress and legitimate waits restart the observation window without refun
   clock.endTool();
   assert.equal(clock.due(Number.MAX_SAFE_INTEGER), "escalate");
 });
+
+test("A watch revision reports committed visible text only once", async () => {
+  const { progressSince } = await import("../dist/runtime/conversation-progress.js");
+  const before = { docs: {}, entries: [{ id: 1 }] };
+  const after = { docs: {}, entries: [...before.entries, { id: 2, model: [
+    { role: "assistant", content: [{ type: "thinking", thinking: "private" }, { type: "text", text: "done" }] },
+  ] }] };
+  assert.deepEqual(progressSince(before, after), [{ type: "message_end", text: "done" }]);
+  assert.deepEqual(progressSince(after, after), []);
+});

@@ -3,7 +3,7 @@
 import {readdir,lstat,open,realpath} from "node:fs/promises";
 import {join,relative,sep,resolve} from "node:path";
 import {constants} from "node:fs";
-import {Type} from "@earendil-works/pi-ai";
+import {Type} from "typebox";
 import {defineTool} from "@earendil-works/pi-durable";
 const SKIP=new Set([".git","node_modules",".next",".cache","coverage","dist","build",".venv","vendor"]);
 const MAX_FILES=1200,MAX_RESULTS=60,MAX_SCANNED_BYTES=3*1024*1024;

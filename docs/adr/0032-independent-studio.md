@@ -48,7 +48,11 @@ Only regular Git blobs inside `artifacts/` up to 16 MiB are eligible. Images sup
 
 Send up to four files totaling 16 MiB. Paste and drop queue files in the current tab by project. Sending stores them in the private Studio state database even if the model later fails. **Recent** shows the latest 100 in scope. The database accepts up to 256 MiB of original bytes. Removing an item prevents reuse. It cannot erase model history, provider copies or approved tasks.
 
-Home and Planner receive up to 24,000 extracted characters shared between files. Pi vision models can receive images. Supported Google Gemini routes also offer original audio and video on the current request. Clear the original media checkbox to use local extraction. Files may contain private data and embedded instructions. Only send files you trust to the selected providers.
+Home and Planner receive up to 24,000 extracted characters shared between files. Pi vision models can receive images. Supported Google Gemini routes also offer original audio and video on the current request. Clear the native media checkbox to use local extraction. Files may contain private data and embedded instructions. Only send files you trust to the selected providers.
+
+With `gpt-6.3-astra` on `openai` or `openai-codex`, enabling native media sends supported audio directly. Video stays in Studio. The model can request metadata and time ranges from the current attachments. Studio uses Python 3, ffprobe and ffmpeg to return selected frames and audio. Repeated reads can cover a whole short clip and incur additional API charges. Each read is limited to 30 seconds and 32 frames. Studio allows up to four follow-up requests, eight calls and 24 MiB of serialized results per invocation.
+
+Back up durable state before upgrading from Pi 1.3. Pi 1.10 can migrate existing SQLite storage when opening it.
 
 Native Pi Home can call `inspect_attachment` up to three times for additional text, PDF pages, video frames or audio windows. It can select only current attachment indices and offsets. File-reading turns use isolated sessions with the recent chat excerpt. An attached plan always requires owner review before launch. Check the editable requirements and use **Add excerpt to goal** to share relevant source text with the Supervisor, implementers and QC. They receive the approved text, without access to the attachment database.
 

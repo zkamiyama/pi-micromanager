@@ -1,6 +1,6 @@
 /** Runtime-independent report schemas, validated before the one-shot claim. */
 import {validateReview,type Review} from "../automation/quality.js";
-import {Type} from "@earendil-works/pi-ai";
+import {Type} from "typebox";
 import {defineTool} from "@earendil-works/pi-durable";
 import {parseRunReport,type RunReport} from "../automation/report.js";
 export function reportTools(kind:string,runId:string,emit:(report:RunReport)=>void,

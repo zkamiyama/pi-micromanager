@@ -49,8 +49,8 @@ function homeFiles() {
       check.onchange = () => consent.set(current, check.checked);
       label.append(
         t(
-          " 対応するGeminiに音声・動画の原本を送る（料金に影響）",
-          " Send original media to supported Gemini models (affects cost)",
+          " 音声・動画をモデルで解析（Astraは音声と要求した映像区間、Geminiは原本を送信。料金に影響）",
+          " Share audio and requested video segments with Astra or original media with Gemini (affects cost)",
         ),
       );
     }

@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { Context } from "@earendil-works/pi-ai";
 import { sweep } from "../core/memory.js";
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { defineTool } from "@earendil-works/pi-durable";
 export type Entry = { id: string; text: string; summary: string };
 

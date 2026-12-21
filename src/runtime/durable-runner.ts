@@ -1,3 +1,4 @@
+import {liveState,progressSince,type Progress} from "./conversation-progress.js";
 import {failureRoute} from "../core/clarification.js";
 import {validatedInput,type Question} from "../security/clarification.js";
 import {publicText} from "../automation/public-evidence.js";
@@ -16,12 +17,12 @@ import {unlinkSync,openSync,closeSync,fsyncSync,constants} from "node:fs";
 import {mkdirSync,realpathSync,existsSync,lstatSync,chmodSync} from "node:fs";
 import {join,resolve,isAbsolute} from "node:path";
 import {BACKGROUND_CONTEXT,withAbortSignal} from "@earendil-works/chord/context";
-import {Type} from "@earendil-works/pi-ai";
+import {Type} from "typebox";
 import {ModelRuntime} from "@earendil-works/pi-coding-agent";
 import type {Models} from "@earendil-works/pi-ai/models";
 import type {ModelThinkingLevel} from "@earendil-works/pi-ai";
-import {InboxDoc,LiveDoc,type SubmissionId,Harness,createRegistry,defineExtension,defineTool,watchEvents,
-  type AgentEvent,type AgentEventStream,type Conversation,type ToolExecutionApi,type ToolRegistration} from "@earendil-works/pi-durable";
+import {InboxDoc,LiveDoc,type SubmissionId,Harness,createRegistry,defineExtension,defineTool,
+  type ConversationWatch,type Conversation,type ToolExecutionApi,type ToolRegistration} from "@earendil-works/pi-durable";
 import {RunLiveness,REMINDER_IDS,CHECK_INTERVAL_MS,silentGeneration,reminderText,
   type LivenessSnapshot,type StallDetail} from "./liveness.js";
 import {IdleWatch} from "./idle-watch.js";
@@ -69,7 +70,7 @@ interface DurableCallbacks {
 }
 type Active={
   idle:IdleWatch;liveness:RunLiveness;kind:DurableKind;stopWatch?:()=>void;workflowBudget:WorkflowBudget;
-  harness:Awaited<ReturnType<typeof Harness.open>>;root:Conversation;stream:AgentEventStream;
+  harness:Awaited<ReturnType<typeof Harness.open>>;root:Conversation;stream:ConversationWatch;
   progress:ToolProgress;binding:AgentBinding;closed:boolean;verified:boolean;finishing:boolean;seq:number;text:string;
   abortRequested:boolean;completion:Promise<void>|undefined;timer:ReturnType<typeof setTimeout>|undefined;
 };
@@ -88,7 +89,7 @@ export function isSafeBashCommand(command:string,allowFinalLocalMerge=false):boo
   if(!allowFinalLocalMerge&&/\bgit\s+merge\b/.test(c))return false;
   return !/\b(?:git\s+(?:push|remote|fetch|pull|rebase|reset|checkout|switch|worktree\s+remove)|gh\s+(?:pr|repo|api|workflow|release)\s+|git\s+config\s+.*(?:credential|http\.)|curl\s+.*github\.com|wget\s+.*github\.com)\b/.test(c);
 }
-export function durableActivity(event:AgentEvent,text:string,sequence:number):{event:RuntimeActivity;text:string}|undefined{
+export function durableActivity(event:Progress,text:string,sequence:number):{event:RuntimeActivity;text:string}|undefined{
   const at=Date.now(),bounded=(s:string)=>s.slice(-512);
   if(event.type==="run_start")return {event:{kind:"agent_started",at,sequence,text:"Pi Durable run started"},text:""};
   if(event.type==="message_update"){
@@ -96,7 +97,7 @@ export function durableActivity(event:AgentEvent,text:string,sequence:number):{e
     if(!delta)return;const updated=bounded(text+delta);
     return {event:{kind:"message_delta",at,sequence,text:updated},text:updated};
   }
-  if(event.type==="message_end")return {event:{kind:"message_completed",at,sequence,text:bounded(text||"Assistant message committed")},text:""};
+  if(event.type==="message_end")return {event:{kind:"message_completed",at,sequence,text:bounded(event.text||text||"Assistant message committed")},text:""};
   if(event.type==="tool_execution_start")return {event:{kind:"tool_started",at,sequence,text:event.toolName.slice(0,100)},text};
   if(event.type==="tool_execution_end")return {event:{kind:event.entry?.model?.[0]?.role==="toolResult"&&event.entry.model[0].isError?"error":"tool_finished",at,sequence,text:event.toolName.slice(0,100)+" finished"},text};
   if(event.type==="task_failed")return {event:{kind:"error",at,sequence,text:"Durable task failed: "+event.kind.slice(0,100)},text};
@@ -500,11 +501,15 @@ export class DurableRunHost {
           if(snapshot.tasks.length||snapshot.submissions.length)throw Error("Prior Pi work still pending");
           await root.configure(agent,BACKGROUND_CONTEXT);
         }
-        const stream=await watchEvents(harness,root.id,BACKGROUND_CONTEXT);
+        const stream=await root.watch(BACKGROUND_CONTEXT);
+        let previous=stream.value;
+        liveness.observe({type:"snapshot",generation:liveState(previous).generation});
         const live:Active={idle,liveness,kind,workflowBudget,harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
           seq:0,text:"",abortRequested:false,completion:undefined,timer:undefined};
-        stream.start(async events=>{
-          if(live.closed)return;
+        stream.start(async call=>{
+          if(live.closed || call.kind==="failed")return;
+          const events=progressSince(previous,call.value);
+          previous=call.value;
           for(const event of events){
             liveness.observe(event);
             if(event.type==="message_start"||event.type==="message_end"||
@@ -811,8 +816,9 @@ export class DurableRunHost {
     if(!binding.provider||!binding.model)throw new Error("Durable model identity was not durably acknowledged");
     const live=await this.open(binding,cwd,kind,{provider:binding.provider,model:binding.model,...(binding.effort?{effort:binding.effort}:{})});
     try{
-      const snap=live.stream.snapshot;
-      if(!snap.entries.some(e=>e.kind==="pi.user")&&!snap.run)throw new Error("Durable input receipt missing; refusing to declare settlement");
+      const snap=live.stream.value;
+      if(!snap.entries.some(e=>e.kind==="pi.user")&&!liveState(snap).run&&
+        !await live.root.commit(tx=>tx.submissionByRequest(live.root.id,"mm:"+key),BACKGROUND_CONTEXT))throw new Error("Durable input receipt missing; refusing to declare settlement");
       const state=this.safety.get(key);
       if(state?.outcome==="failed"||state?.outcome==="uncertain")throw new Error("Persisted runtime input outcome is not successful");
       const inspection=await live.harness.inspect(BACKGROUND_CONTEXT);

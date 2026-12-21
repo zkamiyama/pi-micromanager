@@ -1,7 +1,7 @@
 /** Production workers get no NodeExecutionEnv or arbitrary host file tools. */
 import type {Environment} from "./quality-checks.js";
 import {checkLean,redTool,assertCoverage} from "./quality-checks.js";
-import {Type} from "@earendil-works/pi-ai";
+import {Type} from "typebox";
 import {defineTool,type ToolRegistration} from "@earendil-works/pi-durable";
 import {isAbsolute,posix,relative} from "node:path";
 import {isWithin} from "../security/policy.js";

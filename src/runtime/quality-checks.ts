@@ -1,5 +1,5 @@
 /** Host-controlled reproduction, regression and proof checks. No model-provided executable or mount. */
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { defineTool } from "@earendil-works/pi-durable";
 import { internalRunId } from "../core/identifiers.js";
 import {

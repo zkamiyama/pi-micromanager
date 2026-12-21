@@ -28,7 +28,7 @@ These are adoption hypotheses. A product manual establishes a capability. A user
 
 ## Provider and runtime decisions
 
-[Pi 1.3.0 is pinned here](../package.json). Consult its installed registry and [owner role profiles](../studio/profiles.mjs) at runtime. The [latest Pi provider](https://docs.pi.dev/latest/providers) and [subscription](https://docs.pi.dev/latest/subscriptions) pages can describe newer builds.
+[Pi 1.10.0 is pinned here](../package.json). Consult its installed registry and [owner role profiles](../studio/profiles.mjs) at runtime. The [latest Pi provider](https://docs.pi.dev/latest/providers) and [subscription](https://docs.pi.dev/latest/subscriptions) pages can describe newer builds.
 
 | Owner intent | Route | Constraint |
 | --- | --- | --- |

@@ -1,4 +1,5 @@
-import { Type } from "@earendil-works/pi-ai";
+import { astra, astraRequest } from "./astra.mjs";
+import { Type } from "typebox";
 import { defineTool } from "@earendil-works/pi-durable";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
@@ -290,6 +291,15 @@ export function attachmentStore(state) {
           total += row.bytes.length;
           requireFile(total <= limit, "Maximum total size is 16 MiB");
           if (originals && /^(audio|video)\//.test(row.type)) {
+            const localVideo =
+              originals !== "google" && row.type.startsWith("video/");
+            if (
+              originals !== "google" &&
+              ["audio/aac", "audio/flac"].includes(row.type)
+            )
+              throw Error(
+                "For Astra use WAV, MP3, M4A, WebM or OGG, or turn off native media.",
+              );
             const mimeType = row.type === "audio/mp4" ? "audio/m4a" : row.type;
             parts.push(
               {
@@ -305,8 +315,11 @@ export function attachmentStore(state) {
             files.push({
               name: row.name,
               type: row.type,
-              text: "Original media included on this turn only.",
-              original: true,
+              text: localVideo
+                ? "Local video. Use video_read to inspect it during this request."
+                : "Original media included on this turn only.",
+              original: !localVideo,
+              segments: localVideo,
             });
             continue;
           }
@@ -337,25 +350,32 @@ export function attachmentStore(state) {
 // Symbol properties survive the planner handoff but never enter JSON or CLI prompts.
 export const fileReader = Symbol("Current attachment reader");
 export const imageInput = Symbol("Home image blocks");
-export const originalMedia = Symbol("One-turn Gemini attachments");
+export const originalMedia = Symbol("One-turn media attachments");
 
 export function supportsMedia(model) {
   return (
-    model?.provider === "google" &&
-    /^gemini-(?:2\.5-(?:flash(?:-lite)?|pro)|3-flash-preview|3\.1-(?:pro-preview|flash-lite(?:-preview)?)|3\.[5-8]-flash(?:-lite)?|flash(?:-lite)?-latest)$/.test(
-      model.model,
-    )
+    astra(model?.provider, model?.model) ||
+    (model?.provider === "google" &&
+      /^gemini-(?:2\.5-(?:flash(?:-lite)?|pro)|3-flash-preview|3\.1-(?:pro-preview|flash-lite(?:-preview)?)|3\.[5-8]-flash(?:-lite)?|flash(?:-lite)?-latest)$/.test(
+        model.model,
+      ))
   );
 }
 
 // Pi's common UserInput supports text and images. Bind other media at the
 // public provider payload hook, after history construction and usage admission.
-export function mediaRuntime(runtime, selected, payload) {
+export function mediaRuntime(runtime, selected, payload, reserve) {
   const parts = payload[originalMedia];
   if (!parts?.length) return runtime;
+  const isAstra = astra(selected.provider, selected.id);
+  const expected = isAstra
+    ? selected.provider === "openai"
+      ? "openai-responses"
+      : "openai-codex-responses"
+    : "google-generative-ai";
   if (
     !supportsMedia({ provider: selected.provider, model: selected.id }) ||
-    selected.api !== "google-generative-ai"
+    selected.api !== expected
   )
     throw Error("Native media route unavailable");
   const marker = payload.attachmentTurn;
@@ -365,6 +385,25 @@ export function mediaRuntime(runtime, selected, payload) {
       if (typeof fn !== "function") return fn;
       if (key !== "streamSimple" && key !== "completeSimple")
         return fn.bind(target);
+      if (isAstra)
+        return (model, context, options = {}) => {
+          if (
+            model.id !== selected.id ||
+            model.provider !== selected.provider ||
+            model.api !== expected
+          )
+            throw Error("Unexpected Astra model");
+          return astraRequest(
+            target,
+            key,
+            model,
+            context,
+            options,
+            marker,
+            parts,
+            reserve,
+          );
+        };
       return (model, context, options = {}) =>
         fn.call(target, model, context, {
           ...options,
