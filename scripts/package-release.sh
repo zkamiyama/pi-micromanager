@@ -5,7 +5,7 @@ cd "$(git rev-parse --show-toplevel)"
 test "$(git rev-parse HEAD)" = "${GITHUB_SHA:-$(git rev-parse HEAD)}"
 git diff --exit-code HEAD --quiet
 version=$(node --print 'require("./package.json").version')
-test "$version" = 0.1.0-alpha.7
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
 name="pi-micromanager-$version"
 mkdir -p "${1:?Provide an output directory}"
 output=$(realpath "$1")
