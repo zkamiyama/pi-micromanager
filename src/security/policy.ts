@@ -99,6 +99,12 @@ export function assertProductionConfig(policy:ProductionPolicy,config:unknown,de
     if(raw.provider==="agy"&&role!=="implementer"&&role!=="qc")throw Error("Unsupported agy role");
     assertProductionModel(policy,{provider:text(raw.provider,120),model:text(raw.model,160)});
   }
+  if(config.recovery!==undefined){
+    if(!object(config.recovery)||!object(config.recovery.supervisor)||
+      config.recovery.supervisor.provider==="agy")throw Error("Invalid recovery supervisor");
+    const supervisor=config.recovery.supervisor;
+    assertProductionModel(policy,{provider:text(supervisor.provider,120),model:text(supervisor.model,160)});
+  }
   if(!object(definition))throw new Error("Production Workflow required");
   const p=definition.permissions;
   if(!object(p))throw new Error("Production requires explicit external mutation permissions");

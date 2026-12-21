@@ -27,6 +27,8 @@ export interface FinalizationConfig {
 export type AgentRuntime="durable"|"pi-web";
 export interface AutopilotConfig {
   quality?:Quality;
+  /** Explicit owner-reviewed Pi advisors. Absent on pre-recovery workflows. */
+  recovery?:{supervisor:ModelProfile;architectAfter?:number;supervisorAfter?:number};
   /** Newly admitted Workflows use Pi Durable unless native Pi is selected.
    * Legacy persisted records are migrated as pi-web, not silently switched. */
   runtime:AgentRuntime;
@@ -161,10 +163,30 @@ export function parseAutopilotConfig(value:unknown):AutopilotConfig{
   }
   if(finalization&&!publication)
     throw new Error("Final integration requires a configured GitHub publication destination");
+  let recovery:AutopilotConfig["recovery"];
+  if(raw.recovery!==undefined){
+    const settings=object(raw.recovery),p=object(settings.supervisor);
+    if(runtime!=="durable"||execution!=="sandbox")
+      throw Error("Recovery requires sandboxed Durable runs");
+    if(Object.keys(settings).some(k=>!["supervisor","architectAfter","supervisorAfter"].includes(k))||
+      Object.keys(p).some(k=>!["provider","model","effort"].includes(k)))
+      throw Error("Unknown recovery option");
+    const supervisor={provider:str(p.provider,120),model:str(p.model,160),
+      ...(p.effort===undefined?{}:{effort:str(p.effort,32)})};
+    if(supervisor.provider==="agy"||models.architect.provider==="agy")
+      throw Error("Recovery advisors require Pi models");
+    if(models.architect.provider===models.qc.provider&&models.architect.model===models.qc.model)
+      throw Error("Select an Architect model distinct from QC for recovery");
+    const a=settings.architectAfter??3,b=settings.supervisorAfter??5;
+    if(typeof a!=="number"||typeof b!=="number"||!Number.isSafeInteger(a)||!Number.isSafeInteger(b)||
+      a<1||b<=a||b>9)throw Error("Recovery thresholds must be increasing integers from 1 to 9");
+    recovery={supervisor,...(settings.architectAfter===undefined?{}:{architectAfter:a}),
+      ...(settings.supervisorAfter===undefined?{}:{supervisorAfter:b})};
+  }
   const automaticDiagnosis=parseAutomaticDiagnosisPolicy(raw.automaticDiagnosis);
   if(automaticDiagnosis&&runtime!=="durable")throw new Error("Automatic diagnosis requires the budgeted Durable runtime");
   if(raw.quality!==undefined&&(runtime!=="durable"||execution!=="sandbox"))throw Error("Quality profiles require sandboxed Durable runs");
-  return {runtime,workspaces,...(raw.quality===undefined?{}:{quality:parseQuality(raw.quality)}),...(automaticDiagnosis?{automaticDiagnosis}:{}),
+  return {runtime,workspaces,...(recovery?{recovery}:{}),...(raw.quality===undefined?{}:{quality:parseQuality(raw.quality)}),...(automaticDiagnosis?{automaticDiagnosis}:{}),
     ...(raw.maxConcurrentRuns===undefined?{}:{maxConcurrentRuns:raw.maxConcurrentRuns as number}),
     ...(raw.maxManagedWorktrees===undefined?{}:{maxManagedWorktrees:raw.maxManagedWorktrees as number}),
     ...(raw.convergenceMode==="linearized"?{convergenceMode:"linearized" as const}:{}),
