@@ -1,0 +1,166 @@
+import type { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
+import { publicText } from "../automation/public-evidence.js";
+
+export interface Request {
+  category: "missing" | "ambiguous" | "conflict" | "access";
+  question: string;
+  impact: string;
+  alternative: string;
+  criterion: number;
+}
+export type Question = Request & {
+  id: string;
+  evidence: string;
+  review?: string;
+};
+export function boundedInput(raw: unknown, size = 700) {
+  if (
+    typeof raw !== "string" ||
+    !raw.trim() ||
+    raw.length > size ||
+    publicText(raw, size) === "[withheld]"
+  )
+    throw Error(
+      "Provide short non-sensitive text. Use the authentication settings for credentials.",
+    );
+  return raw.trim();
+}
+export function validatedInput(
+  raw: Request,
+  observations: Set<string>,
+  criteria: number,
+): Question {
+  if (
+    !observations.size ||
+    !Number.isSafeInteger(raw.criterion) ||
+    raw.criterion < 1 ||
+    raw.criterion > criteria ||
+    !["missing", "ambiguous", "conflict", "access"].includes(raw.category)
+  )
+    throw Error(
+      "Inspect the repository first and identify one blocked criterion",
+    );
+  return {
+    id: randomUUID(),
+    category: raw.category,
+    criterion: raw.criterion,
+    question: boundedInput(raw.question, 350),
+    impact: boundedInput(raw.impact, 300),
+    alternative: boundedInput(raw.alternative, 300),
+    evidence: [...observations].slice(-4).join(", "),
+  };
+}
+
+interface Row {
+  id: string;
+  body: string;
+  parked: number | null;
+  answer: string | null;
+  source: string;
+  screened: number;
+}
+export class Clarifications {
+  constructor(private db: DatabaseSync) {
+    db.exec(`CREATE TABLE IF NOT EXISTS owner_questions(
+      id TEXT PRIMARY KEY,run_key TEXT NOT NULL,body TEXT NOT NULL,parked INTEGER,answer TEXT,source TEXT DEFAULT 'owner',
+      screened INTEGER DEFAULT 0,spent INTEGER DEFAULT 0);
+      CREATE UNIQUE INDEX IF NOT EXISTS one_open_question ON owner_questions(run_key) WHERE spent=0;`);
+  }
+  current(key: string) {
+    return this.db
+      .prepare("SELECT * FROM owner_questions WHERE run_key=? AND spent=0")
+      .get(key) as Row | undefined;
+  }
+  draft(key: string, q: Question) {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS n FROM owner_questions WHERE run_key=?")
+      .get(key) as { n: number };
+    if (row.n >= 3 || this.current(key))
+      throw Error("Question limit reached. Stop and report uncertainty.");
+    this.db
+      .prepare("INSERT INTO owner_questions(id,run_key,body) VALUES(?,?,?)")
+      .run(q.id, key, JSON.stringify(q));
+  }
+  park(key: string) {
+    const now = Date.now();
+    if (
+      !this.db
+        .prepare(
+          "UPDATE owner_questions SET parked=? WHERE run_key=? AND spent=0 AND parked IS NULL AND EXISTS(SELECT 1 FROM safety_runs WHERE key=? AND outcome IS NULL AND deadline>?)",
+        )
+        .run(now, key, key, now).changes
+    )
+      throw Error("No verified question to park");
+  }
+  decisions(keys: string[]) {
+    return this.db
+      .prepare(
+        `SELECT json_extract(body,'$.question') AS question,
+      json_extract(body,'$.criterion') AS criterion, answer FROM owner_questions
+      JOIN safety_runs ON safety_runs.key=run_key WHERE spent=1 AND source='owner'
+      AND outcome='completed' AND run_key IN (SELECT value FROM json_each(?))
+      ORDER BY owner_questions.rowid DESC LIMIT 3`,
+      )
+      .all(JSON.stringify(keys));
+  }
+  first(key: string) {
+    return !this.db
+      .prepare("SELECT 1 FROM owner_questions WHERE run_key=? AND spent=1")
+      .get(key);
+  }
+  screen(key: string) {
+    return !!this.db
+      .prepare(
+        "UPDATE owner_questions SET screened=1 WHERE run_key=? AND parked IS NOT NULL AND spent=0 AND screened=0 AND answer IS NULL",
+      )
+      .run(key).changes;
+  }
+  advise(key: string, id: string, review: string) {
+    this.db
+      .prepare(
+        "UPDATE owner_questions SET body=json_set(body,'$.review',?) WHERE id=? AND run_key=? AND answer IS NULL AND spent=0",
+      )
+      .run(boundedInput(review), id, key);
+  }
+  answer(key: string, id: string, text: string, source = "owner") {
+    if (
+      !this.db
+        .prepare(
+          "UPDATE owner_questions SET answer=?,source=? WHERE id=? AND run_key=? AND spent=0 AND parked IS NOT NULL AND answer IS NULL",
+        )
+        .run(boundedInput(text), source, id, key).changes
+    )
+      throw Error("Stale question");
+  }
+  // Restore only time spent waiting, never requests, tool calls or attempts.
+  take(key: string, id: string) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.current(key);
+      if (row?.id !== id || !row.parked || !row.answer)
+        throw Error("Missing scoped answer");
+      if (
+        !this.db
+          .prepare(
+            "UPDATE safety_runs SET deadline=deadline+? WHERE key=? AND outcome IS NULL AND deadline>?",
+          )
+          .run(Math.max(0, Date.now() - row.parked), key, row.parked).changes
+      )
+        throw Error("Expired question");
+      const count = this.db
+        .prepare("SELECT COUNT(*) AS n FROM safety_inputs WHERE run_key=?")
+        .get(key) as { n: number };
+      if (count.n >= 256) throw Error("Run input budget exhausted");
+      this.db
+        .prepare("INSERT INTO safety_inputs(run_key,request_id) VALUES(?,?)")
+        .run(key, "mm:answer:" + id);
+      this.db.prepare("UPDATE owner_questions SET spent=1 WHERE id=?").run(id);
+      this.db.exec("COMMIT");
+      return row;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+}
