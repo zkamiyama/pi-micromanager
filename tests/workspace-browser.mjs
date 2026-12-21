@@ -99,6 +99,26 @@ try {
     await p.click("#drafts");
     await p.getByRole("button", { name: "Retry save" }).click();
     await waitSaved();
+    // A deletion can finish after the dialog closes and editing resumes.
+    const deletion = Promise.withResolvers();
+    await p.route(
+      "**/api/drafts.put",
+      async (route) => {
+        await deletion.promise;
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    const pending = p.waitForRequest("**/api/drafts.put");
+    await p.getByRole("button", { name: "Delete", exact: true }).click();
+    assert.equal((await pending).postDataJSON().value, null);
+    await p.click("#draftClose");
+    await p.fill("#hubInput", "New text during deletion");
+    deletion.resolve();
+    await waitSaved();
+    assert.equal(await p.inputValue("#hubInput"), "New text during deletion");
+    await p.click("#drafts");
+    await p.getByText("New text during deletion", { exact: true }).waitFor();
     await p.getByRole("button", { name: "Delete", exact: true }).click();
     await p.getByText("No saved drafts yet.").waitFor();
     await p.click("#draftClose");
@@ -451,6 +471,7 @@ async function checkDraftDelivery(p) {
   // Give the restored node a different run. Intercept every send so this
   // test cannot enqueue a real agent command, even on regression.
   let sends = 0;
+  const delivery = Promise.withResolvers();
   const overview = async (route) => {
     const json = await (await route.fetch()).json();
     const t = json.projects[0].tasks[0];
@@ -470,6 +491,7 @@ async function checkDraftDelivery(p) {
     assert.equal(input.runId, "impl-step-1-2");
     assert.equal(input.text, "Saved draft");
     sends++;
+    if (sends === 2) await delivery.promise;
     await route.fulfill(
       sends === 1
         ? { status: 409, json: { error: "Fixture conflict" } }
@@ -491,7 +513,15 @@ async function checkDraftDelivery(p) {
   await p.keyboard.press("Escape");
   assert.equal(await input.inputValue(), "Saved draft");
   p.once("dialog", (dialog) => dialog.accept());
+  const started = p.waitForRequest("**/api/agents.command");
   await input.press("Enter");
+  await started;
+  // Reopening the graph replaces the form while its command is in flight.
+  await p.click("#home");
+  await p.click("#backDAG");
+  const locked = await input.evaluate((el) => el.readOnly);
+  delivery.resolve();
+  assert.equal(locked, true);
   await p.waitForFunction(() => {
     const input = document.querySelector("#cell0 textarea");
     return input && !input.readOnly && input.value === "";
@@ -510,7 +540,8 @@ async function checkInbox(p) {
   await p.setViewportSize({ width: 1400, height: 900 });
   // Reproduce a background worker plus two sibling questions in the same workflow.
   let second = "needs_human",
-    running = true;
+    running = true,
+    inboxRead = false;
   await p.route("**/api/overview", async (route) => {
     const json = await (await route.fetch()).json();
     const t = json.projects[0].tasks[0];
@@ -518,19 +549,29 @@ async function checkInbox(p) {
     const tasks = ["Background", "First decision", "Second decision"].map(
       (title, i) => ({ ...spec, id: "step-" + (i + 1), title }),
     );
+    const activity = route.request().postDataJSON().activity;
+    if (activity === null) inboxRead = true;
+    tasks.push({
+      id: "diag-review-one", title: "Independent diagnosis", kind: "diagnosis",
+      role: "reviewer", dependsOn: [{ taskId: "step-2", gate: "qc_finalized" }],
+    });
     delete t.workflow.contests;
     t.workflow.definition.tasks = tasks;
     t.workflow.tasks = Object.fromEntries(
       tasks.map((spec, i) => [
         spec.id,
-        { spec, status: [running ? "running" : "done", "held", second][i] },
+        { spec, status: [running ? "running" : "done", "held", second, "done"][i] },
       ]),
     );
     t.status = "QC budget exhausted for step-3";
     t.runs = running
       ? [{ taskId: "step-1", phase: "running", seat: "worker" }]
       : [];
-    t.history = [];
+    t.runs.push({ taskId: "diag-review-one", phase: "sealed", seat: "reviewer", sessionId: "diag" });
+    t.history = activity?.project === json.projects[0].id &&
+      activity.workflowId === t.workflow.definition.id
+      ? [{ taskId: "diag-review-one", at: 2000, text: "Scoped diagnosis result" }]
+      : [];
     t.approvals = [];
     await route.fulfill({ json });
   });
@@ -553,6 +594,8 @@ async function checkInbox(p) {
   assert.ok(await open.evaluate((button) => document.activeElement === button));
   await open.press("Enter");
   await p.locator("#cell2 .cap:focus").waitFor();
+  assert.equal(inboxRead, true);
+  await p.locator("#mini3").getByText("Scoped diagnosis result").waitFor({ state: "attached" });
   await p.click("#home");
   assert.ok(await open.evaluate((button) => document.activeElement === button));
   second = "done";

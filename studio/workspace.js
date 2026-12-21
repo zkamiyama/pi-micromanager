@@ -606,6 +606,7 @@ function graph() {
     const taskId = specs[j].id,
       key = stepKey(active, taskId);
     input.value = drafts.get(key)?.value?.text || "";
+    input.readOnly = sending.has(key);
     send.disabled = !input.value.trim();
     input.oninput = () => {
       const prior = drafts.get(key)?.value;
@@ -1640,7 +1641,7 @@ const token = location.hash.slice(1) || sessionStorage.getItem("owner");
 history.replaceState(null, "", "/");
 sessionStorage.setItem("owner", token);
 const scopes = new Map(),
-  conversation = [],
+  conversations = new Map(),
   pending = (t) => t.approvals.filter((a) => a.state === "pending");
 let snapshot,
   initial,
@@ -1648,7 +1649,7 @@ let snapshot,
   current = "",
   previous = "",
   refreshing,
-  queued = false;
+  queued;
 const state = (j) => stack[j],
   footer = (j) => summary[j],
   reason = footer;
@@ -1987,7 +1988,12 @@ function syncGraph(fresh) {
       : x.id;
     return outcome + " · " + x.title;
   });
-  const index = (id) => specs.findIndex((x) => x.id === id);
+  const indices = new Map(specs.map((x, j) => [x.id, j]));
+  const index = (id) => indices.get(id) ?? -1;
+  const awaiting = new Set(pending(t).map((a) => a.taskId));
+  const latest = new Map();
+  for (const run of t.runs)
+    if (!latest.has(run.taskId)) latest.set(run.taskId, run);
   const level = [],
     levels = {};
   // A newly appended prerequisite can precede an earlier task.
@@ -2015,9 +2021,9 @@ function syncGraph(fresh) {
     levels[col] = row + 1;
     slots.push([j, col, row]);
     initial[j] = [354 * col, 270 * row];
-    const run = t.runs.find((r) => r.taskId === x.id);
+    const run = latest.get(x.id);
     const st = w.tasks[x.id].status;
-    stack[j] = pending(t).some((a) => a.taskId === x.id)
+    stack[j] = awaiting.has(x.id)
       ? 3
       : st === "awaiting_qc"
         ? 6
@@ -2030,13 +2036,16 @@ function syncGraph(fresh) {
               : st === "ready"
                 ? 5
                 : 4;
-    summary[j] = st + " · " + (run?.latestText || x.acceptanceCriteria[0]);
+    // Diagnosis and synthesis nodes have no implementation criteria.
+    const criteria = x.acceptanceCriteria ?? [];
+    summary[j] = st + " · " + (run?.latestText || criteria[0] || x.title);
     logs[j] = [
       {
         who: j,
         at: "—",
         text:
-          x.description + "\nCriteria · " + x.acceptanceCriteria.join(" · "),
+          (x.description || x.title) +
+          (criteria.length ? "\nCriteria · " + criteria.join(" · ") : ""),
       },
     ];
   }
@@ -2111,6 +2120,7 @@ function syncGraph(fresh) {
 // Keep unsent text in memory even when the host's opt-in storage is unavailable.
 // Node positions can change. A message always belongs to one task ID.
 const drafts = new Map(),
+  sending = new Set(),
   planPanels = new Map();
 const stepKey = (s, taskId) => "step/" + s.key + "/" + taskId;
 const running = (s, taskId) =>
@@ -2270,6 +2280,8 @@ function renderDrafts() {
     action(buttons, "Delete", async () => {
       const prior = d.value;
       await editDraft(key, null, true);
+      // The dialog may have closed and the owner resumed editing this draft.
+      if (d.value !== null) return renderDrafts();
       if (d.error) d.value = prior;
       else {
         if (key === homeKey) {
@@ -2322,7 +2334,14 @@ $("draftDays").onchange = async (e) => {
   }
 };
 
+const homeProfile = () => snapshot.profiles[current] ?? snapshot.defaultProfile;
+function showHomeModel() {
+  const { home, models } = homeProfile();
+  $("model").textContent =
+    home?.label ?? home?.model ?? snapshot.homePlanner ?? models.planner.model;
+}
 function choices() {
+  showHomeModel();
   const key = "home/" + current;
   if (homeKey !== key) {
     homeKey = key;
@@ -2362,41 +2381,42 @@ function openScope(s) {
   document.body.classList.remove("home");
   syncGraph(true);
   showHome(false);
+  if (s.data.runs.some((r) => r.sessionId)) void poll();
 }
-async function refresh() {
-  if (refreshing) {
-    queued = true;
-    return refreshing;
-  }
-  refreshing = (async () => {
-    do {
-      queued = false;
-      const data = await api("overview"),
-        key = JSON.stringify(data);
-      if (key === previous) continue;
-      snapshot = data;
-      current = current || data.projects[0]?.id || "";
-      for (const p of data.projects)
-        for (const t of p.tasks) {
-          const { id: code, title } = t.workflow.definition,
-            k = p.id + "/" + code;
-          const s = scopes.get(k) || { key: k, project: p.id, code, title };
-          s.data = t;
-          scopes.set(k, s);
-        }
-      $("model").textContent = data.model.model;
-      choices();
-      window.renderHomeUpdates?.();
-      renderInbox();
-      if (active) syncGraph(false);
-      previous = key;
-    } while (queued);
-  })();
-  try {
-    await refreshing;
-  } finally {
-    refreshing = null;
-  }
+// Coalesce notifications during a read into one trailing read. Each caller
+// waits for its own snapshot, even if updates keep arriving faster than reads.
+function refresh() {
+  if (!refreshing) return readOverview();
+  return (queued ??= refreshing.then(readOverview, readOverview));
+}
+function readOverview() {
+  queued = null;
+  const activity = active && !activeHome() ? target(active) : null;
+  refreshing = api("overview", { activity })
+    .then(applyOverview)
+    .finally(() => {
+      if (!queued) refreshing = null;
+    });
+  return refreshing;
+}
+function applyOverview(data) {
+  const key = JSON.stringify(data);
+  if (key === previous) return;
+  snapshot = data;
+  current = current || data.projects[0]?.id || "";
+  for (const p of data.projects)
+    for (const t of p.tasks) {
+      const { id: code, title } = t.workflow.definition,
+        k = p.id + "/" + code;
+      const s = scopes.get(k) || { key: k, project: p.id, code, title };
+      s.data = t;
+      scopes.set(k, s);
+    }
+  choices();
+  window.renderHomeUpdates?.();
+  renderInbox();
+  if (active && !activeHome()) syncGraph(false);
+  previous = key;
 }
 async function toggleRun() {
   try {
@@ -2432,6 +2452,10 @@ async function sendNode(j, input, timing) {
     )
   )
     return;
+  // A graph rebuild can replace the form before the command is acknowledged.
+  const currentIndex = () =>
+    active === s ? specs.findIndex((spec) => spec.id === taskId) : -1;
+  sending.add(key);
   input.readOnly = true;
   try {
     await api("agents.command", {
@@ -2445,13 +2469,14 @@ async function sendNode(j, input, timing) {
     });
     if (drafts.get(key)?.value === prior) {
       await editDraft(key, null);
-      if (active === s && !drafts.get(key)?.value && specs[j]?.id === taskId) {
-        const source = $("cell" + j)?.querySelector("textarea");
+      const index = currentIndex();
+      if (index >= 0 && !drafts.get(key)?.value) {
+        const source = $("cell" + index)?.querySelector("textarea");
         if (source) {
           source.value = "";
           source.oninput();
         }
-        if (overlay.open && focusJob === j) {
+        if (overlay.open && focusJob === index) {
           $("focusInput").value = "";
           $("focusInput").oninput();
         }
@@ -2461,7 +2486,9 @@ async function sendNode(j, input, timing) {
   } catch (e) {
     show("Message failed", e.message);
   } finally {
-    input.readOnly = false;
+    sending.delete(key);
+    const source = $("cell" + currentIndex())?.querySelector("textarea");
+    if (source) source.readOnly = false;
   }
 }
 document.addEventListener("click", (e) => {
@@ -2519,8 +2546,16 @@ async function submitBatch(input, panel) {
   }
   await showLaunch(response);
 }
-async function showLaunch(response){
-  await refresh();
+async function showLaunch(response) {
+  // The launch receipt is authoritative even when the next overview fails.
+  try {
+    await refresh();
+  } catch (error) {
+    hubMessage(
+      "Could not refresh the inbox. Check these launch results before retrying. " +
+        error.message,
+    );
+  }
   for (const r of response.results) {
     const label = r.started
       ? "Started"
@@ -2769,6 +2804,10 @@ $("hubForm").onsubmit = async (e) => {
     key = homeKey;
   if (!text || hubInput.readOnly) return;
   if (window.routeHomeChoice?.(text)) return;
+  // Bind the reply to the project and model route selected at send time.
+  const { routing } = homeProfile();
+  const conversation = conversations.get(key);
+  const context = conversation && conversation.routing === routing ? conversation.turns : [];
   hubInput.readOnly = true;
   hubMessage(text, true);
   const automatic=autoStart.checked;
@@ -2779,13 +2818,18 @@ $("hubForm").onsubmit = async (e) => {
       autoStart:automatic,follow:automatic&&autoFollow.checked,
       text,
       current,
-      context: conversation.slice(-6),
+      routing,
+      context,
       query: $("attachedQuery").value,
     });
-    conversation.push(
-      text,
-      (r.message + " " + JSON.stringify(r.tasks)).slice(0, 1000),
-    );
+    conversations.set(key, {
+      routing,
+      turns: [
+        ...context.slice(-4),
+        text.slice(0, 1000),
+        (r.message + " " + JSON.stringify(r.tasks)).slice(0, 1000),
+      ],
+    });
     if(r.launch){
       hubMessage(r.message);
       await showLaunch(r.launch);
@@ -2852,9 +2896,7 @@ async function poll() {
       $("drafts").disabled = false;
       hubInput.readOnly = false;
     }
-    const activeProfile=snapshot.profiles[current]??snapshot.defaultProfile;
-    const homeModel=activeProfile?.home;
-    $("model").textContent=homeModel?.label??homeModel?.model??snapshot.homePlanner??(activeProfile?.models.planner||snapshot.model).model;
+    showHomeModel();
   } catch (e) {
     $("model").textContent = e.message;
   }
@@ -3126,10 +3168,10 @@ function inspect(j, runId, s = active, spec = specs[j]) {
           fact(body, "Commit", r.action?.headSha || r.sha);
         const criteria = section(
           body,
-          "Criteria · " + spec.acceptanceCriteria.length,
+          "Criteria · " + (spec.acceptanceCriteria?.length ?? 0),
           true,
         );
-        spec.acceptanceCriteria.forEach((x, i) => {
+        spec.acceptanceCriteria?.forEach((x, i) => {
           const f = report?.checks?.find((a) => a.id === i + 1);
           fact(
             criteria,
@@ -3197,7 +3239,7 @@ function inspect(j, runId, s = active, spec = specs[j]) {
           );
         else fact(ev, "Host", r ? "No sealed evidence" : "No run yet");
         const context = section(body, "Context", !r);
-        element(context, "pre", spec.description);
+        element(context, "pre", spec.description || spec.title);
         for (const dep of spec.dependsOn || [])
           fact(
             context,
