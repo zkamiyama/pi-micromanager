@@ -68,8 +68,9 @@ For an implementation attempt:
    `ready` under the configured attempt budget with bounded prior evidence.
 5. A **fresh** read-only QC Pi Run calls `mm_qc_report` with a typed verdict.
    The host checks that its source SHA did not change and reruns the tests.
-   Host test failure overrides a model's PASS. A missing/contradictory QC
-   report pauses Autopilot, never fabricates a PASS.
+   Host test failure overrides a model's PASS. A missing QC report pauses
+   Autopilot unless Durable reinspection is enabled below. Contradictory
+   reports always stop the workflow.
 6. The deterministic engine finalizes the matching
    `(runId, headSha, criteriaRevision, attempt)` and honors every armed
    human barrier before admitting a new rework attempt.
@@ -110,6 +111,23 @@ in-flight verification before SQLite disposal, and gates native Session
 creation/configuration/prompt delivery on the host lifetime signal. Workflow transitions are idempotent under durable
 command IDs; a Run can be sealed after crash recovery only if its specific
 workflow transition and evidence were committed.
+
+### One read-only QC reinspection
+
+When the owner enables Durable recovery, one new QC session may inspect
+the same commit after the original session has a proven successful input
+outcome and no recorded verdict. The original review retains its read
+lease. The second review has a stable, separate Run ID, the original frozen
+prompt, model, workspace, criteria and SHA, and must collect its own read
+receipts. Workflow, reviewer and host capacity limits still apply.
+
+Interrupted or uncertain runs, a changed snapshot and a barrier pinned to
+a different Run ID stop reinspection. A barrier targeting the next verdict
+applies to the replacement. The host records a missing-report receipt and
+seals both reviews only after committing the replacement verdict. The DAG
+counts one QC round and no extra implementation attempt. A second missing
+report requests escalation and pauses the workflow. A scheduler restart
+cannot issue a third review.
 
 ## Operator boundaries
 

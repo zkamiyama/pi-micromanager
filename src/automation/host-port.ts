@@ -16,7 +16,8 @@ import {automaticTaskContract,type TaskState,type WorkflowInstance} from "../cor
 import type { AgentBinding, AgentRegistry, Reservation, Seat } from "../runtime/registry.js";
 import type { PiSessionBridge } from "../runtime/session-bridge.js";
 import {isDurableSession,type DurableRunHost} from "../runtime/durable-runner.js";
-import type { AgentRuntime } from "./ledger.js";
+import {assertRecoveryJob} from "./report-recovery.js";
+import type { AgentRuntime, AutopilotLedger } from "./ledger.js";
 import type { ExecutorPort, LaunchJob } from "./engine.js";
 import { finalMergeShas } from "./final-sources.js";
 
@@ -31,6 +32,7 @@ export interface HostPortOptions {
   host:ServerPluginActivationContext;
   workflows:WorkflowStore;
   agents:AgentRegistry;
+  ledger?:AutopilotLedger;
   /** Production routes new Workflows to Durable; legacy fixtures and
    * persisted pi-web profiles keep the host-native session path. */
   durable?:DurableRunHost;
@@ -71,6 +73,18 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
 } {
   const {host,workflows,agents,probe,notify}=options;
   const assertActive=()=>host.lifetimeSignal.throwIfAborted();
+  function assertReviewRecovery(job:LaunchJob,current:WorkflowInstance):void{
+    const task=current.tasks[job.taskId];
+    if(!task||job.kind!=="qc"||job.seat!=="qc"||!options.durable||!options.ledger||
+      options.getRuntime?.(job.projectId,job.orchestraWorkspaceId,job.workflowId)!=="durable"||
+      !options.ledger.get(job.projectId,job.orchestraWorkspaceId,job.workflowId)?.config.recovery)
+      throw Error("Stale or invalid Task admission");
+    const source=agents.getRun(job.projectId,job.orchestraWorkspaceId,job.workflowId,
+      options.validateRun(task,job.seat));
+    if(!source)throw Error("Original QC Run is missing");
+    options.durable.assertProvedCompleted(source);
+    assertRecoveryJob(options.ledger,current,source,job);
+  }
   async function workspace(projectId:string,workspaceId:string){
     const api=options.getWorkspaces();
     if(!api)throw new Error("PI WEB workspaces capability unavailable");
@@ -115,7 +129,9 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
     async launch(job:LaunchJob){
       const admitted=()=>{
         assertActive();options.assertAdmitted?.(job);
-        assertAutomaticDiagnosisJob(job,workflows.get(job.projectId,job.orchestraWorkspaceId,job.workflowId));
+        const current=workflows.get(job.projectId,job.orchestraWorkspaceId,job.workflowId);
+        assertAutomaticDiagnosisJob(job,current);
+        if(job.runId.startsWith("recheck-"))assertReviewRecovery(job,current);
         if(job.diagnosticBudget&&options.getRuntime?.(job.projectId,job.orchestraWorkspaceId,job.workflowId)!=="durable")
           throw new Error("Native runtime cannot enforce diagnostic episode budgets");
       };
@@ -151,7 +167,7 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
           a.status==="planning"&&internalRunId("plan",a.id)===job.runId);
         if(!amendment||job.seat!=="planner")
           throw new Error("Stale/invalid Sol planning Run");
-      }else if(options.validateRun(task,job.seat)!==job.runId)
+      }else if(!job.runId.startsWith("recheck-")&&options.validateRun(task,job.seat)!==job.runId)
         throw new Error("Stale or invalid Task admission");
       const reservation:Reservation={
         projectId:job.projectId,orchestraWorkspaceId:job.orchestraWorkspaceId,
@@ -224,7 +240,9 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
     async resumeUnstarted(binding,job,assertAdmitted){
       const admitted=()=>{
         assertActive();assertAdmitted();
-        assertAutomaticDiagnosisJob(job,workflows.get(job.projectId,job.orchestraWorkspaceId,job.workflowId));
+        const current=workflows.get(job.projectId,job.orchestraWorkspaceId,job.workflowId);
+        assertAutomaticDiagnosisJob(job,current);
+        if(job.runId.startsWith("recheck-"))assertReviewRecovery(job,current);
         if(job.diagnosticBudget&&!isDurableSession(binding.sessionId))throw new Error("Diagnostic recovery requires Durable");
       };
       admitted();
@@ -240,7 +258,7 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
       if(job.kind==="planning"){
         if(!current.amendments.some(a=>a.status==="planning"&&a.targetTaskId===job.taskId&&
           internalRunId("plan",a.id)===job.runId))throw new Error("Recovery intervention changed");
-      }else if(options.validateRun(task,job.seat)!==job.runId)
+      }else if(!job.runId.startsWith("recheck-")&&options.validateRun(task,job.seat)!==job.runId)
         throw new Error("Recovery Task admission changed");
       const ws=job.kind==="implementation"||job.kind==="qc"||job.kind==="diagnosis"?
         await linkedWorktree(job.projectId,job.workspaceId):await workspace(job.projectId,job.workspaceId);

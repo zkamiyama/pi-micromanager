@@ -434,7 +434,7 @@ const plugin:PiWebServerPlugin={
     }
   }
   const executor=createHostExecutor({
-      host,workflows:store,agents,durable,
+      host,workflows:store,agents,ledger,durable,
       getRuntime:(p,o,w)=>ledger.get(p,o,w)?.config.runtime??"pi-web",
       getSessions:()=>sessions,getWorkspaces:()=>workspaces,probe,
       validateRun:plannedRunId,notify:notifyRun,

@@ -8,6 +8,7 @@ import { StaleControlError, AutopilotLedger, type AutopilotConfig, type ModelPro
 
 import {makeContract,protocol,type Contract} from "./quality.js";
 import { markFailure } from "./counsel.js";
+import {assertRecoveryJob,assertReviewIdentity,missingQc,recoveryJob,recoveryRunId} from "./report-recovery.js";
 import { finalMergeShas } from "./final-sources.js";
 export type JobKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning";
 export interface LaunchJob {
@@ -38,6 +39,8 @@ export interface ExecutorPort {
   checkSnapshot?(binding:AgentBinding,expectedSha:string):Promise<void>;
   /** Re-read an already settled Pi Session's durable report without replaying a turn. */
   recoverReport?(binding:AgentBinding):Promise<void>;
+  /** A second proven settlement without a verdict needs operator or Supervisor review. */
+  exhaustedReport?(record:AutopilotRecord,workflow:WorkflowInstance,taskId:string,runId:string):Promise<void>;
   /** Host-owned persisted Durable proof, required before using any report. */
   assertCompleted?(binding:AgentBinding):void;
   onTransition?(binding:AgentBinding):void;
@@ -328,9 +331,17 @@ export class AutopilotEngine {
       const evidence=this.ledger.evidence(binding);
       if(!evidence)throw new Error("Committed automation action has no evidence receipt");
       const sealed=this.agents.seal(p,o,binding.sessionId!,evidence.ref);
+      this.sealReportSource(sealed);
       this.recoverInconclusivePause(record,current,[sealed]);
       this.port.onTransition?.(sealed);
       return;
+    }
+    // The registry and Workflow have different transactions. A crash can leave
+    // the original read lease open after the replacement was already sealed.
+    for(const source of known.filter(b=>b.phase==="settled"&&b.seat==="qc"&&b.runId.startsWith("qc-"))){
+      const id=recoveryRunId(source.runId);
+      const retry=known.find(b=>b.runId===id&&b.phase==="sealed");
+      if(retry&&this.sealReportSource(retry))return;
     }
     // A previous process may have sealed the Run just before the pause write.
     if(this.recoverInconclusivePause(record,current,known))return;
@@ -416,6 +427,11 @@ export class AutopilotEngine {
       const kind=binding.seat==="qc"&&task.spec.kind==="implementation"?"qc":kindOf(task);
       const desired=expectedRunId(task);
       if(binding.runId!==desired)continue; // Historical settled Run, not current attempt.
+      if(kind==="qc"&&task.status==="awaiting_qc"&&record.config.recovery&&
+        (!this.ledger.report(binding)||this.ledger.evidence(binding)?.kind===missingQc)){
+        if(await this.reinspect(record,current,task,binding,known))return;
+        continue;
+      }
       if(kind==="implementation"&&task.status==="running"||
         kind==="qc"&&task.status==="awaiting_qc"||
         (kind==="diagnosis"||kind==="synthesis")&&task.status==="running"){
@@ -643,6 +659,62 @@ export class AutopilotEngine {
       }
     }
   }
+  /** A completed Durable input is final. Only the independent, read-only QC
+   * can be repeated, once, for this exact pending implementation. */
+  private async reinspect(record:AutopilotRecord,current:WorkflowInstance,task:TaskState,
+    source:AgentBinding,known:AgentBinding[]):Promise<boolean>{
+    if(!this.port.assertCompleted||!this.port.checkSnapshot)
+      throw Error("QC reinspection needs Durable completion and Git proof");
+    this.port.assertCompleted(source);
+    const job=recoveryJob(this.ledger,current,source);
+    const retry=known.find(b=>b.runId===job.runId);
+    if(!retry){
+      if(workflowCapacity(current,known,record.config.maxConcurrentRuns).full||
+        reviewerSlots(current,known)>=current.definition.maxParallelByRole.reviewer)return false;
+      await this.port.checkSnapshot(source,job.headSha!);
+      if(this.stopping)return true;
+      this.ledger.assertCurrent(record);
+      if(this.workflow.get(record.projectId,record.orchestraWorkspaceId,record.workflowId).revision!==current.revision)
+        return true;
+      this.ledger.sealEvidence(source,missingQc,"No structured verdict. Fresh read-only QC "+job.runId+" at "+job.headSha);
+      assertRecoveryJob(this.ledger,current,source,job);
+      const launched=await this.launch({...job,controlGeneration:record.generation});
+      if(launched)this.ledger.setProgress(record,true,"Rechecking "+task.spec.id+" after missing QC report");
+      return true;
+    }
+    if(retry.phase==="running")return false;
+    if(retry.phase!=="settled")throw Error("QC reinspection needs Run reconciliation ("+retry.phase+")");
+    assertReviewIdentity(retry,job);
+    assertRecoveryJob(this.ledger,current,source,this.ledger.launchFor(retry));
+    this.port.assertCompleted(retry);
+    if(!this.ledger.report(retry)){
+      this.ledger.assertCurrent(record);
+      await this.port.exhaustedReport?.(record,current,task.spec.id,retry.runId);
+      throw Error("QC report still missing after read-only reinspection of "+task.spec.id+"; human review required");
+    }
+    await this.finalize(record,current,task,retry,"qc");
+    return true;
+  }
+  /** Release the original lease only against the replacement's committed QC. */
+  private sealReportSource(retry:AgentBinding):boolean{
+    if(!retry.runId.startsWith("recheck-"))return false;
+    const {projectId:p,orchestraWorkspaceId:o,workflowId:w}=retry;
+    const action=this.ledger.preparedTransition(retry)?.action;
+    if(action?.type!=="qc_finalized"||action.runId!==retry.runId||action.taskId!==retry.taskId||
+      !this.workflow.wasApplied(p,o,w,"auto:complete:"+retry.runId))
+      throw Error("Missing committed QC replacement receipt");
+    const original=internalRunId("qc",retry.taskId,action.attempt);
+    const source=this.agents.getRun(p,o,w,original);
+    if(!source||recoveryRunId(original)!==retry.runId||source.taskId!==retry.taskId)
+      throw Error("QC replacement lost its source identity");
+    if(source.phase==="sealed")return false;
+    const evidence=this.ledger.evidence(source);
+    if(source.phase!=="settled"||evidence?.kind!==missingQc||evidence.sessionId!==source.sessionId)
+      throw Error("QC replacement lost its original missing-report evidence");
+    const sealed=this.agents.seal(p,o,source.sessionId!,evidence.ref);
+    this.port.onTransition?.(sealed);
+    return true;
+  }
   private recoverInconclusivePause(record:AutopilotRecord,current:WorkflowInstance,
     bindings:readonly AgentBinding[]):boolean{
     if(!record.config.quality)return false;
@@ -731,6 +803,7 @@ export class AutopilotEngine {
     this.act(record,current,prepared.action,"auto:complete:"+binding.runId);
     // Seal the settled Pi Run only AFTER authoritative workflow/evidence persist.
     const sealed=this.agents.seal(p,o,binding.sessionId!,evidence.ref);
+    this.sealReportSource(sealed);
     if(record.config.quality&&prepared.action.type==="qc_finalized"&&prepared.action.verdict==="inconclusive")
       this.ledger.pauseInconclusiveOnce(record,sealed);
     this.port.onTransition?.(sealed);
