@@ -429,6 +429,7 @@ try {
   assert.deepEqual(errors, []);
   if (!live) {
     await checkHomeRouting(p);
+    await checkClarifications(p);
     await checkSupervision(p);
     await checkRecovery(p);
     await checkInbox(p);
@@ -888,4 +889,68 @@ async function checkHomeRouting(p) {
   await p.unroute("**/api/home.decide", trap);
   await p.reload();
   console.log("PASS Home question routing and combined completion");
+}
+
+async function checkClarifications(p) {
+  const overview = async (route) => {
+    const json = await (await route.fetch()).json();
+    const project = json.projects[0],
+      base = project.tasks[0];
+    project.tasks = [0, 1].map((index) => {
+      const t = structuredClone(base);
+      t.workflow.definition.id = "wk-route-" + index;
+      t.home = {
+        goal: "Convert units",
+        history: [],
+        posts: [
+          {
+            id: "clarify" + index,
+            kind: "clarification",
+            taskId: "step-1",
+            title: "Convert units",
+            previousAnswer: "hours",
+            blockedCount: index,
+            criteria: ["Use the same unit"],
+            question: "Which unit?",
+            options: [{ id: "clarify", label: "Answer this step" }],
+          },
+        ],
+      };
+      return t;
+    });
+    await route.fulfill({ json });
+  };
+  const messages = [];
+  const trap = async (route) => {
+    messages.push(route.request().postDataJSON());
+    await route.fulfill({ json: { recorded: true } });
+  };
+  await p.route("**/api/overview", overview);
+  await p.route("**/api/plan", trap);
+  await p.route("**/api/home.decide", trap);
+  await p.reload();
+  const row = p.locator('[data-workflow="alpha/wk-route-1"]');
+  await row.getByText("Review previous answer").click();
+  assert.equal(await row.getByLabel(/^Clarify /).inputValue(), "hours");
+  await row.getByLabel(/^Clarify /).fill("minutes");
+  await row.getByText("Review shared answer (2 steps)").click();
+  await p.locator("#actions button").waitFor();
+  assert.match(await p.textContent("#detail"), /wk-route-1/);
+  assert.match(await p.textContent("#detail"), /wk-route-0/);
+  assert.equal(messages.length, 0);
+  await p.click("#actions button");
+  for (let i = 0; i < 50 && messages.length < 2; i++)
+    await p.waitForTimeout(100);
+  assert.deepEqual(
+    messages.map((m) => [m.workflowId, m.choice, m.answer]),
+    [
+      ["wk-route-1", "clarify", "minutes"],
+      ["wk-route-0", "clarify", "minutes"],
+    ],
+  );
+  console.log("PASS Home confirmation and scoped answers", messages.length);
+  await p.unroute("**/api/overview", overview);
+  await p.unroute("**/api/plan", trap);
+  await p.unroute("**/api/home.decide", trap);
+  await p.reload();
 }

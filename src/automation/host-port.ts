@@ -116,8 +116,8 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
   return {
     policyFingerprint:()=>createHash("sha256").update(JSON.stringify(host.dataDirectory?productionPolicy(host.dataDirectory)??null:null)).digest("hex"),
     ownerFacts:bindings=>options.durable?.ownerFacts?.(bindings)??"",
-    waiting:b=>!!options.durable?.waiting(b),
-    queued:b=>!!options.durable?.queued(b),
+    waiting:b=>!!options.durable?.waiting?.(b),
+    queued:b=>!!options.durable?.queued?.(b),
     async continueInput(b,r,g){
       const {ledger,durable}=options;
       if(!ledger||!durable)throw Error("Missing input authority");
