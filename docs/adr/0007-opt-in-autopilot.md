@@ -112,6 +112,16 @@ creation/configuration/prompt delivery on the host lifetime signal. Workflow tra
 command IDs; a Run can be sealed after crash recovery only if its specific
 workflow transition and evidence were committed.
 
+### Durable handoff acknowledgement
+
+When recovery is enabled, the scheduler records a QC acknowledgement
+once it observes an admitted review session running or settled. It verifies
+the sealed implementation, its command receipt, successful host checks,
+attempt, criteria revision and commit against the frozen QC input. Restart
+can recreate a missing acknowledgement from the same session without
+resubmitting the prompt. The acknowledgement means the runtime received
+work. A typed verdict and the independent host checks are still required.
+
 ### One read-only QC reinspection
 
 When the owner enables Durable recovery, one new QC session may inspect

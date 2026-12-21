@@ -1,8 +1,9 @@
 /** A failed handoff is never a QC verdict. A new reviewer must collect its own evidence. */
 import {isDeepStrictEqual} from "node:util";
 import {internalRunId} from "../core/identifiers.js";
+import type {WorkflowStore} from "../core/store.js";
 import type {WorkflowInstance} from "../core/workflow.js";
-import type {AgentBinding} from "../runtime/registry.js";
+import type {AgentBinding,AgentRegistry} from "../runtime/registry.js";
 import type {LaunchJob} from "./engine.js";
 import type {AutopilotLedger} from "./ledger.js";
 import {digest} from "./quality.js";
@@ -10,10 +11,14 @@ import {digest} from "./quality.js";
 // Separate from impl-, qc-, task- and plan-, including for maximal-length Task IDs.
 export const recoveryRunId=(original:string)=>"recheck-"+digest(original).slice(0,48);
 export const missingQc="missing-qc";
+export function assertDurableReview(binding:AgentBinding):void{
+  if(!binding.sessionId||!/^durable:[0-9a-f]{64}$/.test(binding.sessionId))
+    throw Error("QC reinspection requires a Durable session");
+}
 
 export function assertReviewIdentity(binding:AgentBinding,job:LaunchJob):void{
   if(!binding.requestId.startsWith("auto:")||binding.seat!=="qc"||job.kind!=="qc"||
-    !binding.sessionId?.startsWith("durable:")||binding.abortRequested||
+    !binding.sessionId||binding.abortRequested||
     (binding.latestKind==="agent_settled"&&binding.latestText==="Agent interrupted"))
     throw Error("Automatic QC requires an uninterrupted Durable review");
   for(const k of ["projectId","orchestraWorkspaceId","workflowId","taskId","workspaceId","runId","seat"] as const)
@@ -24,6 +29,7 @@ export function assertReviewIdentity(binding:AgentBinding,job:LaunchJob):void{
 export function recoveryJob(ledger:AutopilotLedger,workflow:WorkflowInstance,
   source:AgentBinding):LaunchJob{
   const task=workflow.tasks[source.taskId],pending=task?.pendingWork;
+  assertDurableReview(source);
   if(task?.status!=="awaiting_qc"||task.spec.kind!=="implementation"||!pending||
     workflow.definition.id!==source.workflowId||pending.attempt!==task.attempts||
     source.runId!==internalRunId("qc",source.taskId,pending.attempt)||source.phase!=="settled"||
@@ -49,4 +55,74 @@ export function assertRecoveryJob(ledger:AutopilotLedger,workflow:WorkflowInstan
   if(evidence?.kind!==missingQc||evidence.sessionId!==source.sessionId||
     !isDeepStrictEqual(frozen,recoveryJob(ledger,workflow,source)))
     throw Error("Recovery Run differs from the missing QC receipt");
+}
+
+const ackStage="qc-ack";
+type Ack={at:number;sessionId:string;implementation:string;ref:string;headSha:string;attempt:number;criteriaRevision:number};
+
+/** ACK means the host observed a real QC session accept work. It is not a verdict. */
+export function acknowledgeQc(ledger:AutopilotLedger,store:WorkflowStore,agents:AgentRegistry,
+  current:WorkflowInstance,binding:AgentBinding):void{
+  const task=current.tasks[binding.taskId],pending=task?.pendingWork;
+  if(task?.status!=="awaiting_qc"||task.spec.kind!=="implementation"||!pending||
+    !["running","settled"].includes(binding.phase)||!binding.sessionId||
+    binding.abortRequested||binding.latestKind==="agent_settled"&&binding.latestText==="Agent interrupted")return;
+  const original=internalRunId("qc",binding.taskId,pending.attempt);
+  if(binding.runId!==original&&binding.runId!==recoveryRunId(original))return;
+  const job=ledger.launchFor(binding);
+  assertReviewIdentity(binding,job);
+  const implementation=internalRunId("impl",binding.taskId,pending.attempt);
+  const {projectId:p,orchestraWorkspaceId:o,workflowId:w}=binding;
+  const writer=agents.getRun(p,o,w,implementation);
+  if(!writer||writer.phase!=="sealed"||writer.taskId!==binding.taskId||writer.seat!=="implementer"||
+    !writer.requestId.startsWith("auto:")||current.definition.id!==w||
+    !store.wasApplied(p,o,w,"auto:complete:"+implementation))
+    throw Error("QC handoff has no sealed implementation receipt");
+  const proof=ledger.evidence(writer),action=ledger.preparedTransition(writer)?.action;
+  if(proof?.kind!=="implementation"||proof.ref!==writer.evidenceRef||proof.sessionId!==writer.sessionId||
+    action?.type!=="implementation_finished"||action.taskId!==binding.taskId||!action.testsPassed||
+    action.headSha!==pending.headSha||action.criteriaRevision!==pending.criteriaRevision||
+    pending.attempt!==task.attempts||job.headSha!==pending.headSha||
+    (job.contract&&job.contract.attempt!==pending.attempt))
+    throw Error("QC handoff differs from the verified implementation");
+  const facts={sessionId:binding.sessionId,implementation,ref:proof.ref,...pending};
+  const matches=()=>{
+    const row=ledger.qualityReceipt(binding,ackStage);
+    if(!row)return false;
+    const {at,...recorded}=JSON.parse(row) as Ack;
+    if(!Number.isSafeInteger(at)||!isDeepStrictEqual(recorded,facts))
+      throw Error("QC receipt conflicts with this handoff");
+    return true;
+  };
+  if(matches())return;
+  try{ledger.recordQuality(binding,ackStage,JSON.stringify({at:Date.now(),...facts}));}
+  catch(error){if(!matches())throw error;} // A competing observation may have won the insert.
+}
+
+type HandoffEvent={at:number;taskId:string;runId:string;role:"host";event:"qc_ack"|"recheck"|"recovered";summary:string};
+/** The projection intentionally excludes prompts, reports and test output. */
+export function recoveryHandoffs(ledger:AutopilotLedger,known:readonly AgentBinding[],limit=100):HandoffEvent[]{
+  const rows:HandoffEvent[]=[];
+  for(const b of known){
+    if(b.seat!=="qc"||!b.sessionId||!b.requestId.startsWith("auto:"))continue;
+    const ack=ledger.qualityReceipt(b,ackStage);
+    if(!ack)continue;
+    let data:Ack;
+    try{data=JSON.parse(ack) as Ack;}catch{continue;}
+    if(!data||typeof data!=="object")continue;
+    const {at,sessionId,headSha,attempt}=data;
+    if(sessionId!==b.sessionId||!Number.isSafeInteger(at)||!Number.isSafeInteger(attempt)||typeof headSha!=="string"||!/^[a-f0-9]{40,64}$/.test(headSha))continue;
+    const base={taskId:b.taskId,runId:b.runId,role:"host" as const};
+    rows.push({...base,at,event:"qc_ack",summary:"QC accepted attempt "+attempt+" at "+headSha.slice(0,12)});
+    const evidence=ledger.evidence(b);
+    if(evidence?.sessionId!==sessionId)continue;
+    if(evidence.kind===missingQc)
+      rows.push({...base,at:Date.parse(evidence.createdAt),event:"recheck",summary:"No verdict. Requested one read-only recheck."});
+    if(b.phase==="sealed"&&b.runId.startsWith("recheck-")&&evidence.kind==="qc"&&evidence.ref===b.evidenceRef){
+      const action=ledger.preparedTransition(b)?.action;
+      if(action?.type==="qc_finalized"&&action.runId===b.runId&&action.headSha===headSha)
+        rows.push({...base,at:Date.parse(evidence.createdAt),event:"recovered",summary:"Read-only recheck returned "+action.verdict});
+    }
+  }
+  return rows.sort((a,b)=>b.at-a.at).slice(0,limit);
 }

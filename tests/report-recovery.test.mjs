@@ -9,7 +9,7 @@ import {AutopilotLedger} from "../dist/automation/ledger.js";
 import {AutopilotEngine} from "../dist/automation/engine.js";
 import {createHostExecutor} from "../dist/automation/host-port.js";
 import {digest} from "../dist/automation/quality.js";
-import {recoveryRunId} from "../dist/automation/report-recovery.js";
+import {recoveryRunId,recoveryHandoffs} from "../dist/automation/report-recovery.js";
 
 const sha="c".repeat(40),writer="impl-api-1",review="qc-api-1",repeat=recoveryRunId(review);
 const scope=["p","o","wf"];
@@ -17,7 +17,7 @@ const models=Object.fromEntries(["implementer","qc","architect","planner"].map(m
 
 // Real reservation, launch, handoff, CAS and restart paths. Model, Git and test
 // execution are simulated to inject specific faults without using credentials.
-async function setup(t){
+async function setup(t,{dropAck=false}={}){
   const dir=mkdtempSync(join(tmpdir(),"mm-reinspection-"));
   let engine,store,registry,ledger,port;
   const x={head:sha,admit:true,launches:[],escalations:[],testsPassed:true};
@@ -67,7 +67,15 @@ async function setup(t){
   ledger.save(...scope,{models,maxAttempts:1,maxConcurrentRuns:1,workspaces:{api:"linked"},
     recovery:{supervisor:models.architect},test:{file:"node",args:["--test"]}});
   ledger.setStatus(...scope,true,"running");
-  await tick();await tick();settle(writer);await tick();await tick();
+  await tick();await tick();settle(writer);await tick();
+  if(dropAck){
+    const save=ledger.recordQuality.bind(ledger);
+    ledger.recordQuality=(binding,stage,text)=>{
+      if(stage==="qc-ack")throw Error("Crash between QC acceptance and ACK");
+      save(binding,stage,text);
+    };
+  }
+  await tick();
   assert.equal(run(review)?.phase,"running",state().status);
   return Object.assign(x,{run,wf,tick,state,settle,restart:async()=>{await close();start();}});
 }
@@ -170,3 +178,50 @@ for(const failure of [review,repeat]){
     assert.equal(x.launches.length,3);
   });
 }
+
+for(const afterSettlement of [false,true]){
+  test("Restart reconstructs the missing dispatch ACK "+(afterSettlement?"after":"before")+" QC settlement",async t=>{
+    const x=await setup(t,{dropAck:true});
+    assert.equal(x.state().enabled,false);
+    assert.equal(x.ledger.qualityReceipt(x.run(review),"qc-ack"),undefined);
+    if(afterSettlement)x.settle(review,"pass");
+    await x.restart();
+    x.ledger.setStatus(...scope,true,"restart");
+    await x.tick();
+    const receipt=x.ledger.qualityReceipt(x.run(review),"qc-ack");
+    const {at,...ack}=JSON.parse(receipt);
+    assert.ok(Number.isSafeInteger(at));
+    assert.deepEqual(ack,{sessionId:x.run(review).sessionId,implementation:writer,
+      ref:x.run(writer).evidenceRef,headSha:sha,attempt:1,criteriaRevision:0});
+    assert.equal(x.wf().tasks.api.status,afterSettlement?"passed":"awaiting_qc");
+    await x.tick();await x.tick();
+    assert.equal(x.ledger.qualityReceipt(x.run(review),"qc-ack"),receipt);
+    assert.deepEqual(x.launches.map(l=>l.id),[writer,review]);
+  });
+}
+
+test("The host timeline distinguishes accepted review from a replacement verdict",async t=>{
+  const x=await setup(t);
+  const history=()=>recoveryHandoffs(x.ledger,x.registry.listWorkflow(...scope));
+  assert.deepEqual(history().map(e=>[e.event,e.runId]),[["qc_ack",review]]);
+  x.settle(review);await x.tick();
+  assert.deepEqual(history().map(e=>e.event).sort(),["qc_ack","qc_ack","recheck"]);
+  x.settle(repeat,"fail");await x.tick();
+  const event=history().find(e=>e.event==="recovered");
+  assert.equal(event.runId,repeat);
+  assert.equal(event.role,"host");
+  assert.match(event.summary,/fail/);
+  assert.doesNotMatch(JSON.stringify(history()),/Reviewed independently|fixture suite|durable:/);
+});
+
+test("An ACK for a different commit pauses and cannot advance QC",async t=>{
+  const x=await setup(t,{dropAck:true});
+  await x.restart();
+  x.ledger.recordQuality(x.run(review),"qc-ack",JSON.stringify({at:1,headSha:"e".repeat(40)}));
+  x.settle(review,"pass");x.ledger.setStatus(...scope,true,"restart");
+  await x.tick();
+  assert.equal(x.state().enabled,false);
+  assert.match(x.state().status,/conflicts with this handoff/);
+  assert.equal(x.wf().tasks.api.status,"awaiting_qc");
+  assert.equal(x.launches.length,2);
+});

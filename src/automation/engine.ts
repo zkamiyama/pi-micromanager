@@ -7,8 +7,8 @@ import { AgentRegistry, type AgentBinding, type Seat } from "../runtime/registry
 import { StaleControlError, AutopilotLedger, type AutopilotConfig, type ModelProfile, type AutopilotRecord } from "./ledger.js";
 
 import {makeContract,protocol,type Contract} from "./quality.js";
-import {assertRecoveryJob,assertReviewIdentity,missingQc,recoveryJob,recoveryRunId} from "./report-recovery.js";
 import { checkedCounsel, counselRequest, markFailure, writerAdvice, type CounselRequest, type CounselResult } from "./counsel.js";
+import {acknowledgeQc,assertDurableReview,assertRecoveryJob,assertReviewIdentity,missingQc,recoveryJob,recoveryRunId} from "./report-recovery.js";
 import { finalMergeShas } from "./final-sources.js";
 export type JobKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning";
 export interface LaunchJob {
@@ -321,7 +321,13 @@ export class AutopilotEngine {
       return;
     }
     this.ledger.recordLaunch(job);
-    return this.port.launch(job);
+    const binding=await this.port.launch(job);
+    if(job.kind==="qc"&&!this.stopping&&this.ledger.get(job.projectId,job.orchestraWorkspaceId,job.workflowId)?.config.recovery){
+      assertReviewIdentity(binding,job);
+      const current=this.workflow.get(job.projectId,job.orchestraWorkspaceId,job.workflowId);
+      acknowledgeQc(this.ledger,this.workflow,this.agents,current,binding);
+    }
+    return binding;
   }
   private async step(record:AutopilotRecord):Promise<void>{
     if(this.stopping)return;
@@ -349,6 +355,12 @@ export class AutopilotEngine {
     }
     // A previous process may have sealed the Run just before the pause write.
     if(this.recoverInconclusivePause(record,current,known))return;
+    // A crash after accepted dispatch can lose the caller's ACK. Recover it
+    // from the existing bound Session before considering any new admission.
+    if(record.config.recovery)for(const b of known){
+      if(b.seat==="qc"&&b.requestId.startsWith("auto:")&&["running","settled"].includes(b.phase))
+        acknowledgeQc(this.ledger,this.workflow,this.agents,current,b);
+    }
     // Resolve the planner's typed proposal, even when the human QC hold was
     // armed before the QC completed.
     let cancelledPlannerRunning=false;
@@ -719,6 +731,7 @@ export class AutopilotEngine {
     }
     if(retry.phase==="running")return false;
     if(retry.phase!=="settled")throw Error("QC reinspection needs Run reconciliation ("+retry.phase+")");
+    assertDurableReview(retry);
     assertReviewIdentity(retry,job);
     assertRecoveryJob(this.ledger,current,source,this.ledger.launchFor(retry));
     this.port.assertCompleted(retry);
