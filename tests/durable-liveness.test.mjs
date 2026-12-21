@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { RunLiveness, silentGeneration } from "../dist/runtime/liveness.js";
+import { REMINDER_IDS, RunLiveness, silentGeneration } from "../dist/runtime/liveness.js";
 
 test("Live activity records timestamps without retaining private provider output", () => {
   const clock = new RunLiveness();
@@ -51,4 +51,42 @@ test("Only a busy generation without tools, compaction or another sender's input
   assert.equal(permitted({}, [{ mode: "steer", id: "ours" }]), true);
   for (const mode of ["write", "followUp", "steer"])
     assert.equal(permitted({}, [{ mode, id: "operator" }]), false);
+});
+
+test("The clock allows at most two reminders and one escalation, including after reopen", () => {
+  const clock = new RunLiveness();
+  clock.progress(0);
+  assert.equal(clock.due(299_999), undefined);
+  assert.equal(clock.due(300_000), "remind");
+  clock.queued(300_000);
+  assert.equal(clock.due(479_999), undefined);
+  assert.equal(clock.due(480_000), "remind");
+  clock.queued(480_000);
+  assert.equal(clock.due(659_999), undefined);
+  assert.equal(clock.due(660_000), "escalate");
+  assert.equal(clock.snapshot().lastProgressAt, 0, "queued inputs are not responses");
+  clock.stop();
+  assert.equal(clock.due(900_000), undefined);
+  const restored = new RunLiveness(["other", ...REMINDER_IDS]);
+  restored.progress(900_000);
+  assert.equal(restored.due(900_001), undefined);
+  assert.equal(restored.due(1_200_000), "escalate");
+  assert.equal(new RunLiveness(REMINDER_IDS, true).due(Number.MAX_SAFE_INTEGER), undefined);
+});
+
+test("Progress and legitimate waits restart the observation window without refunding reminders", () => {
+  const clock = new RunLiveness();
+  clock.progress(0);
+  clock.queued(300_000);
+  clock.progress(305_000);
+  assert.equal(clock.due(480_000), undefined);
+  clock.waiting(604_000);
+  assert.equal(clock.due(606_000), undefined);
+  assert.equal(clock.snapshot().lastProgressAt, 305_000);
+  assert.equal(clock.due(904_000), "remind");
+  clock.queued(904_000);
+  clock.beginTool();
+  assert.equal(clock.due(Number.MAX_SAFE_INTEGER), undefined);
+  clock.endTool();
+  assert.equal(clock.due(Number.MAX_SAFE_INTEGER), "escalate");
 });

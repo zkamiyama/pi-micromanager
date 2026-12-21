@@ -16,7 +16,7 @@ import type {Models} from "@earendil-works/pi-ai/models";
 import type {ModelThinkingLevel} from "@earendil-works/pi-ai";
 import {Harness,createRegistry,defineExtension,defineTool,watchEvents,
   type AgentEvent,type AgentEventStream,type Conversation,type ToolExecutionApi,type ToolRegistration} from "@earendil-works/pi-durable";
-import {RunLiveness,type LivenessSnapshot} from "./liveness.js";
+import {RunLiveness,REMINDER_IDS,type LivenessSnapshot} from "./liveness.js";
 import {IdleWatch} from "./idle-watch.js";
 import {CodingTools} from "@earendil-works/pi-durable/tools";
 import {NodeExecutionEnv} from "@earendil-works/pi-durable/env/node";
@@ -314,7 +314,7 @@ export class DurableRunHost {
         if(live&&!live.closed&&current?.sessionId===sid)
           this.options.activity(current,{kind:"error",at:Date.now(),sequence:++live.seq,text});
       };
-      const liveness=new RunLiveness();
+      const liveness=new RunLiveness(this.safety.inputs(key),!!ledger.qualityReceipt(binding,"live-stall"));
       const idleMs=record.limits.idleWarningMs??0;
       const idle=new IdleWatch(idleMs,()=>{
         const live=this.active.get(sid);
@@ -590,6 +590,7 @@ export class DurableRunHost {
       await live.root.abort(BACKGROUND_CONTEXT);
     }else{
       if(!text||text.length>16000||!text.trim())throw new Error("Bounded nonempty Durable message required");
+      if(REMINDER_IDS.some(id=>id===requestId))throw new Error("Reserved Durable reminder identity");
       this.safety.trackInput(sessionHash(this.reservation(binding)),requestId);
       await live.root.submit({type:"input",content:text,requestId,whenBusy:action},BACKGROUND_CONTEXT);
       live.progress.reset();live.idle.progress();live.liveness.progress();

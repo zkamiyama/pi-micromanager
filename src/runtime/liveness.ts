@@ -1,5 +1,12 @@
 import type { AgentEvent, InboxState, LiveState, SubmissionId } from "@earendil-works/pi-durable";
 
+export const CHECK_INTERVAL_MS = 15_000;
+const OBSERVE_MS = 5 * 60_000;
+const REPLY_MS = 3 * 60_000;
+
+// Request IDs are scoped by both the safety Run and the Pi conversation.
+export const REMINDER_IDS = ["mm:reminder:1", "mm:reminder:2"] as const;
+
 export interface LivenessSnapshot {
   lastProgressAt: number;
   reminders: number;
@@ -21,6 +28,15 @@ export class RunLiveness {
   private lastProgressAt = Date.now();
   private tools = 0;
   private providerWait = false;
+
+  private lastWaitAt = 0;
+  private lastReminderAt = 0;
+  private reminders = 0;
+
+  constructor(inputs: readonly string[] = [], private escalated = false) {
+    // Reopening never resets the per-Run limit, even after a lost reply.
+    this.reminders = REMINDER_IDS.filter(id => inputs.includes(id)).length;
+  }
 
   progress(now = Date.now()): void {
     this.lastProgressAt = now;
@@ -52,8 +68,30 @@ export class RunLiveness {
     this.progress();
   }
 
+  waiting(now = Date.now()): void {
+    // A hold is not agent progress. Give the agent time after permission returns.
+    this.lastWaitAt = now;
+  }
+
+  due(now = Date.now()): "remind" | "escalate" | undefined {
+    if (this.escalated || this.providerWait || this.tools ||
+        now - Math.max(this.lastProgressAt, this.lastWaitAt) < OBSERVE_MS ||
+        now - this.lastReminderAt < REPLY_MS) return;
+    return this.reminders < REMINDER_IDS.length ? "remind" : "escalate";
+  }
+
+  queued(now = Date.now()): void {
+    this.reminders++;
+    this.lastReminderAt = now;
+  }
+
+  stop(): void {
+    this.escalated = true;
+  }
+
   snapshot(waiting = false): LivenessSnapshot {
-    return { lastProgressAt: this.lastProgressAt, reminders: 0,
-      state: this.tools ? "tool" : this.providerWait || waiting ? "waiting" : "observing" };
+    return { lastProgressAt: this.lastProgressAt, reminders: this.reminders,
+      state: this.escalated ? "escalated" : this.tools ? "tool" :
+        this.providerWait || waiting ? "waiting" : this.reminders ? "nudged" : "observing" };
   }
 }
