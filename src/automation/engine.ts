@@ -558,7 +558,8 @@ export class AutopilotEngine {
         // Fresh Pi context for every rework, but preserve bounded QC/evidence
         // feedback as explicit input rather than repeating the original prompt.
         const previous=known.filter(b=>b.taskId===task.spec.id&&b.phase==="sealed"&&
-          (b.seat==="qc"||b.seat==="implementer")).slice(0,4);
+          (b.seat==="qc"||b.seat==="implementer")&&
+          this.ledger.evidence(b)?.kind!==missingQc).slice(0,4);
         const synthesis=reworkSynthesis(current,task,known,this.ledger);
         // Read the exact receipt again after the durable start. Never repeat a
         // paid consultation while reconstructing a launch after a restart.
@@ -572,7 +573,8 @@ export class AutopilotEngine {
         for(const b of previous.slice(0,slots)){
           const report=this.ledger.report(b);
           const failed=report?.kind==="qc"?report.checks?.filter(x=>x.verdict!=="pass").map(x=>"#"+x.id+" "+x.file+":"+x.line+" "+x.evidence).join(" | "):undefined;
-          const note=failed?failed+" | "+report?.summary:this.ledger.evidence(b)?.text??report?.summary;
+          const publicEvidence=this.ledger.evidence(b)?.text.split(" privateDiagnostic=",1)[0];
+          const note=failed?failed+" | "+report?.summary:publicEvidence??report?.summary;
           if(note)sources.push(b.runId+": "+note.slice(0,synthesis||advice?800:950));
         }
         if(advice)sources.push(...dependencies.slice(0,4-sources.length));

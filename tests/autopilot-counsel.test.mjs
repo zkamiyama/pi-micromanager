@@ -48,10 +48,12 @@ function fixture(t, {recovery = defaults, maxAttempts = 6, maxQcRounds = 6} = {}
       const {projectId,orchestraWorkspaceId,workflowId,taskId,runId,workspaceId,seat} = job;
       const reservation = {projectId,orchestraWorkspaceId,workflowId,taskId,runId,workspaceId,seat,requestId:"auto:"+runId};
       registry.reserve(reservation);
-      registry.assign(reservation,"session-"+runId);
+      registry.assign(reservation,"durable:"+runId);
       return registry.update(registry.getRun(...ids,runId),"running");
     },
     async verify(){return verification;},
+    assertCompleted(binding){assert.equal(binding.phase,"settled");},
+    async checkSnapshot(_binding,expected){assert.equal(verification.headSha,expected);},
   };
   const engine = new AutopilotEngine(store,registry,ledger,port);
   const tick = () => engine.tick(status());
@@ -67,11 +69,17 @@ function fixture(t, {recovery = defaults, maxAttempts = 6, maxQcRounds = 6} = {}
     await tick();
     assert.equal(registry.getRun(...ids,runId).phase,"sealed",status().status);
   }
-  async function attempt({verdict,completed=true,hostReject=false} = {}) {
+  async function attempt({verdict,completed=true,hostReject=false,lostReport=false} = {}) {
     await tick(); await tick();
     await settle("implementation",!!verdict,verdict ? true : completed);
     if (verdict) {
       await tick();
+      if(lostReport){
+        const runId = launches.at(-1).runId;
+        registry.record(registry.getRun(...ids,runId),{kind:"agent_settled",sequence:1,at:Date.now(),text:"Agent settled"});
+        await tick();
+        assert.match(launches.at(-1).runId,/^recheck-/);
+      }
       await settle("qc",!hostReject,completed,verdict);
     }
   }
@@ -240,4 +248,19 @@ test("A missing decision between reserve and launch pauses without a second cons
   assert.match(x.status().status,/persisted advisory decision/);
   assert.equal(calls.length,1);
   assert.equal(x.launches.length,1);
+});
+
+test("Only the replacement review counts and reaches the next writer after a lost QC report",async t => {
+  const x = fixture(t,{recovery:early});
+  const {calls} = advisor(x);
+  await x.attempt({verdict:"fail",lostReport:true});
+  assert.equal(x.task().qcRounds,1);
+  const retry = x.task().lastQc.runId;
+  await x.attempt({verdict:"pass"});
+  assert.equal(calls.length,1);
+  assert.deepEqual(calls[0].failures.map(f=>f.runId),[retry]);
+  const writer = x.launches.find(j=>j.runId==="impl-api-2");
+  assert.ok(writer.prompt.includes("Review "+retry));
+  assert.doesNotMatch(writer.prompt,/No structured verdict|privateDiagnostic=/);
+  assert.equal(x.task().status,"passed");
 });
