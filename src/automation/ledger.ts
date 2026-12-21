@@ -1,3 +1,4 @@
+import {RecoveryLog} from "./recovery-log.js";
 /** Durable opt-in autonomous execution settings and evidence. No credentials are stored. */
 import {parseQuality,type Quality} from "./quality.js";
 import { DatabaseSync } from "node:sqlite";
@@ -204,6 +205,7 @@ export class StaleControlError extends Error {
   constructor(){super("Autopilot control generation changed; stale work discarded");}
 }
 export class AutopilotLedger {
+  readonly recovery:RecoveryLog;
   private readonly db:DatabaseSync;
   constructor(path:string){
     mkdirSync(dirname(path),{recursive:true,mode:0o700});
@@ -239,6 +241,7 @@ export class AutopilotLedger {
         action_json TEXT NOT NULL,details TEXT NOT NULL,created_at TEXT NOT NULL,
         PRIMARY KEY(scope,workflow_id,run_id));
     `);
+    this.recovery=new RecoveryLog(this.db);
     const columns=this.db.prepare("PRAGMA table_info(autopilots)").all() as {name:string}[];
     if(!columns.some(c=>c.name==="generation"))
       this.db.exec("ALTER TABLE autopilots ADD COLUMN generation INTEGER NOT NULL DEFAULT 0");
