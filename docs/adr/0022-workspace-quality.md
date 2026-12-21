@@ -6,7 +6,7 @@ Accepted for new multi-project Studio tasks. Existing workflows keep their origi
 
 Open Home, select a project and submit a request. Check the target, scope, exclusions, constraints, dependencies and criteria before starting. Each step has two to six editable behavior checks and one host-added scope check. A commit still requires an explicit decision for the current attempt. The planning model has no permission tool.
 
-If a step joins independent branches, Git cannot guarantee a fast-forward from both. Studio adds QC dependencies to put the proposed steps in order and shows those dependencies in the preview. For example, if step 3 needs independent steps 1 and 2, step 2 will also wait for step 1. Plans that already support fast-forward integration keep their original dependencies. Before creating any project or workflow, Start checks every submitted graph in the batch and rejects unsupported joins. It never adds dependencies after review.
+New multi-project Studio plans preserve independent branches through joins. See [ADR 0025](0025-parallel-dag.md) for scheduling, Git integration and compatibility.
 
 Use the shield on a node or maximized chat to inspect the run. Choose an attempt to see the role instructions, initial input, selected model, context, criteria, citations and host evidence. The view excludes private reasoning and credentials. The initial input does not include later steering or an SDK's internal formatting. Use refresh for an open inspector.
 
@@ -29,7 +29,7 @@ The private workspace database `home.sqlite` keeps the assignment mapping, appro
 
 ## Change future steps
 
-In multi-project Studio, choose **Edit DAG** from Home or the graph. Select the workflow and check the reason beside each locked step. For example, to split `parse` into `decode` and `validate`, remove `parse`, add the two new IDs, and redirect consumers to `validate` in the same edit. Give `decode` the original prerequisites and make `validate` depend on `decode`. Keep Git history linear at joins. The editor rejects independent fan-in so the reviewed dependencies remain exact.
+In multi-project Studio, choose **Edit DAG** from Home or the graph. Select the workflow and check the reason beside each locked step. For example, to split `parse` into `decode` and `validate`, remove `parse`, add the two new IDs, and redirect consumers to `validate` in the same edit. Give `decode` the original prerequisites and make `validate` depend on `decode`. In parallel mode, keep independent prerequisites as separate inputs to the step that consumes them.
 
 The owner can edit manually or ask Home or the configured Supervisor for a proposal. A request may send the current plan, requirements and selected evidence to that provider and incur charges. The owner reviews a preview tied to one project, workflow, graph revision and scheduling generation. It expires after ten minutes or a Studio restart. Applying the same preview twice shares one operation. If work advances, refresh and review again. A failed restart after a saved change leaves scheduling paused.
 
@@ -37,7 +37,7 @@ Only unstarted implementation steps can change. A pending intervention, a held t
 
 ### Compare implementations
 
-Select one editable step and describe two or three approaches, one per line. Each candidate has its own branch, worktree, attempts and independent QC. They share the starting commit, requirements, criteria, models and test policy. Only the writer sees its assigned approach. Approving the comparison lets two sibling writers run concurrently within Studio's two-run limit. Other steps retain their usual role limits. Each attempt can incur charges and still requires commit permission.
+Select one editable step and describe two or three approaches, one per line. Each candidate has its own branch, worktree, attempts and independent QC. They share the starting commit, requirements, criteria, models and test policy. Only the writer sees its assigned approach. Approving the comparison lets two sibling writers run concurrently when capacity permits. Other steps retain their usual role limits. Each attempt can incur charges and still requires commit permission.
 
 Dependent work waits for a decision. After the reviews settle or the attempt limits are reached, the inbox opens a side-by-side comparison. It includes findings, citations, attempt and model request counts, and an estimated cost for writer and QC calls when all prices are available. A failed candidate can never win. The host requires sealed writer and QC runs, matching durable outcomes, successful verification, a current QC pass and a clean checkout at the reviewed commit. If no candidate qualifies, inspect the failed attempts.
 
