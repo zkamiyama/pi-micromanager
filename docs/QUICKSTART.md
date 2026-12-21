@@ -1,5 +1,7 @@
 # Quick start: test the full DAG → Pi → GitHub merge path
 
+> Historical PI WEB instructions for alpha.6 and earlier. For the standalone application use [Studio installation](INSTALL.md) and [current acceptance](LOCAL_OWNER_CI_ACCEPTANCE.md).
+
 > **Update:** [ADR-0016](adr/0016-audit-control-generation-and-proof-boundaries.md) supersedes the deferred auto-merge and test-environment behavior below. New host verification uses Linux Bubblewrap; new merges are synchronous and SHA-bound. See [migration and supported limits](AUDIT_REMEDIATION_R01_R23.md). Historical trial records remain historical evidence.
 
 After installing Micromanager, the shortest alternative to importing a DAG

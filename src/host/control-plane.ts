@@ -8,15 +8,12 @@ import {LocalMaintenance} from "../automation/local-maintenance.js";
 import {LOCAL_IMAGE_MAX_BASE64} from "../automation/local-image.js";
 import {LocalJournal} from "../automation/local-journal.js";
 import {OwnedWorktreeRetention} from "../automation/owned-worktree-retention.js";
-/** PI WEB Server API v3: deterministic workflow plus per-attempt ephemeral Pi runs. */
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type {
-  PI_WEB_HOST_PI_SESSIONS_CAPABILITY, PI_WEB_HOST_PI_SESSION_EVENTS_CAPABILITY,
-  PI_WEB_HOST_WORKSPACES_CAPABILITY,
-  PiWebHostPiSessionsV1, PiWebHostPiSessionEventsV1, PiWebHostWorkspacesV1,
-  PiWebServerPlugin, JsonValue, ServerPluginPeerRequestContext,
-} from "@jmfederico/pi-web/server-plugin-api";
+  HostSessions, HostSessionEvents, WorkspaceResolver,
+  HostContext, ControlPlane, JsonValue, ControlRequest,
+} from "./contract.js";
 import { WorkflowStore } from "../core/store.js";
 import {internalRunId,sessionDisplayName} from "../core/identifiers.js";
 import { WorkflowError, type WorkflowAction, type TaskState } from "../core/workflow.js";
@@ -72,24 +69,20 @@ function plannedRunId(task:TaskState,seat:Seat):string {
     return internalRunId("task",task.spec.id,task.attempts);
   throw new WorkflowError("task_not_dispatchable","The task has no admitted run for this role");
 }
-type Fanout={scope:string;send:(payload:JsonValue)=>void};
-/** Only the PI WEB entry point loads SDK capability descriptors at runtime. */
-export function createControlPlane(capabilities:{
-  studioPlans?:true;
+type Fanout={scope:string;send:(payload:JsonValue)=>void;close:()=>void};
+export interface ControlOptions {
+  workspaces:WorkspaceResolver;
+  studioPlans?:boolean;
   pool?:import("../automation/parallel-capacity.js").ParallelCapacity;
   reporting?:ReportPort;
-  sessions:typeof PI_WEB_HOST_PI_SESSIONS_CAPABILITY;
-  events:typeof PI_WEB_HOST_PI_SESSION_EVENTS_CAPABILITY;
-  workspaces:typeof PI_WEB_HOST_WORKSPACES_CAPABILITY;
-}):PiWebServerPlugin {
- const {sessions:sessionsCap,events:eventsCap,workspaces:workspacesCap}=capabilities;
-const plugin:PiWebServerPlugin={
- apiVersion:3,name:"pi-micromanager",
- // PI WEB only resolves capabilities declared here. Keep native session
- // requirements even though newly configured Autopilot Runs default to Durable,
- // otherwise the explicit pi-web compatibility backend would be unreachable.
- requires:[sessionsCap,eventsCap,workspacesCap],
- activate(host){
+  /** Optional native Pi transport for isolated engine tests. */
+  sessions?:HostSessions;
+  events?:HostSessionEvents;
+}
+
+/** Internal engine. Only secure-control may start it, after validating saved state. */
+export function createControlPlane(host:HostContext,options:ControlOptions):ControlPlane & {start():void} {
+  const {sessions, events:sessionEvents, workspaces}=options;
   const store=new WorkflowStore(join(host.dataDirectory,"workflows.sqlite"));
   const agents=new AgentRegistry(join(host.dataDirectory,"agents.sqlite"));
   const ledger=new AutopilotLedger(join(host.dataDirectory,"autopilot.sqlite"));
@@ -129,9 +122,6 @@ const plugin:PiWebServerPlugin={
     path:join(host.dataDirectory,"integration.sqlite"),
     host,workflows:store,agents,ledger,workspaces:()=>workspaces,
   });
-  let sessions:PiWebHostPiSessionsV1|undefined;
-  let sessionEvents:PiWebHostPiSessionEventsV1|undefined;
-  let workspaces:PiWebHostWorkspacesV1|undefined;
   const live=new Map<string,PiSessionBridge>();
   const viewers=new Set<Fanout>();
   let autopilot:AutopilotEngine|undefined;
@@ -142,7 +132,7 @@ const plugin:PiWebServerPlugin={
   const quickFlights=new Map<string,Promise<void>>();
   const startFlights=new Map<string,Promise<AutopilotRecord>>();
   const durable=new DurableRunHost({
-    ownerInput:!!(capabilities.reporting&&capabilities.studioPlans),
+    ownerInput:!!(options.reporting&&options.studioPlans),
     dataDirectory:host.dataDirectory,lifetimeSignal:host.lifetimeSignal,agents,ledger,
     canNudge:binding=>automationReady&&supervisor.canNudge(binding),
     onNudge:(binding,n)=>ledger.recovery.reminder(binding,n),
@@ -242,7 +232,6 @@ const plugin:PiWebServerPlugin={
       task.spec.kind==="implementation"?"implementation":task.spec.kind;
   }
   async function durablePath(binding:AgentBinding):Promise<string>{
-    if(!workspaces)throw new Error("PI WEB workspace authority unavailable");
     const authority=await workspaces.resolve({
       projectId:binding.projectId,workspaceId:binding.workspaceId});
     if(authority.project.id!==binding.projectId||
@@ -277,7 +266,7 @@ const plugin:PiWebServerPlugin={
       if(viewer.scope!==scope)continue;
       try{viewer.send(j({type:"run_changed",workflowId:binding.workflowId,
         runId:binding.runId,phase:binding.phase}));}
-      catch{viewers.delete(viewer);}
+      catch{viewer.close();}
     }
   }
   function emit(binding:AgentBinding,event:RuntimeActivity):void {
@@ -290,7 +279,7 @@ const plugin:PiWebServerPlugin={
     for(const viewer of viewers){
       if(viewer.scope!==scope)continue;
       try{viewer.send(j({type:"agent_activity",sessionId:binding.sessionId,runId:binding.runId,event}));}
-      catch{viewers.delete(viewer);}
+      catch{viewer.close();}
     }
   }
   async function connect(binding:AgentBinding):Promise<PiSessionBridge>{
@@ -301,7 +290,7 @@ const plugin:PiWebServerPlugin={
     const old=live.get(key);
     if(old?.connected)return old;
     if(old){old.stop();live.delete(key);}
-    if(!sessionEvents)throw new Error("PI WEB session-events capability missing");
+    if(!sessionEvents)throw new Error("Native session events are unavailable");
     const conn=await sessionEvents.connect({
       projectId:binding.projectId,workspaceId:binding.workspaceId,sessionId:binding.sessionId});
     const bridge=new PiSessionBridge(conn,event=>emit(binding,event),report=>{
@@ -335,7 +324,7 @@ const plugin:PiWebServerPlugin={
         throw new Error("Durable tool result is missing a committed host report; stop safely");
       return;
     }
-    if(!sessionEvents)throw new Error("PI WEB session-events capability missing");
+    if(!sessionEvents)throw new Error("Native session events are unavailable");
     const conn=await sessionEvents.connect({
       projectId:binding.projectId,workspaceId:binding.workspaceId,
       sessionId:binding.sessionId,
@@ -358,10 +347,10 @@ const plugin:PiWebServerPlugin={
         throw new Error("Pi inspection confirmed a report, but it was not delivered");
     }finally{bridge.stop();}
   }
-  function registered(ctx:ServerPluginPeerRequestContext,sessionId:string):AgentBinding {
+  function registered(ctx:ControlRequest,sessionId:string):AgentBinding {
     return agents.get(ctx.project.id,ctx.workspace.id,sessionId);
   }
-  async function reservation(ctx:ServerPluginPeerRequestContext,input:Record<string,unknown>):Promise<Reservation> {
+  async function reservation(ctx:ControlRequest,input:Record<string,unknown>):Promise<Reservation> {
     const workflowId=id(input.workflowId),taskId=id(input.taskId);
     const workflow=store.get(ctx.project.id,ctx.workspace.id,workflowId);
     const task=Object.hasOwn(workflow.tasks,taskId)?workflow.tasks[taskId]:undefined;
@@ -371,7 +360,6 @@ const plugin:PiWebServerPlugin={
     const runId=input.runId===undefined?expectedRunId:id(input.runId);
     if(runId!==expectedRunId)throw new WorkflowError("run_mismatch","Run ID must match the currently admitted attempt/QC");
     const targetWorkspace=input.workspaceId===undefined?ctx.workspace.id:id(input.workspaceId);
-    if(!workspaces)throw new Error("Workspace resolver is not available");
     const resolved=await workspaces.resolve({projectId:ctx.project.id,workspaceId:targetWorkspace});
     if(resolved.project.id!==ctx.project.id||resolved.workspace.id!==targetWorkspace)
       throw new Error("Workspace belongs to a different project");
@@ -406,7 +394,7 @@ const plugin:PiWebServerPlugin={
       const entries=agents.listWorkflow(record.projectId,record.orchestraWorkspaceId,
         record.workflowId,"active").filter(b=>b.requestId.startsWith("auto:"));
       for(const binding of entries){
-        if(host.lifetimeSignal.aborted)throw new Error("Plugin is shutting down");
+        if(host.lifetimeSignal.aborted)throw new Error("Studio is shutting down");
         if(binding.phase!=="running"||!binding.sessionId)
           throw new Error("Run "+binding.runId+" requires manual reconciliation ("+binding.phase+")");
         if(isDurableSession(binding.sessionId)){
@@ -469,7 +457,7 @@ const plugin:PiWebServerPlugin={
       replaySettledReport,
     });
   let plans:Supervision|undefined;
-  capabilities.pool?.register(()=>durable.occupied(),host.lifetimeSignal);
+  options.pool?.register(()=>durable.occupied(),host.lifetimeSignal);
   autopilot=new AutopilotEngine(store,agents,ledger,{
     ...executor,
     async screenInput(b,r,g){
@@ -485,7 +473,7 @@ const plugin:PiWebServerPlugin={
         else durable.advise(b,q.id,result.advice);
       }catch{/* A stale, invalid or unavailable review leaves the question with its owner. */}
     },
-    ...(capabilities.pool?{acquire:()=>capabilities.pool!.acquire()}:{}),
+    ...(options.pool?{acquire:()=>options.pool!.acquire()}:{}),
     reviewing:record=>supervisor.busy(record)||!!plans?.consulting(record),
     consult:(record,workflow,c)=>supervisor.consult(record,workflow,c),
     counselResult:(record,workflow,c)=>supervisor.result(record,workflow,c),
@@ -502,11 +490,11 @@ const plugin:PiWebServerPlugin={
         record.workflowId,taskId,nextAttempt,workspaceId).decision;
     },
   });
-  if(capabilities.studioPlans)plans=new Supervision({host,ledger,store,agents,permissions,durable,
+  if(options.studioPlans)plans=new Supervision({host,ledger,store,agents,permissions,durable,
     engine:autopilot,supervisor,convergence,provisioner,start:startConfiguredAutopilot,
     changing:key=>startFlights.has(key)||recoveryFlights.has(key)});
-  if(plans&&capabilities.reporting) {
-    const port=capabilities.reporting;
+  if(plans&&options.reporting) {
+    const port=options.reporting;
     reports=new WorkflowReports(join(host.dataDirectory,"autopilot.sqlite"),port,
       w=>plans!.reportSnapshot(port.projectId,port.workspaceId,w),
       ()=>host.logger.error("Workflow report delivery deferred"),{
@@ -524,13 +512,12 @@ const plugin:PiWebServerPlugin={
   async function launchGoalProposal(p:string,o:string,goal:string,
     provider:string,model:string,effort:string|undefined,
     token:string,oneCommand:boolean,runtime:AgentRuntime="durable"){
-            if(!workspaces)throw new Error("PI WEB Workspace provider unavailable");
             const available=agents.list(p,o,"active").filter(b=>b.taskId==="goal"&&
               b.requestId.startsWith("auto:goal:"));
             if(available.length>=3)throw new Error("Resolve or accept previous goal proposals first");
             const authorized=await workspaces.resolve({projectId:p,workspaceId:o});
             if(authorized.project.id!==p||authorized.workspace.id!==o)
-              throw new Error("Current PI WEB Workspace authority changed");
+              throw new Error("Current Workspace authority changed");
             const draftWorkflowId="draft-"+token,runId="goal-"+token;
             const prompt="You are Sol, an independent READ-ONLY workflow planner. User goal:\n"+
               goal+"\nPropose a precise, acyclic Task DAG with 1..16 implementation Tasks. "+
@@ -558,7 +545,7 @@ const plugin:PiWebServerPlugin={
                   "Durable Sol is planning; validated tasks will start automatically":
                   "Durable Sol is preparing a human-reviewed DAG proposal"};
             }
-            if(!sessions)throw new Error("PI WEB native Pi Sessions capability missing");
+            if(!sessions)throw new Error("Native Pi sessions are unavailable");
             notifyRun(agents.reserve(reservation));
             // Exactly-once native Session creation is protected by the
             // durable reservation; uncertain outcomes are not retried.
@@ -620,7 +607,6 @@ const plugin:PiWebServerPlugin={
             ledger.assertCurrent(configured,false);
             const fresh=ledger.get(p,o,workflowId);
             if(fresh?.enabled)return fresh;
-            if(!workspaces)throw new Error("PI WEB workspace authority unavailable");
             const manual=agents.listWorkflow(p,o,workflowId).some(b=>
               !b.requestId.startsWith("auto:")&&
               !["sealed","failed"].includes(b.phase));
@@ -682,7 +668,7 @@ const plugin:PiWebServerPlugin={
               if(resolved.project.id!==p||resolved.workspace.projectId!==p||
                 resolved.workspace.id!==workerId||resolved.workspace.isMain||
                 resolved.workspace.provider?.metadata?.isGitWorktree!==true)
-                throw new Error("Task "+task.spec.id+" has no valid linked PI WEB worktree");
+                throw new Error("Task "+task.spec.id+" has no valid linked worktree");
               const physical=agents.registerWorkspacePath(p,workerId,resolved.workspace.path);
               if(owners.has(physical))
                 throw new Error("Multiple implementation Tasks resolve to the same Worktree path");
@@ -814,9 +800,9 @@ const plugin:PiWebServerPlugin={
       if(!state)throw new Error("Saved Workflow configuration is missing");
       // The profile snapshot may be used only for this exact Workflow; no
       // reconfiguration from the mutable project profile during execution.
-      const resolved=await workspaces?.resolve({projectId:p,workspaceId:o});
+      const resolved=await workspaces.resolve({projectId:p,workspaceId:o});
       if(!resolved||resolved.project.id!==p||resolved.workspace.id!==o)
-        throw new Error("Original PI WEB project/workspace authority changed");
+        throw new Error("Original project/workspace authority changed");
       if(quick.find(p,o,current.requestId)?.phase!=="starting")return;
       await startConfiguredAutopilot(p,o,current.workflowId,resolved.project.path);
       if(quick.find(p,o,current.requestId)?.phase!=="cancelled")
@@ -841,10 +827,7 @@ const plugin:PiWebServerPlugin={
   }
 
   return {
-    start({capabilities}){
-      sessions=capabilities.resolve(sessionsCap);
-      sessionEvents=capabilities.resolve(eventsCap);
-      workspaces=capabilities.resolve(workspacesCap);
+    start(){
       bootstrap=restoreEnabledAutopilots().then(async()=>{
         await reports?.restore();
         if(host.lifetimeSignal.aborted)return;
@@ -878,8 +861,7 @@ const plugin:PiWebServerPlugin={
           {message:String(error).slice(0,500)});
       });
     },
-    peer:{
-      request:async function dispatch(ctx:ServerPluginPeerRequestContext):Promise<JsonValue>{
+    request:async function dispatch(ctx:ControlRequest):Promise<JsonValue>{
         ctx.signal.throwIfAborted();host.lifetimeSignal.throwIfAborted();
         const p=ctx.project.id,o=ctx.workspace.id;
         switch(ctx.operation){
@@ -1219,7 +1201,6 @@ const plugin:PiWebServerPlugin={
           }
           case "auto.worktree.preview":{
             const input=object(ctx.input),workflowId=id(input.workflowId),taskId=id(input.taskId);
-            if(!workspaces)throw new Error("PI WEB workspace authority missing");
             const resolved=await workspaces.resolve({projectId:p,workspaceId:o});
             if(resolved.project.id!==p||resolved.workspace.id!==o||
               resolved.workspace.projectId!==p)
@@ -1348,7 +1329,7 @@ const plugin:PiWebServerPlugin={
               return j({...existing,note:"Existing run returned. No second Pi Session created."});
             }
             notifyRun(agents.reserve(run));
-            if(!sessions)throw new Error("PI WEB pi-sessions capability missing");
+            if(!sessions)throw new Error("Native Pi sessions are unavailable");
             // If create times out, keep the reservation. Manual reconciliation is
             // needed; an unknown result is never retried as a new Pi session.
             const created=await sessions.create({projectId:p,workspaceId:run.workspaceId});
@@ -1382,7 +1363,7 @@ const plugin:PiWebServerPlugin={
             if(!existing||existing.phase!=="reserved"||existing.sessionId!==null||
               existing.requestId!==run.requestId||existing.workspaceId!==run.workspaceId)
               throw new Error("Attach is only for reconciling an unassigned, already reserved run. Do not reuse prior Sessions.");
-            if(!sessionEvents)throw new Error("PI WEB session-events capability missing");
+            if(!sessionEvents)throw new Error("Native session events are unavailable");
             const conn=await sessionEvents.connect({
               projectId:p,workspaceId:run.workspaceId,sessionId});
             const tmp=new PiSessionBridge(conn,()=>{});
@@ -1493,25 +1474,27 @@ const plugin:PiWebServerPlugin={
             if(bridge){bridge.stop();live.delete(bridgeKey(binding));}
             return j(sealed);
           }
-          default:throw new WorkflowError("invalid_operation","Unsupported PI WEB micromanager operation");
+          default:throw new WorkflowError("invalid_operation","Unsupported micromanager operation");
         }
-      },
-      openChannel(ctx){
-        if(ctx.operation!=="agents.events"||ctx.input!==null)throw new Error("Unknown read-only live channel");
-        const viewer:Fanout={scope:orchestraKey(ctx.project.id,ctx.workspace.id),send:ctx.send};
-        viewers.add(viewer);
-        const close=()=>{viewers.delete(viewer);ctx.signal.removeEventListener("abort",close);};
-        ctx.signal.addEventListener("abort",close,{once:true});
-        return {receive(_data,signal){signal.throwIfAborted();throw new Error("Activity channel is read-only");},
-          close};
-      },
+    },
+    watchActivity(ctx){
+      const viewer:Fanout={
+        scope:orchestraKey(ctx.project.id,ctx.workspace.id),send:ctx.send,
+        close:()=>{
+          viewers.delete(viewer);
+          ctx.signal.removeEventListener("abort",viewer.close);
+        },
+      };
+      viewers.add(viewer);
+      ctx.signal.addEventListener("abort",viewer.close,{once:true});
+      return viewer.close;
     },
     async dispose(){
       automationReady=false;
+      for(const viewer of viewers)viewer.close();
       if(automationTimer)clearInterval(automationTimer);
       // First reject new executor ticks, then drain outstanding I/O before
-      // closing the ledger and Workflow/Run DBs. PI WEB has already cancelled
-      // our lifetime signal, so hosted Pi operations fail closed if interrupted.
+      // closing the ledger and Workflow/Run DBs.
       const drained=autopilot?.stop();
       await supervisor.close();
       const quickDrain=Promise.allSettled([...quickFlights.values()]);
@@ -1524,10 +1507,7 @@ const plugin:PiWebServerPlugin={
       await durable.close();
       worktreeRetention?.close();localJournal?.close();
       for(const bridge of live.values())bridge.stop();
-      live.clear();viewers.clear();convergence.close();publisher.close();permissions.close();adr.close();screenshots.close();retention.close();provisioner.close();integration.close();quick.close();ledger.close();agents.close();store.close();
+      live.clear();convergence.close();publisher.close();permissions.close();adr.close();screenshots.close();retention.close();provisioner.close();integration.close();quick.close();ledger.close();agents.close();store.close();
     },
   };
- },
-};
-return plugin;
 }

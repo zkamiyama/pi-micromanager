@@ -4,7 +4,7 @@ import Fastify from "fastify";
 import websocket from "@fastify/websocket";
 import files from "@fastify/static";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { demoHost } from "./demo.mjs";
 import { workspace } from "./workspace.mjs";
@@ -89,7 +89,7 @@ export async function openStudio(config, port = 0) {
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
       "content-security-policy":
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
       "x-content-type-options": "nosniff",
     });
     if (
@@ -118,6 +118,24 @@ export async function openStudio(config, port = 0) {
       if (peers.delete(socket)) record("socket.close");
     });
   });
+  if (multi) {
+    let previews = 0;
+    app.post("/api/project-media", async (req, res) => {
+      if (previews >= 2) return res.code(429).send();
+      previews++;
+      try {
+        const { bytes, commit } = await engine.projectMedia(req.body?.project, req.body?.path);
+        return res.type("application/octet-stream")
+          .header("x-artifact-commit", commit)
+          .header("content-disposition", "attachment")
+          .send(bytes);
+      } catch {
+        return res.code(404).send();
+      } finally {
+        previews--;
+      }
+    });
+  }
   app.post("/api/:op", async (req, res) =>
     context.run(randomBytes(8).toString("hex"), async () => {
       const { op } = req.params,
@@ -280,6 +298,18 @@ export async function openStudio(config, port = 0) {
   );
   const root = fileURLToPath(new URL("../dist/studio", import.meta.url));
   if (multi) {
+    // Fixed build outputs only. No file paths or workspace data in these routes.
+    for (const file of ["home.js", "home.css", "diagram.js"]) {
+      const asset = new URL("../dist/renderer/" + file, import.meta.url);
+      app.get("/" + file, (_, res) => res
+        .type(file.endsWith(".css") ? "text/css" : "text/javascript")
+        .send(createReadStream(asset)));
+    }
+    app.get("/diagram.html", (_, res) => res
+      .header("content-security-policy",
+        "sandbox allow-scripts; default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'self'")
+      .type("text/html; charset=utf-8")
+      .send('<!doctype html><meta charset="utf-8"><body><script src="/diagram.js"></script></body>'));
     for (const [path, file, mime] of [
       ["/", "workspace.html", "text/html"],
       ["/diagnostics-ui.js", "diagnostics-ui.js", "text/javascript"],

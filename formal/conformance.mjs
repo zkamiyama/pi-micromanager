@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { available, canDecide, editTest } from "../dist/pi-web/contract.js";
+import { available, canDecide, editTest } from "../dist/core/ui-admission.js";
 import { qualityGate } from "../dist/automation/quality.js";
 const lines = execFileSync("lean", ["--run", "Studio.lean"], {
   cwd: new URL(".", import.meta.url),

@@ -1,9 +1,10 @@
-/** Security entrypoint around the existing public PI WEB control plane. */
+/** Own the Studio state lock, validate persisted settings, then admit local operations. */
 
 import {chmodSync,readdirSync,lstatSync} from "node:fs";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
-import type {PiWebServerPlugin,PiWebHostWorkspacesV1} from "@jmfederico/pi-web/server-plugin-api";
+import type {HostContext,ControlPlane,WorkspaceAuthority,WorkspaceResolver} from "./contract.js";
+import {createControlPlane,type ControlOptions} from "./control-plane.js";
 import {parseProductionPolicy,installProductionPolicy,assertProductionProject,
   assertProductionConfig,assertProductionModel} from "../security/policy.js";
 import {acquireStateOwner} from "../security/state-owner.js";
@@ -16,14 +17,15 @@ import {QuickLaunchLedger,parseQuickProfile} from "../automation/quick-launch.js
 import {WorkflowStore} from "../core/store.js";
 import {inspectStorage,assertStorageAdmission} from "../security/storage-admission.js";
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
-export function secureControlPlane(base:PiWebServerPlugin):PiWebServerPlugin {
-const plugin:PiWebServerPlugin={...base,async activate(host){
+export async function openControlPlane(host:HostContext,options:ControlOptions):Promise<ControlPlane> {
+  host.lifetimeSignal.throwIfAborted();
   const policy=parseProductionPolicy(host.settings.productionSecurity);
   if(policy?.modelAuthFile)validateModelAuthFile(policy.modelAuthFile,
     [...policy.projectRoots,host.dataDirectory,host.packageRoot]);
   const owner=policy?await acquireStateOwner(host.dataDirectory):undefined;
   let uninstall:()=>void=()=>{};
-  const signal=owner?AbortSignal.any([host.lifetimeSignal,owner.lost]):host.lifetimeSignal;
+  const shutdown=new AbortController();
+  const signal=AbortSignal.any([host.lifetimeSignal,shutdown.signal,...(owner?[owner.lost]:[])]);
   let generations:DatabaseSync|undefined;
   // Capture an immutable cross-workflow control-generation snapshot at Git
   // invocation, and compare it AFTER asynchronous repository inspection.
@@ -51,27 +53,43 @@ const plugin:PiWebServerPlugin={...base,async activate(host){
   };
   let failedActivationCleanup:(()=>Promise<void>)|undefined;
   try{
+    signal.throwIfAborted();
     assertStateActivation(host.dataDirectory,Boolean(policy));
     assertLocalOwnerState(host.dataDirectory,policy?.mode==="local-owner");
+    if(typeof options?.workspaces?.resolve!=="function")throw new Error("A workspace resolver is required");
+    if(policy&&(options.sessions||options.events))throw new Error("Native sessions are forbidden in production");
+    if(Boolean(options.sessions)!==Boolean(options.events))throw new Error("Native session transport is incomplete");
     if(policy){owner?.assertHeld();persistProductionMode(host.dataDirectory);}
     if(policy)uninstall=installProductionPolicy(host.dataDirectory,policy);
-    const backend=await base.activate({...host,lifetimeSignal:signal,
-      execFile:guardedHostExecution(host.execFile,policy,captureFence)});
-    if(policy)generations=new DatabaseSync(join(host.dataDirectory,"autopilot.sqlite"),
-      {readOnly:true,allowExtension:false});
+    const workspaces:WorkspaceResolver={
+      async resolve({projectId,workspaceId}){
+        signal.throwIfAborted();
+        const result=await options.workspaces.resolve({projectId,workspaceId});
+        signal.throwIfAborted();
+        if(result.project.id!==projectId||result.workspace.id!==workspaceId||
+           result.workspace.projectId!==projectId)
+          throw new Error("Workspace authority does not match its selected project");
+        if(policy)assertWorkspaceBoundary(policy,result.project.path,result.workspace.path,
+          host.dataDirectory,host.packageRoot);
+        return result;
+      },
+    };
+    const backend=createControlPlane({...host,lifetimeSignal:signal,
+      execFile:guardedHostExecution(host.execFile,policy,captureFence)},{...options,workspaces});
     let disposal:Promise<void>|undefined;
     let draining=false;
     const requestsInFlight=new Set<Promise<unknown>>();
-    const dispose=(disposeSignal:AbortSignal):Promise<void>=>{
+    const dispose=():Promise<void>=>{
       if(!disposal){
         draining=true;
+        signal.removeEventListener("abort",onLifetimeEnd);
+        shutdown.abort();
         disposal=(async()=>{
         // A request that entered before owner loss may still be in asynchronous
         // preflight. Join it before backend DBs close and before releasing flock.
         await Promise.allSettled([...requestsInFlight]);
         // Never release the state lock if active workers could not be joined.
-        await backend.dispose?.(disposeSignal);
-        signal.removeEventListener("abort",onLifetimeEnd);
+        await backend.dispose();
         generations?.close();
         uninstall();
         await owner?.release();
@@ -80,60 +98,48 @@ const plugin:PiWebServerPlugin={...base,async activate(host){
       return disposal;
     };
     const onLifetimeEnd=()=>{
-      void dispose(new AbortController().signal).catch(()=>
+      void dispose().catch(()=>
         host.logger.error("Control-plane shutdown failed; ownership retained for safety"));
     };
     signal.addEventListener("abort",onLifetimeEnd,{once:true});
     if(signal.aborted)onLifetimeEnd();
-    failedActivationCleanup=()=>dispose(new AbortController().signal);
+    failedActivationCleanup=dispose;
     signal.throwIfAborted();
     if(policy){
+      generations=new DatabaseSync(join(host.dataDirectory,"autopilot.sqlite"),
+        {readOnly:true,allowExtension:false});
       for(const name of readdirSync(host.dataDirectory))if(/\.sqlite(?:-(?:wal|shm))?$/.test(name)){
         const file=join(host.dataDirectory,name),s=lstatSync(file);
         if(!s.isFile()||s.nlink!==1)throw new Error("Unexpected SQLite alias during activation");
         chmodSync(file,0o600);
       }
+      const ledger=new AutopilotLedger(join(host.dataDirectory,"autopilot.sqlite"));
+      const workflows=new WorkflowStore(join(host.dataDirectory,"workflows.sqlite"));
+      const quick=new QuickLaunchLedger(join(host.dataDirectory,"quick-launch.sqlite"));
+      try{
+        for(const record of ledger.listEnabled())assertProductionConfig(policy,record.config,
+          workflows.get(record.projectId,record.orchestraWorkspaceId,record.workflowId).definition);
+        for(const goal of quick.pending())assertProductionConfig(policy,goal.profile.config,
+          {permissions:goal.profile.permissions});
+      }finally{quick.close();workflows.close();ledger.close();}
     }
-    const request=backend.peer?.request;
-    return {...backend,
-      async start(ctx){
-        if(policy){
-          signal.throwIfAborted();
-          const ledger=new AutopilotLedger(join(host.dataDirectory,"autopilot.sqlite"));
-          const workflows=new WorkflowStore(join(host.dataDirectory,"workflows.sqlite"));
-          const quick=new QuickLaunchLedger(join(host.dataDirectory,"quick-launch.sqlite"));
-          try{
-            for(const record of ledger.listEnabled())assertProductionConfig(policy,record.config,
-              workflows.get(record.projectId,record.orchestraWorkspaceId,record.workflowId).definition);
-            for(const goal of quick.pending())assertProductionConfig(policy,goal.profile.config,
-              {permissions:goal.profile.permissions});
-          }finally{quick.close();workflows.close();ledger.close();}
-        }
-        const capabilities=policy?{...ctx.capabilities,
-          resolve:((cap:Parameters<typeof ctx.capabilities.resolve>[0])=>{
-            const api=ctx.capabilities.resolve(cap);
-            if(cap.id==="pi-sessions"||cap.id==="pi-session-events"){
-              return {version:1,create:async()=>{throw new Error("Native sessions are forbidden in production");},
-                connect:async()=>{throw new Error("Native sessions are forbidden in production");}};
-            }
-            if(cap.id!=="workspaces")return api;
-            const ws=api as PiWebHostWorkspacesV1;
-            return {...ws,async resolve(selection:Parameters<typeof ws.resolve>[0]){
-              const result=await ws.resolve(selection);
-              if(result.project.id!==selection.projectId||
-                result.workspace.id!==selection.workspaceId||
-                result.workspace.projectId!==selection.projectId)
-                throw new Error("Workspace authority does not match its selected project");
-              assertWorkspaceBoundary(policy,result.project.path,result.workspace.path,
-                host.dataDirectory,host.packageRoot);
-              return result;
-            }};
-          }) as typeof ctx.capabilities.resolve}:ctx.capabilities;
-        await backend.start?.({...ctx,capabilities});
+    signal.throwIfAborted();
+    backend.start();
+    const {request}=backend;
+    function assertScope(ctx:WorkspaceAuthority & {signal:AbortSignal}){
+      if(draining)throw new Error("Control plane is stopping");
+      signal.throwIfAborted();
+      ctx.signal.throwIfAborted();
+      if(ctx.project.id!==ctx.workspace.projectId)throw Error("Mismatched workspace scope");
+      if(policy)assertProductionProject(policy,ctx.project.path);
+    }
+    return {
+      watchActivity(ctx){
+        assertScope(ctx);
+        return backend.watchActivity(ctx);
       },
-      peer:{...backend.peer,async request(ctx){
-        signal.throwIfAborted();
-        if(draining)throw new Error("Control plane is stopping");
+      async request(ctx){
+        assertScope(ctx);
         const flight=(async()=>{
         if(ctx.operation==="security.capacity"){
           if(!policy)return {status:"not-enforced",reason:"production-profile-required",hardQuotaVerified:false};
@@ -171,9 +177,7 @@ const plugin:PiWebServerPlugin={...base,async activate(host){
           notVerified:["deployment authentication/TLS","OS and kernel patch status","cgroup and disk quotas",
             "provider billing ceiling","external-state restore drill","independent security review"],
         };
-        if(!request)throw new Error("Control-plane request endpoint unavailable");
         if(policy){
-          assertProductionProject(policy,ctx.project.path);
           // A confirmed resume through the reporting channel must pass the
           // same production configuration and storage gates as a direct start.
           const resumeReport=ctx.operation==="auto.report.answer"&&object(ctx.input)&&ctx.input.choice==="resume";
@@ -210,7 +214,7 @@ const plugin:PiWebServerPlugin={...base,async activate(host){
         })();
         requestsInFlight.add(flight);
         try{return await flight;}finally{requestsInFlight.delete(flight);}
-      }},
+      },
       dispose,
     };
   }catch(error){
@@ -222,6 +226,4 @@ const plugin:PiWebServerPlugin={...base,async activate(host){
     }else{uninstall();await owner?.release();}
     throw error;
   }
-}};
-return plugin;
 }

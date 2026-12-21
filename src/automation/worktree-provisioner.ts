@@ -1,5 +1,5 @@
-/** Durable Git Worktree provisioning under the plugin-owned data root.
- * PI WEB discovers Git worktrees on demand. The resolved PI WEB identity is
+/** Durable Git Worktree provisioning under the Studio-managed data root.
+ * Studio discovers Git worktrees on demand. The workspace identity is
  * verified separately before admitting any Pi Session. */
 import {createHash,randomUUID} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
@@ -38,7 +38,7 @@ function managedPath(dataRoot:string,scope:string,workflowId:string,taskId:strin
   const location=resolve(root,"managed-worktrees",hash,workflowId,taskId);
   const rel=relative(root,location);
   if(!rel||rel.startsWith("..")||rel.startsWith(sep))
-    throw new Error("Managed Worktree escaped the plugin-owned directory");
+    throw new Error("Managed Worktree escaped the Studio-managed directory");
   return {location,branch:managedBranch(hash,workflowId,taskId),root};
 }
 function noSymlinkParents(path:string,root:string):void{
@@ -49,7 +49,7 @@ function noSymlinkParents(path:string,root:string):void{
     if(!existsSync(current))continue;
     const info=lstatSync(current);
     if(info.isSymbolicLink()||!info.isDirectory())
-      throw new Error("Unsafe plugin-owned Worktree parent path");
+      throw new Error("Unsafe Studio-managed Worktree parent path");
   }
 }
 function parseWorktreeList(raw:string):Array<{path:string;branch:string;head:string}>{
@@ -113,7 +113,7 @@ export class ManagedWorktreeProvisioner {
         !["ready","blocked"].includes(task.status))
         throw new Error("Only unstarted implementation Tasks may receive managed Worktrees");
       if(config?.workspaces[taskId])
-        throw new Error("Task already has a configured PI WEB Workspace ID");
+        throw new Error("Task already has a configured workspace ID");
     }
     return workflow;
   }
@@ -168,7 +168,7 @@ export class ManagedWorktreeProvisioner {
       throw new Error("Managed Worktree was altered from the reserved commit/branch");
     const actual=await requireCleanGit(this.options.host,plan.path);
     if(actual!==plan.baseSha)
-      throw new Error("Managed Worktree HEAD moved before PI WEB linking");
+      throw new Error("Managed Worktree HEAD moved before workspace linking");
     return true;
   }
   async inspect(projectId:string,orchestraWorkspaceId:string,id:string):Promise<WorktreePlan>{

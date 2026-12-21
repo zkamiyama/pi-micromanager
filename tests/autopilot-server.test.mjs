@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join,resolve } from "node:path";
 import { createHash } from "node:crypto";
-import serverPlugin from "../dist/pi-web/server.js";
+import {openControlPlane} from "../dist/host/secure-control.js";
 import { CONTROL_CHANNEL, RECEIPT_CHANNEL, ACTIVITY_CHANNEL } from "../dist/runtime/protocol.js";
 import { REPORT_CHANNEL } from "../dist/automation/report.js";
 
@@ -24,7 +24,7 @@ const config = {
   test:{execution:"trusted-host",file:"node",args:["--test"],timeoutMs:10000},maxAttempts:3,
 };
 
-function fakePluginHost(shared,options={}) {
+function fakeHost(shared,options={}) {
   const dir = shared?.dir??mkdtempSync(join(tmpdir(),"pi-mm-server-"));
   const lifetime = new AbortController();
   const sessions = shared?.sessions??new Map();
@@ -49,7 +49,6 @@ function fakePluginHost(shared,options={}) {
     ...(id==="orchestra"?{}:{provider:{metadata:{isGitWorktree:true}}}),
   });
   const workspaces = {
-    version:1,
     async resolve({projectId,workspaceId}) {
       await options.beforeResolve?.({projectId,workspaceId});
       const managed=managedPath(workspaceId);
@@ -123,9 +122,9 @@ function fakePluginHost(shared,options={}) {
     sessions.set(id,session);
     return session;
   }
-  const backend=serverPlugin.activate({
-    apiVersion:3,pluginId:"micromanager",packageRoot:dir,dataDirectory:dir,
-    lifetimeSignal:lifetime.signal,signal:new AbortController().signal,
+  const host={
+    packageRoot:dir,dataDirectory:dir,
+    lifetimeSignal:lifetime.signal,
     settings:{},
     logger:{debug(){},info(){},warn(){},error(){}},
     execFile:async request=>{
@@ -232,36 +231,24 @@ function fakePluginHost(shared,options={}) {
       }
       throw new Error("Unexpected host process request "+request.file);
     },
-  });
+  };
   function result(stdout){return {exitCode:0,signal:null,stdout,stderr:"",
     stdoutTruncated:false,stderrTruncated:false};}
-  const declared=new Set(serverPlugin.requires.map(capability=>
-    JSON.stringify([capability.pluginId,capability.id,capability.version])));
-  const capabilities={
-    resolve(capability){
-      if(!declared.has(JSON.stringify([capability.pluginId,
-        capability.id,capability.version])))
-        throw new Error("PI WEB v3 requires declaring a capability before resolve");
-      if(capability.id==="pi-sessions")
-        return {version:1,create:async()=>({sessionId:createSession().id})};
-      if(capability.id==="pi-session-events")
-        return {version:1,connect:async({sessionId})=>{
-          const s=sessions.get(sessionId);
-          if(!s)throw new Error("Session not found");
-          return s.connect();
-        }};
-      if(capability.id==="workspaces")return workspaces;
-      throw new Error("Unknown public PI WEB capability "+capability.id);
-    },
-  };
+  let runtime;
   const activate=async()=>{
-    const resolved=await backend;
-    await resolved.start({capabilities,signal:new AbortController().signal});
-    return resolved;
+    runtime=await openControlPlane(host,{
+      workspaces,
+      sessions:{create:async()=>({sessionId:createSession().id})},
+      events:{connect:async({sessionId})=>{
+        const s=sessions.get(sessionId);
+        if(!s)throw new Error("Session not found");
+        return s.connect();
+      }},
+    });
+    return runtime;
   };
   const request=async(operation,input)=>{
-    const resolved=await backend;
-    return resolved.peer.request({
+    return runtime.request({
       project:{id:"project",name:"Project",path:"/repo"},
       workspace:workspace("orchestra"),
       operation,input,signal:new AbortController().signal,
@@ -269,8 +256,7 @@ function fakePluginHost(shared,options={}) {
   };
   const cleanup=async(preserve=false)=>{
     lifetime.abort();
-    const resolved=await backend;
-    await resolved.dispose(new AbortController().signal);
+    await runtime?.dispose();
     if(!preserve)rmSync(dir,{recursive:true,force:true});
   };
   return {activate,request,cleanup,sessions,calls,createdWorktrees,publication,convergence,finalization,shared:{dir,sessions}};
@@ -287,8 +273,8 @@ async function eventually(callback,timeout=6500){
   }
   throw last??new Error("Timed out waiting for server operation");
 }
-test("Public plugin bridge runs a real configured one-shot implementer and QC, never autointegrates",async()=>{
-  const host=fakePluginHost();
+test("Host bridge runs a configured one-shot implementer and QC, never autointegrates",async()=>{
+  const host=fakeHost();
   try{
     await host.activate();
     await host.request("create",definition);
@@ -328,7 +314,7 @@ test("Public plugin bridge runs a real configured one-shot implementer and QC, n
   }finally{await host.cleanup();}
 });
 test("Read-only Sol goal report does not create or execute a DAG before explicit acceptance",async()=>{
-  const host=fakePluginHost();
+  const host=fakeHost();
   try{
     await host.activate();
     const goal=await host.request("auto.propose",{
@@ -363,7 +349,7 @@ test("Read-only Sol goal report does not create or execute a DAG before explicit
   }finally{await host.cleanup();}
 });
 test("A mismatched replayed QC report pauses Autopilot instead of accepting fabricated completion",async()=>{
-  const host=fakePluginHost();
+  const host=fakeHost();
   try{
     await host.activate();
     await host.request("create",definition);
@@ -392,8 +378,8 @@ test("A mismatched replayed QC report pauses Autopilot instead of accepting fabr
   }finally{await host.cleanup();}
 });
 
-test("Plugin restart recovers the same settled Pi Session and resumes QC without duplicate dispatch",async()=>{
-  const before=fakePluginHost();
+test("A server restart recovers the same settled Pi Session and resumes QC without duplicate dispatch",async()=>{
+  const before=fakeHost();
   let after, beforeClosed=false;
   try{
     await before.activate();
@@ -405,11 +391,11 @@ test("Plugin restart recovers the same settled Pi Session and resumes QC without
       s.commands.some(c=>c.type==="message")));
     assert.equal(impl.id,"pi-session-1");
     // Shutdown while a Pi turn is still running. Its hosted session remains
-    // alive and settles while this server plugin is completely inactive.
+    // alive and settles while the server is offline.
     await before.cleanup(true);
     beforeClosed=true;
     impl.finish();
-    after=fakePluginHost(before.shared);
+    after=fakeHost(before.shared);
     await after.activate();
     await eventually(async()=>{
       const wf=await after.request("get","wf");
@@ -439,7 +425,7 @@ test("Plugin restart recovers the same settled Pi Session and resumes QC without
 });
 
 test("Public Worktree API creates one reviewed linked Git branch without starting Pi Sessions",async()=>{
-  const host=fakePluginHost();
+  const host=fakeHost();
   try{
     await host.activate();
     await host.request("create",definition);
@@ -455,11 +441,11 @@ test("Public Worktree API creates one reviewed linked Git branch without startin
     assert.equal(host.createdWorktrees.size,1);
     assert.equal(host.sessions.size,0,"Creating a Worktree never creates a Pi Session");
     const status=await host.request("auto.status",{workflowId:"wf"});
-    assert.equal(status,null,"The operator must still configure the linked PI WEB workspace ID");
+    assert.equal(status,null,"The operator must still configure the linked workspace ID");
   }finally{await host.cleanup();}
 });
 test("Public integration API advances a QC-passed DAG only after reviewed target SHA proof",async()=>{
-  const host=fakePluginHost();
+  const host=fakeHost();
   try{
     await host.activate();
     await host.request("create",definition);
@@ -492,8 +478,8 @@ test("Public integration API advances a QC-passed DAG only after reviewed target
   }finally{await host.cleanup();}
 });
 
-test("PI WEB public server fully gates YOLO Git push and Draft PR on two exact approvals",async()=>{
-  const host=fakePluginHost();
+test("The local server fully gates YOLO Git push and Draft PR on two exact approvals",async()=>{
+  const host=fakeHost();
   try{
     await host.activate();
     await host.request("create",{...definition,id:"yolo",
@@ -543,8 +529,8 @@ test("PI WEB public server fully gates YOLO Git push and Draft PR on two exact a
   }finally{await host.cleanup();}
 });
 
-test("PI WEB git.commit ask defers Session creation until human grants that exact attempt",async()=>{
-  const host=fakePluginHost();
+test("Git permission git.commit ask defers Session creation until human grants that exact attempt",async()=>{
+  const host=fakeHost();
   try{
     await host.activate();
     await host.request("create",{...definition,id:"commit-gated",
@@ -570,8 +556,8 @@ test("PI WEB git.commit ask defers Session creation until human grants that exac
   }finally{await host.cleanup();}
 });
 
-test("PI WEB git.commit deny leaves the Task untouched and admits zero modifying Sessions",async()=>{
-  const host=fakePluginHost();
+test("Git permission git.commit deny leaves the Task untouched and admits zero modifying Sessions",async()=>{
+  const host=fakeHost();
   try{
     await host.activate();
     await host.request("create",{...definition,id:"commit-denied",
@@ -591,8 +577,8 @@ test("PI WEB git.commit deny leaves the Task untouched and admits zero modifying
   }finally{await host.cleanup();}
 });
 
-test("Real PI WEB scheduler fast-forwards dependent Git Worktree before launching its Pi implementer",async()=>{
-  const host=fakePluginHost();
+test("The local scheduler fast-forwards dependent Git Worktree before launching its Pi implementer",async()=>{
+  const host=fakeHost();
   try{
     await host.activate();
     const dag={...definition,id:"dependency-chain",
@@ -643,8 +629,8 @@ test("Real PI WEB scheduler fast-forwards dependent Git Worktree before launchin
   }finally{await host.cleanup();}
 });
 
-test("PI WEB full-DAG YOLO creates a fresh final merge Pi Session, final QC, then GitHub auto-merge",async()=>{
- const host=fakePluginHost();
+test("The full-DAG YOLO creates a fresh final merge Pi Session, final QC, then GitHub auto-merge",async()=>{
+ const host=fakeHost();
  try{
    await host.activate();
    await host.request("create",{...definition,id:"final-merge-flow"});
@@ -712,7 +698,7 @@ test("PI WEB full-DAG YOLO creates a fresh final merge Pi Session, final QC, the
 });
 
 test("Opt-in managed DAG start creates and resolves Task/final Worktrees before any Pi Run",async()=>{
- const host=fakePluginHost();
+ const host=fakeHost();
  try{
    await host.activate();
    await host.request("create",{...definition,id:"managed-flow"});
@@ -741,8 +727,8 @@ test("Opt-in managed DAG start creates and resolves Task/final Worktrees before 
  }finally{await host.cleanup();}
 });
 
-test("Undiscoverable PI WEB Workspace fails closed and resumes from exact Git receipt",async()=>{
- const discovery={allowed:false},host=fakePluginHost(undefined,{discovery});
+test("Undiscoverable workspace fails closed and resumes from exact Git receipt",async()=>{
+ const discovery={allowed:false},host=fakeHost(undefined,{discovery});
  try{
    await host.activate();
    await host.request("create",{...definition,id:"discovery-flow"});
@@ -763,7 +749,7 @@ test("Undiscoverable PI WEB Workspace fails closed and resumes from exact Git re
 });
 
 test("Auto-provisioned final Worktree completes QC-gated GitHub MERGED flow",async()=>{
- const host=fakePluginHost();
+ const host=fakeHost();
  try{
    await host.activate();
    await host.request("create",{...definition,id:"auto-final-flow"});
@@ -817,7 +803,7 @@ const quickProfile=(merge="allow")=>({
 const quickRequestId="a22bb553-9309-492f-8cc2-22fd00444cb0";
 
 test("One command automatically turns a settled Sol plan into an isolated, QC-gated merged DAG",async()=>{
- const host=fakePluginHost();
+ const host=fakeHost();
  try{
    await host.activate();
    const setup=await host.request("auto.quick.configure",quickProfile());
@@ -886,7 +872,7 @@ test("One command automatically turns a settled Sol plan into an isolated, QC-ga
 });
 
 test("One-command project profile is frozen and auto-start can be cancelled during planning",async()=>{
- const host=fakePluginHost();
+ const host=fakeHost();
  try{
    await host.activate();
    await host.request("auto.quick.configure",quickProfile("ask"));
@@ -912,7 +898,7 @@ test("One-command project profile is frozen and auto-start can be cancelled duri
 });
 
 test("One-command restores the same Pi planning Session after daemon restart",async()=>{
- const before=fakePluginHost();
+ const before=fakeHost();
  let after;
  let closed=false;
  try{
@@ -925,7 +911,7 @@ test("One-command restores the same Pi planning Session after daemon restart",as
      s.commands.some(c=>c.type==="configure"&&c.job?.runId===goal.runId)&&
      s.commands.some(c=>c.type==="message")),15000);
    await before.cleanup(true);closed=true;
-   after=fakePluginHost(before.shared);
+   after=fakeHost(before.shared);
    await after.activate();
    planner.finish({kind:"workflow_plan",runId:goal.runId,summary:"Prepared",
      definition,at:Date.now()});
@@ -948,7 +934,7 @@ test("One-command restores the same Pi planning Session after daemon restart",as
 });
 
 test("A missing structured plan stops before any code or Git mutation",async()=>{
- const host=fakePluginHost();
+ const host=fakeHost();
  try{
    await host.activate();
    await host.request("auto.quick.configure",quickProfile());
@@ -971,7 +957,7 @@ test("A missing structured plan stops before any code or Git mutation",async()=>
 });
 
 test("One-command refuses a competing Workflow already running in the same Workspace",async()=>{
- const host=fakePluginHost();
+ const host=fakeHost();
  try{
    await host.activate();
    await host.request("create",definition);
@@ -986,24 +972,20 @@ test("One-command refuses a competing Workflow already running in the same Works
  }finally{await host.cleanup();}
 });
 
-test("PI WEB's strict declared-capability resolver keeps native compatibility available",async()=>{
- // PI WEB v3 only resolves capabilities explicitly listed in requires.
- // The Durable default must not remove either native compatibility token.
- const ids=new Set(serverPlugin.requires.map(capability=>capability.id));
- assert.ok(ids.has("pi-sessions"));
- assert.ok(ids.has("pi-session-events"));
- assert.ok(ids.has("workspaces"));
- const host=fakePluginHost();
+test("Opening a standalone control plane does not start sessions or execute commands",async()=>{
+ const host=fakeHost();
  try{
    await host.activate();
    assert.deepEqual(await host.request("list",null),[]);
    const runs=await host.request("agents.list",{view:"all"});
    assert.deepEqual(runs,[]);
+   assert.equal(host.sessions.size,0);
+   assert.equal(host.calls.length,0);
  }finally{await host.cleanup();}
 });
 
 test("Restarting a QC-passed finalization Workflow does not demand a second per-Task final Worktree",async()=>{
- const host=fakePluginHost();
+ const host=fakeHost();
  try{
    await host.activate();
    let workflow=await host.request("create",definition);
@@ -1033,7 +1015,7 @@ test("Restarting a QC-passed finalization Workflow does not demand a second per-
 });
 
 test("Audit F19: manually created QC runs require linked worktree and read-only job binding",async()=>{
-  const host=fakePluginHost();
+  const host=fakeHost();
   try{
     await host.activate();
     await host.request("create",definition);
@@ -1061,7 +1043,7 @@ const residualDefinition={id:'recovery-flow',title:'Explicit recovery',maxQcRoun
  tasks:[{id:'api',title:'API',kind:'implementation',role:'implementer',dependsOn:[]}]};
 for(const operation of ['pause','reconfigure'])test('R02 public API: '+operation+' wins over Start awaiting Workspace authority',async()=>{
  let release,entered,blocked=false;const held=new Promise(r=>release=r),arrived=new Promise(r=>entered=r);
- const x=fakePluginHost(undefined,{beforeResolve:async({workspaceId})=>{
+ const x=fakeHost(undefined,{beforeResolve:async({workspaceId})=>{
   if(workspaceId==='worktree-api'&&!blocked){blocked=true;entered();await held;}
  }});
  try{await x.activate();await x.request('create',residualDefinition);await x.request('auto.configure',{workflowId:residualDefinition.id,config});
@@ -1075,7 +1057,7 @@ for(const operation of ['pause','reconfigure'])test('R02 public API: '+operation
 });
 test('R14 public native API: paused configured Run resumes exactly its saved original input once',async()=>{
  const {AutopilotLedger}=await import('../dist/automation/ledger.js');let control;let paused=false;
- const x=fakePluginHost(undefined,{onConfigure:()=>{
+ const x=fakeHost(undefined,{onConfigure:()=>{
   if(!paused){paused=true;control.setStatus('project','orchestra',residualDefinition.id,false,'Pause before initial send');}
  }});
  try{await x.activate();control=new AutopilotLedger(join(x.shared.dir,'autopilot.sqlite'));
@@ -1093,7 +1075,7 @@ test('R14 public native API: paused configured Run resumes exactly its saved ori
 });
 
 test('R03 public admission: distinct Workspace IDs cannot alias the same physical code checkout',async()=>{
- const x=fakePluginHost(undefined,{workspacePaths:{'worktree-api':'/repo/api','worktree-consumer':'/repo/./api'}});
+ const x=fakeHost(undefined,{workspacePaths:{'worktree-api':'/repo/api','worktree-consumer':'/repo/./api'}});
  try{await x.activate();await x.request('create',{...residualDefinition,tasks:[...residualDefinition.tasks,{id:'consumer',title:'Consumer',kind:'implementation',role:'implementer',dependsOn:[]}]});
   await x.request('auto.configure',{workflowId:residualDefinition.id,config:{...config,workspaces:{api:'worktree-api',consumer:'worktree-consumer'}}});
   await assert.rejects(x.request('auto.start',{workflowId:residualDefinition.id}),/same Worktree path/);assert.equal(x.sessions.size,0);
@@ -1101,7 +1083,7 @@ test('R03 public admission: distinct Workspace IDs cannot alias the same physica
 });
 
 test('finalization keeps its graph slot across pending reviews and command replays', async () => {
-  const host = fakePluginHost();
+  const host = fakeHost();
   const settings = {
     ...config, workspaces: { api: 'worktree-api', consumer: 'worktree-consumer' },
     finalization: { workspaceId: 'worktree-final', autoMerge: false },
@@ -1154,7 +1136,7 @@ test('finalization keeps its graph slot across pending reviews and command repla
 });
 
 test("A stale Studio recovery inspector cannot resume or pause a different control generation",async()=>{
-  const host=fakePluginHost();
+  const host=fakeHost();
   try{
     await host.activate();
     await host.request("create",definition);

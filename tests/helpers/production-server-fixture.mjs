@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
-import serverPlugin from '../../dist/pi-web/server.js';
+import {openControlPlane} from '../../dist/host/secure-control.js';
 
 export const model={provider:'faux',model:'faux-1'};
 export const workflow={
@@ -68,45 +68,40 @@ export function fixture(options={}){
       return output(r);
     }
   };
-  const capabilities={
-    resolve(cap){
-      if(cap.id==='workspaces')return {version:1,async resolve(selection){
-        if(selection.projectId!=='p')throw Error('Unknown synthetic project');
-        return {project:{id:'p',name:'Test project',path:project},
-          workspace:{id:selection.workspaceId,projectId:'p',
-            path:selection.workspaceId==='worker'&&workerPath?workerPath:selected,
-            isMain:selection.workspaceId==='orchestra',
-            provider:{metadata:{isGitWorktree:true}}}};
-      }};
-      // Production wrapper never exposes native Pi operations.
-      return {version:1};
-    }
+  const workspaces={
+    async resolve(selection){
+      if(selection.projectId!=='p')throw Error('Unknown synthetic project');
+      return {project:{id:'p',name:'Test project',path:project},
+        workspace:{id:selection.workspaceId,projectId:'p',
+          path:selection.workspaceId==='worker'&&workerPath?workerPath:selected,
+          isMain:selection.workspaceId==='orchestra',
+          provider:{metadata:{isGitWorktree:true}}}};
+    },
   };
   const host={
-    apiVersion:3,pluginId:'micromanager',packageRoot,dataDirectory:state,
-    lifetimeSignal:lifetime.signal,signal:new AbortController().signal,
+    packageRoot,dataDirectory:state,
+    lifetimeSignal:lifetime.signal,
     settings:{productionSecurity:{mode:'production',projectRoots:[project,other],
       models:[model]}},logger:{debug(){},info(){},warn(){},error(){}},
     ...producer,
   };
-  let plugin;
+  let runtime;
   async function activate(){
-    plugin=await serverPlugin.activate(host);
-    await plugin.start({capabilities,signal:new AbortController().signal});
-    return plugin;
+    runtime=await openControlPlane(host,{workspaces});
+    return runtime;
   }
-  const peer=(operation,input)=>plugin.peer.request({
+  const peer=(operation,input)=>runtime.request({
     project:{id:'p',name:'Test project',path:project},
     workspace:{id:'orchestra',projectId:'p',path:project,isMain:true},
     operation,input,signal:new AbortController().signal,
   });
   async function close(){
     if(closed)return;closed=true;preflightRelease();lifetime.abort(new Error('Disposable host shutting down'));
-    try{await plugin?.dispose(new AbortController().signal);}finally{rmSync(temp,{recursive:true,force:true});}
+    try{await runtime?.dispose();}finally{rmSync(temp,{recursive:true,force:true});}
   }
-  return {temp,project,other,state,packageRoot,lifetime,calls,host,
+  return {temp,project,other,state,packageRoot,lifetime,calls,host,workspaces,
     activate,peer,close,waitPreflight,releasePreflight:()=>preflightRelease(),
     holdPreflight:()=>{blockPreflight=true;},setWorkspace:path=>{selected=path;},
     setWorker:path=>{workerPath=path;},
-    get plugin(){return plugin;}};
+    get runtime(){return runtime;}};
 }

@@ -2569,7 +2569,9 @@ SOFTWARE.
           <i data-i="folder-git-2"></i
           ><b id="hubContext" class="context clip"></b
           ><span class="type">Current project</span><span class="grow"></span
-          ><button
+          ><input type="file" id="previewFile" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,audio/*,video/*" hidden />
+          <button type="button" id="localPreview"></button>
+          <button
             type="button"
             id="piSettings"
             aria-label="Models and accounts"
@@ -2752,6 +2754,8 @@ SOFTWARE.
     <p id="diagnosticAnswer" role="status"></p>
     <button id="diagnosticDraft" hidden></button>
   </dialog>
+  <link rel="stylesheet" href="/home.css" />
+  <script src="/home.js"></script>
   <script src="/diagnostics-ui.js"></script>
   <script src="/workspace.js"></script>
   <script src="/supervision-ui.js"></script>

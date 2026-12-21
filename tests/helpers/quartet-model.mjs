@@ -1,10 +1,10 @@
-/** Credential-free provider for the REAL hosted Workflow/Runtime/browser test.
+/** Credential-free provider for the real Studio Workflow/Runtime/browser test.
  * Only model responses are scripted; no Run/QC/Workflow state or host tool result
  * is forged. This module is never installed into an operator's Pi profile. */
 import {createModels} from '@earendil-works/pi-ai/models';
 import {fauxProvider,fauxAssistantMessage,fauxToolCall} from '@earendil-works/pi-ai/providers/faux';
 import {setTimeout as delay} from 'node:timers/promises';
-export function hostedFixtureModels(runtime){
+export function quartetModels(runtime){
  const models=runtime??createModels(),faux=fauxProvider({tokensPerSecond:100000});
  const response=async(context,options)=>{
   await delay(120,undefined,{signal:options?.signal});

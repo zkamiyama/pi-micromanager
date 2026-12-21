@@ -33,7 +33,7 @@ test('#80 public server: owner loss joins delayed real Durable Harness and persi
         await new Promise(r=>setTimeout(r,20));
       assert.equal(faux.state.callCount,1,'The real Harness must reach the faux provider');
       x.lifetime.abort(new Error('Synthetic control-plane ownership lost'));
-      await x.plugin.dispose(new AbortController().signal);
+      await x.runtime.dispose();
       await assert.rejects(x.peer('auto.propose',
         {goal:'Must not run',provider:'faux',model:'faux-1'}),/abort|stopp|loss|owner/i);
       const db=new AgentRegistry(join(x.state,'agents.sqlite'));
@@ -69,10 +69,10 @@ test('#80 public server: ownership loss aborts an executing isolated shell tool,
       runGit(x.project,'worktree','add','-b','fixture-tool',worker);
       x.setWorker(worker);
       await x.activate();
-      const channel=x.plugin.peer.openChannel({
+      const unsubscribe=x.runtime.watchActivity({
         project:{id:'p',path:x.project,name:'Test project'},
         workspace:{id:'orchestra',projectId:'p',path:x.project,isMain:true},
-        operation:'agents.events',input:null,signal:channelAbort.signal,
+        signal:channelAbort.signal,
         send:event=>events.push(event)});
       await x.peer('create',{...workflow,
         permissions:{default:'ask',actions:{'git.commit':'allow'}}});
@@ -86,7 +86,7 @@ test('#80 public server: ownership loss aborts an executing isolated shell tool,
         'A real Durable Harness must enter an isolated tool');
       await new Promise(resolve=>setTimeout(resolve,150));
       x.lifetime.abort(new Error('Synthetic state ownership lost during shell execution'));
-      await x.plugin.dispose(new AbortController().signal);
+      await x.runtime.dispose();
       assert.equal(existsSync(join(worker,'after-lifetime.txt')),false,
         'The aborted isolated tool must not reach its delayed filesystem mutation');
       const db=new AgentRegistry(join(x.state,'agents.sqlite'));
@@ -96,7 +96,7 @@ test('#80 public server: ownership loss aborts an executing isolated shell tool,
         assert.equal(entries.some(e=>e.phase==='settled'),false);
         assert.equal(entries.some(e=>e.abortRequested===1),true);
       }finally{db.close();}
-      channel.close();
+      unsubscribe();
     }finally{
       channelAbort.abort();
       await x.close();
@@ -120,7 +120,7 @@ test('#80 public server: explicit dispose fences a delayed provider without a pr
       while(faux.state.callCount<1&&Date.now()<deadline)
         await new Promise(resolve=>setTimeout(resolve,20));
       assert.equal(faux.state.callCount,1);
-      await x.plugin.dispose(new AbortController().signal);
+      await x.runtime.dispose();
       // The lifetime was never externally aborted. Shutdown itself must
       // invalidate outstanding input and release only after the Harness joins.
       assert.equal(x.lifetime.signal.aborted,false);

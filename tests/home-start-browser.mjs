@@ -1,3 +1,6 @@
+import { testProjectMedia } from "./renderer-project-browser.mjs";
+import { testMedia } from "./renderer-media.mjs";
+import { testMarkdown } from "./renderer-markdown.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -65,6 +68,8 @@ try {
   await page.goto("http://" + app.authority + "/#" + app.secret);
   await page.getByText("home-test", { exact: true }).waitFor();
   assert.ok(await page.isChecked("#autoStart"));
+  await testMedia(page);
+  await testMarkdown(page);
   await page.uncheck("#autoFollow");
   const send = async () => {
     await page.fill("#hubInput", "Build parser");
@@ -95,6 +100,7 @@ try {
     "PASS separate Home and Planner, automatic start and persisted review preference",
   );
   await checkHomeScope(page);
+  await testProjectMedia(browser, dir);
 } finally {
   ModelRuntime.create = original;
   await browser?.close();

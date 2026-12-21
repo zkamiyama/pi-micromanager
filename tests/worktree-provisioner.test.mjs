@@ -119,7 +119,7 @@ test("Live or configured Workflows cannot be provisioned or mutated",async()=>{
       test:{execution:"trusted-host",file:"node",args:["--test"],timeoutMs:10000},maxAttempts:3};
     x.ledger.save("project","orchestra","flow",cfg);
     await assert.rejects(x.manager.create("project","orchestra",planned.id),
-      /already has a configured PI WEB Workspace/);
+      /already has a configured workspace/);
     x.ledger.setStatus("project","orchestra","flow",true,"running");
     await assert.rejects(x.manager.preview("project","orchestra","flow","api","/repo"),
       /Pause Autopilot/);

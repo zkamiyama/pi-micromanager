@@ -57,7 +57,7 @@ function persistedProfile(raw:unknown):QuickProfile{
     throw new Error("Invalid persisted Autopilot configuration");
   const original=config as Record<string,unknown>;
   // Legacy per-project quick profiles, not only active Workflow records,
-  // must keep their native PI WEB session semantics on upgrades.
+  // retain their original runtime marker across upgrades.
   return parseQuickProfile(original.runtime===undefined?
     {...value,config:{...original,runtime:"pi-web"}}:value);
 }

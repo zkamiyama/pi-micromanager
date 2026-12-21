@@ -1,12 +1,12 @@
 /** Immutable, content-addressed QC screenshot evidence from an exact clean Git SHA.
  * Only explicit operator-requested local captures; never pretend to take a screenshot.
- * Original bytes are private to the plugin host and are NOT sent to a model. */
+ * Original bytes are private to the local host and are NOT sent to a model. */
 import {createHash,randomUUID} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import {mkdirSync,existsSync,lstatSync,realpathSync,openSync,closeSync,
   fstatSync,readFileSync,readSync,writeFileSync,constants} from "node:fs";
 import {dirname,join,resolve,sep} from "node:path";
-import type {PiWebHostWorkspacesV1} from "@jmfederico/pi-web/server-plugin-api";
+import type {WorkspaceResolver} from "../host/contract.js";
 import type {WorkflowStore} from "../core/store.js";
 import type {AgentRegistry} from "../runtime/registry.js";
 import type {AutopilotLedger} from "./ledger.js";
@@ -35,7 +35,7 @@ interface ArtifactRow extends ScreenshotArtifact {scope:string;object_path:strin
 interface EvidenceOptions {
   path:string;dataDirectory:string;workflows:WorkflowStore;
   agents:AgentRegistry;ledger:AutopilotLedger;
-  host:GitHost;workspaces():PiWebHostWorkspacesV1|undefined;
+  host:GitHost;workspaces():WorkspaceResolver|undefined;
 }
 function mimeOf(blob:Buffer,filename:string):"image/png"|"image/jpeg"{
   if(filename.endsWith(".png")){
@@ -132,7 +132,7 @@ export class ScreenshotEvidence {
     if(this.options.agents.hasUnsealedWorkspace(projectId,binding.workspaceId))
       throw new Error("QC Worktree is currently owned by an unsealed Run");
     const provider=this.options.workspaces();
-    if(!provider)throw new Error("PI WEB Workspace authority unavailable");
+    if(!provider)throw new Error("Workspace resolver unavailable");
     const resolved=await provider.resolve({projectId,workspaceId:binding.workspaceId});
     const ws=resolved.workspace;
     if(resolved.project.id!==projectId||ws.id!==binding.workspaceId||

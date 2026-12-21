@@ -1,6 +1,6 @@
 # Install and run Studio
 
-These steps target [v0.1.0-alpha.6](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.6). Studio runs locally for one owner. It can run without a PI WEB server. For the separate plugin, see [Development](../README.md#development).
+Studio runs locally for one owner. The offline ZIP below is the previous release. To use the [standalone renderer](adr/0032-independent-studio.md), run the commands in **Run Studio locally** from this source checkout. Never reuse a PI WEB state directory.
 
 ## Open the offline demo
 
@@ -18,7 +18,7 @@ Open `dist/micromanager-demo.html` in a browser. Choose **作業を開始**, **�
 
 ## Run Studio locally
 
-Use Linux or WSL 2 with Node.js 22.19 or later and npm. Under WSL keep the installation and projects in the Linux filesystem under your home directory. If you already extracted the ZIP there, skip the clone.
+Use Linux or WSL 2 with Node.js 22.19 or later and npm. Under WSL keep the installation and projects in the Linux filesystem under your home directory. If you are in a source checkout, skip the clone. The ZIP and tag below reproduce alpha.6.
 
 ```sh
 git clone --branch v0.1.0-alpha.6 https://github.com/zkamiyama/pi-micromanager.git

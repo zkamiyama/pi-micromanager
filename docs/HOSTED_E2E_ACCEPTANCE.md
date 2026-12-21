@@ -1,5 +1,7 @@
 # Hosted PI WEB, parallel Runs, QC and publication recovery acceptance
 
+> Historical PI WEB instructions for alpha.6 and earlier. For the standalone application use [Studio installation](INSTALL.md) and [current acceptance](LOCAL_OWNER_CI_ACCEPTANCE.md).
+
 **Accepted on 2026-10-15 for the approved local test profile:** the actual model/GitHub trial passed all 15 required receipt checks and merged test PR #100 into its test-only base. See the [exact-source acceptance record](HOSTED_E2E_LIVE_ACCEPTANCE_2026-10-15.md). Earlier draft failures are preserved in [the historical progress log](HOSTED_E2E_PROGRESS.md); they are not the current #92/#38 status.
 
 This suite covers #92, under parent #38. It is not a rerun of #91's separately accepted owner-operated Luna Low SDK smoke. The runner combines the registered Micromanager plugin in actual PI WEB, an actual browser/public peer, Durable, isolated tools, QC, publication approvals, and reconciliation after lost replies.

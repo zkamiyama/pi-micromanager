@@ -1,3 +1,5 @@
+import { commandTarget } from "./command-target.mjs";
+import { readProjectMedia } from "./project-media.mjs";
 import { advisorTurn } from "../dist/runtime/advisor-session.js";
 import { withModelBudget } from "../dist/security/model-boundary.js";
 import { ParallelCapacity } from "../dist/automation/parallel-capacity.js";
@@ -840,15 +842,7 @@ export async function workspace(config, notify, planner, record) {
     if (op === "agents.command") {
       const bindings = await h.request("agents.list", { view: "active" });
       check(
-        bindings.some(
-          (r) =>
-            r.sessionId &&
-            r.sessionId === i.sessionId &&
-            r.runId === i.runId &&
-            r.workflowId === i.workflowId &&
-            r.taskId === i.taskId &&
-            r.phase === "running",
-        ),
+        commandTarget(bindings, i),
         "Run is no longer active",
       );
       check(
@@ -867,6 +861,7 @@ export async function workspace(config, notify, planner, record) {
   return {
     execute,
     close,
+    projectMedia: (project, path) => readProjectMedia(hosts.has(project) && roots.get(project), path),
     diagnosticProjects: () => [...hosts.keys()],
     diagnostics: diagnosticHome(() => homePlanner(""), consult),
   };

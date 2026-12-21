@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {sourceEvidence,REPO_ROOT} from './e2e-contract.mjs';
 
 export const SUITES=Object.freeze({
- contracts:{minimum:32,files:['tests/ui-locale.test.mjs','tests/local-maintenance.test.mjs','tests/local-owner-profile.test.mjs','tests/local-artifact-acceptance.test.mjs','tests/local-journal-peer.test.mjs']},
+ contracts:{minimum:33,files:['tests/studio.test.mjs','tests/project-media.test.mjs','tests/local-maintenance.test.mjs','tests/local-owner-profile.test.mjs','tests/local-artifact-acceptance.test.mjs','tests/local-journal-peer.test.mjs']},
  lifecycle:{minimum:17,files:['tests/local-owner-retirement-safety.required.mjs','tests/local-owner-lifecycle.required.mjs','tests/local-owner-faults.required.mjs']},
  browser:{minimum:7,files:['tests/local-owner-browser.required.mjs']},
 });
@@ -29,7 +29,7 @@ export function runGate(args){
  const selected=args.length===1?args[0]:undefined,definition=Object.hasOwn(SUITES,selected)?SUITES[selected]:undefined;
  if(!definition){console.error('Usage: node scripts/local-owner-ci.mjs contracts|lifecycle|browser');return 2;}
  let source;
- try{source=sourceEvidence();if(!source.workingTreeClean)throw Error('dirty source');}
+ try{source=sourceEvidence(REPO_ROOT,{browser:selected==='browser'});if(!source.workingTreeClean)throw Error('dirty source');}
  catch{console.error('Gate requires a clean, built, lockfile-matched source checkout.');return 2;}
  const root=mkdtempSync(join(tmpdir(),'mm-local-ci-gate-')),home=join(root,'home');mkdirSync(home,{mode:0o700});
  const env={PATH:dirname(process.execPath)+':/usr/bin:/bin',HOME:home,TMPDIR:root,LANG:'C.UTF-8',TZ:'UTC',

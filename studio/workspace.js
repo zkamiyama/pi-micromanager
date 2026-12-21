@@ -1617,7 +1617,51 @@ function showHome(open = true) {
     if (page === 2 && fit) fitGraph();
   }
 }
-function hubMessage(text, user = false) {
+function artifactControl(project, path, lang) {
+  const container = document.createElement("div");
+  const button = document.createElement("button");
+  button.type = "button";
+  const ja = lang === "ja";
+  button.textContent = (ja ? "プレビュー" : "Preview") + " · " + project + " @ HEAD · " + path;
+  button.style.whiteSpace = "normal";
+  const status = document.createElement("small");
+  status.setAttribute("role", "status");
+  container.append(button, status);
+  button.onclick = async () => {
+    button.disabled = true;
+    status.textContent = ja ? "読み込み中…" : "Loading…";
+    try {
+      const res = await fetch("/api/project-media", {
+        method: "POST",
+        headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
+        body: JSON.stringify({ project, path }),
+      });
+      if (!res.ok) throw Error();
+      const commit = res.headers.get("x-artifact-commit");
+      const file = new File([await res.blob()], path, {type: MicromanagerRenderer.mediaType(path)});
+      const node = MicromanagerRenderer.previewFile(file, lang);
+      status.textContent = project + " @ " + commit.slice(0,12);
+      node.addEventListener("preview-close", () => {
+        status.textContent = "";
+        button.disabled = false;
+      }, {once:true});
+      container.append(node);
+    } catch {
+      status.textContent = ja ? "HEAD にある16 MiB以下の対応ファイルのみ表示できます。" :
+        "Preview unavailable. Check HEAD, file type and the 16 MiB limit.";
+      button.disabled = false;
+    }
+  };
+  return container;
+}
+function richMessage(text, project) {
+  const lang = $("lang").value;
+  return MicromanagerRenderer.renderMessage(text, {
+    diagrams: true, lang,
+    mediaControl: project ? path => artifactControl(project, path, lang) : undefined,
+  });
+}
+function hubMessage(text, user = false, rich = false, project) {
   const row = document.createElement("div");
   row.className = "msg" + (user ? " you" : "");
   row.innerHTML =
@@ -1631,7 +1675,8 @@ function hubMessage(text, user = false) {
     "</b><time>" +
     new Date().toLocaleTimeString("en-GB") +
     "</time></div><p></p></div>";
-  row.querySelector("p").textContent = text;
+  if (rich) row.querySelector("p").replaceWith(richMessage(text, project));
+  else row.querySelector("p").textContent = text;
   hubChat.append(row);
   hubChat.scrollTop = hubChat.scrollHeight;
   return row.lastElementChild;
@@ -2569,8 +2614,8 @@ async function showLaunch(response) {
   hubChat.scrollTop = hubChat.scrollHeight;
 }
 
-function preview(result, manual = false, restoredBatch) {
-  const box = hubMessage(result.message);
+function preview(result, manual = false, restoredBatch, project) {
+  const box = hubMessage(result.message, false, true, project);
   if (!result.tasks.length) return;
   const batch = restoredBatch || "b" + crypto.randomUUID().slice(0, 12);
   const key = "plan/" + batch;
@@ -2782,8 +2827,22 @@ $("manual").onclick = () => {
   );
 };
 const autoStart=$("autoStart"),autoFollow=$("autoFollow");
+$("localPreview").onclick = () => $("previewFile").click();
+$("previewFile").onchange = (event) => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  const lang = $("lang").value;
+  const node = MicromanagerRenderer.previewFile(file, lang);
+  const row = hubMessage(lang === "ja" ? "端末内のプレビュー・送信なし" : "Local preview · not sent", true);
+  node.addEventListener("preview-close", () => row.parentElement.remove(), { once: true });
+  row.append(node);
+  hubChat.scrollTop = hubChat.scrollHeight;
+};
 function launchOptions(){
  const ja=$("lang").value==="ja";
+ $("localPreview").textContent=ja?"プレビュー":"Preview";
+ $("localPreview").title=ja?"画像・音声・動画を端末内で表示（送信なし）":"Preview local images, audio or video without uploading";
  $("autoLabel").textContent=ja?"新規DAGを自動承認して開始":"Approve and start new DAGs automatically";
  $("autoFollowLabel").textContent=ja?"Homeの自動報告（API料金が発生する場合あり）":"Home updates (may incur charges)";
  $("autoFollowOption").style.display=autoStart.checked?"":"none";
@@ -2806,6 +2865,7 @@ $("hubForm").onsubmit = async (e) => {
   if (window.routeHomeChoice?.(text)) return;
   // Bind the reply to the project and model route selected at send time.
   const { routing } = homeProfile();
+  const originProject = current;
   const conversation = conversations.get(key);
   const context = conversation && conversation.routing === routing ? conversation.turns : [];
   hubInput.readOnly = true;
@@ -2831,9 +2891,9 @@ $("hubForm").onsubmit = async (e) => {
       ],
     });
     if(r.launch){
-      hubMessage(r.message);
+      hubMessage(r.message, false, true, originProject);
       await showLaunch(r.launch);
-    }else preview(r);
+    }else preview(r, false, undefined, originProject);
     if (key === homeKey) {
       hubInput.value = "";
       clearEvidence();

@@ -49,6 +49,7 @@ test('#90 version evidence reports installed and locked SDKs, exact SHA and lock
   assert.match(source.commit,/^[a-f0-9]{40}$/);
   assert.match(source.lockSha256,/^[a-f0-9]{64}$/);
   assert.deepEqual(Object.keys(source.versions),[...COMPONENTS]);
+  assert.deepEqual(Object.keys(sourceEvidence(REPO_ROOT,{browser:true}).versions),[...COMPONENTS,'playwright']);
   assert.equal(typeof source.workingTreeClean,'boolean');
 });
 test('#90 real public SDK + faux provider stores one report and reopens without resubmission',()=>{

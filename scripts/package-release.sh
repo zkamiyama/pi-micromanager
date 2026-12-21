@@ -17,7 +17,11 @@ trap 'rm -rf "$stage"' EXIT
 git archive --prefix="$name/" HEAD -- . ':(exclude).github' ':(exclude)node_modules' | tar -xf - -C "$stage"
 test -s dist/studio/index.html
 test -s dist/micromanager-demo.html
-test -s dist/pi-web/server.js
+test -s dist/host/control-plane.js
+test -s dist/renderer/home.js
+test -s dist/renderer/home.css
+test -s dist/renderer/diagram.js
+test ! -e dist/pi-web
 test -z "$(find "$stage" dist -type l -print -quit)"
 cp -R dist "$stage/$name/"
 git rev-parse HEAD > "$stage/$name/BUILD_COMMIT"

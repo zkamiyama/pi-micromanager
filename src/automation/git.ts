@@ -1,11 +1,11 @@
 /** Host-mediated argv-only Git gateway with executable-hook overrides. */
 import {resolve} from "node:path";
-import type {ServerPluginActivationContext} from "@jmfederico/pi-web/server-plugin-api";
+import type {HostContext} from "../host/contract.js";
 import {gitExecutionEnvironment} from "../security/git-guard.js";
 const GIT_ENV_KEYS=["GIT_ALTERNATE_OBJECT_DIRECTORIES","GIT_COMMON_DIR","GIT_DIR","GIT_INDEX_FILE",
   "GIT_OBJECT_DIRECTORY","GIT_PREFIX","GIT_QUARANTINE_PATH","GIT_WORK_TREE"];
 export interface GitOutput {exitCode:number|null;signal:string|null;stdout:string;stderr:string;stdoutTruncated:boolean;stderrTruncated:boolean}
-export type GitHost=Pick<ServerPluginActivationContext,"execFile"|"lifetimeSignal">;
+export type GitHost=Pick<HostContext,"execFile"|"lifetimeSignal">;
 export async function git(host:GitHost,root:string,args:readonly string[],timeoutMs=10000,assertOperation?:()=>void):Promise<GitOutput>{
   host.lifetimeSignal.throwIfAborted();
   if(!root||args.length<1||args.some(a=>typeof a!=="string"||a.includes("\0")))throw new Error("Invalid Git argv");

@@ -1,0 +1,16 @@
+{
+  "name": "@pi-micromanager/renderer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.js"
+  },
+  "dependencies": {
+    "marked": "18.1.1"
+  },
+  "devDependencies": {
+    "mermaid": "12.2.0",
+    "dompurify": "3.4.17"
+  }
+}

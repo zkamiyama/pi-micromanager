@@ -6,7 +6,7 @@ import {createHash,randomUUID} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import {mkdirSync} from "node:fs";
 import {dirname} from "node:path";
-import type {PiWebHostWorkspacesV1} from "@jmfederico/pi-web/server-plugin-api";
+import type {WorkspaceResolver} from "../host/contract.js";
 import {canPropagate,contestFor} from "../core/future-plan.js";
 import type {WorkflowStore} from "../core/store.js";
 import type {WorkflowInstance,TaskState} from "../core/workflow.js";
@@ -26,7 +26,7 @@ interface ConvergenceRow extends ConvergenceReceipt{scope:string;fingerprint:str
 interface ConvergenceOptions {
   path:string;host:GitHost;workflows:WorkflowStore;
   agents:AgentRegistry;ledger:AutopilotLedger;
-  permissions:PermissionLedger;workspaces():PiWebHostWorkspacesV1|undefined;
+  permissions:PermissionLedger;workspaces():WorkspaceResolver|undefined;
 }
 const COLS="id,scope,workflow_id AS workflowId,source_task_id AS sourceTaskId,"+
   "target_task_id AS targetTaskId,target_workspace_id AS targetWorkspaceId,"+
@@ -164,7 +164,7 @@ export class AutomaticIntegrator {
   }
   private async resolveTarget(projectId:string,workspaceId:string){
     const api=this.opt.workspaces();
-    if(!api)throw new Error("PI WEB Workspaces capability unavailable");
+    if(!api)throw new Error("Workspace resolver unavailable");
     const authority=await api.resolve({projectId,workspaceId});
     const ws=authority.workspace;
     if(authority.project.id!==projectId||ws.id!==workspaceId||
@@ -180,8 +180,8 @@ export class AutomaticIntegrator {
       throw new Error("Refusing automatic integration into a protected or detached branch");
     return {path:ws.path,head,branch};
   }
-  /** Serialize Git mutations from concurrent Workflow ticks in this plugin
-   * process; this is not a distributed lock across independent daemon roots. */
+  /** Serialize Git mutations from concurrent Workflow ticks in this process
+   * only. Independent daemon roots do not share a lock. */
   async step(record:AutopilotRecord,workflow:WorkflowInstance):
     Promise<"acted"|"waiting"|"denied"|"none">{
     const preceding=this.operationQueue;

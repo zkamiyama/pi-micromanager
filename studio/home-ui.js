@@ -11,7 +11,7 @@ function homeProposal(s, result) {
 function updateAdvice(view, advice, options) {
   view.replaceChildren();
   if (!advice) return;
-  element(view, "p", advice.message);
+  view.append(richMessage(advice.message));
   const offer = options.find((o) => o.id === advice.recommend);
   if (offer) element(view, "b", "Home recommends · " + offer.label);
 }
@@ -275,8 +275,10 @@ function homeCard(s, post) {
     element(body, "p", "Original request · " + s.data.home.request, "muted");
   if (post.taskId) element(body, "p", post.taskId + " · " + post.title);
   element(body, "b", post.question);
-  if (post.report)
-    element(body, "p", post.report.role + " · " + post.report.summary);
+  if (post.report) {
+    element(body, "small", post.report.role);
+    body.append(richMessage(post.report.summary, s.project));
+  }
   if (post.status) element(body, "p", post.status);
   if (post.approval) {
     const a = post.approval;
@@ -312,7 +314,7 @@ function homeCard(s, post) {
           "div",
           c.headSha.slice(0, 12) + " · " + c.attempts + " attempt(s)",
         );
-      if (c.summary) element(card, "p", c.summary);
+      if (c.summary) card.append(richMessage(c.summary, s.project));
       showChecks(card, c);
       if (c.blocked) element(card, "p", c.blocked, "warn");
       if (c.runId)
@@ -325,11 +327,8 @@ function homeCard(s, post) {
   }
   for (const r of post.results ?? []) {
     const result = element(body, "div", "", "result");
-    element(
-      result,
-      "p",
-      r.taskId + " · " + r.headSha.slice(0, 12) + "\n" + r.summary,
-    );
+    element(result, "p", r.taskId + " · " + r.headSha.slice(0, 12));
+    result.append(richMessage(r.summary, s.project));
     action(result, "Review " + r.runId, () =>
       openAttempt({ ...target(s), ...r }),
     );
