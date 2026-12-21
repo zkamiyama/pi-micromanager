@@ -1,6 +1,6 @@
 import {impact} from "../core/clarification.js";
 import { sidelined } from "../core/future-plan.js";
-import type { QCRecord } from "../core/workflow.js";
+import { heldReviewMatches, type QCRecord } from "../core/workflow.js";
 import type { ApprovalRequest } from "./permissions.js";
 import { publicChecks, publicText } from "./public-evidence.js";
 import type { Supervision } from "./supervision.js";
@@ -228,7 +228,7 @@ export function questions(state: ReportSnapshot): Question[] {
         status:t.cascade.rethink?"Paused for replanning":"Owner decision required",rounds});
       continue;
     }
-    if (report && t.lastQc?.verdict === "pass")
+    if (report && a && t.lastQc?.verdict === "pass" && heldReviewMatches(g, t, a))
       options.push(option("accept_pass", "Accept verified pass"));
     if (report && t.qcRounds < rounds && t.attempts < auto.config.maxAttempts)
       options.push(option("rework", "Request rework"));

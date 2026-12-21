@@ -1,4 +1,4 @@
-import type { TaskSpec, TaskState, WorkflowInstance } from "./workflow.js";
+import type { QCRecord, TaskSpec, TaskState, WorkflowInstance } from "./workflow.js";
 
 export interface FuturePlan {
   reason: string;
@@ -155,10 +155,13 @@ export function reviseFuture(
           !c || (c.winner?.id ?? c.target) === taskId,
           "cannot depend on an unselected alternative",
         );
-        const old = prev.dependsOn.find((d) => d.taskId === taskId);
+        // Imported definitions can require several gates on the same parent.
+        const integrated = prev.dependsOn.some(
+          (d) => d.taskId === taskId && d.gate === "integrated",
+        );
         return {
           taskId,
-          gate: old?.gate === "integrated" ? "integrated" : "qc_passed",
+          gate: integrated ? "integrated" : "qc_passed",
         };
       }),
     };
@@ -214,20 +217,38 @@ export type PlanAction =
 export function contestFor(g: WorkflowInstance, id: string) {
   return g.contests?.find((c) => c.candidates.some((x) => x.id === id));
 }
+export function hasCurrentPass(
+  g: WorkflowInstance, t: TaskState,
+): t is TaskState & { lastQc: QCRecord & { verdict: "pass" } } {
+  const qc = t.lastQc;
+  if (!(t.attempts > 0 && qc?.verdict === "pass" && qc.attempt === t.attempts)) return false;
+  // Older versions let an exhausted cascade hold the same PASS again after
+  // rework. An accepted PASS cannot have a later intervention on that run.
+  if (t.cascade) {
+    let resolved = false;
+    for (const a of g.amendments) {
+      if (a.targetTaskId !== t.spec.id || a.afterQcRunId !== qc.runId) continue;
+      if (resolved) return false;
+      if (a.status === "completed") resolved = true;
+    }
+  }
+  return true;
+}
 /** The original ID is a closed gate until the owner chooses a sealed result.
  * Retain every attempt, including losing ones, for the journal. */
 export function canPropagate(g: WorkflowInstance, id: string) {
   const contest = contestFor(g, id);
+  const task = g.tasks[id];
+  if (!task) return false;
+  // Non-terminal tasks may have a qc_finalized dependency, including failures.
+  if (!contest && task.status !== "passed" && task.status !== "integrated") return true;
+  if (!hasCurrentPass(g, task)) return false;
   if (!contest) return true;
-  const selected = contest.winner,
-    task = g.tasks[id],
-    qc = task?.lastQc;
+  const selected = contest.winner;
   return (
     selected?.id === id &&
-    qc?.verdict === "pass" &&
-    qc.attempt === task?.attempts &&
-    qc.runId === selected.runId &&
-    qc.headSha === selected.headSha
+    task.lastQc.runId === selected.runId &&
+    task.lastQc.headSha === selected.headSha
   );
 }
 export function sidelined(g: WorkflowInstance, id: string) {
@@ -359,20 +380,24 @@ export function changeContest(
     "unknown or decided comparison",
   );
   ensure(settledComparison(g, c), "wait for all candidate reviews");
-  const t = g.tasks[a.winner]!,
-    qc = t.lastQc;
+  const t = g.tasks[a.winner]!;
   ensure(
     t.status === "passed" &&
-      qc?.verdict === "pass" &&
-      qc.attempt === t.attempts &&
-      qc.runId === a.runId &&
-      qc.headSha === a.headSha,
+      hasCurrentPass(g, t) &&
+      t.lastQc.runId === a.runId &&
+      t.lastQc.headSha === a.headSha,
     "winner must match the current QC PASS",
   );
   const before: TaskSpec[] = [],
     after: TaskSpec[] = [];
   for (const child of Object.values(g.tasks)) {
     if (!child.spec.dependsOn.some((d) => d.taskId === a.target)) continue;
+    // Completed intervention evidence belongs to the candidate it examined.
+    if (
+      child.spec.kind === "diagnosis" &&
+      child.parentTaskId === a.target &&
+      child.status === "done"
+    ) continue;
     ensure(editable(child), "dependent work already started");
     before.push(child.spec);
     child.spec = {

@@ -388,3 +388,22 @@ test("A replacement PR cannot receive a Ready request or legacy cancellation",as
     assert.ok(!x.commands.some(c=>c.includes("--disable-auto")));
   }finally{x.close();}
 });
+
+test("A restored stale review cannot publish either a source or the final commit", async () => {
+  const x = fixture();
+  try {
+    for (const id of ["api", "mm-final-integration"]) {
+      const graph = x.workflows.get("p", "o", "all-done");
+      graph.tasks[id].attempts++;
+      await assert.rejects(
+        x.publisher.step(x.ledger.get("p", "o", "all-done"), graph),
+        /current QC PASS/,
+      );
+      assert.equal(x.pushes, 0);
+      assert.equal(x.creates, 0);
+      assert.equal(x.mergeCount, 0);
+    }
+  } finally {
+    x.close();
+  }
+});

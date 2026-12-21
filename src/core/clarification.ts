@@ -20,10 +20,17 @@ export function impact(
   tasks: Record<string, { spec: { dependsOn?: { taskId: string }[] } }>,
   id: string,
 ) {
+  const children = new Map<string, string[]>();
+  for (const [key, task] of Object.entries(tasks)) {
+    for (const { taskId } of task.spec.dependsOn ?? []) {
+      const list = children.get(taskId);
+      if (list) list.push(key);
+      else children.set(taskId, [key]);
+    }
+  }
   const seen = new Set([id]);
   for (const target of seen)
-    for (const [key, task] of Object.entries(tasks))
-      if (task.spec.dependsOn?.some((d) => d.taskId === target)) seen.add(key);
+    for (const child of children.get(target) ?? []) seen.add(child);
   return seen.size - 1;
 }
 /** Only one search suggestion per run. A new question always gets an owner decision. */

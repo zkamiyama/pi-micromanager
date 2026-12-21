@@ -157,6 +157,7 @@ test("Home answers separately, delegates work to Planner, and starts only valid 
     await w.close();
     rmSync(root, { recursive: true, force: true });
   });
+  const previous = (await w.execute("overview", {})).defaultProfile.routing;
   const current = await w.execute("pi.models", { project: "" });
   await w.execute("pi.select", {
     project: "",
@@ -168,7 +169,14 @@ test("Home answers separately, delegates work to Planner, and starts only valid 
   assert.equal((await w.execute("pi.models", { project: "" })).roles.home, 1);
   const ask = (text, autoStart = true) =>
     w.execute("plan", { text, autoStart, follow: false });
-  assert.deepEqual((await ask("question")).tasks, []);
+  const routing = (await w.execute("overview", {})).defaultProfile.routing;
+  assert.notEqual(routing, previous);
+  await assert.rejects(
+    w.execute("plan", { routing: previous, text: "question", context: ["private draft"] }),
+    /Home or Planner changed/,
+  );
+  assert.equal(calls.length, 0);
+  assert.deepEqual((await w.execute("plan", { text: "question", routing })).tasks, []);
   assert.deepEqual(calls, [["home_intake", "faux-2"]]);
   invalid = true;
   await assert.rejects(ask("work"), /dependency/);

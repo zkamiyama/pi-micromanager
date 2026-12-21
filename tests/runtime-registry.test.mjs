@@ -109,3 +109,22 @@ test("An aborted Pi Run cannot lose its interruption proof to a late token or to
  assert.equal(terminal.latestKind,"agent_settled");
  assert.equal(terminal.latestText,"Agent interrupted");
 }));
+
+test("Studio retains active sessions when the recent history page is full",()=>fixture(db=>{
+ const first=reservation();
+ db.reserve(first);
+ db.record(db.assign(first,"long"),event("agent_started",1));
+ for(let i=0;i<201;i++){
+   const next=reservation("old-"+i,"implementer","other","old-"+i);
+   db.reserve(next);
+   const session="session-"+i;
+   db.record(db.assign(next,session),event("agent_settled",i+2));
+   db.seal("project","orchestra-main",session,"result-"+i);
+ }
+ const listed=db.studioRuns("project","orchestra-main");
+ assert.equal(listed.length,200);
+ assert.equal(listed[0].sessionId,"long");
+ assert.equal(listed[0].phase,"running");
+ assert.equal(new Set(listed.map(r=>r.sessionId)).size,200);
+ assert.equal(db.studioRuns("project","other").length,0);
+}));

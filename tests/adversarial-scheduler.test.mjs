@@ -75,7 +75,7 @@ test("Planner capacity includes live Sol planning sessions when synthesis become
     "Synthesis must not steal the only planner slot from a human intervention");
 });
 
-function harness(def,settings=configFor(def.tasks)){
+function harness(def,settings=configFor(def.tasks),waiting){
  const dir=mkdtempSync(join(tmpdir(),"mm-adversarial-"));
  const store=new WorkflowStore(join(dir,"wf.sqlite"));
  const registry=new AgentRegistry(join(dir,"runs.sqlite"));
@@ -90,6 +90,7 @@ function harness(def,settings=configFor(def.tasks)){
    clean:true,testsPassed:true,details:"strict fake SHA and test checks",
  });
  const engine=new AutopilotEngine(store,registry,ledger,{
+   waiting,
    async launch(job){
      launches.push(job);
      const reservation={projectId:"p",orchestraWorkspaceId:"o",workflowId:def.id,
@@ -155,6 +156,21 @@ test("An intervention planner shares the only Workflow slot with both workers an
      assert.equal(x.run(pendingQc?"qc-alpha-1":"impl-alpha-1").phase,"running");
    }finally{x.close();}
  }
+});
+
+test("an owner intervention can use the slot of a parked worker without relaunching it",async()=>{
+ const tasks=[impl("alpha")];
+ const x=harness(defOf(tasks),{...configFor(tasks),maxConcurrentRuns:1},b=>b.runId==="impl-alpha-1");
+ try{
+   await x.tick();await x.tick();
+   x.act({type:"request_intervention",interventionId:"inspect",
+     targetTaskId:"alpha",afterQcRunId:"next",instruction:"Inspect alpha"});
+   await x.tick();await x.tick();
+   assert.deepEqual(x.launches.map(j=>j.runId),["impl-alpha-1","plan-inspect"]);
+   assert.equal(x.wf().tasks.alpha.status,"running");
+   assert.equal(x.wf().tasks.alpha.attempts,1);
+   assert.equal(x.status().enabled,true);
+ }finally{x.close();}
 });
 
 test("A planner cannot claim a slot between Task reservation and Session launch",async()=>{

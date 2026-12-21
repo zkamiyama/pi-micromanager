@@ -284,6 +284,12 @@ export class AutopilotLedger {
     if(saved.changes!==1)throw new StaleControlError();
     return this.get(projectId,workspaceId,workflowId)!;
   }
+  planningStatus(projectId:string,workspaceId:string,ids:string[]){
+    const rows=this.db.prepare(`SELECT workflow_id,enabled,status FROM autopilots
+      WHERE scope=? AND workflow_id IN (SELECT value FROM json_each(?))`)
+      .all(automationScope(projectId,workspaceId),JSON.stringify(ids));
+    return new Map(rows.map(r=>[String(r.workflow_id),{enabled:r.enabled===1,status:r.status}]));
+  }
   get(projectId:string,workspaceId:string,workflowId:string):AutopilotRecord|undefined {
     const scope=automationScope(projectId,workspaceId);
     const row=this.db.prepare(`SELECT config_json,enabled,status,updated_at,generation FROM autopilots

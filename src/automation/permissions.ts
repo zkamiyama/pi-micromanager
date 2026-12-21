@@ -91,6 +91,20 @@ export class PermissionLedger {
       if(approvalState(row as unknown as ApprovalRow,revision)==="pending")return true;
     return false;
   }
+  /** Count every current approval, including those beyond the display page. */
+  pendingCounts(p:string,o:string,revisions:Map<string,number>){
+    const counts=new Map<string,number>();
+    const pending=this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals"+
+      " WHERE scope=? AND state='pending' AND workflow_id IN (SELECT value FROM json_each(?))")
+      .iterate(automationScope(p,o),JSON.stringify([...revisions.keys()]));
+    for(const item of pending){
+      const row=item as unknown as ApprovalRow;
+      const revision=revisions.get(row.workflowId);
+      if(revision!==undefined&&approvalState(row,revision)==="pending")
+        counts.set(row.workflowId,(counts.get(row.workflowId)??0)+1);
+    }
+    return counts;
+  }
   list(p:string,o:string,workflowId:string,includePending=false):ApprovalRequest[]{
     const {revision}=this.workflows.get(p,o,workflowId);
     const rows=this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals"+

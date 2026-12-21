@@ -689,9 +689,7 @@ test("Implementation history is isolated by launch scope and model profile",asyn
  }finally{await x.close();}
 });
 
-test("owner question parks a proved turn, releases capacity and resumes the same Pi conversation after restart",async()=>{
- const x=fixture();
- try{
+async function parkQuestion(x){
    x.options.ownerInput=true;
    const request={category:"missing",question:"What is the unit?",impact:"The timeout contract is ambiguous",alternative:"Milliseconds",criterion:1};
    x.faux.setResponses([
@@ -701,6 +699,72 @@ test("owner question parks a proved turn, releases capacity and resumes the same
    ]);
    const b=await x.durable.launch(x.launch);
    await x.waitFor(()=>x.durable.waiting(b));
+   return b;
+}
+
+for(const missing of [false,true]){
+test("reconnect after a crash before parking "+(missing?"rejects an unproved input":"recovers a proved question"),async()=>{
+ const x=fixture();
+ try{
+   const binding=await parkQuestion(x);
+   const q=x.durable.waiting(binding);
+   await x.durable.close();
+   // Restore the safety ledger to the crash boundary: Pi committed the input
+   // and the tool recorded its draft, but the idle proof has not yet been saved.
+   const db=new DatabaseSync(join(x.data,"run-safety.sqlite"));
+   try{
+     db.prepare("UPDATE owner_questions SET parked=NULL WHERE id=?").run(q.id);
+     if(missing)db.prepare("INSERT INTO safety_inputs VALUES(?,?)").run(binding.sessionId.slice(8),"unconfirmed");
+   }finally{db.close();}
+   x.durable=new DurableRunHost(x.options);
+   assert.equal(x.durable.waiting(binding),undefined);
+   assert.equal(x.durable.occupied(),1);
+   const phase=missing?"uncertain":"running";
+   assert.equal(await x.durable.reconnect(binding,x.project,"qc"),phase);
+   assert.equal(x.durable.waiting(x.current())?.id,missing?undefined:q.id);
+   assert.equal(x.durable.occupied(),missing?1:0);
+   assert.equal(x.current().phase,phase);
+   assert.equal(x.faux.state.callCount,3);
+   assert.throws(()=>x.durable.assertProvedCompleted(x.current()));
+ }finally{await x.close();}
+});
+}
+
+test("host pressure before or during admission preserves the same answer for a later tick",async()=>{
+ const x=fixture();
+ x.options.limits={maxModelRequests:10,maxToolCalls:5,maxRunMs:3_600_000,maxConcurrentRuns:1};
+ const runs=new RunSafetyLedger(join(x.data,"run-safety.sqlite"));
+ try{
+   const binding=await parkQuestion(x);
+   const q=x.durable.waiting(binding),key=binding.sessionId.slice(8);
+   x.durable.answer(binding,q.id,"seconds");
+   const initial=runs.inputs(key);
+   const hold=id=>runs.reserveAdvice(binding,id,x.options.limits).key;
+   const first=hold("other");
+   await x.durable.resumeInput(binding,x.project,"qc",()=>{});
+   assert.equal(x.durable.queued(binding),true);
+   runs.finish(first,"completed");
+   let checks=0,second;
+   await x.durable.resumeInput(binding,x.project,"qc",()=>{
+     if(++checks===2)second=hold("racing");
+   });
+   assert.equal(x.durable.queued(binding),true);
+   assert.deepEqual(runs.inputs(key),initial);
+   assert.equal(x.faux.state.callCount,3);
+   runs.finish(second,"completed");
+   x.faux.setResponses([fauxAssistantMessage("Rechecked")]);
+   await x.durable.resumeInput(binding,x.project,"qc",()=>{});
+   await x.waitFor(()=>x.current().phase==="settled");
+   assert.equal(x.faux.state.callCount,4);
+   assert.deepEqual(runs.inputs(key),[...initial,"mm:answer:"+q.id].sort());
+   x.durable.assertProvedCompleted(x.current());
+ }finally{runs.close();await x.close();}
+});
+
+test("owner question parks a proved turn, releases capacity and resumes the same Pi conversation after restart",async()=>{
+ const x=fixture();
+ try{
+   const b=await parkQuestion(x);
    const q=x.durable.waiting(b);
    assert.match(q.evidence,/README.md/);
    assert.equal(x.durable.occupied(),0);

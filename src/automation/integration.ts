@@ -1,3 +1,4 @@
+import {canPropagate} from "../core/future-plan.js";
 /** Human-confirmed Git integration verification. Only observes Git; never merges, pushes or checks out. */
 import {randomUUID} from "node:crypto";
 import {mkdirSync} from "node:fs";
@@ -55,7 +56,7 @@ export class IntegrationVerifier {
     if(task?.spec.systemPurpose==="final-integration")
       throw new Error("Final integration requires verified GitHub MERGED state");
     if(!task||task.spec.kind!=="implementation"||task.status!=="passed"||!task.lastQc||
-      task.lastQc.verdict!=="pass"||!gitSha(task.lastQc.headSha))
+      !canPropagate(workflow,taskId)||!gitSha(task.lastQc.headSha))
       throw new Error("Task requires a real passing QC verdict before Git integration");
     const qc=this.options.agents.getRun(projectId,orchestraWorkspaceId,workflowId,task.lastQc.runId);
     if(!qc||qc.taskId!==taskId||qc.seat!=="qc"||qc.phase!=="sealed"||

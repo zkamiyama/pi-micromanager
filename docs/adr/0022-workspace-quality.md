@@ -35,13 +35,17 @@ The owner can edit manually or ask Home or the configured Supervisor for a propo
 
 Only unstarted implementation steps can change. A pending intervention, a held task or final integration blocks edits. The host also checks reservations, active work, the Git branch and clean baseline, pending integration requests and prior integration receipts before saving. Removing a step retires its ID and keeps any worktree. The 32-worktree limit includes those retained worktrees. The graph records the latest 20 changes with their reasons and before/after specifications. New edges from previously integrated steps still require verified Git ancestry.
 
+When an imported plan lists multiple gates on the same prerequisite, editing that edge preserves any requirement for Git integration.
+
 ### Compare implementations
 
 Select one editable step and describe two or three approaches, one per line. Each candidate has its own branch, worktree, attempts and independent QC. They share the starting commit, requirements, criteria, models and test policy. Only the writer sees its assigned approach. Approving the comparison lets two sibling writers run concurrently when capacity permits. Other steps retain their usual role limits. Each attempt can incur charges and still requires commit permission.
 
 Dependent work waits for a decision. After the reviews settle or the attempt limits are reached, the inbox opens a side-by-side comparison. It includes findings, citations, attempt and model request counts, and an estimated cost for writer and QC calls when all prices are available. A failed candidate can never win. The host requires sealed writer and QC runs, matching durable outcomes, successful verification, a current QC pass and a clean checkout at the reviewed commit. If no candidate qualifies, inspect the failed attempts.
 
-Review the selected run, commit and reason before applying. Studio redirects dependencies to that exact winner, preserves other results for inspection and excludes them from scheduling and integration. Git still checks the source and destination before an approved fast-forward. Comparisons are limited to managed local workflows without publication or final integration.
+Review the selected run, commit and reason before applying. Studio redirects future work to that exact winner, preserves other results for inspection and excludes them from scheduling and integration. Completed diagnoses stay linked to the candidate they examined, even when another candidate wins. Git still checks the source and destination before an approved fast-forward. Comparisons are limited to managed local workflows without publication or final integration.
+
+An alternative at its attempt limit cannot start another implementation or reserve a future review. After selection, the other alternatives remain available for inspection. They cannot receive a new intervention, budget extension or cascade retry.
 
 ### Search across projects
 

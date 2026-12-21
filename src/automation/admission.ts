@@ -1,6 +1,7 @@
 import {cascadeContract} from "./counsel.js";
 /** Validate executable contracts as a whole, before provisioning or launching. */
 import {internalRunId} from "../core/identifiers.js";
+import {hasCurrentPass} from "../core/future-plan.js";
 import {WorkflowError,applyAction,type WorkflowInstance} from "../core/workflow.js";
 import {buildJobPrompt} from "./engine.js";
 import type {AutopilotConfig} from "./ledger.js";
@@ -23,6 +24,8 @@ export function validateExecutionPlan(workflow:WorkflowInstance,config:Autopilot
   const contract=cascadeContract(config);
   for(const task of tasks){
     if(task.spec.kind!=="implementation")continue;
+    if((task.status==="passed"||task.status==="integrated")&&!hasCurrentPass(workflow,task))
+      fail("stale_qc","Missing current QC PASS for "+task.spec.id);
     if(task.attempts&&task.cascade?.fingerprint!==contract?.fingerprint)
       fail("cascade_changed","Cannot change the cascade, models, checks or attempt limits after execution");
     if(contract && (task.qcBudget??workflow.definition.maxQcRounds)<contract.limit)
@@ -84,7 +87,7 @@ export function validateExecutionPlan(workflow:WorkflowInstance,config:Autopilot
     let sample=structuredClone(workflow);
     for(const task of Object.values(sample.tasks)){
       if(task.spec.kind==="implementation"){
-        task.status="passed";task.lastQc={runId:"qc-preflight",verdict:"pass",
+        task.status="passed";task.attempts=10;task.lastQc={runId:"qc-preflight",verdict:"pass",
           headSha:"a".repeat(64),criteriaRevision:0,attempt:10};
       }else task.status="done";
     }

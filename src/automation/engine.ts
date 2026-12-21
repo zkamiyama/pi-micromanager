@@ -401,6 +401,9 @@ export class AutopilotEngine {
     if(this.port.reviewing?.(record))return;
     const current=this.workflow.get(p,o,workflowId);
     const known=this.agents.listWorkflow(p,o,workflowId,"all");
+    // A verified idle question releases workflow capacity for all dispatch
+    // paths. The DAG task and its role reservation remain active.
+    const parked=new Set(known.filter(b=>b.phase==="running"&&this.port.waiting?.(b)).map(b=>b.runId));
     // A crash after committing a Workflow action but before sealing the Run must
     // not lock its worktree forever. Only a durable command receipt authorizes seal.
     for(const binding of known.filter(b=>b.phase==="settled"&&b.requestId.startsWith("auto:"))){
@@ -485,7 +488,7 @@ export class AutopilotEngine {
         continue;
       // A human planner is a real Run too. Defer its admission while occupied,
       // then finalize completed workers below instead of pausing at the runtime.
-      if(workflowCapacity(current,known,record.config.maxConcurrentRuns).full)continue;
+      if(workflowCapacity(current,known,record.config.maxConcurrentRuns,parked).full)continue;
       const roles=record.config.models;
       const prompt=boundedPrompt(
         "You are Sol, planning a human-requested Task-scoped QC investigation. READ ONLY. "+
@@ -512,7 +515,7 @@ export class AutopilotEngine {
       if(binding.runId!==desired)continue; // Historical settled Run, not current attempt.
       if(kind==="qc"&&task.status==="awaiting_qc"&&record.config.recovery&&
         (!this.ledger.report(binding)||this.ledger.evidence(binding)?.kind===missingQc)){
-        if(await this.reinspect(record,current,task,binding,known))return;
+        if(await this.reinspect(record,current,task,binding,known,parked))return;
         continue;
       }
       if(kind==="implementation"&&task.status==="running"||
@@ -588,7 +591,6 @@ export class AutopilotEngine {
     }
     const blocked=waitingForGit?(this.port.blockedTargets?.(record,current)??
       new Set(Object.keys(current.tasks))):undefined;
-    const parked=new Set(known.filter(b=>this.port.waiting?.(b)).map(b=>b.runId));
     if(parked.size){
       const capacity=!workflowCapacity(current,known,record.config.maxConcurrentRuns,parked).sessionsFull;
       for(const b of known.filter(b=>parked.has(b.runId))){
@@ -862,14 +864,14 @@ export class AutopilotEngine {
   /** A completed Durable input is final. Only the independent, read-only QC
    * can be repeated, once, for this exact pending implementation. */
   private async reinspect(record:AutopilotRecord,current:WorkflowInstance,task:TaskState,
-    source:AgentBinding,known:AgentBinding[]):Promise<boolean>{
+    source:AgentBinding,known:AgentBinding[],parked:Set<string>):Promise<boolean>{
     if(!this.port.assertCompleted||!this.port.checkSnapshot)
       throw Error("QC reinspection needs Durable completion and Git proof");
     this.port.assertCompleted(source);
     const job=recoveryJob(this.ledger,current,source);
     const retry=known.find(b=>b.runId===job.runId);
     if(!retry){
-      if(workflowCapacity(current,known,record.config.maxConcurrentRuns).full||
+      if(workflowCapacity(current,known,record.config.maxConcurrentRuns,parked).full||
         reviewerSlots(current,known)>=current.definition.maxParallelByRole.reviewer)return false;
       await this.port.checkSnapshot(source,job.headSha!);
       if(this.stopping)return true;

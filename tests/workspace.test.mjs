@@ -37,10 +37,14 @@ test("Cross-project plan, launch, approval isolation and restart", async (t) => 
       },
     ],
   }));
+  let summaries;
   let w = await workspace(
     cfg,
     () => {},
-    async () => ({ message: "ok", tasks }),
+    async (_, request) => {
+      summaries = request.projects;
+      return { message: "ok", tasks };
+    },
   );
   t.after(async () => {
     await w.close();
@@ -80,7 +84,20 @@ test("Cross-project plan, launch, approval isolation and restart", async (t) => 
   await assert.rejects(
     call("auto.permission.decide", { project: "beta", ...decision }),
   );
+  await call("plan", { text: "What's pending?" });
+  assert.deepEqual(summaries, items.map((t, i) => ({
+    project: tasks[i].project,
+    tasks: [{
+      id: t.workflow.definition.id,
+      title: t.workflow.definition.title,
+      enabled: t.enabled,
+      status: t.status,
+      pending: 1,
+    }],
+  })));
   await call("auto.permission.decide", { project: "alpha", ...decision });
+  await call("plan", { text: "Check again" });
+  assert.deepEqual(summaries.map(p => p.tasks[0].pending), [0, 1]);
   await w.close();
   w = await workspace(cfg, () => {});
   assert.deepEqual(
