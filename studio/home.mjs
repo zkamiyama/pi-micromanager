@@ -14,7 +14,8 @@ const stale = "This request changed. Review the current Home message.";
 export function withHomePresentation(instructions) {
   return (
     instructions +
-    "\nIn the owner-facing message, state the takeaway in words. When a visual helps or is requested, use a compact Markdown table for comparisons or a closed ```mermaid code block for flows and dependencies. Otherwise use prose."
+    "\nIn the owner-facing message, state the takeaway in words. When a visual helps or is requested, use a compact Markdown table for comparisons or a closed ```mermaid code block for flows and dependencies. Otherwise use prose." +
+    "\nFor relevant images, video or audio confirmed in the current project's HEAD under artifacts/ (up to 16 MiB), offer a preview using the exact path, e.g. ![Demo](<artifacts/demo.webm>). Never invent paths. Local clipboard and file previews are invisible to you."
   );
 }
 const adviceInstructions = withHomePresentation(

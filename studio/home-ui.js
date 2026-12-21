@@ -8,11 +8,15 @@ function homeProposal(s, result) {
   renderChange(view, result, s);
   hubChat.scrollTop = hubChat.scrollHeight;
 }
-function updateAdvice(view, advice, options) {
-  view.replaceChildren();
+const renderedAdvice = new WeakMap();
+function updateAdvice(view, advice, options, project) {
   if (!advice) return;
-  view.append(richMessage(advice.message));
   const offer = options.find((o) => o.id === advice.recommend);
+  // Other projects can refresh while a diagram is open or a clip is playing.
+  const key = JSON.stringify([project, advice.message, offer?.label]);
+  if (view.firstElementChild && renderedAdvice.get(view) === key) return;
+  view.replaceChildren(richMessage(advice.message, project));
+  renderedAdvice.set(view, key);
   if (offer) element(view, "b", "Home recommends · " + offer.label);
 }
 function homeChoice(post, text) {
@@ -203,6 +207,7 @@ function homeReply(row) {
         element(response, "div", "", "homeBrief"),
         answer,
         post.options,
+        s.project,
       );
       if (prompt.value.trim() === text) prompt.value = "";
     },
@@ -406,7 +411,7 @@ function renderHomeUpdates() {
         live.add(post.id);
         const row = homeRows.get(post.id) ?? homeCard(s, post);
         homeRows.set(post.id, row);
-        if (post.brief) updateAdvice(row.advice, post.brief, post.options);
+        if (post.brief) updateAdvice(row.advice, post.brief, post.options, s.project);
         else if (post.unavailable)
           row.advice.textContent =
             "Home advice unavailable. The verified choices remain available.";
@@ -415,7 +420,7 @@ function renderHomeUpdates() {
           row.advice.textContent = "Home is reviewing this update…";
           api("home.brief", { ...target(s), id: post.id })
             .then((r) => {
-              if (r.message) updateAdvice(row.advice, r, post.options);
+              if (r.message) updateAdvice(row.advice, r, post.options, s.project);
             })
             .catch(() => {
               row.advice.textContent =

@@ -73,7 +73,10 @@ For real local work, follow [Studio setup and verification](docs/adr/0021-standa
 
 This checkout runs Studio independently. It no longer installs or registers a PI WEB plugin. The [alpha.6 release](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.6) predates this change. Use this source checkout for the new renderer. Keep any old plugin data separate.
 
-Home displays Markdown and tables. Select **Show diagram** on a closed Mermaid code block to render it locally. Select **Preview** to view an image, audio file or video without uploading it. For a committed file, Home can offer a preview for a link such as `![Demo](artifacts/demo.webm)`. Confirm the project name before opening the preview. The current project HEAD supplies the bytes, up to 16 MiB. See [renderer policy and source tracking](docs/adr/0032-independent-studio.md).
+Home displays Markdown and tables. Select **Show diagram** on a closed Mermaid code block to render it locally.
+
+- **Local files** — Paste an image, video or audio file into the Home message box. If your browser does not provide the file on paste, select **Preview** to choose it. The file stays in your browser. Sending the message does not attach it to the model request.
+- **Project files** — Home can offer a preview in a reply or update using Markdown such as `![Demo](<artifacts/demo clip.webm>)`. Check the project name before opening it. Studio reads the file from that project's current HEAD when you click. Only committed media under `artifacts/` up to 16 MiB is eligible. See [renderer policy and source tracking](docs/adr/0032-independent-studio.md).
 
 ## Development
 

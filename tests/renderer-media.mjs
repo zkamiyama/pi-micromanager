@@ -40,11 +40,12 @@ export async function testMedia(page) {
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
     "base64",
   );
-  await input.setInputFiles({
+  const still = {
     name: "PRIVATE-preview-<b>.png",
     mimeType: "image/png",
     buffer: png,
-  });
+  };
+  await input.setInputFiles(still);
   const image = root.locator("img");
   assert.equal(
     await image.evaluate(async (el) => {
@@ -71,11 +72,12 @@ export async function testMedia(page) {
   );
   assert.notEqual(await image.getAttribute("src"), first);
   await close();
-  await input.setInputFiles({
+  const sound = {
     name: "PRIVATE-preview.wav",
     mimeType: "audio/wav",
     buffer: wave(),
-  });
+  };
+  await input.setInputFiles(sound);
   await page.waitForFunction(
     () => document.querySelector("mm-local-preview audio")?.readyState >= 1,
   );
@@ -96,14 +98,15 @@ export async function testMedia(page) {
   assert.equal(await audio.evaluate((el) => el.hasAttribute("src")), false);
 
   // One black 2x2 VP8 frame. No system codec or FFmpeg needed in CI.
-  await input.setInputFiles({
+  const clip = {
     name: "PRIVATE-preview.webm",
     mimeType: "video/webm",
     buffer: Buffer.from(
       "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdKtNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIG7TbuMU6uEElTDZ1OsggEI7AEAAAAAAABoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmlSrXsYMPQkBNgIRMYXZmV0GETGF2ZhZUrmvIrgEAAAAAAAA/14EBc8WIAAAAAAAAAAGcgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4Q7msoA4JCwgQK6gQKagQJVsIRVuYEBElTDZ6xzc6ljwItjxYgAAAAAAAAAAWfImEWjh0VOQ09ERVJEh4tMYXZjIGxpYnZweB9DtnWn54EAo6KBAACAEAIAnQEqAgACAAvHCIWFiJmEiD+CAAwNYAD+5rUA",
       "base64",
     ),
-  });
+  };
+  await input.setInputFiles(clip);
   await page.waitForFunction(
     () => document.querySelector("mm-local-preview video")?.videoWidth === 2,
   );
@@ -116,6 +119,34 @@ export async function testMedia(page) {
     true,
   );
   await close();
+
+  // The clipboard can include a local path or HTML alongside the file data.
+  const composer = page.locator("#hubInput");
+  await composer.fill("Keep my draft");
+  const paste = (files) => composer.evaluate((el, items) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "PRIVATE-preview");
+    data.setData("text/html", '<img src="https://invalid.example/">');
+    for (const { name, mimeType, bytes } of items)
+      data.items.add(new File([new Uint8Array(bytes)], name, { type: mimeType }));
+    const event = new ClipboardEvent("paste", {
+      clipboardData: data, bubbles: true, cancelable: true,
+    });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
+  }, files.map(({ name, mimeType, buffer }) => ({ name, mimeType, bytes: [...buffer] })));
+  assert.equal(await paste([]), false);
+  assert.equal(await paste([still, sound, clip]), true);
+  assert.equal(await composer.inputValue(), "Keep my draft");
+  assert.equal(await root.count(), 3);
+  await page.waitForFunction(() =>
+    document.querySelector("mm-local-preview img")?.naturalWidth === 1 &&
+    document.querySelector("mm-local-preview audio")?.readyState >= 1 &&
+    document.querySelector("mm-local-preview video")?.videoWidth === 2,
+  );
+  for (let i = 0; i < 3; i++) await root.first().getByRole("button").click();
+  assert.equal(await root.count(), 0);
+  await composer.fill("");
 
   // Invalid bytes must produce a local error, even with a supported MIME type.
   const invalid = Buffer.from(

@@ -1405,7 +1405,11 @@ const tipMap = {
   "#backDAG": ["現在のタスクへ戻る", "Return to current task"],
   "#toggleInbox": ["全体の通知を開く", "All notifications"],
   "#closeInbox": ["チャットに戻る", "Back to chat"],
-  "#hubForm button": ["依頼を送る", "Send request"],
+  "#localPreview": [
+    "画像・動画・音声を選択するか、入力欄に貼り付けて端末内で確認します。モデルには送信しません。",
+    "Choose or paste images, video or audio in the message box for local preview only.",
+  ],
+  "#hubForm .primary": ["依頼を送る", "Send request"],
   "#hubInput": [
     "プロジェクト名を指定。改行で複数の依頼を分けます",
     "Name a project. Use one line per request.",
@@ -2831,14 +2835,23 @@ $("localPreview").onclick = () => $("previewFile").click();
 $("previewFile").onchange = (event) => {
   const file = event.target.files[0];
   event.target.value = "";
-  if (!file) return;
+  if (file) showLocalPreview(file);
+};
+hubInput.addEventListener("paste", (event) => {
+  const files = event.clipboardData?.files;
+  if (!files?.length) return;
+  // Clipboard file names, paths and HTML must not become draft or model text.
+  event.preventDefault();
+  for (const file of files) showLocalPreview(file);
+});
+function showLocalPreview(file) {
   const lang = $("lang").value;
   const node = MicromanagerRenderer.previewFile(file, lang);
   const row = hubMessage(lang === "ja" ? "端末内のプレビュー・送信なし" : "Local preview · not sent", true);
   node.addEventListener("preview-close", () => row.parentElement.remove(), { once: true });
   row.append(node);
   hubChat.scrollTop = hubChat.scrollHeight;
-};
+}
 function launchOptions(){
  const ja=$("lang").value==="ja";
  $("localPreview").textContent=ja?"プレビュー":"Preview";

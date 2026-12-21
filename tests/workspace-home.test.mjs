@@ -125,6 +125,7 @@ test("Home routes by original request, project and question, with one paid brief
   assert.equal(tool.name, "home_update");
   assert.match(system, /Markdown table/i);
   assert.match(system, /```mermaid/);
+  assert.match(system, /!\[.+?\]\(<artifacts\/.+?>\)/);
   assert.equal(model.model, "faux-1");
   assert.equal(input.originalRequest, "Check both readers");
   assert.equal(input.approvedGoal, "Verify alpha");

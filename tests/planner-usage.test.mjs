@@ -101,6 +101,8 @@ test("Home can explain dependencies without launching work in either model confi
   for (const prompt of prompts) {
     assert.match(prompt, /Markdown table/i);
     assert.match(prompt, /```mermaid/);
+    assert.match(prompt, /!\[.+?\]\(<artifacts\/.+?>\)/);
+    assert.match(prompt, /16 MiB/);
   }
 });
 
