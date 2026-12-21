@@ -1,0 +1,119 @@
+name: Stable release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: stable-release
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.repository == 'zkamiyama/pi-micromanager' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Require exact main push checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          while true; do
+            test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+            ready=true
+            for workflow in ci.yml local-owner-acceptance.yml; do
+              state=$(gh api "$repo/actions/workflows/$workflow/runs?event=push&branch=main&head_sha=$GITHUB_SHA&per_page=1" | jq -r --arg sha "$GITHUB_SHA" '.workflow_runs[0] | if . == null then "waiting" elif .head_sha != $sha or .head_branch != "main" or .event != "push" then "wrong-source" elif .status == "completed" then .conclusion else "waiting" end')
+              case "$state" in success) ;; waiting) ready=false ;; *) exit 1 ;; esac
+            done
+            if [[ "$ready" = true ]]; then break; fi
+            sleep 15
+          done
+      - id: version
+        name: Prepare version commit
+        run: |
+          set -euo pipefail
+          current=$(node -p 'require("./package.json").version')
+          version=$(node --input-type=module - "$current" <<'JS'
+          import {execFileSync} from 'node:child_process';
+          const current = process.argv[2];
+          if (!/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(current)) throw Error('Invalid version');
+          if (current.includes('-')) { console.log('1.0.0'); process.exit(0); }
+          const previous = 'v' + current;
+          const log = execFileSync('git',['log','--format=%B',previous+'..HEAD'],{encoding:'utf8'});
+          const [a,b,c] = current.split('.').map(Number);
+          console.log(/BREAKING CHANGE:|^\w+(?:\([^\n]*\))?!:/m.test(log) ? (a+1)+'.0.0' : /^feat(?:\([^\n]*\))?:/m.test(log) ? a+'.'+(b+1)+'.0' : a+'.'+b+'.'+(c+1));
+          JS
+          )
+          npm version "$version" --no-git-tag-version --ignore-scripts
+          git add package.json package-lock.json
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "chore(release): v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - run: OPENUI_TELEMETRY_DISABLED=1 npm ci --no-audit --no-fund
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: OPENUI_TELEMETRY_DISABLED=1 npm run check && npm run demo:html
+      - name: Package exact version commit
+        run: |
+          set -euo pipefail
+          GITHUB_SHA=$(git rev-parse HEAD) bash scripts/package-release.sh "$RUNNER_TEMP/release"
+          git bundle create "$RUNNER_TEMP/release/version.bundle" HEAD "^$GITHUB_SHA"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: stable-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          path: release
+      - name: Publish verified version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package.outputs.version }}
+          COMMIT: ${{ needs.package.outputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          tag="v$VERSION"
+          archive="pi-micromanager-$VERSION.zip"
+          cd release
+          test -f "$archive" && test ! -L "$archive"
+          test "$(sha256sum "$archive")" = "$(cat SHA256SUMS)"
+          gh auth setup-git
+          git init --bare "$RUNNER_TEMP/publish.git"
+          git --git-dir="$RUNNER_TEMP/publish.git" fetch "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/main
+          test "$(git --git-dir="$RUNNER_TEMP/publish.git" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git --git-dir="$RUNNER_TEMP/publish.git" fetch "$PWD/version.bundle" HEAD
+          test "$(git --git-dir="$RUNNER_TEMP/publish.git" rev-parse FETCH_HEAD)" = "$COMMIT"
+          test "$(git --git-dir="$RUNNER_TEMP/publish.git" rev-parse "$COMMIT^")" = "$GITHUB_SHA"
+          test "$(git --git-dir="$RUNNER_TEMP/publish.git" diff-tree --no-commit-id --name-only -r "$COMMIT")" = "$(printf 'package-lock.json\npackage.json')"
+          git --git-dir="$RUNNER_TEMP/publish.git" push --atomic "https://github.com/$GITHUB_REPOSITORY.git" "$COMMIT:refs/heads/main" "$COMMIT:refs/tags/$tag"
+          gh release create "$tag" "$archive" SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "Pi Micromanager $tag" --latest
