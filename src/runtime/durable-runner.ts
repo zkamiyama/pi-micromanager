@@ -16,6 +16,7 @@ import type {Models} from "@earendil-works/pi-ai/models";
 import type {ModelThinkingLevel} from "@earendil-works/pi-ai";
 import {Harness,createRegistry,defineExtension,defineTool,watchEvents,
   type AgentEvent,type AgentEventStream,type Conversation,type ToolExecutionApi,type ToolRegistration} from "@earendil-works/pi-durable";
+import {RunLiveness,type LivenessSnapshot} from "./liveness.js";
 import {IdleWatch} from "./idle-watch.js";
 import {CodingTools} from "@earendil-works/pi-durable/tools";
 import {NodeExecutionEnv} from "@earendil-works/pi-durable/env/node";
@@ -55,7 +56,7 @@ interface DurableCallbacks {
   wake(binding:AgentBinding):void;
 }
 type Active={
-  idle:IdleWatch;
+  idle:IdleWatch;liveness:RunLiveness;
   harness:Awaited<ReturnType<typeof Harness.open>>;root:Conversation;stream:AgentEventStream;
   progress:ToolProgress;binding:AgentBinding;closed:boolean;verified:boolean;finishing:boolean;seq:number;text:string;
   abortRequested:boolean;completion:Promise<void>|undefined;timer:ReturnType<typeof setTimeout>|undefined;
@@ -142,6 +143,14 @@ export class DurableRunHost {
     if(this.closing)throw new Error("Durable host shutting down");
   }
   connected(id:string):boolean{return this.active.get(id)?.closed===false;}
+  liveness(binding:AgentBinding):LivenessSnapshot|undefined{
+    if(!binding.sessionId||binding.sessionId!==identity(binding))return;
+    const live=this.active.get(binding.sessionId);
+    if(!live||!live.verified||live.closed||live.finishing||live.abortRequested||this.closing)return;
+    const current=this.current(binding);
+    if(current?.sessionId!==binding.sessionId||current.phase!=="running"||current.abortRequested)return;
+    return live.liveness.snapshot();
+  }
   hasAdmissionCapacity():boolean{
     this.assertLive();
     return this.safety.hasCapacity(productionPolicy(this.options.dataDirectory)?.limits??this.options.limits??DEFAULT_LIMITS);
@@ -295,6 +304,7 @@ export class DurableRunHost {
         if(live&&!live.closed&&current?.sessionId===sid)
           this.options.activity(current,{kind:"error",at:Date.now(),sequence:++live.seq,text});
       };
+      const liveness=new RunLiveness();
       const idleMs=record.limits.idleWarningMs??0;
       const idle=new IdleWatch(idleMs,()=>{
         const live=this.active.get(sid);
@@ -314,14 +324,14 @@ export class DurableRunHost {
           const original=(context as {abortSignal?:AbortSignal}|undefined)?.abortSignal;
           const signal=original?AbortSignal.any([original,thisHost.stopSignal.signal]):thisHost.stopSignal.signal;
           let result;
-          idle.beginTool();
+          idle.beginTool();liveness.beginTool();
           try{
             result=await tool.execute(args,api,withAbortSignal(signal,context));
           }catch(error){
             if(!signal.aborted)failedTool(tool.name,args,
               ["throw",error instanceof Error?error.message:String(error)],api);
             throw error;
-          }finally{idle.endTool();}
+          }finally{idle.endTool();liveness.endTool();}
           if(!signal.aborted){
             if(result.isError)failedTool(tool.name,args,["error",result.output,result.diagnostics],api);
             else progress.reset();
@@ -344,7 +354,7 @@ export class DurableRunHost {
         models:withModelBudget(models,()=>{
           this.assertLive();
           const observe=this.safety.consume(key,"model",Date.now(),workflowBudget);
-          progress.nextRequest();
+          progress.nextRequest();liveness.progress();
           return observe;
         },contract.maxOutputTokens),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
           stream:{maxRetries:0,timeoutMs:120_000},retry:{maxRetries:2},
@@ -366,11 +376,12 @@ export class DurableRunHost {
           instructions:quality?.instructions??agentInstructions(kind,!!production),
         }});
         const stream=await watchEvents(harness,root.id,BACKGROUND_CONTEXT);
-        const live:Active={idle,harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
+        const live:Active={idle,liveness,harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
           seq:0,text:"",abortRequested:false,completion:undefined,timer:undefined};
         stream.start(async events=>{
           if(live.closed)return;
           for(const event of events){
+            liveness.observe(event);
             if(event.type==="message_start"||event.type==="message_end"||
               (event.type==="message_update"&&event.changes.length>0))idle.progress();
             const v=durableActivity(event,live.text,++live.seq);if(!v)continue;live.text=v.text;
@@ -402,7 +413,7 @@ export class DurableRunHost {
   }
   private supervise(live:Active):Promise<void>{
     if(live.completion)return live.completion;
-    live.idle.start();
+    live.idle.start();live.liveness.progress();
     live.completion=live.root.waitForIdle(BACKGROUND_CONTEXT).then(async()=>{
       if(live.closed||this.closing)return;
       live.idle.close();live.finishing=true;
@@ -571,7 +582,7 @@ export class DurableRunHost {
       if(!text||text.length>16000||!text.trim())throw new Error("Bounded nonempty Durable message required");
       this.safety.trackInput(sessionHash(this.reservation(binding)),requestId);
       await live.root.submit({type:"input",content:text,requestId,whenBusy:action},BACKGROUND_CONTEXT);
-      live.progress.reset();live.idle.progress();
+      live.progress.reset();live.idle.progress();live.liveness.progress();
     }
     return {requestId,status:"ok",message:"Durable "+action+" admitted durably"};
   }
