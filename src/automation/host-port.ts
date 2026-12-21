@@ -114,6 +114,7 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
     return w;
   }
   return {
+    policyFingerprint:()=>createHash("sha256").update(JSON.stringify(host.dataDirectory?productionPolicy(host.dataDirectory)??null:null)).digest("hex"),
     canLaunch(job){
       assertActive();
       return options.getRuntime?.(job.projectId,job.orchestraWorkspaceId,job.workflowId)!=="durable"||

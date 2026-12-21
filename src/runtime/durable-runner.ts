@@ -1,3 +1,4 @@
+import {restoreDialogue} from "./dialogue.js";
 import {agyModels} from "./agy-model.js";
 import {validateAgyWorker} from "../security/agy-worker.js";
 import {ToolProgress,recoveryHint,cycleHint} from "./tool-progress.js";
@@ -371,6 +372,11 @@ export class DurableRunHost {
         members:()=>this.options.agents.listWorkflow(r.projectId,r.orchestraWorkspaceId,r.workflowId)
           .filter(b=>isDurableSession(b.sessionId)).map(b=>sessionHash(b)),
       };
+      const history=await restoreDialogue(ledger.findLaunch(binding),this.options.agents,ledger,b=>{
+        this.assertProvedCompleted(b);
+        if(b.sessionId!==identity(b))throw Error("Unexpected dialogue source");
+        return this.active.get(b.sessionId!)?.root??this.path(this.reservation(b));
+      },models.getModel(model.provider,model.model)?.contextWindow??0);
       const harness=await Harness.open(await openNodeSqliteStorage(this.path(r)),{
         models:withModelBudget(models,()=>{
           this.assertLive();
@@ -380,7 +386,7 @@ export class DurableRunHost {
         },contract.maxOutputTokens,context=>capabilities(context,{
           kind,isolated:!!production,writeTestOnly:kind==="implementation"?restrictedTest(environment):"",
           submitted:!!ledger.report(contractBinding),passBlocked:kind==="qc"?passBlocked():"",
-        })),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
+        }),history),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
           stream:{maxRetries:0,timeoutMs:120_000},retry:{maxRetries:2},
           progress:{partialIntervalMs:100,outputIntervalMs:100}},
         env:({cwd})=>{

@@ -61,7 +61,7 @@ Studio reads the full project and orchestra workspace registry on demand. It joi
 
 ## Policy ownership
 
-Edit the six Markdown files in [studio/agents](../../studio/agents) on the trusted Studio installation and restart Studio. The planner handles routing. The implementer and independent QC worker use separate Durable sessions. Rework adds root-cause instructions to a fresh implementation session. The architect instructions apply to diagnostic jobs. The verifier text describes the host checks. It is not a model that can waive them. Editing the target repository cannot select roles, commands or models.
+Edit the six Markdown files in [studio/agents](../../studio/agents) on the trusted Studio installation and restart Studio. The planner handles routing. The implementer and independent QC worker use separate Durable sessions. Rework adds root-cause instructions and [bounded role history](0026-role-history.md) to a fresh implementation session. The architect instructions apply to diagnostic jobs. The verifier text describes the host checks. It is not a model that can waive them. Editing the target repository cannot select roles, commands or models.
 
 Each new workflow saves a copy of its policy. The profile fingerprint includes role files, protocol revision, model choices, effort, attempt budget, test configuration and optional proof. The launch ledger separately freezes the actual prompt and worker instructions before session creation. Change the protocol revision when shared prompt semantics change. Evidence remains scoped to a specific project, workflow, run and session. Do not put secrets in role files, goals, test arguments or model IDs.
 

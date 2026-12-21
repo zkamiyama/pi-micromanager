@@ -8,7 +8,7 @@ import { WorkflowStore } from "../core/store.js";
 import { AgentRegistry, type AgentBinding, type Seat } from "../runtime/registry.js";
 import { StaleControlError, AutopilotLedger, type AutopilotConfig, type ModelProfile, type AutopilotRecord } from "./ledger.js";
 
-import {makeContract,protocol,type Contract} from "./quality.js";
+import {digest,makeContract,protocol,type Contract} from "./quality.js";
 import { checkedCounsel, counselRequest, markFailure, writerAdvice, type CounselRequest, type CounselResult } from "./counsel.js";
 import {acknowledgeQc,assertDurableReview,assertRecoveryJob,assertReviewIdentity,missingQc,recoveryJob,recoveryRunId} from "./report-recovery.js";
 import type {Anomaly} from "./recovery-plan.js";
@@ -16,6 +16,7 @@ import { finalMergeShas } from "./final-sources.js";
 export type JobKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning";
 export interface LaunchJob {
   contract?:Contract;
+  dialogue?:{attempt:number;scope:string;reset?:boolean};
   projectId:string; orchestraWorkspaceId:string;workflowId:string;taskId:string;
   runId:string;workspaceId:string;seat:Seat;kind:JobKind;model:ModelProfile;prompt:string;
   /** Exact snapshot a read-only QC worker must inspect. */
@@ -35,6 +36,7 @@ export interface Verification {
   testsCompleted?:boolean;
 }
 export interface ExecutorPort {
+  policyFingerprint?():string;
   launch(job:LaunchJob):Promise<AgentBinding>;
   /** Read-only admission hint; the runtime still atomically reserves capacity. */
   acquire?():undefined|(()=>void);
@@ -283,6 +285,20 @@ export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[
   if(!parallel)return launchCandidate();
   return undefined;
 }
+function repeatedFailure(task:TaskState,known:AgentBinding[],ledger:AutopilotLedger){
+  if(task.attempts<3)return false;
+  const signature=(attempt:number)=>{
+    const b=known.find(b=>b.taskId===task.spec.id&&b.seat==="qc"&&b.phase==="sealed"&&
+      b.runId===internalRunId("qc",task.spec.id,attempt));
+    const report=b&&ledger.report(b);
+    if(report?.kind!=="qc"||report.verdict!=="fail")return;
+    const failed=report.checks?.filter(c=>c.verdict==="fail").map(c=>c.id).sort();
+    return failed?.length?JSON.stringify(failed):report.summary.trim().toLowerCase();
+  };
+  const last=signature(task.attempts-1);
+  return !!last&&last===signature(task.attempts-2);
+}
+
 export class AutopilotEngine {
   private readonly busy=new Set<string>();
   private readonly flights=new Set<Promise<unknown>>();
@@ -676,7 +692,15 @@ export class AutopilotEngine {
       const allowedMergeShas=next.kind==="implementation"&&task.spec.systemPurpose==="final-integration"?
         finalMergeShas(current,task):[];
       if(this.stopping)return;
+      const dialogue=record.config.runtime==="durable"&&!task.spec.systemPurpose&&
+        (next.kind==="implementation"||next.kind==="qc")?{
+          attempt:task.attempts,
+          scope:digest(JSON.stringify([current.definition.permissions,this.port.policyFingerprint?.(),
+            record.config.quality,record.config.test,requiredAncestors])),
+          ...(repeatedFailure(task,known,this.ledger)?{reset:true}:{})
+        }:undefined;
       await this.launch({projectId:p,orchestraWorkspaceId:o,workflowId,
+        ...(dialogue?{dialogue}:{}),
         controlGeneration:record.generation,
         taskId:next.taskId,runId:next.runId,seat:next.seat,kind:next.kind,workspaceId,
         ...(requiredAncestors.length?{requiredAncestors}:{}),

@@ -306,7 +306,20 @@ test("A failed QC becomes bounded evidence in a fresh implementation attempt",as
     const rerun=x.launches.find(j=>j.runId==="impl-api-2");
     assert.ok(rerun,"New Pi session starts with next attempt identity");
     assert.match(rerun.prompt,/Contract header missing in response/);
+    assert.equal(rerun.dialogue.attempt,2);
+    assert.equal(rerun.dialogue.scope,x.launches[0].dialogue.scope);
     assert.match(rerun.prompt,/Prior evidence\/QC feedback/);
+    x.settled("impl-api-2");await x.tick();await x.tick();
+    assert.equal(x.launches.at(-1).dialogue.attempt,2);
+    const qc2=x.settled("qc-api-2");
+    x.ledger.recordReport(qc2,{kind:"qc",runId:qc2.runId,verdict:"fail",
+      summary:"Contract header missing in response",at:Date.now()});
+    await x.tick();await x.tick();await x.tick();
+    assert.equal(x.launches.at(-1).runId,"impl-api-3");
+    assert.equal(x.launches.at(-1).dialogue.reset,true);
+    x.settled("impl-api-3");await x.tick();await x.tick();
+    assert.equal(x.launches.at(-1).runId,"qc-api-3");
+    assert.equal(x.launches.at(-1).dialogue.reset,true);
   }finally{x.close();}
 });
 test("The configured reviewer capacity also limits auto QC Sessions",()=>{

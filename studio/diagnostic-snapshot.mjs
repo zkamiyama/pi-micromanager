@@ -159,7 +159,7 @@ export function collect(state, projects, dropped = 0) {
   const use = (dir, file, project) =>
     read(dir, file, [
       [
-        "SELECT workflow,seat,provider,model,count(*) calls,count(input) measured,sum(input) tokensIn,sum(output) tokensOut FROM model_usage GROUP BY workflow,seat,provider,model",
+        "SELECT workflow,seat,provider,model,count(*) calls,count(input) measured,sum(input) tokensIn,sum(output) tokensOut,sum(cache_read) cacheRead,sum(cache_write) cacheWrite FROM model_usage GROUP BY workflow,seat,provider,model",
         (r) =>
           usage.push({
             project,
@@ -171,6 +171,8 @@ export function collect(state, projects, dropped = 0) {
             measured: number(r.measured),
             tokensIn: number(r.tokensIn),
             tokensOut: number(r.tokensOut),
+            cacheRead: r.cacheRead === null ? null : number(r.cacheRead),
+            cacheWrite: r.cacheWrite === null ? null : number(r.cacheWrite),
           }),
       ],
     ]);

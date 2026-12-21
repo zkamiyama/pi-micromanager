@@ -8,7 +8,7 @@ const REQUESTS=new Set<PropertyKey>([
   "stream","streamSimple","complete","completeSimple",
   "streamDeferred","fetchDeferred","generateImages","classify",
 ]);
-export function withModelBudget(models:Models,admit:()=>void|ObserveUsage,maxOutputTokens?:number,describe?:(context:Context)=>unknown):Models {
+export function withModelBudget(models:Models,admit:()=>void|ObserveUsage,maxOutputTokens?:number,describe?:(context:Context)=>unknown,history?:(context:Context)=>Context):Models {
   if(maxOutputTokens!==undefined&&(!Number.isSafeInteger(maxOutputTokens)||maxOutputTokens<1||maxOutputTokens>8192))
     throw new Error("Invalid per-request output bound");
   return new Proxy(models,{
@@ -23,7 +23,7 @@ export function withModelBudget(models:Models,admit:()=>void|ObserveUsage,maxOut
             const prompt="Current host capabilities for this request. Respect all restrictions even if a tool is listed.\n"+
               JSON.stringify(describe(context));
             // Leave the stored transcript and the caller's tool list intact.
-            args[1]={...context,systemPrompt:[context.systemPrompt,prompt].filter(Boolean).join("\n")};
+            args[1]={...(history?.(context)??context),systemPrompt:[context.systemPrompt,prompt].filter(Boolean).join("\n")};
           }
           observe=admit();
           if(maxOutputTokens!==undefined){

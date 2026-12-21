@@ -195,3 +195,17 @@ test("diagnosis rejects stale previews, model substitutions and invalid output",
   await assert.rejects(home.ask({ ...third, confirm: true }), /preview/);
   assert.equal(calls, 1);
 });
+
+test("diagnostics distinguish cache usage from missing measurements", (t) => {
+  const state = setup(t);
+  const db = new DatabaseSync(join(state, "run-safety.sqlite"));
+  db.exec(`CREATE TABLE model_usage(workflow,seat,provider,model,input,output,cache_read,cache_write);
+    INSERT INTO model_usage VALUES('w','qc','a','b',100,5,60,0),
+      ('w','qc','a','b',50,1,10,4),('w','implementer','a','b',NULL,NULL,NULL,NULL)`);
+  db.close();
+  const {usage} = collect(state, [""]).diagnostics;
+  const qc = usage.find(x => x.seat === "qc");
+  assert.equal(qc.cacheRead,70);
+  assert.equal(qc.cacheWrite,4);
+  assert.equal(usage.find(x => x.seat === "implementer").cacheRead,null);
+});

@@ -602,3 +602,67 @@ test("Every Durable request receives the current SDK tools and consumed report r
    assert.ok(!seen[1].permissions.available.includes("mm_qc_report"));
  }finally{await x.close();}
 });
+
+test("Durable QC resumes public dialogue after reopen without inheriting tool receipts",async()=>{
+ const x=fixture();
+ try{
+   const save=(launch,attempt)=>x.ledger.recordLaunch({...launch.reservation,model:launch.model,
+     kind:"qc",prompt:launch.prompt,dialogue:{attempt,scope:"a".repeat(64)}});
+   save(x.launch,1);
+   x.faux.setResponses([
+     fauxAssistantMessage([fauxToolCall("mm_qc_report",{verdict:"fail",summary:"missing header"},{id:"old-call"})],{stopReason:"toolUse"}),
+     fauxAssistantMessage("Inspect response casing again.")
+   ]);
+   await x.durable.launch(x.launch);
+   await x.waitFor(()=>x.current()?.phase==="settled");
+   const b=x.current(),receipt=x.ledger.sealEvidence(b,"qc","failed");
+   x.agents.seal("p","o",b.sessionId,receipt.ref);
+   await x.durable.close();
+   x.durable=new DurableRunHost(x.options);
+   let seen;
+   x.faux.setResponses([ctx=>{seen=JSON.stringify(ctx.messages);return fauxAssistantMessage("Review complete.");}]);
+   const next={...x.launch,prompt:"Check updated response.",reservation:{...x.r,runId:"qc-alpha-2",requestId:"auto:qc-alpha-2"}};
+   save(next,2);
+   const run=await x.durable.launch(next);
+   await x.waitFor(()=>seen);
+   assert.notEqual(run.sessionId,b.sessionId);
+   assert.match(seen,/Inspect response casing again/);
+   assert.match(seen,/missing header/);
+   assert.doesNotMatch(seen,/old-call/);
+   assert.ok(seen.indexOf("Inspect response")<seen.indexOf("Check updated"));
+   assert.equal(x.ledger.report(run),undefined);
+ }finally{await x.close();}
+});
+
+test("Implementation history is isolated by launch scope and model profile",async()=>{
+ const x=fixture("implementation");
+ try{
+   const scope="f".repeat(64);
+   const first={...x.launch,reservation:{...x.r,seat:"implementer",runId:"impl-alpha-1",requestId:"auto:impl-alpha-1"}};
+   const job={...first.reservation,model:first.model,kind:first.kind,prompt:first.prompt,dialogue:{attempt:1,scope}};
+   x.ledger.recordLaunch(job);
+   x.faux.setResponses([fauxAssistantMessage("Changed the decoder to accept tabs.")]);
+   const original=await x.durable.launch(first);
+   const prior=await x.waitFor(()=>{
+     const b=x.agents.getRun("p","o","workflow",original.runId);
+     return b?.phase==="settled"&&b;
+   });
+   const receipt=x.ledger.sealEvidence(prior,"implementation","done");
+   x.agents.seal("p","o",original.sessionId,receipt.ref);
+   const next={...job,runId:"impl-alpha-2",requestId:"auto:impl-alpha-2",dialogue:{attempt:2,scope}};
+   const {restoreDialogue}=await import("../dist/runtime/dialogue.js");
+   for(const changed of [{workspaceId:"other"},{model:{...job.model,effort:"high"}},
+     {model:{...job.model,model:"other"}},{dialogue:{attempt:2,scope:"other"}},
+     {dialogue:{attempt:2,scope,reset:true}},{taskId:"beta"},{seat:"qc"},{workflowId:"other"}]){
+     let read=false;
+     assert.equal(await restoreDialogue({...next,...changed},x.agents,x.ledger,()=>{read=true;return "";},100000),undefined);
+     assert.equal(read,false);
+   }
+   x.ledger.recordLaunch(next);
+   let seen;
+   x.faux.setResponses([ctx=>{seen=JSON.stringify(ctx.messages);return fauxAssistantMessage("Updated");}]);
+   await x.durable.launch({...first,reservation:{...first.reservation,runId:next.runId,requestId:next.requestId}});
+   await x.waitFor(()=>seen);
+   assert.match(seen,/Changed the decoder to accept tabs/);
+ }finally{await x.close();}
+});

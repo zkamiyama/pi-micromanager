@@ -547,9 +547,11 @@ No fake Agents, automatic dispatch, synthesized chats, or permanent Session reus
 
 MIT, see [LICENSE](LICENSE).
 
-## Per-attempt fresh Pi Sessions
+## Role history across attempts
 
-Each Luna attempt and every QC Run creates a fresh Pi Session. The same model may be reused, but the old session context is **never** the next run. The dynamic **Live Runs** PI WEB panel shows running/pending sessions; settled runs move to History (no steer). The Workflow Task, not the Agent role, remains the durable object. Evidence must be sealed before a modifying worktree can even become eligible for separate, manual lifecycle cleanup. See [ADR-0006](docs/adr/0006-ephemeral-execution-runs.md).
+Durable automatically carries recent public dialogue into retries of the same task and role. Writers see their own conversation and bounded QC feedback. Reviewers see their own earlier findings and must check the new revision again. Changing the model, effort, workspace or permission policy starts a new history. Two consecutive matching QC failures also reset dialogue. See [ADR 0026](docs/adr/0026-role-history.md).
+
+Each attempt still gets a separate Pi Session, approval checks and evidence. The dynamic **Live Runs** PI WEB panel shows running/pending sessions; settled runs move to History (no steer). The Workflow Task, not the Agent role, remains the durable object. Evidence must be sealed before a modifying worktree can even become eligible for separate, manual lifecycle cleanup. See [ADR-0006](docs/adr/0006-ephemeral-execution-runs.md).
 
 The manual one-shot Pi creation form is experimental: it requires an admitted Task run, an existing linked worktree for a modifying Luna, a target PI WEB Workspace ID, and a configured provider/model. An opt-in, background, DAG-driven Autopilot scheduler and explicit managed Worktree creation are available, but authenticated real-provider E2E is not yet proven. The earlier DAG demo and its transition buttons remain simulation-only.
 
