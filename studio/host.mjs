@@ -60,7 +60,7 @@ function execute({
   });
 }
 export async function localHost(
-  { project, state, studioPlans, reporting, ...settings },
+  { project, state, studioPlans, reporting, pool, ...settings },
   notify,
   record,
 ) {
@@ -184,6 +184,7 @@ export async function localHost(
   const server = secureControlPlane(
     createControlPlane({
       studioPlans,
+      pool,
       reporting: reporting && {
         ...reporting,
         projectId: id,

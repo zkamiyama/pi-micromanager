@@ -75,6 +75,7 @@ type Fanout={scope:string;send:(payload:JsonValue)=>void};
 /** Only the PI WEB entry point loads SDK capability descriptors at runtime. */
 export function createControlPlane(capabilities:{
   studioPlans?:true;
+  pool?:import("../automation/parallel-capacity.js").ParallelCapacity;
   reporting?:ReportPort;
   sessions:typeof PI_WEB_HOST_PI_SESSIONS_CAPABILITY;
   events:typeof PI_WEB_HOST_PI_SESSION_EVENTS_CAPABILITY;
@@ -466,8 +467,10 @@ const plugin:PiWebServerPlugin={
       replaySettledReport,
     });
   let plans:Supervision|undefined;
+  capabilities.pool?.register(()=>durable.occupied(),host.lifetimeSignal);
   autopilot=new AutopilotEngine(store,agents,ledger,{
     ...executor,
+    ...(capabilities.pool?{acquire:()=>capabilities.pool!.acquire()}:{}),
     reviewing:record=>supervisor.busy(record)||!!plans?.consulting(record),
     consult:(record,workflow,c)=>supervisor.consult(record,workflow,c),
     counselResult:(record,workflow,c)=>supervisor.result(record,workflow,c),

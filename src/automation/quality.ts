@@ -20,6 +20,7 @@ export type Contract = {
   count: number;
   instructions: string;
   testFile: string;
+  coverageBase?:string;
   tdd: Quality["tdd"];
   proof?: Proof;
   attempt: number;
@@ -141,7 +142,8 @@ export function protocol(c: Contract, kind: string): string {
         c.count +
         " numbered criteria. Use read on actual code and tests. Copy cite.file and a line in its range. Reuse a citation if two criteria share a line. Include a concrete counterexample attempted in counterexample. In mm_qc_report provide checks for EVERY numbered criterion (id starts at 1, verdict, file, actual line number, factual evidence). Cite exact relative paths you read. For pass inspect the reproduction test too. Use inconclusive if facts are missing. If validation rejects the report, fix and resubmit until one report is accepted."
       : c.testFile
-        ? "\nMANDATORY RED BEFORE IMPLEMENTATION. First create ONLY this new test file using " +
+        ? (c.coverageBase?"\nIf only regression coverage is missing, write the new test for the missing behavior and call mm_red. A passing focused test allows ONLY that test to be committed via mm_git_commit. No production edits are permitted in that case.":"")+
+          "\nMANDATORY RED BEFORE IMPLEMENTATION. First create ONLY this new test file using " +
           (c.tdd === "node"
             ? "node:test and node:assert/strict"
             : "Python unittest") +

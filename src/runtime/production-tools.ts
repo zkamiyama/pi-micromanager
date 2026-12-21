@@ -1,6 +1,6 @@
 /** Production workers get no NodeExecutionEnv or arbitrary host file tools. */
 import type {Environment} from "./quality-checks.js";
-import {checkLean,redTool} from "./quality-checks.js";
+import {checkLean,redTool,assertCoverage} from "./quality-checks.js";
 import {Type} from "@earendil-works/pi-ai";
 import {defineTool,type ToolRegistration} from "@earendil-works/pi-durable";
 import {isAbsolute,posix,relative} from "node:path";
@@ -92,7 +92,14 @@ export function productionTools(cwd:string,writable:boolean,allowedMergeShas:rea
       async execute(_args,_api,ctx){assertActive();return result(await brokerGit(cwd,"diff",undefined,[],limits,ctx.abortSignal));}}),
     defineTool({name:"mm_git_commit",description:"Stage and commit this Worktree through a fixed hook-free broker. Does not push.",replay:"unsafe",
       parameters:Type.Object({message:Type.String({minLength:1,maxLength:300})}),
-      async execute(args,_api,ctx){assertActive();if(locked())throw Error("RED required before commit");return result(await brokerGit(cwd,"commit",args.message,[],limits,ctx.abortSignal));}}),
+      async execute(args,_api,ctx){assertActive();if(locked()){
+          const hash=quality?.ledger.qualityReceipt(quality.binding,"coverage");
+          if(!quality||!hash)throw Error("RED required before commit");
+          await assertCoverage(quality,hash,false,ctx.abortSignal);
+          assertActive();
+          return result(await brokerGit(cwd,"coverage",args.message,[quality.contract.testFile],limits,ctx.abortSignal));
+        }
+        return result(await brokerGit(cwd,"commit",args.message,[],limits,ctx.abortSignal));}}),
   );
   if(allowedMergeShas.length)tools.push(defineTool({name:"mm_git_merge_source",description:"Merge one exact host-frozen final source QC SHA; resolve any conflicts and commit through the broker.",replay:"unsafe",
     parameters:Type.Object({sha:Type.String({minLength:40,maxLength:64})}),

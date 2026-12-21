@@ -445,6 +445,7 @@ export function collect(state, projects, dropped = 0) {
         finding("human_gate");
       if (
         w.automation?.enabled === false &&
+        w.tasks.some(t=>["ready","running","awaiting_qc"].includes(t.status)) &&
         approvals.some((a) => same(a) && a.state === "approved")
       )
         finding("approved_while_disabled");

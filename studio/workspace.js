@@ -2562,6 +2562,19 @@ function preview(result, manual = false, restoredBatch) {
       "QC also checks the full scope, constraints and test integrity.",
       "muted",
     );
+    if (t.steps.length > 1) {
+      const depths = [];
+      const layers = [];
+      t.steps.forEach((s, i) => {
+        const depth = Math.max(0, ...(s.after || []).map(n => depths[n - 1] + 1));
+        depths.push(depth);
+        (layers[depth] ??= []).push(i + 1);
+      });
+      if (layers.some(layer => layer.length > 1))
+        element(row, "p", ($("lang").value === "ja" ? "並列実行できるステップ " : "Independent steps ") +
+          layers.filter(x => x.length > 1).map(x => x.join(" + ")).join(" · ") +
+          ($("lang").value === "ja" ? "。各ステップは依存先の完了と承認後に開始します。" : ". Each starts after its own dependencies and approvals."), "muted");
+    }
     const steps = t.steps.map((s, i) => {
       const group = section(
         row,

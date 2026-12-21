@@ -1,3 +1,4 @@
+import { ParallelCapacity } from "../dist/automation/parallel-capacity.js";
 import { diagnosticHome } from "./diagnostic-home.mjs";
 import { homeDesk } from "./home.mjs";
 import { digest } from "../dist/automation/quality.js";
@@ -30,7 +31,7 @@ import { parseProductionLimits } from "../dist/security/policy.js";
 import { validateModelAuthFile } from "../dist/security/auth-source.js";
 import { newWorkflow, parseDefinition } from "../dist/core/workflow.js";
 import { validateExecutionPlan } from "../dist/automation/admission.js";
-import { linearizeImplementationDag } from "../dist/automation/dag-linearization.js";
+
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 const valid = (id) =>
   typeof id === "string" &&
@@ -58,8 +59,8 @@ export function definition(goal, steps, id, profile) {
     maxParallelByRole: {
       planner: 1,
       architect: 1,
-      implementer: 1,
-      reviewer: 1,
+      implementer: 32,
+      reviewer: 32,
     },
     permissions: {
       default: "deny",
@@ -102,8 +103,8 @@ const workspaceSettings = {
   runtime: "durable",
   workspaces: {},
   managedWorktrees: true,
-  convergenceMode: "linearized",
-  maxConcurrentRuns: 2,
+  convergenceMode: "parallel",
+  maxConcurrentRuns: 4,
   maxManagedWorktrees: 32,
 };
 function preflight(def, profile) {
@@ -114,21 +115,8 @@ function preflight(def, profile) {
 }
 function previewSteps(goal, steps, profile) {
   const def = definition(goal, steps, "validate", profile);
-  try {
-    preflight(def, profile);
-    return steps.map(normalizeStep);
-  } catch (error) {
-    if (error.code !== "unsupported_fan_in") throw error;
-  }
-  // Only a proposal can gain dependencies. The owner reviews the resulting
-  // step numbers, and launch checks the submitted edges without rewriting them.
-  const chain = linearizeImplementationDag(def);
-  preflight(chain, profile);
-  const numbers = new Map(chain.tasks.map((task, i) => [task.id, i + 1]));
-  return steps.map((step, i) => ({
-    ...normalizeStep(step),
-    after: chain.tasks[i].dependsOn.map((d) => numbers.get(d.taskId)),
-  }));
+  preflight(def, profile);
+  return steps.map(normalizeStep);
 }
 // Only a structured response format. There is no execution handler.
 const fields = (properties) => ({
@@ -326,11 +314,13 @@ export async function workspace(config, notify, planner, record) {
   );
   config = choices.config;
   const auth = createPiAuth(config, paths);
+  const pool = new ParallelCapacity(limits.maxConcurrentRuns);
   async function mount(id) {
     const host = await localHost(
       {
         project: roots.get(id),
         studioPlans: true,
+        pool,
         reporting: home.receiver(id),
         state: privateDir(join(state, "host-" + id)),
         models: config.models,
@@ -558,6 +548,7 @@ export async function workspace(config, notify, planner, record) {
       const contact = homePlanner(i.current || "");
       const result = await planner(config, {
         request: text,
+        scheduling: "For multi-part work, split independent edits into separate steps with disjoint files. Use after only for genuine prerequisites or conflicting edits. Independent roots have after=[]. List all required predecessors for each join. When outputs must ship together, include a final step that consumes them and adds integration tests. Never select worker counts. Host executes tests; ask QC to inspect coverage and behavior.",
         capabilities: {
           allowed: [proposal.name, ...(base ? ["propose new projects"] : [])],
           unavailable: {
@@ -692,6 +683,7 @@ export async function workspace(config, notify, planner, record) {
             check(!readOnly, blocked);
             const config = {
               ...workspaceSettings,
+              maxConcurrentRuns: limits.maxConcurrentRuns,
               ...profile,
             };
             await h.request("auto.configure", { ...scope, config });

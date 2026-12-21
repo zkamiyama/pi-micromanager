@@ -1,3 +1,4 @@
+import {criticalOrder,mayDispatch} from "../core/parallel.js";
 /** Durable DAG-to-Pi dispatcher. No unverified model prose advances a Task. */
 import { canStartRole, contestFor, sidelined, settledComparison, canPropagate } from "../core/future-plan.js";
 import { WorkflowError, automaticTaskContract, type WorkflowInstance, type WorkflowAction, type TaskState } from "../core/workflow.js";
@@ -36,6 +37,7 @@ export interface Verification {
 export interface ExecutorPort {
   launch(job:LaunchJob):Promise<AgentBinding>;
   /** Read-only admission hint; the runtime still atomically reserves capacity. */
+  acquire?():undefined|(()=>void);
   canLaunch?(job:LaunchJob):boolean;
   verify(binding:AgentBinding,config:AutopilotConfig,expectedSha?:string):Promise<Verification>;
   checkSnapshot?(binding:AgentBinding,expectedSha:string):Promise<void>;
@@ -155,6 +157,7 @@ export function buildJobPrompt(workflow:WorkflowInstance,task:TaskState,kind:Job
         "and configured test execution. Do not mark inconclusive merely because your "+
         "read-only role cannot execute Git or run host tests. Judge code behavior and "+
         "acceptance criteria from inspected files. ":"")+
+      "The host independently verifies Git and runs tests against the reviewed SHA. Judge behavior and test coverage from inspected source. Lack of shell access alone is not an inconclusive result. "+
       "Do not edit any file or execute shell commands. "+
       "Call mm_qc_report exactly once with pass, fail or inconclusive and a concise factual explanation. "+
       "The Orchestrator independently rechecks Git SHA and tests; prose alone cannot approve anything.");
@@ -238,12 +241,35 @@ function workflowCapacity(workflow:WorkflowInstance,agents:readonly AgentBinding
   }
   return {full:occupied.size>=limit,sessionsFull};
 }
-export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[],config:AutopilotConfig):
+export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[],config:AutopilotConfig,waitingForGit=false):
   {action:"start";taskId:string}|{action:"launch";taskId:string;runId:string;seat:Seat;kind:JobKind}|undefined {
   const {full,sessionsFull}=workflowCapacity(workflow,agents,config.maxConcurrentRuns);
-  for(const task of Object.values(workflow.tasks)){
+  const parallel=config.convergenceMode==="parallel";
+  const ordered=parallel?criticalOrder(workflow):Object.values(workflow.tasks);
+  function launchCandidate(){
+  for(const task of ordered){
+    const kind=task.status==="awaiting_qc"?"qc":kindOf(task);
+    if(task.status!=="running"&&task.status!=="awaiting_qc")continue;
+    const seat=kind==="qc"?"qc":roles[task.spec.role];
+    const runId=expectedRunId(task);
+    const live=agents.some(a=>a.workflowId===workflow.definition.id&&a.runId===runId);
+    if(!mayDispatch(kind==="qc",task.status==="running",live,full,sessionsFull,
+      reviewerSlots(workflow,agents)>=workflow.definition.maxParallelByRole.reviewer))continue;
+    if(task.spec.kind==="implementation"&&kind==="implementation"&&!implementationWorkspace(task,config))continue;
+    if(task.spec.kind==="implementation"&&kind==="qc"&&!implementationWorkspace(task,config))continue;
+    return {action:"launch" as const,taskId:task.spec.id,runId,seat,kind};
+  }
+  return undefined;
+  }
+  if(parallel){
+    const launch=launchCandidate();
+    if(launch)return launch;
+  }
+  for(const task of ordered){
     if(full)break;
     if(task.status!=="ready")continue;
+    // A QC gate may be open before the approved Git transfer has completed.
+    if(waitingForGit&&task.spec.dependsOn.some(d=>workflow.tasks[d.taskId]?.spec.kind==="implementation"))continue;
     if(task.spec.kind==="implementation"&&task.attempts>=config.maxAttempts)continue;
     if(!canStartRole(workflow,task)||sidelined(workflow,task.spec.id))continue;
     if(task.spec.role==="reviewer"&&
@@ -253,21 +279,7 @@ export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[
     if(task.spec.kind==="implementation"&&!implementationWorkspace(task,config))continue;
     return {action:"start",taskId:task.spec.id};
   }
-  for(const task of Object.values(workflow.tasks)){
-    const kind=task.status==="awaiting_qc"?"qc":kindOf(task);
-    if(task.status!=="running"&&task.status!=="awaiting_qc")continue;
-    const seat=kind==="qc"?"qc":roles[task.spec.role];
-    const runId=expectedRunId(task);
-    if(agents.some(a=>a.workflowId===workflow.definition.id&&a.runId===runId))continue;
-    // Existing reservations may launch when space is available, even if a
-    // previous scheduler left more Task reservations than the current limit.
-    if(sessionsFull||(kind==="qc"&&full))continue;
-    if(kind==="qc"&&
-      reviewerSlots(workflow,agents)>=workflow.definition.maxParallelByRole.reviewer)continue;
-    if(task.spec.kind==="implementation"&&kind==="implementation"&&!implementationWorkspace(task,config))continue;
-    if(task.spec.kind==="implementation"&&kind==="qc"&&!implementationWorkspace(task,config))continue;
-    return {action:"launch",taskId:task.spec.id,runId,seat,kind};
-  }
+  if(!parallel)return launchCandidate();
   return undefined;
 }
 export class AutopilotEngine {
@@ -334,19 +346,27 @@ export class AutopilotEngine {
       current.revision,commandId,action);
   }
   private async launch(job:LaunchJob):Promise<AgentBinding|undefined>{
-    if(this.port.canLaunch&&!this.port.canLaunch(job)){
+    const available=!this.port.canLaunch||this.port.canLaunch(job);
+    const release=available?this.port.acquire?.():undefined;
+    if(!available||(this.port.acquire&&!release)){
       const current=this.ledger.get(job.projectId,job.orchestraWorkspaceId,job.workflowId);
-      if(current?.enabled&&current.generation===job.controlGeneration)
+      if(current?.enabled&&current.generation===job.controlGeneration&&!current.status.startsWith("Waiting for host-wide"))
         this.ledger.setProgress(current,true,"Waiting for host-wide Run capacity; no Session created");
       return;
     }
-    this.ledger.recordLaunch(job);
-    const binding=await this.port.launch(job);
+    let binding:AgentBinding;
+    try{
+      this.ledger.recordLaunch(job);
+      binding=await this.port.launch(job);
+    }finally{release?.();}
     if(job.kind==="qc"&&!this.stopping&&this.ledger.get(job.projectId,job.orchestraWorkspaceId,job.workflowId)?.config.recovery){
       assertReviewIdentity(binding,job);
       const current=this.workflow.get(job.projectId,job.orchestraWorkspaceId,job.workflowId);
       acknowledgeQc(this.ledger,this.workflow,this.agents,current,binding);
     }
+    const active=this.ledger.get(job.projectId,job.orchestraWorkspaceId,job.workflowId);
+    if(active?.enabled&&active.generation===job.controlGeneration&&active.config.convergenceMode==="parallel")
+      this.ledger.setProgress(active,true,"Running "+job.kind+" on "+job.taskId);
     return binding;
   }
   private async step(record:AutopilotRecord):Promise<void>{
@@ -490,6 +510,7 @@ export class AutopilotEngine {
         throw new Error("Run "+binding.runId+" needs reconciliation ("+binding.phase+"); no duplicate Session will start");
     }
     if(this.stopping)return;
+    let waitingForGit=false;
     if(this.port.converge){
       const decision=await this.port.converge(record,current);
       if(this.stopping)return;
@@ -501,10 +522,13 @@ export class AutopilotEngine {
         return;
       }
       if(decision==="waiting"){
+        if(record.config.convergenceMode!=="parallel"){
         if(record.status!=="Awaiting exact Git integration permission")
           this.ledger.setProgress(record,true,
             "Awaiting exact Git integration permission");
         return;
+        }
+        waitingForGit=true;
       }
     }
     if(record.config.finalization&&!current.tasks["mm-final-integration"]){
@@ -533,7 +557,12 @@ export class AutopilotEngine {
         return;
       }
     }
-    const next=planNext(current,known,record.config);
+    const next=planNext(current,known,record.config,waitingForGit);
+    if(waitingForGit&&!next){
+      if(record.status!=="Awaiting exact Git integration permission")
+        this.ledger.setProgress(record,true,"Awaiting exact Git integration permission");
+      return;
+    }
     if(next?.action==="start"){
       const automatic=automaticTaskContract(current,current.tasks[next.taskId]!);
       if(automatic&&automatic.budget.deadline<=Date.now())throw new Error("Automatic diagnosis deadline exhausted; human review required");
@@ -617,6 +646,20 @@ export class AutopilotEngine {
       const quality=record.config.quality;
       const contract=quality&&!task.spec.systemPurpose&&task.spec.kind==="implementation"?
         makeContract(quality,workflowId,task.spec,task.attempts,next.kind):undefined;
+      if(contract?.testFile&&record.config.convergenceMode==="parallel"&&task.lastQc?.verdict==="fail"&&
+        task.lastQc.attempt===task.attempts-1){
+        const last=known.find(a=>a.runId===task.lastQc!.runId&&a.taskId===next.taskId&&a.phase==="sealed"&&a.seat==="qc");
+        const prior=last&&this.ledger.preparedTransition(last)?.action;
+        if(prior?.type==="qc_finalized"&&prior.verdict==="fail"&&prior.headSha===task.lastQc.headSha)
+          contract.coverageBase=prior.headSha;
+      }
+      let hostEvidence="";
+      if(next.kind==="qc"&&task.pendingWork){
+        const writer=known.find(a=>a.taskId===next.taskId&&a.runId===internalRunId("impl",next.taskId,task.attempts)&&a.phase==="sealed"&&a.seat==="implementer");
+        const saved=writer&&this.ledger.preparedTransition(writer);
+        if(saved?.action.type==="implementation_finished"&&saved.action.headSha===task.pendingWork.headSha)
+          hostEvidence="\nHost verification at "+saved.action.headSha+": configured checks "+(saved.action.testsPassed?"passed":"failed")+". The host rechecks before accepting your verdict.";
+      }
       const requiredAncestors=next.kind==="implementation"&&
         task.spec.systemPurpose!=="final-integration"?
         task.spec.dependsOn.flatMap(dep=>{
@@ -643,7 +686,7 @@ export class AutopilotEngine {
         ...(contract?{contract}:{}),
         prompt:boundedPrompt(buildJobPrompt(current,task,next.kind,sources,
           next.kind==="qc"&&task.spec.systemPurpose==="final-integration"&&
-          record.config.runtime==="durable")+
+          record.config.runtime==="durable")+hostEvidence+
           (quality&&contract?"\n"+quality.verifier+"\nProject checks: "+JSON.stringify([record.config.test.file,...record.config.test.args])+protocol(contract,next.kind):
            quality&&next.kind==="diagnosis"?"\n"+quality.architect:"")) ,
         ...(next.kind==="qc"&&task.pendingWork?{headSha:task.pendingWork.headSha}:{}),

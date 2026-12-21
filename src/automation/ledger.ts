@@ -36,7 +36,7 @@ export interface AutopilotConfig {
   /** Explicit finite diagnostic opt-in; native execution cannot enforce it. */
   automaticDiagnosis?:AutomaticDiagnosisPolicy;
   /** Explicitly serialize implementation DAGs to avoid divergent pre-QC fan-in merges. */
-  convergenceMode?:"linearized";
+  convergenceMode?:"linearized"|"parallel";
   /** No final Git integration for legacy configurations unless set explicitly. */
   finalization?:FinalizationConfig;
   /** Explicit permission to create missing linked Worktrees when Autopilot starts. */
@@ -94,8 +94,8 @@ export function parseAutopilotConfig(value:unknown):AutopilotConfig{
   const runtime=raw.runtime===undefined?"durable":raw.runtime;
   if(runtime!=="durable"&&runtime!=="pi-web")
     throw new Error("Agent runtime must be durable or pi-web");
-  if(raw.convergenceMode!==undefined&&raw.convergenceMode!=="linearized")
-    throw new Error("Convergence mode must be linearized if configured");
+  if(raw.convergenceMode!==undefined&&raw.convergenceMode!=="linearized"&&raw.convergenceMode!=="parallel")
+    throw new Error("Convergence mode must be linearized or parallel");
   if(raw.maxConcurrentRuns!==undefined&&
     (!Number.isSafeInteger(raw.maxConcurrentRuns)||(raw.maxConcurrentRuns as number)<1||
       (raw.maxConcurrentRuns as number)>32))
@@ -190,7 +190,7 @@ export function parseAutopilotConfig(value:unknown):AutopilotConfig{
   return {runtime,workspaces,...(recovery?{recovery}:{}),...(raw.quality===undefined?{}:{quality:parseQuality(raw.quality)}),...(automaticDiagnosis?{automaticDiagnosis}:{}),
     ...(raw.maxConcurrentRuns===undefined?{}:{maxConcurrentRuns:raw.maxConcurrentRuns as number}),
     ...(raw.maxManagedWorktrees===undefined?{}:{maxManagedWorktrees:raw.maxManagedWorktrees as number}),
-    ...(raw.convergenceMode==="linearized"?{convergenceMode:"linearized" as const}:{}),
+    ...(raw.convergenceMode==="parallel"?{convergenceMode:"parallel" as const}:raw.convergenceMode==="linearized"?{convergenceMode:"linearized" as const}:{}),
     ...(managedWorktrees?{managedWorktrees:true as const}:{}),
     ...(finalization?{finalization}:{}),
     ...(raw.reviewWorkspaces===undefined?{}:{

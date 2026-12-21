@@ -19,7 +19,7 @@ export async function assertBrokerCheckout(root:string,limits:SandboxLimits,sign
   if(branch.exitCode!==0||/^(?:main|master|trunk|production|prod|release)$/i.test(branch.stdout.trim()))
     throw new Error("Protected or detached checkout is not a coding Worktree");
 }
-export async function brokerGit(root:string,action:"status"|"diff"|"commit"|"merge",
+export async function brokerGit(root:string,action:"status"|"diff"|"commit"|"merge"|"coverage",
   value:string|undefined,allowedMergeShas:readonly string[],limits:SandboxLimits,signal?:AbortSignal){
   await assertBrokerCheckout(root,limits,signal);
   if(action==="status")return localGit(root,["status","--porcelain","--untracked-files=all","--ignore-submodules=none"],signal);
@@ -30,8 +30,11 @@ export async function brokerGit(root:string,action:"status"|"diff"|"commit"|"mer
     return localGit(root,["merge","--no-edit","--no-gpg-sign",value],signal);
   }
   if(!value||!value.trim()||value.length>300||value.includes("\0"))throw new Error("Bounded commit message required");
-  const added=await localGit(root,["add","--all","--","."],signal);
+  const path=action==="coverage"?allowedMergeShas[0]:".";
+  if(!path||action==="coverage"&&!/^(?:test\/mm-[a-f0-9]{16}\.test\.mjs|test_mm_[a-f0-9]{16}\.py)$/.test(path))
+    throw Error("Invalid frozen test path");
+  const added=await localGit(root,["add","--all","--",path],signal);
   if(added.exitCode!==0||added.truncated)throw new Error("Git staging was not confirmed");
   return localGit(root,["-c","user.name=Micromanager worker","-c","user.email=micromanager@localhost",
-    "commit","--no-gpg-sign","-m",value,"--"],signal);
+    "commit","--no-gpg-sign","-m",value,"--",...(action==="coverage"?[path]:[])],signal);
 }

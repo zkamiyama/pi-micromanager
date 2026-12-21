@@ -1,6 +1,7 @@
 /** QC-evidence-gated propagation of upstream commits into dependent Worktrees.
- * Only provable fast-forward Git integration is automatic; divergent branches,
+ * Advance only to a verified source or a clean join of approved inputs.
  * busy workers, unknown Git outcomes and conflicting approvals fail closed. */
+import {mayJoin} from "../core/parallel.js";
 import {createHash,randomUUID} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import {mkdirSync} from "node:fs";
@@ -19,7 +20,7 @@ import {git,gitSha,gitValue,requireAncestor,requireCleanGit,type GitHost} from "
 export interface ConvergenceReceipt {
   id:string;workflowId:string;sourceTaskId:string;targetTaskId:string;
   targetWorkspaceId:string;qcRunId:string;sourceSha:string;baselineSha:string;
-  branch:string;state:"reserved"|"completed";createdAt:string;updatedAt:string;
+  resultSha?:string|null;branch:string;state:"reserved"|"completed";createdAt:string;updatedAt:string;
 }
 interface ConvergenceRow extends ConvergenceReceipt{scope:string;fingerprint:string}
 interface ConvergenceOptions {
@@ -30,11 +31,11 @@ interface ConvergenceOptions {
 const COLS="id,scope,workflow_id AS workflowId,source_task_id AS sourceTaskId,"+
   "target_task_id AS targetTaskId,target_workspace_id AS targetWorkspaceId,"+
   "qc_run_id AS qcRunId,source_sha AS sourceSha,baseline_sha AS baselineSha,"+
-  "branch,fingerprint,state,created_at AS createdAt,updated_at AS updatedAt";
+  "branch,result_sha AS resultSha,fingerprint,state,created_at AS createdAt,updated_at AS updatedAt";
 function operationKey(row:Omit<ConvergenceReceipt,"id"|"state"|"createdAt"|"updatedAt">):string{
   return createHash("sha256").update(JSON.stringify([
     row.workflowId,row.sourceTaskId,row.targetTaskId,row.targetWorkspaceId,
-    row.qcRunId,row.sourceSha,row.baselineSha,row.branch])).digest("hex");
+    row.qcRunId,row.sourceSha,row.baselineSha,row.branch,...(row.resultSha?[row.resultSha]:[])])).digest("hex");
 }
 function safeBranch(branch:string):boolean{
   return /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,118}$/.test(branch)&&
@@ -59,6 +60,9 @@ export class AutomaticIntegrator {
         branch TEXT NOT NULL,fingerprint TEXT NOT NULL,
         state TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
         UNIQUE(scope,workflow_id,source_task_id,target_task_id,qc_run_id));`);
+    const columns=this.db.prepare("PRAGMA table_info(auto_git_convergence)").all();
+    if(!columns.some(c=>c.name==="result_sha"))
+      this.db.exec("ALTER TABLE auto_git_convergence ADD COLUMN result_sha TEXT");
   }
   close():void{this.db.close();}
   hasTarget(p:string,o:string,w:string,taskId:string):boolean {
@@ -101,12 +105,12 @@ export class AutomaticIntegrator {
     this.db.prepare(`INSERT INTO auto_git_convergence(
       id,scope,workflow_id,source_task_id,target_task_id,
       target_workspace_id,qc_run_id,source_sha,baseline_sha,branch,
-      fingerprint,state,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,'reserved',?,?)
+      result_sha,fingerprint,state,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'reserved',?,?)
       ON CONFLICT(scope,workflow_id,source_task_id,target_task_id,qc_run_id) DO NOTHING`)
       .run(id,automationScope(p,o),w,record.sourceTaskId,record.targetTaskId,
         record.targetWorkspaceId,record.qcRunId,record.sourceSha,record.baselineSha,
-        record.branch,fingerprint,at,at);
+        record.branch,record.resultSha??null,fingerprint,at,at);
     const row=this.get(p,o,w,record.sourceTaskId,record.targetTaskId,record.qcRunId);
     if(!row||row.fingerprint!==fingerprint)
       throw new Error("Conflicting Git convergence reservation");
@@ -237,7 +241,7 @@ export class AutomaticIntegrator {
         if(old?.state==="reserved"){
           // The original git merge --ff-only may have succeeded before its
           // result was persisted. Only the *exact* source SHA proves success.
-          if(head!==qc.headSha)
+          if(head!==(old.resultSha??qc.headSha))
             throw new Error("Uncertain Git fast-forward: target HEAD does not match reserved QC SHA; inspect manually");
           this.complete(old);
           return "acted";
@@ -272,8 +276,25 @@ export class AutomaticIntegrator {
           throw new Error("Git ancestry check unavailable; refusing to integrate");
         const canFastForward=await git(this.opt.host,checkout.path,
           ["merge-base","--is-ancestor",head,qc.headSha]);
-        if(canFastForward.exitCode!==0)
-          throw new Error("Dependent branch diverged from QC commit; safe fast-forward unavailable. Review Git integration manually");
+        let resultSha=qc.headSha;
+        if(canFastForward.exitCode!==0){
+          // Never absorb arbitrary local commits. The baseline must itself be
+          // the recorded output of another, still approved incoming edge.
+          const tracked=target.spec.dependsOn.some(d=>{
+            const previous=workflow.tasks[d.taskId];
+            if(!previous?.lastQc||previous===source||previous.status!=="integrated")return false;
+            const receipt=this.get(p,o,w,d.taskId,target.spec.id,previous.lastQc.runId);
+            if(!receipt||receipt.state!=="completed"||receipt.branch!==branch||
+              receipt.targetWorkspaceId!==workspaceId||receipt.sourceSha!==previous.lastQc.headSha||
+              (receipt.resultSha??receipt.sourceSha)!==head)return false;
+            this.source(record,workflow,previous);
+            return true;
+          });
+          if(!mayJoin(record.config.convergenceMode==="parallel",approval.decision==="allow",
+              binding.phase==="sealed",canFastForward.exitCode===1,tracked))
+            throw new Error("Dependent branch diverged from QC commit; safe fast-forward unavailable. Review Git integration manually");
+          resultSha=await cleanJoin(this.opt.host,checkout.path,head,qc.headSha);
+        }
         // Revalidate the exact submitted approval and checkout immediately
         // before reserving the non-idempotent Git mutation.
         this.ensureCurrent(record,source.spec.id,qc.runId,qc.headSha,target.spec.id);
@@ -287,14 +308,19 @@ export class AutomaticIntegrator {
         const row=this.reserve(p,o,w,{workflowId:w,
           sourceTaskId:source.spec.id,targetTaskId:target.spec.id,
           targetWorkspaceId:workspaceId,qcRunId:qc.runId,
-          sourceSha:qc.headSha,baselineSha:head,branch});
+          sourceSha:qc.headSha,baselineSha:head,branch,resultSha});
         this.opt.host.lifetimeSignal.throwIfAborted();
         const result=await git(this.opt.host,checkout.path,
-          ["merge","--ff-only",qc.headSha],60000);
+          ["merge","--ff-only",resultSha],60000,()=>{
+            this.ensureCurrent(record,source.spec.id,qc.runId,qc.headSha,target.spec.id);
+            if(this.opt.permissions.ensureIntegration(p,o,w,source.spec.id,qc.runId,
+                qc.headSha,target.spec.id,workspaceId,head).decision!=="allow")
+              throw Error("Integration approval changed");
+          });
         if(result.exitCode!==0)
           throw new Error("Git fast-forward was not confirmed; reconcile the reserved receipt");
         const after=await requireCleanGit(this.opt.host,checkout.path);
-        if(after!==qc.headSha)
+        if(after!==resultSha)
           throw new Error("Git fast-forward did not leave the exact QC commit at HEAD");
         this.complete(row);
         return "acted";
@@ -320,4 +346,20 @@ export class AutomaticIntegrator {
     }
     return "none";
   }
+}
+
+// Git computes the merge without touching the target index or worktree.
+// Only the final ff-only operation advances the branch, after durable reservation.
+export async function cleanJoin(host:GitHost,path:string,head:string,source:string):Promise<string>{
+  if(![head,source].every(x=>/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(x)))throw Error("Invalid join input");
+  const tree=await git(host,path,["merge-tree","--write-tree",head,source],60000);
+  if(tree.exitCode!==0||!gitSha(tree.stdout.trim()))
+    throw Error("Cannot join reviewed branches cleanly. Inspect conflicts or Git merge-tree support. The checkout was not changed.");
+  const result=await gitValue(host,path,["-c","user.name=Studio integration",
+    "-c","user.email=studio@localhost","commit-tree",tree.stdout.trim(),"-p",head,
+    "-p",source,"-m","Join reviewed DAG dependencies"]);
+  if(!gitSha(result))throw Error("Missing integration commit");
+  await requireAncestor(host,path,head,result);
+  await requireAncestor(host,path,source,result);
+  return result;
 }

@@ -115,7 +115,9 @@ export function questions(state: ReportSnapshot): Question[] {
       a.taskId,
       commit
         ? "May this worker edit and commit its next attempt?"
-        : "May I fast-forward " + target[0] + " to this reviewed commit?",
+        : auto.config.convergenceMode==="parallel"
+          ? "May I integrate this reviewed commit into "+target[0]+" by fast-forward or a clean merge of approved dependencies?"
+          : "May I fast-forward " + target[0] + " to this reviewed commit?",
       (commit
         ? "Check the scope and criteria before allowing a paid attempt."
         : "Check the reviewed commit and the destination baseline before integrating.") +

@@ -117,11 +117,14 @@ export class RunSafetyLedger {
   }
   hasCapacity(limits:RunLimits):boolean{
     validateRunLimits(limits);
+    return this.occupied()<limits.maxConcurrentRuns;
+  }
+  occupied():number{
     // A crashed tool-free request cannot mutate a checkout or resume. Only its
     // concurrency lease expires. Its claim and all spent requests stay charged.
     const row=this.db.prepare(`SELECT COUNT(*) AS n FROM safety_runs WHERE outcome='uncertain'
       OR (outcome IS NULL AND (key NOT GLOB 'advice:*' OR deadline>?))`).get(Date.now()) as {n:number};
-    return row.n<limits.maxConcurrentRuns;
+    return row.n;
   }
   assertActive(key:string,now=Date.now()):RunSafetyRecord{
     const r=this.get(key);if(!r)throw new Error("Missing frozen runtime contract");
