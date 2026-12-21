@@ -886,6 +886,16 @@ const plugin:PiWebServerPlugin={
           case "list":return j(store.list(p,o));
           case "get":return j(store.get(p,o,id(ctx.input)));
           case "create":return j(store.create(p,o,ctx.input));
+          case "auto.report.ids":
+          case "auto.report.summaries":{
+            if(!reports?.owns(p,o))throw Error("No reporting authority for this workspace");
+            await bootstrap;
+            if(ctx.operation==="auto.report.ids")return j(store.recentIds(p,o));
+            const recent=store.planningSummaries(p,o);
+            const status=ledger.planningStatus(p,o,recent.map(r=>r.id));
+            const pending=permissions.pendingCounts(p,o,new Map(recent.map(r=>[r.id,r.revision])));
+            return j(recent.map(({id,title})=>({id,title,enabled:status.get(id)?.enabled,status:status.get(id)?.status,pending:pending.get(id)??0})));
+          }
           case "auto.report.answer":
           case "auto.report.inspect":
           case "auto.report.state":{
@@ -1314,7 +1324,9 @@ const plugin:PiWebServerPlugin={
           case "agents.list":{
             const input=ctx.input===null?{}:object(ctx.input);
             const view=input.view==="history"?"history":input.view==="all"?"all":"active";
-            return j(agents.list(p,o,view).map(b=>({
+            const listed=input.view==="studio"&&reports?.owns(p,o)
+              ? agents.studioRuns(p,o) : agents.list(p,o,view);
+            return j(listed.map(b=>({
               ...b,connected:Boolean(b.sessionId&&
                  (isDurableSession(b.sessionId)?durable.connected(b.sessionId):
                    live.get(bridgeKey(b))?.connected)),

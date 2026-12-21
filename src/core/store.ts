@@ -46,6 +46,7 @@ export class WorkflowStore {
         state_json TEXT NOT NULL, updated_at TEXT NOT NULL,
         PRIMARY KEY(scope, id)
       );
+      CREATE INDEX IF NOT EXISTS workflows_recent ON workflows(scope,updated_at);
       CREATE TABLE IF NOT EXISTS command_receipts (
         scope TEXT NOT NULL, workflow_id TEXT NOT NULL,
         command_id TEXT NOT NULL, payload_hash TEXT NOT NULL,
@@ -81,6 +82,19 @@ export class WorkflowStore {
     const scope = this.scope(projectId, workspaceId);
     const rows = this.db.prepare("SELECT state_json FROM workflows WHERE scope = ? ORDER BY updated_at DESC, rowid DESC LIMIT 100").all(scope) as { state_json: string }[];
     return rows.map(row => JSON.parse(row.state_json) as WorkflowInstance);
+  }
+  recentIds(projectId: string, workspaceId: string) {
+    return this.db.prepare("SELECT id FROM workflows WHERE scope=? ORDER BY updated_at DESC,rowid DESC LIMIT 100")
+      .all(this.scope(projectId, workspaceId)).map(row => String(row.id));
+  }
+  /** The planner sees only the first 30 titles in the same order as list(). */
+  planningSummaries(projectId: string, workspaceId: string) {
+    // Decode with JSON.parse so escaped strings round-trip like list(), even
+    // for legacy titles truncated between the halves of a surrogate pair.
+    const rows = this.db.prepare(`SELECT id, revision, state_json -> '$.definition.title' AS title
+      FROM workflows WHERE scope=? ORDER BY updated_at DESC,rowid DESC LIMIT 30`)
+      .all(this.scope(projectId, workspaceId)) as { id: string; revision: number; title: string }[];
+    return rows.map(row => ({ ...row, title: JSON.parse(row.title) as string }));
   }
   get(projectId: string, workspaceId: string, id: string): WorkflowInstance {
     const row = this.row(this.scope(projectId, workspaceId), id);

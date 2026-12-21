@@ -100,6 +100,8 @@ export class AgentRegistry {
       "UNIQUE(project_id,orchestra_workspace_id,workflow_id,request_id));",
       "CREATE INDEX IF NOT EXISTS execution_runs_workspace ON",
       "execution_runs(project_id,orchestra_workspace_id,updated_at);",
+      "CREATE INDEX IF NOT EXISTS execution_runs_active ON",
+      "execution_runs(project_id,orchestra_workspace_id,updated_at) WHERE phase NOT IN ('settled','sealed','failed');",
       "CREATE TABLE IF NOT EXISTS execution_activity(",
       "id INTEGER PRIMARY KEY AUTOINCREMENT,project_id TEXT NOT NULL,",
       "orchestra_workspace_id TEXT NOT NULL,session_id TEXT NOT NULL,",
@@ -121,6 +123,12 @@ export class AgentRegistry {
       view==="history" ? " AND phase IN ('settled','sealed','failed')" : "";
     return this.db.prepare("SELECT "+fields+" FROM execution_runs WHERE project_id=? AND orchestra_workspace_id=?"+
       where+" ORDER BY updated_at DESC LIMIT 200").all(projectId,orchestraWorkspaceId) as unknown as AgentBinding[];
+  }
+  /** A long-running worker must remain visible even after 200 newer completions. */
+  studioRuns(projectId:string,workspaceId:string):AgentBinding[]{
+    const active=this.list(projectId,workspaceId,"active");
+    if(active.length===200)return active;
+    return active.concat(this.list(projectId,workspaceId,"history").slice(0,200-active.length));
   }
   /** Workflow-owned execution queries must never use the UI's 200-row limit. */
   listWorkflow(projectId:string,orchestraWorkspaceId:string,workflowId:string,

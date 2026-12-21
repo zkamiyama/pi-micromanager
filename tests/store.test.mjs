@@ -77,9 +77,18 @@ test('Workflow list breaks same-millisecond ties by newest insertion within its 
   }
   store.create('p', 'other', def(), at);
   const rows = store.list('p', 'w');
+  assert.deepEqual(store.recentIds('p', 'w'), rows.map(w => w.definition.id));
+  assert.deepEqual(store.planningSummaries('p', 'w'), rows.slice(0, 30).map(w =>
+    ({ id: w.definition.id, title: w.definition.title, revision: w.revision })));
   assert.equal(rows.length, 100);
   assert.equal(rows[0].definition.id, 'wf-100');
   assert.equal(rows.at(-1).definition.id, 'wf-001');
   store.act('p', 'w', 'wf-000', 0, 'start', {type:'start', taskId:'test'}, '2026-12-21T00:00:00.001Z');
   assert.equal(store.list('p', 'w')[0].definition.id, 'wf-000');
+}));
+
+test('Planner titles preserve escaped Unicode from legacy records', () => withStore(store => {
+  const title = ('旅行😀'.repeat(25) + '😀').slice(0, 101);
+  store.create('p', 'w', { ...def(), title });
+  assert.equal(store.planningSummaries('p', 'w')[0].title, title);
 }));

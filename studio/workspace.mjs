@@ -408,6 +408,12 @@ export async function workspace(config, notify, planner, record) {
     (useAgy && !custom
       ? { label: "Antigravity (agy)", agy: digest(config.agyPlanner) }
       : projectProfile(config, project).models.planner);
+  // The same models with an explicit Home still use a different handoff.
+  const routing = (project, profile = projectProfile(config, project)) =>
+    digest(JSON.stringify([
+      homeModel(config, project) ?? null,
+      useAgy && !custom ? { agy: digest(config.agyPlanner) } : profile.models.planner,
+    ]));
   const consult = (payload, tool, instructions, frozen) => {
     if (frozen?.agy)
       return agyPlanner(
@@ -498,13 +504,15 @@ export async function workspace(config, notify, planner, record) {
     await mount(id);
   }
   let busy = false;
-  async function snapshot() {
+  // Legacy API consumers receive all activity. The browser asks for only the
+  // graph on screen, or passes null while looking at the workspace inbox.
+  async function snapshot(activity) {
     const projects = [];
     for (const [id, h] of hosts) {
-      const workflows = await h.request("list", null),
-        runs = await h.request("agents.list", { view: "all" });
+      const ids = new Set(await h.request("auto.report.ids", null)),
+        runs = await h.request("agents.list", { view: "studio" });
       const tasks = [];
-      const ids = new Set(workflows.map((w) => w.definition.id));
+      const byWorkflow = Map.groupBy(runs, (run) => run.workflowId);
       for (const workflowId of home.pending(id)) {
         if (!ids.has(workflowId)) {
           // A partially launched batch may not have reached this project yet.
@@ -520,9 +528,14 @@ export async function workspace(config, notify, planner, record) {
         const scope = { workflowId };
         const state = await h.request("auto.report.state", scope);
         const { auto, workflow: w } = state;
-        const bindings = runs.filter((r) => r.workflowId === scope.workflowId);
+        const bindings = byWorkflow.get(workflowId) ?? [];
         const history = [];
-        for (const run of bindings.filter((r) => r.sessionId).slice(0, 40)) {
+        const includeHistory = activity === undefined ||
+          (activity?.project === id && activity.workflowId === workflowId);
+        const sessions = includeHistory
+          ? bindings.filter((r) => r.sessionId).slice(0, 40)
+          : [];
+        for (const run of sessions) {
           const records = await h.request("agents.history", {
             ...scope,
             sessionId: run.sessionId,
@@ -558,6 +571,7 @@ export async function workspace(config, notify, planner, record) {
         tdd: q.quality.tdd,
         proof: q.quality.proof,
         home: homePlanner(id),
+        routing: routing(id, q),
         models: q.models,
         test: q.test,
         recovery: q.recovery,
@@ -580,7 +594,7 @@ export async function workspace(config, notify, planner, record) {
     if (op.startsWith("home.")) return home.execute(op, i);
     if (op === "evidence.search") return searchWorkspace(hosts, i);
     if (op.startsWith("dag.")) return controls(op, i);
-    if (op === "overview") return snapshot();
+    if (op === "overview") return snapshot(i?.activity);
     if (["drafts.list", "drafts.settings", "drafts.put"].includes(op))
       return drafts.execute(op, i);
     if (op === "pi.catalog") return piCatalog();
@@ -605,16 +619,13 @@ export async function workspace(config, notify, planner, record) {
       const auto = i.autoStart === true;
       const known = new Set(hosts.keys());
       check(!i.current || hosts.has(i.current), "Project unavailable");
-      const info = (await snapshot()).projects.map((p) => ({
-        project: p.id,
-        tasks: p.tasks.slice(0, 30).map((t) => ({
-          id: t.workflow.definition.id,
-          title: t.workflow.definition.title,
-          enabled: t.enabled,
-          status: t.status,
-          pending: t.approvals.filter((a) => a.state === "pending").length,
-        })),
-      }));
+      check(
+        i.routing === undefined || i.routing === routing(i.current || ""),
+        "Home or Planner changed. Review the selected models and send again.",
+      );
+      const info = [];
+      for (const [project, h] of hosts)
+        info.push({ project, tasks: await h.request("auto.report.summaries", null) });
       const contact = homePlanner(i.current || "");
       const request = {
         request: text,
@@ -827,7 +838,7 @@ export async function workspace(config, notify, planner, record) {
     if (op === "inspect") return h.inspect(i.workflowId, i.taskId);
     const { project, ...payload } = i;
     if (op === "agents.command") {
-      const bindings = await h.request("agents.list", { view: "all" });
+      const bindings = await h.request("agents.list", { view: "active" });
       check(
         bindings.some(
           (r) =>
