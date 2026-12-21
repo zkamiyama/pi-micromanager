@@ -77,6 +77,33 @@ test("Studio refuses an unsafe planner database before any model call",async t=>
 import {createModels} from "@earendil-works/pi-ai/models";
 import {fauxProvider,fauxAssistantMessage} from "@earendil-works/pi-ai/providers/faux";
 
+test("Home can explain dependencies without launching work in either model configuration", async t => {
+  const x = fixture(t), models = createModels(), faux = fauxProvider({ tokensPerSecond: 100000 });
+  models.setProvider(faux.provider);
+  ModelRuntime.create = async () => models;
+  const message = "Both reviews precede release.\n\n```mermaid\nflowchart TD\n  A --> C\n  B --> C\n```";
+  const prompts = [];
+  faux.setResponses([{ tasks: [] }, { delegate: false }].map(fields => context => {
+    prompts.push(JSON.parse(context.messages.at(-1).content).instructions);
+    return fauxAssistantMessage(JSON.stringify({ message, ...fields }));
+  }));
+  for (const home of [null, { model: 0 }]) {
+    x.config.defaults = { roles: { home } };
+    const w = await x.open();
+    try {
+      const result = await w.execute("plan", { text: "How do the reviews relate?", autoStart: true });
+      assert.deepEqual(result, { message, tasks: [] });
+    } finally {
+      await w.close();
+    }
+  }
+  assert.equal(prompts.length, 2);
+  for (const prompt of prompts) {
+    assert.match(prompt, /Markdown table/i);
+    assert.match(prompt, /```mermaid/);
+  }
+});
+
 test("Home plans in its native conversation across restart and isolates explicit Planner handoffs",async t=>{
   const x=fixture(t), models=createModels(), faux=fauxProvider({tokensPerSecond:100000});
   models.setProvider(faux.provider);
