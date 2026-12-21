@@ -4,6 +4,7 @@ import { modelChoices } from "./model-choices.mjs";
 import { agyPlanner } from "./agy.mjs";
 import { projectProfile, normalizeStep } from "./profiles.mjs";
 import { batchStore } from "./batches.mjs";
+import { draftStore } from "./drafts.mjs";
 import { randomUUID } from "node:crypto";
 import { validateAgyWorker } from "../dist/security/agy-worker.js";
 import { execFileSync } from "node:child_process";
@@ -332,9 +333,11 @@ export async function workspace(config, notify, planner) {
     hosts.set(id, host);
   }
   const batches = batchStore(state);
+  const drafts = draftStore(config, (id) => roots.has(id));
   const close = async () => {
     auth.close();
     batches.close();
+    drafts.close();
     await Promise.all([...hosts.values()].map((h) => h.close()));
   };
   try {
@@ -449,6 +452,8 @@ export async function workspace(config, notify, planner) {
   }
   async function execute(op, i) {
     if (op === "overview") return snapshot();
+    if (["drafts.list", "drafts.settings", "drafts.put"].includes(op))
+      return drafts.execute(op, i);
     if (op === "pi.catalog") return piCatalog();
     if (op === "pi.auth") return auth.execute(i);
     if (op === "pi.models") return choices.list(i.project);

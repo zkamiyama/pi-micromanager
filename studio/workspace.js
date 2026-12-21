@@ -322,7 +322,6 @@ let active,
   jobs,
   stack,
   logs,
-  drafts,
   modes,
   anchors,
   unseen,
@@ -595,10 +594,25 @@ function graph() {
         mark();
       }
     });
-    input.value = drafts[j] || "";
+    const taskId = specs[j].id,
+      key = stepKey(active, taskId);
+    input.value = drafts.get(key)?.value?.text || "";
     send.disabled = !input.value.trim();
     input.oninput = () => {
-      drafts[j] = input.value;
+      const prior = drafts.get(key)?.value;
+      if ((prior?.text || "") !== input.value)
+        editDraft(
+          key,
+          input.value
+            ? {
+                text: input.value,
+                revision: prior?.revision ?? active.data.workflow.revision,
+                runId: prior
+                  ? prior.runId
+                  : (running(active, taskId)?.runId ?? null),
+              }
+            : null,
+        );
       send.disabled = !input.value.trim();
     };
     timing.selectedIndex = modes[j] || 0;
@@ -616,6 +630,11 @@ function graph() {
     };
     form.onsubmit = (e) => {
       e.preventDefault();
+      if (key !== stepKey(active, specs[j]?.id))
+        return show(
+          "Task changed",
+          "Reopen this DAG before sending a message.",
+        );
       sendNode(j, input, timing);
     };
   }
@@ -1220,7 +1239,7 @@ function full(j) {
     '</button></div><div class="list" id="focusLog"></div><button class="purple" id="focusMore" hidden>↓ New messages</button>' +
     '<form id="focusCompose"><textarea id="focusInput" rows="3" placeholder="Message ' +
     names[a] +
-    '…" aria-label="Message"></textarea><div class="flex"><select id="focusTiming" aria-label="Timing"><option>Now</option><option>Next</option></select><small>Active runs only</small><span class="grow"></span><small class="key">Shift + Enter ↵</small><button class="primary" id="focusSend">' +
+    '…" aria-label="Message"></textarea><div class="flex"><select id="focusTiming" aria-label="Timing"><option>Now</option><option>Next</option></select><small id="focusDraft" role="status"></small><span class="grow"></span><small class="key">Shift + Enter ↵</small><button class="primary" id="focusSend">' +
     icon("send-horizontal") +
     " Send</button></div></form></section>";
   $("focusPick").replaceChildren(
@@ -1248,7 +1267,8 @@ function full(j) {
   const input = $("focusInput"),
     timing = $("focusTiming"),
     form = $("cell" + j).querySelector("form");
-  input.value = drafts[j] || "";
+  input.value = form.querySelector("textarea").value;
+  draftStatus();
   timing.selectedIndex = modes[j] || 0;
   input.oninput = () => {
     const source = form.querySelector("textarea");
@@ -1615,7 +1635,7 @@ let snapshot,
 const state = (j) => stack[j],
   footer = (j) => summary[j],
   reason = footer;
-async function api(op, input = {}) {
+async function api(op, input = {}, keepalive = false) {
   const res = await fetch("/api/" + op, {
     method: "POST",
     headers: {
@@ -1623,6 +1643,7 @@ async function api(op, input = {}) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(input),
+    keepalive,
   });
   if (res.status === 403) throw Error("Reopen the private Studio URL.");
   const data = await res.json();
@@ -2003,7 +2024,223 @@ function syncGraph(fresh) {
     }
   }
 }
+// Keep unsent text in memory even when the host's opt-in storage is unavailable.
+// Node positions can change. A message always belongs to one task ID.
+const drafts = new Map(),
+  planPanels = new Map();
+const stepKey = (s, taskId) => "step/" + s.key + "/" + taskId;
+const running = (s, taskId) =>
+  s.data.runs.find(
+    (r) => r.taskId === taskId && r.phase === "running" && r.sessionId,
+  );
+let homeKey,
+  draftDays = 0,
+  draftError = "";
+function draftStatus() {
+  const all = Array.from(drafts.values());
+  const error = draftError || all.find((d) => d.error)?.error;
+  const busy = all.some((d) => d.pending || d.timer);
+  const state = error
+    ? "error"
+    : !draftDays
+      ? "off"
+      : busy
+        ? "saving"
+        : "saved";
+  $("drafts").dataset.state = state;
+  $("draftState").textContent = {
+    error: "Unsaved",
+    off: "Off",
+    saving: "Saving…",
+    saved: "Saved",
+  }[state];
+  $("drafts").title = error || "Manage workspace drafts";
+  if ($("focusDraft"))
+    $("focusDraft").textContent =
+      state === "off"
+        ? "Active runs only"
+        : "Drafts · " + $("draftState").textContent;
+  $("home").classList.toggle("danger", !!error);
+}
+async function loadDrafts() {
+  try {
+    const data = await api("drafts.list");
+    draftDays = data.days;
+    for (const d of data.items) drafts.set(d.key, d);
+  } catch (e) {
+    draftError = "Drafts unavailable. Reopen Studio. " + e.message;
+  }
+  draftStatus();
+}
+function editDraft(key, value, immediate = false) {
+  const d = drafts.get(key) || { key, version: null };
+  d.value = value;
+  d.at = Date.now();
+  drafts.set(key, d);
+  if (!draftDays) {
+    if (!value) drafts.delete(key);
+    return;
+  }
+  clearTimeout(d.timer);
+  if (immediate || !value) return flushDraft(d);
+  d.timer = setTimeout(() => flushDraft(d), 240);
+  draftStatus();
+}
+// Serialize writes per key so an older response cannot overwrite newer edits.
+// A version conflict leaves this tab's copy available for manual recovery.
+function flushDraft(d) {
+  clearTimeout(d.timer);
+  d.timer = null;
+  if (d.pending) return d.pending;
+  d.pending = (async () => {
+    while (true) {
+      const { key, version, value } = d;
+      // Small edits can finish during a reload. Large plans exceed the
+      // browser's shared keepalive budget and use ordinary fetch.
+      const result = await api(
+        "drafts.put",
+        { key, version, value },
+        JSON.stringify(value).length < 14000,
+      );
+      d.version = result.version;
+      d.error = "";
+      if (value === d.value) {
+        if (!value) drafts.delete(key);
+        break;
+      }
+      clearTimeout(d.timer);
+      d.timer = null;
+    }
+  })()
+    .catch((e) => {
+      d.error = e.message;
+    })
+    .finally(() => {
+      d.pending = null;
+      draftStatus();
+    });
+  draftStatus();
+  return d.pending;
+}
+function flushDrafts() {
+  return Promise.all(
+    Array.from(drafts.values(), (d) => (d.timer ? flushDraft(d) : d.pending)),
+  );
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) flushDrafts();
+});
+window.addEventListener("pagehide", flushDrafts);
+hubInput.oninput = () =>
+  editDraft(homeKey, hubInput.value ? { text: hubInput.value } : null);
+function renderDrafts() {
+  const list = $("draftList");
+  list.replaceChildren();
+  $("draftDays").value = String(draftDays);
+  $("draftDays").disabled = !!draftError;
+  if (draftError) return element(list, "p", draftError, "danger");
+  if (!draftDays) return;
+  for (const d of Array.from(drafts.values()).sort((a, b) => b.at - a.at)) {
+    if (!d.version && !d.error) continue;
+    const { key, value } = d;
+    const [kind, id] = key.split("/");
+    const plan = kind === "plan";
+    const label = plan
+      ? "Plan"
+      : kind === "home"
+        ? "Home · " + (id || "All projects")
+        : key.slice(5).replaceAll("/", " · ");
+    const row = packet(list, label, new Date(d.at).toLocaleString());
+    if (value)
+      element(
+        row,
+        "p",
+        plan
+          ? value.tasks.map((t) => t.project + " · " + t.goal).join("\n")
+          : value.text,
+      );
+    if (d.error) element(row, "p", d.error, "danger");
+    const buttons = element(row, "div", "", "actions");
+    if (plan && value)
+      action(buttons, "Review plan", async () => {
+        await refresh();
+        $("draftDialog").close();
+        if (planPanels.has(key))
+          planPanels.get(key).scrollIntoView({ block: "nearest" });
+        else
+          preview(
+            {
+              ...value,
+              message:
+                "Restored plan · review current targets, models and checks before starting.",
+            },
+            true,
+            id,
+          );
+      });
+    if (d.error)
+      action(buttons, "Retry save", async () => {
+        await flushDraft(d);
+        renderDrafts();
+      });
+    action(buttons, "Delete", async () => {
+      const prior = d.value;
+      await editDraft(key, null, true);
+      if (d.error) d.value = prior;
+      else {
+        if (key === homeKey) hubInput.value = "";
+        if (plan) {
+          planPanels.get(key)?.remove();
+          planPanels.delete(key);
+        }
+        if (active) {
+          const j = specs.findIndex((t) => stepKey(active, t.id) === key);
+          const input = $("cell" + j)?.querySelector("textarea");
+          if (input) {
+            input.value = "";
+            input.oninput();
+          }
+        }
+      }
+      renderDrafts();
+    });
+  }
+  if (!list.childNodes.length)
+    element(list, "p", "No saved drafts yet.", "muted");
+}
+$("drafts").onclick = async () => {
+  await flushDrafts();
+  renderDrafts();
+  $("draftDialog").showModal();
+};
+$("draftClose").onclick = () => $("draftDialog").close();
+$("draftDays").onchange = async (e) => {
+  const days = Number(e.target.value);
+  e.target.disabled = true;
+  try {
+    await flushDrafts();
+    const data = await api("drafts.settings", { days });
+    draftDays = data.days;
+    for (const d of drafts.values()) {
+      if (!days || d.at <= Date.now() - days * 86400000) {
+        d.version = null;
+        d.error = "";
+      }
+    }
+  } catch (err) {
+    show("Draft settings unchanged", err.message);
+  } finally {
+    draftStatus();
+    renderDrafts();
+  }
+};
+
 function choices() {
+  const key = "home/" + current;
+  if (homeKey !== key) {
+    homeKey = key;
+    hubInput.value = drafts.get(key)?.value?.text || "";
+  }
   $("project").replaceChildren(
     ...snapshot.projects.map((p) => new Option(p.id, p.id)),
   );
@@ -2021,7 +2258,7 @@ function openScope(s) {
   if (!s) return;
   if (active) {
     saveScroll();
-    Object.assign(active, { drafts, modes, anchors, unseen, grid });
+    Object.assign(active, { modes, anchors, unseen, grid });
   }
   active = s;
   current = s.project;
@@ -2030,7 +2267,6 @@ function openScope(s) {
   big = -1;
   actor = -1;
   grid = s.grid || false;
-  drafts = s.drafts || [];
   modes = s.modes || [];
   anchors = s.anchors || [];
   unseen = s.unseen || Array(8).fill(0);
@@ -2085,14 +2321,27 @@ async function sendNode(j, input, timing) {
   if (!text || input.readOnly) return;
   const s = active,
     taskId = specs[j].id,
-    run = s.data.runs.find(
-      (r) => r.taskId === taskId && r.phase === "running" && r.sessionId,
-    );
+    key = stepKey(s, taskId),
+    prior = drafts.get(key)?.value,
+    run = running(s, taskId);
   if (!run)
     return show(
       "No active session",
       "Send when this agent is running. Your draft is retained.",
     );
+  if (
+    prior &&
+    (prior.revision !== s.data.workflow.revision ||
+      prior.runId !== run.runId) &&
+    !confirm(
+      "The workflow or run changed since this draft was written. Send to the current agent for " +
+        s.key +
+        " · " +
+        taskId +
+        "?",
+    )
+  )
+    return;
   input.readOnly = true;
   try {
     await api("agents.command", {
@@ -2104,12 +2353,18 @@ async function sendNode(j, input, timing) {
       action: timing.selectedIndex ? "followUp" : "steer",
       text,
     });
-    if (active === s && input.value.trim() === text) {
-      input.value = "";
-      input.oninput();
-      if (overlay.open && focusJob === j) {
-        $("focusInput").value = "";
-        $("focusInput").oninput();
+    if (drafts.get(key)?.value === prior) {
+      await editDraft(key, null);
+      if (active === s && !drafts.get(key)?.value && specs[j]?.id === taskId) {
+        const source = $("cell" + j)?.querySelector("textarea");
+        if (source) {
+          source.value = "";
+          source.oninput();
+        }
+        if (overlay.open && focusJob === j) {
+          $("focusInput").value = "";
+          $("focusInput").oninput();
+        }
       }
     }
     await refresh();
@@ -2166,7 +2421,12 @@ async function submitBatch(input, panel) {
     );
     return;
   }
-  panel?.remove();
+  if (panel) {
+    const key = "plan/" + input.batch;
+    panel.remove();
+    planPanels.delete(key);
+    await editDraft(key, null);
+  }
   await refresh();
   for (const r of response.results) {
     const label = r.started
@@ -2181,11 +2441,13 @@ async function submitBatch(input, panel) {
   hubChat.scrollTop = hubChat.scrollHeight;
 }
 
-function preview(result, manual = false) {
+function preview(result, manual = false, restoredBatch) {
   const box = hubMessage(result.message);
   if (!result.tasks.length) return;
-  const batch = "b" + crypto.randomUUID().slice(0, 12);
+  const batch = restoredBatch || "b" + crypto.randomUUID().slice(0, 12);
+  const key = "plan/" + batch;
   const panel = document.createElement("div");
+  planPanels.set(key, panel);
   box.append(panel);
   const routes = result.tasks.map((t) => {
     const row = packet(panel, "Project", "");
@@ -2263,6 +2525,18 @@ function preview(result, manual = false) {
       steps: steps.map((f) => f()),
     });
   });
+  // Only persist editable input. Restore always rebuilds the policy review.
+  const savePlan = () => {
+    if (draftDays)
+      editDraft(key, {
+        tasks: routes.map((f) => {
+          const { project, goal, steps } = f();
+          return { project, goal, steps };
+        }),
+      });
+  };
+  panel.oninput = savePlan;
+  if (!restoredBatch) savePlan();
   action(
     panel,
     "Start",
@@ -2304,11 +2578,20 @@ function preview(result, manual = false) {
         )
       )
         return;
-      await submitBatch({ batch, tasks }, panel);
+      panel.inert = true;
+      try {
+        await submitBatch({ batch, tasks }, panel);
+      } finally {
+        panel.inert = false;
+      }
     },
     true,
   );
-  action(panel, "Cancel", () => panel.remove());
+  action(panel, "Cancel", () => {
+    panel.remove();
+    planPanels.delete(key);
+    return editDraft(key, null);
+  });
   hubChat.scrollTop = hubChat.scrollHeight;
 }
 $("manual").onclick = () => {
@@ -2344,7 +2627,8 @@ $("manual").onclick = () => {
 };
 $("hubForm").onsubmit = async (e) => {
   e.preventDefault();
-  const text = hubInput.value.trim();
+  const text = hubInput.value.trim(),
+    key = homeKey;
   if (!text || hubInput.readOnly) return;
   hubInput.readOnly = true;
   hubMessage(text, true);
@@ -2360,7 +2644,8 @@ $("hubForm").onsubmit = async (e) => {
       (r.message + " " + JSON.stringify(r.tasks)).slice(0, 1000),
     );
     preview(r);
-    hubInput.value = "";
+    if (key === homeKey) hubInput.value = "";
+    await editDraft(key, null);
   } catch (e) {
     hubMessage(e.message);
   } finally {
@@ -2398,14 +2683,24 @@ Object.assign(words, {
   Reject: "拒否",
   "Open DAG": "作業グラフを開く",
   Cancel: "キャンセル",
+  Drafts: "下書きの保存と管理",
+  "Close drafts": "下書きの管理を閉じる",
+  "Review plan": "復元した計画を確認",
 });
 document.body.classList.add("home");
 hubMessage(
   "What should we work on? Mention projects by name or ask to create one. Review the plan before starting.",
 );
+const draftReady = loadDrafts();
+hubInput.readOnly = true;
 async function poll() {
   try {
+    await draftReady;
     await refresh();
+    if ($("drafts").disabled) {
+      $("drafts").disabled = false;
+      hubInput.readOnly = false;
+    }
     $("model").textContent =
       snapshot.homePlanner ||
       (snapshot.profiles[current]?.models.planner || snapshot.model).model;

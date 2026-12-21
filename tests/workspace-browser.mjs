@@ -59,6 +59,34 @@ try {
     .locator("#model")
     .getByText(live ? "gpt-6-luna" : "faux-1")
     .waitFor();
+  const waitSaved = () =>
+    p.locator('#drafts[data-state="saved"]').waitFor({ state: "attached" });
+  if (!live) {
+    await p.fill("#hubInput", "Private by default");
+    await p.reload();
+    await p.locator('#drafts[data-state="off"]').waitFor();
+    assert.equal(await p.inputValue("#hubInput"), "");
+    await p.click("#drafts");
+    await p.selectOption("#draftDays", "7");
+    await waitSaved();
+    await p.click("#draftClose");
+    await p.route(
+      "**/api/drafts.put",
+      (route) =>
+        route.fulfill({ status: 409, json: { error: "Draft write failed" } }),
+      { times: 1 },
+    );
+    await p.fill("#hubInput", "保留中の作業");
+    await p.locator('#drafts[data-state="error"]').waitFor();
+    assert.equal(await p.inputValue("#hubInput"), "保留中の作業");
+    await p.click("#drafts");
+    await p.getByRole("button", { name: "Retry save" }).click();
+    await waitSaved();
+    await p.getByRole("button", { name: "Delete", exact: true }).click();
+    await p.getByText("No saved drafts yet.").waitFor();
+    await p.click("#draftClose");
+    assert.equal(await p.inputValue("#hubInput"), "");
+  }
   await p.fill(
     "#hubInput",
     live
@@ -89,6 +117,20 @@ try {
     );
   if (!live) {
     const draft = await p.inputValue('[aria-label="Goal"]');
+    await p.fill('[aria-label="Requirements"]', "Edited before Start");
+    await waitSaved();
+    await p.reload();
+    await waitSaved();
+    assert.equal(await p.inputValue("#hubInput"), draft);
+    assert.equal(await button("Start").count(), 0);
+    await p.click("#drafts");
+    await button("Review plan").click();
+    assert.equal(await p.inputValue('[aria-label="Target project"]'), "alpha");
+    assert.equal(
+      await p.inputValue('[aria-label="Requirements"]'),
+      "Edited before Start",
+    );
+    assert.equal(await p.locator(".packet img").count(), 0);
     for (const index of ["1", "0"]) {
       await p.click("#piSettings");
       if (index === "1") {
@@ -182,6 +224,20 @@ try {
   if (live) {
     await p.selectOption("#project", "luna-beta");
     await p.selectOption("#project", "luna-alpha");
+  } else {
+    await waitSaved();
+    await p.reload();
+    await waitSaved();
+    assert.equal(await p.inputValue("#hubInput"), "");
+    await p.click("#drafts");
+    assert.equal(await button("Review plan").count(), 0);
+    await p.click("#draftClose");
+    await p.click("#backDAG");
+    assert.equal(await p.inputValue("#cell0 textarea"), "Saved draft");
+    await p.locator("#cell0 .cap").dblclick();
+    assert.equal(await p.inputValue("#focusInput"), "Saved draft");
+    await p.click("#focusExit");
+    await checkDraftDelivery(p);
   }
   await p.click("#home");
   await p.click("#revisions");
@@ -291,6 +347,14 @@ try {
     assert.equal(await p.inputValue("#pi-qc"), "0");
     assert(await p.locator("#piReset").isHidden());
     await p.click("#piClose");
+    await p.click("#drafts");
+    await p.selectOption("#draftDays", "0");
+    await p.locator('#drafts[data-state="off"]').waitFor();
+    await p.reload();
+    await p.locator('#drafts[data-state="off"]').waitFor();
+    await p.click("#backDAG");
+    assert.equal(await p.inputValue("#cell0 textarea"), "");
+    await p.click("#home");
     console.log(
       "PASS scoped model selection, temporary Pi key and OAuth cancel",
     );
@@ -311,6 +375,65 @@ try {
   for (const ws of app.websocketServer.clients) ws.terminate();
   await app.close();
   rmSync(dir, { recursive: true, force: true });
+}
+
+async function checkDraftDelivery(p) {
+  // Give the restored node a different run. Intercept every send so this
+  // test cannot enqueue a real agent command, even on regression.
+  let sends = 0;
+  const overview = async (route) => {
+    const json = await (await route.fetch()).json();
+    const t = json.projects[0].tasks[0];
+    t.runs = [
+      {
+        taskId: t.workflow.definition.tasks[0].id,
+        phase: "running",
+        seat: "worker",
+        runId: "impl-step-1-2",
+        sessionId: "fixture",
+      },
+    ];
+    await route.fulfill({ json });
+  };
+  const send = async (route) => {
+    const input = route.request().postDataJSON();
+    assert.equal(input.runId, "impl-step-1-2");
+    assert.equal(input.text, "Saved draft");
+    sends++;
+    await route.fulfill(
+      sends === 1
+        ? { status: 409, json: { error: "Fixture conflict" } }
+        : { json: {} },
+    );
+  };
+  await p.route("**/api/overview", overview);
+  await p.route("**/api/agents.command", send);
+  await p.reload();
+  await p.click("#backDAG");
+  const input = p.locator("#cell0 textarea");
+  assert.equal(await input.inputValue(), "Saved draft");
+  p.once("dialog", (dialog) => dialog.dismiss());
+  await input.press("Enter");
+  assert.equal(sends, 0);
+  p.once("dialog", (dialog) => dialog.accept());
+  await input.press("Enter");
+  await p.getByText("Fixture conflict", { exact: true }).waitFor();
+  await p.keyboard.press("Escape");
+  assert.equal(await input.inputValue(), "Saved draft");
+  p.once("dialog", (dialog) => dialog.accept());
+  await input.press("Enter");
+  await p.waitForFunction(() => {
+    const input = document.querySelector("#cell0 textarea");
+    return input && !input.readOnly && input.value === "";
+  });
+  assert.equal(sends, 2);
+  await p.unroute("**/api/agents.command", send);
+  await p.unroute("**/api/overview", overview);
+  await p.reload();
+  await p.click("#backDAG");
+  assert.equal(await input.inputValue(), "");
+  await input.fill("Draft to clear");
+  await p.locator('#drafts[data-state="saved"]').waitFor({ state: "attached" });
 }
 
 async function checkInbox(p) {
