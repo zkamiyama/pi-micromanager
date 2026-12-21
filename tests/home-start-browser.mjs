@@ -55,6 +55,9 @@ try {
       };
     },
   });
+  // Keep the word-only path reproducible even if the owner installed the model.
+  const home = process.env.HOME;
+  process.env.HOME = dir;
   app = await openStudio({
     projects: {},
     state: join(dir, "state"),
@@ -64,6 +67,9 @@ try {
       { provider: "faux", model: "home-test" },
     ],
     defaults: { roles: { home: { model: 1 }, planner: { model: 0 } } },
+  }).finally(() => {
+    if (home === undefined) delete process.env.HOME;
+    else process.env.HOME = home;
   });
   browser = await chromium.launch({ chromiumSandbox: true });
   const page = await browser.newPage();
@@ -159,16 +165,35 @@ async function checkProjectMemory(page, send) {
   await page.click("#memorySave");
   await saved.getByText(updated, { exact: true }).waitFor();
   assert.equal(await saved.count(), 1);
+  assert.match(await page.textContent("#memorySearchMode"), /npm run memory:setup/);
+  const before = inputs.length;
+  const draft = await page.inputValue("#hubInput");
+  const matches = page.locator("#memoryMatches");
+  await page.click("#memoryPreviewLabel");
+  await page.fill("#memoryQuery", "Build parser");
+  await page.press("#memoryQuery", "Enter");
+  await matches.getByText(updated, { exact: true }).waitFor();
+  assert.ok(await page.locator("#memoryDialog").evaluate(
+    (dialog) => dialog.scrollWidth <= dialog.clientWidth,
+  ));
+  await page.fill("#memoryQuery", "Unrelated");
+  assert.equal(await matches.textContent(), "");
+  await page.click("#memoryCheck");
+  await matches.filter({ hasText: /^(No matching notes[.]|該当するメモはありません。)$/ }).waitFor();
+  assert.equal(inputs.length, before);
+  assert.equal(await page.inputValue("#hubInput"), draft);
   await page.click("#memoryClose");
   await checkRecall(updated, false);
   await page.click("#memory");
+  assert.equal(await page.inputValue("#memoryQuery"), "");
+  assert.equal(await matches.textContent(), "");
   page.once("dialog", (dialog) => dialog.accept());
   await saved.locator(".memoryForget").click();
   await saved.waitFor({ state: "detached" });
   await page.click("#memoryClose");
   await checkRecall();
   await page.setViewportSize(viewport);
-  console.log("PASS project memory save, reload, Home-only recall, edit and deletion");
+  console.log("PASS project memory save, reload, word preview, Home-only recall, edit and deletion");
 }
 
 async function checkHomeScope(page) {

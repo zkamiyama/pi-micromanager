@@ -2300,6 +2300,9 @@ hubInput.oninput = () =>
 {
   const dialog = $("memoryDialog"),
     panel = $("memoryPanel"),
+    query = $("memoryQuery"),
+    check = $("memoryCheck"),
+    matches = $("memoryMatches"),
     input = $("memoryText"),
     pin = $("memoryPinned"),
     status = $("memoryStatus"),
@@ -2329,9 +2332,63 @@ hubInput.oninput = () =>
       "Studio の非公開フォルダに平文で保存します。機密情報は入力しないでください。返信や Planner への引き継ぎにメモの内容が含まれ、削除後も残る場合があります。Antigravity はメモを直接取得しません。",
     );
     reload.textContent = t("Reload", "再読み込み");
+    $("memoryPreviewLabel").textContent = t("Preview locally without sending to Pi", "Pi に送らずにメモの選択を試す");
+    query.ariaLabel = query.placeholder = t("Sample request", "依頼文の例");
+    check.textContent = t("Preview", "確認");
     input.placeholder = t("A project convention or lesson to remember", "覚えておく開発方針や教訓");
     $("memorySave").textContent = t("Save", "保存");
     let data, editing;
+    let previewVersion = 0;
+    const searchModes = {
+      local: t(
+        "Word matching and local semantic search (EmbeddingGemma 2 Q4, 256 dimensions).",
+        "単語と意味で検索します（ローカルの EmbeddingGemma 2 Q4、256次元）。",
+      ),
+      disabled: t(
+        "Word matching only. Semantic search is disabled in settings.",
+        "設定で意味検索が無効なため、単語だけで検索します。",
+      ),
+      unavailable: t(
+        "Local semantic search is temporarily unavailable. Using word matching.",
+        "意味検索を一時的に利用できないため、単語だけで検索します。",
+      ),
+      keyword: t(
+        "Word matching only. To enable local semantic search, run npm run memory:setup and restart Studio.",
+        "単語だけで検索します。ローカルで意味検索を使うには npm run memory:setup を実行し、Studio を再起動してください。",
+      ),
+    };
+    function clearMatches() {
+      previewVersion++;
+      matches.replaceChildren();
+      check.disabled = !query.value.trim();
+    }
+    query.oninput = clearMatches;
+    $("memoryPreviewForm").onsubmit = async (e) => {
+      e.preventDefault();
+      if (panel.disabled || check.disabled) return;
+      const version = ++previewVersion;
+      check.disabled = true;
+      matches.textContent = t("Searching…", "検索中…");
+      try {
+        const { hints, search } = await api("memory.preview", {
+          project, text: query.value.trim(), revision: data.revision,
+        });
+        if (!active() || version !== previewVersion) return;
+        $("memorySearchMode").textContent = searchModes[search];
+        matches.textContent = hints.length ? "" : t("No matching notes.", "該当するメモはありません。");
+        if (hints.length) {
+          const list = element(matches, "ol", "");
+          for (const hint of hints)
+            element(list, "li", (hint.pinned ? t("Pinned · ", "固定中 · ") : "") + hint.text);
+        }
+      } catch (error) {
+        if (!active() || version !== previewVersion) return;
+        matches.textContent = t("Preview failed. ", "確認できませんでした。") + error.message;
+        reload.hidden = false;
+      } finally {
+        if (active() && version === previewVersion) check.disabled = false;
+      }
+    };
     const discard = () => !data || panel.disabled ||
       (input.value === (editing?.text ?? "") && pin.checked === !!editing?.pinned) ||
       confirm(t("Discard unsaved changes?", "未保存の変更を破棄しますか？"));
@@ -2340,6 +2397,7 @@ hubInput.oninput = () =>
       $("memorySave").disabled = !input.value.trim() || input.value.length > 360;
     };
     function edit(note) {
+      clearMatches();
       editing = note;
       const count = data.items.filter((item) => item.pinned).length;
       $("memoryPrompt").textContent = note?.id ? t("Edit note", "メモを編集") :
@@ -2356,6 +2414,7 @@ hubInput.oninput = () =>
       if (note) input.focus();
     }
     function render() {
+      $("memorySearchMode").textContent = searchModes[data.search];
       const list = $("memoryList"), suggestions = $("memorySuggestions");
       list.replaceChildren();
       suggestions.replaceChildren();
@@ -2387,6 +2446,8 @@ hubInput.oninput = () =>
     }
     async function request(op, fields) {
       if (!active()) return;
+      query.value = "";
+      clearMatches();
       panel.disabled = true;
       reload.hidden = true;
       status.className = "muted grow";
@@ -2412,7 +2473,8 @@ hubInput.oninput = () =>
         if (active()) panel.disabled = false;
       }
     }
-    input.oninput = update;
+    input.oninput = () => { clearMatches(); update(); };
+    pin.onchange = clearMatches;
     reload.onclick = () => { if (discard()) void request("list"); };
     $("memoryCancel").textContent = t("Cancel", "キャンセル");
     $("memoryCancel").onclick = () => edit();
@@ -2431,6 +2493,8 @@ hubInput.oninput = () =>
     dialog.onclose = () => {
       if (dialog.open) return;
       data = editing = undefined;
+      query.value = "";
+      clearMatches();
       $("memoryForm").reset();
       $("memorySource").textContent = status.textContent = "";
       $("memorySuggestions").replaceChildren();
@@ -2439,6 +2503,7 @@ hubInput.oninput = () =>
       dialog.dataset.project = "";
     };
     panel.hidden = true;
+    $("memoryPreview").open = false;
     dialog.showModal();
     void request("list");
   };

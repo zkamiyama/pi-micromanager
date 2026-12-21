@@ -73,9 +73,17 @@ For real local work, follow [Studio setup and verification](docs/adr/0021-standa
 
 Select a project in Studio and open **Memory**. Save a short convention, or review and edit a recent failed QC finding before saving it as a lesson. Use **Edit** to correct a note and **Delete** to stop retrieving it. Studio never promotes a conversation or QC result on its own.
 
-- **Always include** pins up to four notes. Pi Home gets up to six notes in total per request, including relevant word matches. Unpinned notes lose half their ranking weight every 30 days. After 90 days they remain in the list until you edit or delete them, and Home stops retrieving them.
+- **Always include** pins up to four notes. Pi Home gets up to six notes in total per request, including relevant word or semantic matches. Unpinned notes lose half their ranking weight every 30 days. After 90 days they remain in the list until you edit or delete them, and Home stops retrieving them.
 - Notes survive restarts and model changes for the same project and path. Studio keeps up to 128 notes of 360 characters each in plaintext SQLite under the private state directory. Keep secrets out.
 - Home can quote notes in replies or pass information to a separate Planner. Existing replies, transcripts and downstream work can retain that information after deletion. Check the selected provider before sending a request. [Retrieval, scope and verification](docs/adr/0033-project-memory.md)
+
+### Find notes by meaning
+
+Word matching works immediately. To add local semantic search on Linux with Python 3.12+, pip and `libseccomp.so.2`, run `npm run memory:setup` once from the repository root and restart Studio. Setup downloads the [EmbeddingGemma 2 Q4 text model](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/tree/daa72c51243991dfcaf9f9137d2c573d8f7790c0) and CPU runtime. Allow about 360 MiB of installed space plus temporary download space.
+
+Open **Memory** and expand **Preview locally without sending to Pi**. Try a request to see which saved notes Home would receive. The first search may take a few seconds to build the local index. Studio caches 256-dimensional note vectors in the same project database. Preview leaves the Home draft alone.
+
+If the model is missing or temporarily unavailable, Studio keeps matching words and including pins. To turn off semantic search, set `"semanticMemory": false` at the top level of the workspace JSON file and restart Studio. Pin essential instructions because both search methods can miss relevant notes.
 
 ## Home previews
 

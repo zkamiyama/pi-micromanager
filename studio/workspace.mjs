@@ -14,6 +14,7 @@ import { modelChoices } from "./model-choices.mjs";
 import { agyPlanner } from "./agy.mjs";
 import { projectProfile, normalizeStep, homeModel } from "./profiles.mjs";
 import { batchStore } from "./batches.mjs";
+import { localEmbeddings } from "./memory-encoder.mjs";
 import { projectMemory } from "./project-memory.mjs";
 import { draftStore } from "./drafts.mjs";
 import { randomUUID } from "node:crypto";
@@ -417,7 +418,8 @@ export async function workspace(config, notify, planner, record) {
     );
     hosts.set(id, host);
   }
-  const memory = projectMemory(state, roots, hosts);
+  const encoder = localEmbeddings({ enabled: config.semanticMemory !== false });
+  const memory = projectMemory(state, roots, hosts, encoder);
   const batches = batchStore(state);
   const drafts = draftStore(config, (id) => roots.has(id));
   const homePlanner = (project) =>
@@ -470,6 +472,7 @@ export async function workspace(config, notify, planner, record) {
           ),
   });
   const close = async () => {
+    encoder.close();
     await home.drain();
     auth.close();
     batches.close();
@@ -608,7 +611,7 @@ export async function workspace(config, notify, planner, record) {
     };
   }
   async function execute(op, i) {
-    if (["memory.list", "memory.save", "memory.forget"].includes(op))
+    if (["memory.list", "memory.save", "memory.forget", "memory.preview"].includes(op))
       return memory.execute(op, i);
     if (op === "home.usage") {
       const host = hosts.get(i?.project);

@@ -46,7 +46,9 @@
     "build:renderer": "node packages/renderer/build.mjs",
     "test:e2e:quartet": "node --test tests/quartet.required.mjs",
     "renderer:upstream": "node packages/renderer/upstream.mjs",
-    "test:memory": "node scripts/memoryjs-probe.mjs"
+    "test:memory": "node scripts/memoryjs-probe.mjs",
+    "memory:setup": "python3 -I -B studio/embeddinggemma.py setup",
+    "test:memory:local": "node --test tests/memory-local.required.mjs"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.3.0",

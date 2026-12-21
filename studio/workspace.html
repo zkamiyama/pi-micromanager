@@ -2318,15 +2318,18 @@ SOFTWARE.
     #memoryDialog article .muted { font-size: 12px }
     #memoryDialog .memoryEdit, #memoryDialog .memoryReview { color: var(--accent) }
     #memoryDialog .memoryForget { color: var(--err) }
-    #memoryDialog fieldset { border: 0; margin: 0; padding: 0 }
+    #memoryDialog fieldset { border: 0; margin: 0; padding: 0; min-width: 0 }
+    #memoryPreview summary { cursor: pointer; color: var(--accent); padding: 8px 0 }
+    #memoryQuery { min-width: 0; padding: 7px; background: var(--bg); border: 1px solid #444c5f }
+    #memoryMatches ol { margin: 6px 0; padding-inline-start: 24px }
     #memoryForm { margin-top: 12px; padding: 10px; border-radius: 8px; background: var(--bar) }
     #memoryForm textarea { margin: 7px 0; background: var(--bg); border: 1px solid #444c5f }
     #memoryForm input { width: auto; accent-color: var(--accent) }
     #memoryForm label { cursor: pointer }
     #memorySave { padding: 0 14px }
     @media (max-width: 600px) {
-      #memoryDialog button, #memoryForm label { min-height: 42px }
-      #memoryForm textarea { font-size: 16px }
+      #memoryDialog button, #memoryForm label, #memoryPreview summary, #memoryQuery { min-height: 42px }
+      #memoryForm textarea, #memoryQuery { font-size: 16px }
     }
     #piSetup {
       width: min(600px, 96vw);
@@ -2690,6 +2693,15 @@ SOFTWARE.
       <button id="memoryReload" class="outline" hidden></button>
     </div>
     <fieldset id="memoryPanel" disabled hidden>
+      <p class="muted" id="memorySearchMode"></p>
+      <details id="memoryPreview">
+        <summary id="memoryPreviewLabel"></summary>
+        <form id="memoryPreviewForm" class="flex" autocomplete="off">
+          <input type="search" id="memoryQuery" class="grow" maxlength="1000" required spellcheck="false" />
+          <button id="memoryCheck" class="outline" disabled></button>
+        </form>
+        <div id="memoryMatches" role="status" aria-atomic="true"></div>
+      </details>
       <form id="memoryForm" autocomplete="off">
         <div class="flex">
           <label for="memoryText" id="memoryPrompt" class="grow"></label>
