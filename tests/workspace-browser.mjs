@@ -178,6 +178,7 @@ try {
     await p.selectOption("#pi-supervisor", "off");
     await p.selectOption("#pi-architect", "1");
     await p.selectOption("#pi-supervisor", "2");
+    assert.match(await p.innerText("#piRecovery"), /Cascade on/);
     assert.match(await p.innerText("#piRecovery"), /6 attempts/);
     assert.match(await p.innerText("#piRecovery"), /charges/);
     await p.click("#piSave");

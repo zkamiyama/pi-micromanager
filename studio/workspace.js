@@ -3380,11 +3380,11 @@ $("revisions").onclick = () => {
           " or a stalled handoff."
         : "Automatic advice is off. Choose an Architect stronger than QC and a DAG Supervisor to enable it. You can use the same model for both.";
     if(data.cascade===undefined && enabled && !conflict && limit>=data.architectAfter+2)
-      hint.textContent = "Cascade on · the configured Supervisor audits the Architect in a separate session after "+failures(data.architectAfter+1)+". Additional paid reviews. Lifetime attempt limit "+limit+".";
+      hint.textContent = "Cascade on · the configured Supervisor audits the Architect in a separate session after "+failures(data.architectAfter+1)+". Additional reviews may incur charges. Up to "+limit+" attempts.";
     if(data.cascade && !conflict)
       hint.textContent = "Cascade enabled in configuration. Architect and Supervisor required. Auditors · "+
         data.cascade.map(c=>modelLabel({...data.models[c.model],effort:c.effort})).join(" → ")+
-        ". Additional paid reviews. Lifetime attempt limit "+(data.attempts??10)+".";
+        ". Additional reviews may incur charges. Lifetime attempt limit "+(data.attempts??10)+".";
     $("piSave").disabled = conflict || (data.cascade&&!enabled) || !dirty();
   }
   function renderRoles() {
