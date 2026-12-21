@@ -4,25 +4,30 @@ Studio runs locally for one owner. The ZIP includes the offline simulation. For 
 
 ## Open the offline demo
 
-Download both [pi-micromanager-0.1.0-alpha.7.zip](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.7/pi-micromanager-0.1.0-alpha.7.zip) and [SHA256SUMS](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.7/SHA256SUMS) into one directory. The built ZIP contains the demo. GitHub's automatic source archives require a build.
+Open the [latest stable release](https://github.com/zkamiyama/pi-micromanager/releases/latest). In **Assets**, download `pi-micromanager-X.Y.Z.zip` and `SHA256SUMS` from the same release into an empty directory. For tag `vX.Y.Z`, the built ZIP omits the leading `v`. GitHub's automatic source archives require a build.
 
-On Linux or WSL, run these commands in the download directory. Continue only if the checksum prints **OK**.
+On Linux or WSL, run these commands in that directory. Check that the ZIP prints **OK** before opening the demo.
 
 ```sh
-sha256sum -c SHA256SUMS
-unzip pi-micromanager-0.1.0-alpha.7.zip
-cd pi-micromanager-0.1.0-alpha.7
+archive=$(awk 'NR == 1 { print $2 }' SHA256SUMS)
+sha256sum -c SHA256SUMS &&
+  unzip "$archive" &&
+  cd "${archive%.zip}"
 ```
 
 Open `dist/micromanager-demo.html` in a browser. Choose **作業を開始**, **テスト合格**, then **QC 合格**. Inspect the graph in **Workflow** and the event in **Journal**. Everything is simulated. Reloading clears the demo.
 
 ## Run Studio locally
 
-Use Linux or WSL 2 with Node.js 22.19 or later and npm. Under WSL keep the installation and projects in the Linux filesystem under your home directory. If you are in a source checkout, skip the clone. The ZIP and tag below reproduce alpha.7.
+Use Linux or WSL 2 with Node.js 22.19 or later and npm. Under WSL keep the installation and projects in the Linux filesystem under your home directory. If you already extracted the built ZIP or have a source checkout, skip the clone.
+
+To clone the same stable version, copy the full tag (including `v`) from the [latest stable release](https://github.com/zkamiyama/pi-micromanager/releases/latest). Paste it at the prompt.
 
 ```sh
-git clone --branch v0.1.0-alpha.7 https://github.com/zkamiyama/pi-micromanager.git
-cd pi-micromanager
+printf 'Stable release tag (vX.Y.Z) > '
+read -r tag
+git clone --branch "$tag" --depth 1 https://github.com/zkamiyama/pi-micromanager.git &&
+  cd pi-micromanager
 ```
 
 Run the remaining commands from the directory containing `package.json`.

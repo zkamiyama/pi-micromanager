@@ -3,6 +3,34 @@ import { join } from "node:path";
 import { digest } from "../dist/automation/quality.js";
 import { normalizeStep } from "./profiles.mjs";
 
+function requestId(id) {
+  if (
+    typeof id !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+      id,
+    )
+  )
+    throw Error("Invalid Home request ID");
+  return id;
+}
+
+// Save only the launch facts. Neither the conversation nor provider/host
+// errors belong in a second durable store.
+function planReceipt({ batch, launch }) {
+  if (!launch) return {};
+  return {
+    batch,
+    launch: {
+      results: launch.results.map(({ project, workflowId, started }) => ({
+        project,
+        workflowId,
+        started,
+        ...(!started ? { error: "Check the inbox for launch status." } : {}),
+      })),
+    },
+  };
+}
+
 // The workspace owns batch identity. Each project remains authoritative for
 // launch state. No transaction spans the workspace and the project ledgers.
 export function batchStore(state) {
@@ -13,12 +41,70 @@ export function batchStore(state) {
       pending TEXT, configured INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS incomplete ON batches(id) WHERE pending IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS home_requests (
+      id TEXT PRIMARY KEY, signature TEXT NOT NULL, receipt TEXT
+    );
   `);
+  const active = new Map();
+  const find = db.prepare("SELECT * FROM home_requests WHERE id=?");
+  function receipt(id) {
+    const row = find.get(requestId(id));
+    if (!row) return { received: false };
+    if (active.has(id)) return active.get(id);
+    if (!row.receipt)
+      throw Error(
+        "Request interrupted. Check the inbox before starting new work.",
+      );
+    const saved = JSON.parse(row.receipt);
+    return {
+      ...saved,
+      replayed: true,
+      tasks: [],
+      message: saved.launch
+        ? "Original launch receipt. No new work was started."
+        : "The original request completed without launching work.",
+    };
+  }
   const read = db.prepare("SELECT * FROM batches WHERE id=?");
   const confirm = db.prepare(`UPDATE batches SET configured=configured | ?,
     pending=CASE WHEN (configured | ?) = ? THEN NULL ELSE pending END WHERE id=?`);
   return {
     close: () => db.close(),
+    receipt,
+    // Claim the ID in a committed write before either model can be called.
+    // A crash leaves a durable claim. Never guess that it is safe to replan.
+    async planOnce(input, run) {
+      const id = requestId(input.requestId);
+      const signature = digest(
+        JSON.stringify(
+          Object.keys(input)
+            .sort()
+            .map((key) => [key, input[key]]),
+        ),
+      );
+      const inserted = db
+        .prepare(
+          "INSERT OR IGNORE INTO home_requests(id,signature) VALUES(?,?)",
+        )
+        .run(id, signature);
+      if (!inserted.changes) {
+        if (find.get(id).signature !== signature)
+          throw Error("Home request ID already used for different input.");
+        return receipt(id);
+      }
+      const pending = Promise.resolve()
+        .then(run)
+        .then((plan) => {
+          db.prepare("UPDATE home_requests SET receipt=? WHERE id=?").run(
+            JSON.stringify(planReceipt(plan)),
+            id,
+          );
+          return plan;
+        })
+        .finally(() => active.delete(id));
+      active.set(id, pending);
+      return pending;
+    },
     // Record the approved request before touching the first project. Persist
     // only normalized task fields, never client-supplied extras or auth data.
     admit(id, tasks, plans, rootFor) {

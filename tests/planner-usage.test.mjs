@@ -91,7 +91,9 @@ test("Home can explain dependencies without launching work in either model confi
     x.config.defaults = { roles: { home } };
     const w = await x.open();
     try {
-      const result = await w.execute("plan", { text: "How do the reviews relate?", autoStart: true });
+      const result = await w.execute("plan", {
+        text: "How do the reviews relate?", autoStart: true, requestId: crypto.randomUUID(),
+      });
       assert.deepEqual(result, { message, tasks: [] });
     } finally {
       await w.close();

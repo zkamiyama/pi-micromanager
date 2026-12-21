@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  linkSync,
   mkdtempSync,
   rmSync,
   symlinkSync,
@@ -13,6 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { installUsage, reserveUsage } from "../dist/security/model-usage.js";
 import { openStudio } from "../studio/server.mjs";
+import { beginPlannerUsage, routingUsage } from "../studio/planner-usage.mjs";
 import { executionUsage } from "../studio/usage-summary.mjs";
 
 function directory(t) {
@@ -188,11 +190,13 @@ test("Home usage requires owner authentication and a mounted scope", async (t) =
     ]);
     const scoped = await post("home.usage", { project, workflowId });
     assert.equal(scoped.statusCode, 200);
+    assert.equal(Object.hasOwn(scoped.json(), "routing"), false);
     assert.equal(
       scoped.json().rows.find((r) => r.provider === "local").requests,
       1,
     );
     const all = await post("home.usage", { project });
+    assert.deepEqual(all.json().routing, { home: 0, planner: 0, estimatedUsd: null });
     assert.equal(
       all.json().rows.find((r) => r.provider === "local").requests,
       2,
@@ -209,4 +213,15 @@ test("Home usage requires owner authentication and a mounted scope", async (t) =
   } finally {
     await app.close();
   }
+});
+
+test("Routing totals count reservations and distinguish unsafe state from no calls", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "mm-routing-"));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  for (const seat of ["planner", "home", "planner"])
+    beginPlannerUsage(dir, "local", "test", seat).close();
+  assert.deepEqual(routingUsage(dir), { home: 1, planner: 2, estimatedUsd: null });
+  const file = join(dir, "planner-usage.sqlite");
+  linkSync(file, file + ".other");
+  assert.equal(routingUsage(dir), null);
 });

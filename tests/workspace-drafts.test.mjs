@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { workspace } from "../studio/workspace.mjs";
 import { draftStore } from "../studio/drafts.mjs";
 
@@ -213,4 +214,114 @@ test("Storage limits reject excess entries without evicting or replacing previou
     /limit/,
   );
   assert.equal((await call("list")).items.length, 10);
+});
+
+test("Older workspaces with port-specific preferences require fresh consent", async (t) => {
+  const cfg = config(t);
+  let w = await workspace(cfg, () => {});
+  await w.execute("drafts.settings", { days: 7 });
+  await w.execute("drafts.put", home);
+  await w.close();
+  const db = new DatabaseSync(join(cfg.state, "drafts.sqlite"));
+  db.exec("DROP TABLE launch_preferences");
+  db.close();
+  w = await workspace(cfg, () => {});
+  t.after(() => w.close());
+  const prefs = await w.execute("launch.preferences", {});
+  assert.equal(prefs.autoStart, false);
+  assert.equal(prefs.autoFollow, false);
+  assert.deepEqual(
+    (await w.execute("drafts.list", {})).items[0].value,
+    home.value,
+  );
+});
+
+test("Home preferences persist independently of drafts and reject stale tabs", async (t) => {
+  const cfg = config(t);
+  let w = await workspace(cfg, () => {});
+  t.after(() => w.close());
+  const preferences = (input = {}) => w.execute("launch.preferences", input);
+  const initial = await preferences();
+  assert.equal(initial.autoStart, true);
+  assert.equal(initial.autoFollow, true);
+  await assert.rejects(
+    preferences({ ...initial, autoFollow: "false" }),
+    /Invalid/,
+  );
+  const changed = await preferences({ ...initial, autoFollow: false });
+  await assert.rejects(
+    preferences({ ...initial, autoStart: false }),
+    /changed/,
+  );
+  await w.execute("drafts.settings", { days: 7 });
+  await w.execute("drafts.settings", { days: 0 });
+  await w.close();
+  w = await workspace(cfg, () => {});
+  assert.deepEqual(await preferences(), changed);
+  await w.close();
+  w = await workspace(
+    { ...cfg, newProjectRoot: cfg.newProjectRoot + "-other" },
+    () => {},
+  );
+  assert.equal((await preferences()).autoFollow, true);
+});
+
+test("Revoking approval during planning prevents an automatic launch", async (t) => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let calls = 0;
+  const w = await workspace(
+    config(t),
+    () => {},
+    async () => {
+      calls++;
+      started.resolve();
+      await release.promise;
+      return {
+        message: "Ready",
+        tasks: [
+          {
+            project: "example",
+            goal: "Example",
+            steps: [
+              {
+                title: "Read",
+                requirements: "Read existing files",
+                constraints: "Local",
+                nonGoals: "No publishing",
+                criteria: ["Read", "No writes"],
+                after: [],
+              },
+            ],
+          },
+        ],
+      };
+    },
+  );
+  t.after(() => w.close());
+  const send = (follow) =>
+    w.execute("plan", {
+      text: "Build example",
+      requestId: crypto.randomUUID(),
+      autoStart: true,
+      follow,
+    });
+  const initial = await w.execute("launch.preferences", {});
+  const pending = send(false);
+  await started.promise;
+  const off = await w.execute("launch.preferences", {
+    ...initial,
+    autoStart: false,
+  });
+  release.resolve();
+  await assert.rejects(pending, /preferences changed/);
+  await assert.rejects(send(false), /preferences changed/);
+  await w.execute("launch.preferences", {
+    ...off,
+    autoStart: true,
+    autoFollow: false,
+  });
+  await assert.rejects(send(true), /preferences changed/);
+  assert.equal(calls, 1);
+  assert.deepEqual((await w.execute("overview")).projects, []);
 });

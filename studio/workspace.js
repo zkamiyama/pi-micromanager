@@ -397,10 +397,16 @@ function motion() {
   if ($("motion")) {
     $("motion").innerHTML = icon(playing ? "pause" : "play", 13);
     $("motion").classList.toggle("off", !playing);
-    $("motion").setAttribute(
-      "aria-label",
-      playing ? "Pause task" : "Resume task",
-    );
+    $("motion").hidden = !!active.data.declinedStep;
+    $("editDag").textContent = active.data.declinedStep ? reviewPlanLabel() : "Edit DAG";
+    $("motion").setAttribute("aria-label", scheduleVerb(playing));
+    $("motion").disabled = !canToggle(active.data) || !!active.data.declinedStep;
+    const count = active.data.runs.filter((r) => r.phase === "running").length;
+    const label = $("lang").value === "ja"
+      ? (playing ? "新規開始オン" : "新規開始を停止中") + " · 実行中 " + count + " 件"
+      : (playing ? "Scheduling on" : "Scheduling paused") + " · " + count + " running";
+    if ($("scheduleStatus").textContent !== label)
+      $("scheduleStatus").textContent = label;
   }
 }
 let tx = 0,
@@ -539,7 +545,7 @@ function graph() {
   drawn = slots.map((p) => p[0]);
   if (!drawn.includes(selected)) drawn.push(selected);
   $("workspace").innerHTML =
-    '<div class="head"><button id="motion" data-action="toggleRun()"></button><button id="free" aria-label="Free layout" data-action="layout(false)">' +
+    '<div class="head"><button id="motion" data-action="toggleRun()" aria-describedby="scheduleStatus"></button><small id="scheduleStatus" role="status"></small><button id="free" aria-label="Free layout" data-action="layout(false)">' +
     icon("move-up-right") +
     '</button><button id="grid" aria-label="Grid layout" data-action="layout(true)">' +
     icon("layers") +
@@ -561,7 +567,7 @@ function graph() {
     manageDag(active),
   );
   manage.id = "editDag";
-  $("motion").after(manage);
+  $("scheduleStatus").after(manage);
   for (const j of drawn) {
     const box = $("cell" + j),
       mini = $("mini" + j),
@@ -1444,12 +1450,12 @@ const tipMap = {
   "#project": ["プロジェクトを切り替え", "Switch project"],
   "#task": ["監視するタスクを選択", "Select a task to monitor"],
   "#pick": ["担当エージェントを選択", "Select agent"],
-  "#lang": ["ツールチップの言語", "Tooltip language"],
+  "#lang": ["表示言語", "Interface language"],
   "#filter": ["操作履歴を絞り込む", "Filter activity"],
   "#size": ["一覧の行の高さ", "Row height"],
   "#panel": ["操作履歴の表示を切り替え", "Toggle activity panel"],
   "#pending": ["このタスクの承認待ちを確認", "Pending approvals for this task"],
-  "#motion": ["自動実行を一時停止／再開", "Pause or resume task"],
+  "#motion": ["新しい作業の開始を一時停止／再開", "Pause or resume scheduling"],
   "#free": [
     "自由配置 · 見出しをドラッグして移動",
     "Free layout · drag a node header",
@@ -1591,6 +1597,7 @@ try {
     localStorage.getItem("studio-tip-language") === "en" ? "en" : "ja";
 } catch {}
 $("lang").onchange = () => {
+  if ($("motion")) motion();
   try {
     localStorage.setItem("studio-tip-language", $("lang").value);
   } catch {}
@@ -1603,6 +1610,58 @@ let serial = 100,
   lastAlert = new Set(),
   returnToInbox,
   planForm = null;
+const ui = (en, ja) => $("lang").value === "ja" ? ja : en;
+// Bind only Studio-owned labels. Leave project data, model output and editable
+// values untouched, including during a language change on a live question.
+const translatedNodes = new WeakMap();
+function localize(el, ja, property = "textContent") {
+  const en = el[property];
+  const update = () => { el[property] = ui(en, ja); };
+  const updates = translatedNodes.get(el) ?? [];
+  updates.push(update);
+  translatedNodes.set(el, updates);
+  el.dataset.studioLabel = "";
+  update();
+  return el;
+}
+function applyLanguage() {
+  document.documentElement.lang = $("lang").value;
+  for (const el of document.querySelectorAll("[data-studio-label]"))
+    for (const update of translatedNodes.get(el) ?? []) update();
+  renderInbox();
+}
+for (const [selector, ja] of Object.entries({
+  "#manual": "手動作成", "#hubForm .type": "送信先の案件", "#inbox .head b": "受信箱（全案件）",
+  "#piTitle": "モデルとアカウント", "#piModels": "担当別のモデル", "#piAccounts": "Pi アカウント",
+  "#piReset": "設定をリセット", "#piSave": "モデルを保存", "#piOAuth": "プロバイダーにログイン",
+  "#piStoreKey": "キーを保存", "#piCancel": "ログインを中止", "#piContinue": "続ける",
+  "#piBrowse summary": "利用可能な Pi モデルを探す", "#piUse": "アカウントを表示",
+  "#piBrowse > p": "端末内の一覧です。利用できるモデルはアカウントによって異なります。",
+  ".piFoot span": "許可済みのモデルのみ選べます。進行中の作業の設定は変わりません。",
+})) localize(document.querySelector(selector), ja);
+for (const [id, ja] of Object.entries({
+  piScope: "適用先", piProvider: "プロバイダー", piSource: "プロバイダー", piFind: "絞り込み", piCandidate: "モデル",
+})) {
+  const text = $(id).previousSibling;
+  const label = document.createElement("span");
+  label.textContent = text.textContent;
+  text.replaceWith(localize(label, ja));
+}
+localize(hubInput, "相談や依頼を入力。改行は Shift + Enter", "placeholder");
+localize($("piFind"), "モデル名", "placeholder");
+for (const [selector, label] of Object.entries({
+  "#lang": "表示言語", "#project": "案件", "#hubInput": "相談・依頼", "#hubForm .primary": "送信",
+  "#piSettings": "モデルとアカウント", "#piClose": "設定を閉じる", "#manual": "手動作成",
+  "#toggleInbox": "受信箱（全案件）", "#closeInbox": "会話に戻る",
+})) localize(document.querySelector(selector), label, "ariaLabel");
+document.documentElement.lang = $("lang").value;
+$("lang").addEventListener("change", applyLanguage);
+const actionLabels = {
+  "Start": "作業を開始", "Cancel": "キャンセル", "Reply to Home": "Home に質問",
+  "Inspect step": "工程を確認", "View graph": "作業グラフを見る", "Open DAG": "作業グラフを開く",
+  "Send reply": "返信を送る", "Ask Home to revise DAG": "Home に計画の修正を依頼",
+  "Ask Supervisor to revise DAG": "監督役に計画の修正を依頼",
+};
 const activeHome = () => document.body.classList.contains("home");
 function showHome(open = true) {
   document.body.classList.toggle("home", open);
@@ -1679,13 +1738,21 @@ function homeMessage(text, project, workflowId) {
 }
 function appendToChat(row) {
   hubChat.append(row);
+  if (row.hidden) return;
   hubChat.scrollTop = hubChat.scrollHeight;
   // Leave the takeaway and view selector visible for tall status replies.
   if (row.offsetHeight > hubChat.clientHeight && row.querySelector(".mm-board")) {
     hubChat.scrollTop += row.getBoundingClientRect().top - hubChat.getBoundingClientRect().top;
   }
 }
-function hubMessage(text, user = false, rich = false, project) {
+// Workflow questions, receipts and global notices are shared. Ordinary chat
+// follows the same project and model route as the context submitted to Home.
+const conversationalReply = (text) => /^(?:yes|no|はい|いいえ)[.!。！?？]*$/iu.test(text.trim());
+function showConversation(row) {
+  row.hidden = row.dataset.project !== current ||
+    (row.dataset.route !== undefined && row.dataset.route !== homeProfile().routing);
+}
+function hubMessage(text, user = false, rich = false, project, route) {
   const row = document.createElement("div");
   row.className = "msg" + (user ? " you" : "");
   row.innerHTML =
@@ -1699,6 +1766,12 @@ function hubMessage(text, user = false, rich = false, project) {
     "</b><time>" +
     new Date().toLocaleTimeString("en-GB") +
     "</time></div><p></p></div>";
+  if (project !== undefined) {
+    row.dataset.project = project;
+    if (route !== undefined) row.dataset.route = route;
+    element(row.querySelector(".flex"), "small", project || "All projects", "context clip");
+    showConversation(row);
+  }
   if (rich) row.querySelector("p").replaceWith(homeMessage(text, project));
   else row.querySelector("p").textContent = text;
   appendToChat(row);
@@ -1736,15 +1809,17 @@ async function api(op, input = {}, keepalive = false) {
     window.reportStudioFailure?.(op);
     throw error;
   });
-  if (res.status === 403) throw Error("Reopen the private Studio URL.");
+  if (res.status === 403)
+    throw Object.assign(Error("Reopen the private Studio URL."), { status: 403 });
   const data = await res.json();
-  if (!res.ok) throw Error(data.error);
+  if (!res.ok) throw Object.assign(Error(data.error), { status: res.status });
   return data;
 }
 function action(el, label, fn, primary = false) {
   const b = document.createElement("button");
   b.type = "button";
   b.textContent = label;
+  if (Object.hasOwn(actionLabels, label)) localize(b, actionLabels[label]);
   if (primary) b.className = "primary";
   b.onclick = async () => {
     b.disabled = true;
@@ -1769,6 +1844,14 @@ function packet(el, title, body) {
   return box;
 }
 const target = (s) => ({ project: s.project, workflowId: s.code });
+function reviewPlanLabel() {
+  return $("lang").value === "ja" ? "計画を見直す" : "Review plan";
+}
+function declineWarning(lang = $("lang").value) {
+  return lang === "ja"
+    ? "拒否すると、独立した工程も含め、この DAG 全体で新しい作業の開始が止まります。実行中の作業は続きます。"
+    : "Declining pauses scheduling for this entire DAG, including independent steps. Running agents will continue.";
+}
 function approval(el, s, a) {
   const info = [
     s.title,
@@ -1776,14 +1859,38 @@ function approval(el, s, a) {
     a.action,
     a.target,
     a.headSha,
+    ["git.commit", "git.integrate"].includes(a.action) && declineWarning(),
     a.action === "git.commit"
-      ? "Allow this attempt to edit and commit in its worktree."
-      : "Review the exact Git operation before approving.",
+      ? ui("Allow this attempt to edit and commit in its worktree.", "今回の試行で作業用ツリーの編集とコミットを許可します。モデルの利用には料金がかかる場合があります。")
+      : ui("Review the exact Git operation before approving.", "許可する前に対象のコミットと Git 操作を確認してください。"),
   ]
     .filter(Boolean)
     .join("\n");
   const box = packet(el, s.project + " / " + s.code, info);
   action(box, "Open DAG", (b) => inspectInbox(s, a.taskId, b));
+  if (["git.commit", "git.integrate"].includes(a.action)) {
+    const post = s.data.home?.posts.find((p) => p.approval?.id === a.id);
+    if (!post) {
+      element(box, "p", $("lang").value === "ja"
+        ? "最新の承認依頼を待っています。"
+        : "Waiting for the current approval request.");
+      return box;
+    }
+    // Inbox reconciliation must replace a stale click target even when
+    // the same approval is reissued under a new scheduling generation.
+    box.dataset.question = post.id;
+    for (const [id, label] of [["approved", "Approve"], ["rejected", "Reject"]]) {
+      const choice = post.options.find((o) => o.id === id);
+      if (!choice) continue;
+      action(box, ui(label, choiceJa(post, choice)), () => {
+        const row = homeRows.get(post.id);
+        if (!row || row.s !== s) throw Error(ui("The Home question changed. Review again.", "質問が変わりました。最新の内容を確認してください。"));
+        return deliver(row, { ...choice, label });
+      });
+    }
+    return box;
+  }
+  // Publication operations are outside the Home permission protocol.
   for (const v of ["Approve", "Reject"])
     action(box, v, () =>
       show(v + " · " + s.project, info, [
@@ -1829,13 +1936,26 @@ function inspectInbox(s, taskId, button) {
     .querySelector(".cap")
     .focus({ preventScroll: true });
 }
+function clarificationKey(s, post) {
+  return JSON.stringify([
+    s.key,
+    "clarification",
+    post.taskId,
+    post.runId,
+    post.inputId,
+    post.question,
+  ]);
+}
 function renderInbox() {
   if (!snapshot) return;
-  const el = $("inboxList"),
+  const ja = $("lang").value === "ja",
+    el = $("inboxList"),
     next = document.createDocumentFragment(),
     notifications = new Set(),
     regular = [];
-  let running = 0;
+  let running = 0,
+    questions = 0,
+    approvals = 0;
   function attention(box, key) {
     box.dataset.key = key;
     box.classList.add("attention");
@@ -1872,8 +1992,32 @@ function renderInbox() {
   );
   for (const s of listed) {
     const before = notifications.size;
-    running += s.data.runs.filter((r) => r.phase === "running").length;
-    for (const a of pending(s.data))
+    const parked = new Set();
+    for (const post of s.data.home?.posts ?? []) {
+      if (post.kind !== "clarification") continue;
+      parked.add(post.runId);
+      const key = clarificationKey(s, post);
+      if (notifications.has(key)) continue;
+      const box = packet(
+        next,
+        s.key + " · " + post.taskId + (ja ? " · 回答待ち" : " · Awaiting answer"),
+        post.question,
+      );
+      action(
+        box,
+        ja ? "質問に回答" : "Answer question",
+        () => focusClarification(key),
+        true,
+      );
+      attention(box, key);
+      questions++;
+    }
+    running += s.data.runs.filter(
+      (r) => r.phase === "running" && !parked.has(r.runId),
+    ).length;
+    const permissions = pending(s.data);
+    approvals += permissions.length;
+    for (const a of permissions)
       attention(
         approval(next, s, a),
         JSON.stringify([s.key, "approval", a.id]),
@@ -1965,11 +2109,14 @@ function renderInbox() {
     if (before !== notifications.size) continue;
     if (
       interrupted ||
+      s.data.declinedStep ||
       /paused safely|failed|inconclusive|needs_human|exhausted|rejected|awaiting human|denied|needs integration/i.test(
         s.data.status,
       )
     ) {
       const box = packet(next, s.project + " · " + s.data.status, s.title);
+      if (s.data.declinedStep)
+        action(box, reviewPlanLabel(), () => manageDag(s));
       action(box, "Open DAG", (b) => inspectInbox(s, null, b));
       attention(box, JSON.stringify([s.key, "status", s.data.status]));
     } else regular.push(s);
@@ -2003,11 +2150,16 @@ function renderInbox() {
       preventScroll: true,
     });
   const count = notifications.size,
-    summary =
-      running +
-      " running · " +
-      count +
-      (count === 1 ? " needs you" : " need you");
+    summary = ja
+      ? "実行中 " + running + "件 · 要対応 " + count + "件" +
+        (questions ? " · 回答待ち " + questions + "件" : "") +
+        (approvals ? " · 承認待ち " + approvals + "件" : "")
+      : running +
+        " running · " +
+        count +
+        (count === 1 ? " needs you" : " need you") +
+        (questions ? " · " + questions + " awaiting answer" : "") +
+        (approvals ? " · " + approvals + " awaiting approval" : "");
   if ($("inboxStats").textContent !== summary)
     $("inboxStats").textContent = summary;
   $("hubStats").textContent =
@@ -2021,7 +2173,7 @@ function renderInbox() {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => (toast.hidden = true), 8000);
   }
-  const notice = summary + " · Open inbox";
+  const notice = summary + (ja ? " · 受信箱を開く" : " · Open inbox");
   if (!toast.hidden && toast.textContent !== notice) toast.textContent = notice;
   lastAlert = notifications;
 }
@@ -2209,13 +2361,17 @@ function draftStatus() {
       ? "off"
       : busy
         ? "saving"
-        : "saved";
+        : all.some((d) => d.version)
+          ? "saved"
+          : "on";
+  const ja = $("lang").value === "ja";
   $("drafts").dataset.state = state;
   $("draftState").textContent = {
-    error: "Unsaved",
-    off: "Off",
-    saving: "Saving…",
-    saved: "Saved",
+    error: ja ? "未保存" : "Unsaved",
+    off: ja ? "オフ" : "Off",
+    on: ja ? "オン" : "On",
+    saving: ja ? "保存中…" : "Saving…",
+    saved: ja ? "保存済み" : "Saved",
   }[state];
   $("drafts").title = error || "Manage workspace drafts";
   if ($("focusDraft"))
@@ -2225,6 +2381,7 @@ function draftStatus() {
         : "Drafts · " + $("draftState").textContent;
   $("home").classList.toggle("danger", !!error);
 }
+$("lang").addEventListener("change", draftStatus);
 async function loadDrafts() {
   try {
     const data = await api("drafts.list");
@@ -2294,8 +2451,28 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) flushDrafts();
 });
 window.addEventListener("pagehide", flushDrafts);
-hubInput.oninput = () =>
-  editDraft(homeKey, hubInput.value ? { text: hubInput.value } : null);
+// Native maxlength silently discards the tail of a paste, including constraints.
+function requestLength() {
+  const n = hubInput.value.length;
+  const ja = $("lang").value === "ja";
+  const counter = $("requestLength");
+  const warning = n > 3000
+    ? (ja ? `送信するにはあと${n - 3000}文字削ってください` : `Shorten by ${n - 3000} to send`)
+    : n > 2000
+      ? (ja ? "手動作成は2000文字まで" : "Manual tasks are limited to 2000 characters")
+      : "";
+  counter.textContent = (warning ? warning + " · " : "") + n + "/3000";
+  counter.toggleAttribute("data-warning", !!warning);
+  hubInput.setAttribute("aria-invalid", String(n > 3000));
+  $("hubForm").querySelector(".primary").disabled = n > 3000;
+  $("manual").disabled = n > 2000 || !!attachment;
+  return n;
+}
+$("lang").addEventListener("change", requestLength);
+hubInput.oninput = () => {
+  requestLength();
+  return editDraft(homeKey, hubInput.value ? { text: hubInput.value } : null);
+};
 // Memory editing stays outside chat, drafts and the activity feed.
 {
   const dialog = $("memoryDialog"),
@@ -2567,6 +2744,7 @@ function renderDrafts() {
       else {
         if (key === homeKey) {
           hubInput.value = "";
+          detachImage();
           clearEvidence();
         }
         if (plan) {
@@ -2596,11 +2774,24 @@ $("drafts").onclick = async () => {
 $("draftClose").onclick = () => $("draftDialog").close();
 $("draftDays").onchange = async (e) => {
   const days = Number(e.target.value);
+  const enabling = days && !draftDays;
+  if (enabling && drafts.size && !confirm(
+    $("lang").value === "ja"
+      ? `このワークスペースにある入力済みの依頼、メッセージ、未開始の計画もこの端末に平文で ${days} 日間保存しますか？ キャンセルすると保存はオフのままです。`
+      : `Save existing requests, messages and unstarted plans in this workspace as plain text on this host for ${days === 1 ? "1 day" : days + " days"}? Cancel to keep draft saving off.`,
+  )) {
+    e.target.value = "0";
+    return;
+  }
   e.target.disabled = true;
   try {
     await flushDrafts();
     const data = await api("drafts.settings", { days });
     draftDays = data.days;
+    if (enabling) {
+      await Promise.all(Array.from(drafts.values(), flushDraft));
+      return;
+    }
     for (const d of drafts.values()) {
       if (!days || d.at <= Date.now() - days * 86400000) {
         d.version = null;
@@ -2626,16 +2817,22 @@ function showOverview(show) {
 }
 overviewToggle.onclick = () => showOverview(!homeDisplay.childElementCount);
 function showHomeModel() {
+  if (previewTray.childElementCount && previewRoute !== imageRoute()) {
+    previewTray.replaceChildren();
+    detachImage();
+  }
   const { home, models } = homeProfile();
   $("model").textContent =
     home?.label ?? home?.model ?? snapshot.homePlanner ?? models.planner.model;
 }
 function choices() {
   showHomeModel();
+  hubChat.querySelectorAll(":scope > .msg[data-project]").forEach(showConversation);
   const key = "home/" + current;
   if (homeKey !== key) {
     homeKey = key;
     hubInput.value = drafts.get(key)?.value?.text || "";
+    requestLength();
     if (homeDisplay.childElementCount) showOverview(true);
   }
   $("project").replaceChildren(
@@ -2714,12 +2911,41 @@ function applyOverview(data) {
   if (active && !activeHome()) syncGraph(false);
   previous = key;
 }
+function canToggle(v) {
+  return typeof v.enabled === "boolean" && Number.isSafeInteger(v.generation);
+}
+function scheduleVerb(enabled) {
+  if ($("lang").value === "ja")
+    return enabled ? "新しい作業の開始を一時停止" : "新しい作業の開始を再開";
+  return enabled ? "Pause scheduling" : "Resume scheduling";
+}
+function confirmScheduling(s, { enabled }) {
+  if ($("lang").value === "ja") {
+    const warning = enabled
+      ? "実行中の作業は続きます。"
+      : "開始できる工程で有料モデルが使われる可能性があります。保留中の工程は保留のままです。";
+    return confirm(s.key + " の" + scheduleVerb(enabled) + "しますか？ " + warning);
+  }
+  const warning = enabled
+    ? "Running agents will continue."
+    : "Eligible steps may use paid models. Held steps stay on hold.";
+  return confirm(scheduleVerb(enabled) + " for " + s.key + "? " + warning);
+}
+async function changeScheduling(s, { enabled, generation }) {
+  await api(enabled ? "auto.pause" : "auto.start", {
+    ...target(s),
+    expectedGeneration: generation,
+  });
+  await refresh();
+}
 async function toggleRun() {
+  const s = active, observed = s.data;
+  if (observed.declinedStep || !canToggle(observed) || !confirmScheduling(s, observed)) return;
   try {
-    await api(playing ? "auto.pause" : "auto.start", target(active));
-    await refresh();
+    await changeScheduling(s, observed);
   } catch (e) {
-    show("Run", e.message);
+    show("Scheduling", e.message);
+    void refresh().catch(() => {});
   }
 }
 async function sendNode(j, input, timing) {
@@ -2822,6 +3048,47 @@ document.addEventListener("click", (e) => {
             : Number(m[2]),
     );
 });
+async function submitHomePlan(input) {
+  if (!input.autoStart) return api("plan", input);
+  // Keep unresolved submissions across reloads without copying draft text,
+  // attachments or model replies into session storage.
+  const source = JSON.stringify([input.current, input.text]);
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+  const key = "home-request/" + Array.from(new Uint8Array(hash),
+    (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const previous = sessionStorage.getItem(key);
+  const requestId = previous || crypto.randomUUID();
+  sessionStorage.setItem(key, requestId);
+  const forget = () => {
+    if (sessionStorage.getItem(key) === requestId) sessionStorage.removeItem(key);
+  };
+  const ja = $("lang").value === "ja";
+  let result;
+  try {
+    result = await api("plan", { ...input, requestId });
+  } catch (error) {
+    if (error.status === 403) throw error;
+    if (error.status === 400) {
+      if (!previous) forget();
+      else show(ja ? "受信箱を確認してください" : "Check the inbox",
+        ja ? "前の依頼で作業が始まっている可能性があります。新しい依頼として送ると作業が重複することがあります。"
+           : "Work may have started. Sending a new request could duplicate it.",
+        [[ja ? "次回は新しい依頼として送る" : "Treat the next submission as new", forget]]);
+      throw error;
+    }
+    hubMessage(ja ? "依頼の受付状況を確認中…" : "Checking the original request…");
+    result = await api("plan.receipt", { requestId }).catch(() => null);
+    if (!result || result.received === false)
+      throw Error(ja ? "受付状況を確認できません。同じ文を再送すると同じ依頼 ID で再試行します。"
+                     : "Status unknown. Send the same text to retry with the same request ID.");
+  }
+  forget();
+  if (result.replayed && ja)
+    result.message = result.launch
+      ? "前の依頼の開始結果です。作業の追加はありません。"
+      : "前の依頼は作業を開始せずに完了しました。";
+  return result;
+}
 async function submitBatch(input, panel) {
   let response;
   try {
@@ -2865,8 +3132,10 @@ async function showLaunch(response) {
   hubChat.scrollTop = hubChat.scrollHeight;
 }
 
-function preview(result, manual = false, restoredBatch, project) {
-  const box = hubMessage(result.message, false, true, project);
+function preview(result, manual = false, restoredBatch, project, route) {
+  // Keep editable plans accessible after changing models. Start revalidates
+  // their own destination and policy independently of the chat route.
+  const box = hubMessage(result.message, false, true, project, result.tasks.length ? undefined : route);
   if (!result.tasks.length) return;
   const batch = restoredBatch || "b" + crypto.randomUUID().slice(0, 12);
   const key = "plan/" + batch;
@@ -2882,20 +3151,21 @@ function preview(result, manual = false, restoredBatch, project) {
     row.append(name);
     const meta = element(row, "small", "", "policy");
     const field = (box, label, value, max, lines = 2) => {
-      const area = element(element(box, "label", label), "textarea", "");
+      const fieldLabel = element(box, "label", "");
+      const ja = { Goal: "目的", Step: "工程", Requirements: "要件", Constraints: "制約",
+        "Out of scope": "対象外", "Criteria · one per line": "合格条件（1行に1件）" }[label];
+      localize(element(fieldLabel, "span", label), ja);
+      const area = element(fieldLabel, "textarea", "");
       area.rows = lines;
       area.value = value;
       area.maxLength = max;
       area.setAttribute("aria-label", label);
+      localize(area, ja, "ariaLabel");
       return () => area.value.trim();
     };
     const goal = field(row, "Goal", t.goal, 2000);
-    element(
-      row,
-      "small",
-      "QC also checks the full scope, constraints and test integrity.",
-      "muted",
-    );
+    localize(element(row, "small", "QC also checks the full scope, constraints and test integrity.", "muted"),
+      "品質確認（QC）では作業範囲、制約、テストの妥当性も確認します。");
     if (t.steps.length > 1) {
       const depths = [];
       const layers = [];
@@ -2945,7 +3215,7 @@ function preview(result, manual = false, restoredBatch, project) {
       !snapshot.projects.some((p) => p.id === name.value.trim());
     let reviewedProfile, reviewedCreate;
     name.oninput = () => {
-      row.firstChild.textContent = creating() ? "New project" : "Project";
+      row.firstChild.textContent = creating() ? ui("New project", "新しい案件") : ui("Project", "案件");
       const p = Object.hasOwn(snapshot.profiles, name.value.trim())
         ? snapshot.profiles[name.value.trim()]
         : snapshot.defaultProfile;
@@ -2963,25 +3233,23 @@ function preview(result, manual = false, restoredBatch, project) {
     });
   });
   // Only persist editable input. Restore always rebuilds the policy review.
-  const savePlan = () => {
-    if (draftDays)
-      editDraft(key, {
-        tasks: routes.map((f) => {
-          const { project, goal, steps } = f();
-          return { project, goal, steps };
-        }),
-      });
-  };
+  const savePlan = () =>
+    editDraft(key, {
+      tasks: routes.map((f) => {
+        const { project, goal, steps } = f();
+        return { project, goal, steps };
+      }),
+    });
   let follow;
   if (result.origin) {
     const label = element(panel, "label", "", "homeFollow");
     follow = element(label, "input", "");
     follow.type = "checkbox";
-    follow.checked = true;
+    follow.checked = autoFollow.checked;
     label.append(
-      "Let Home (" +
-        result.contact +
-        ") explain decisions and report results in this chat. Studio keeps a filtered request excerpt and goal. Updates share these and selected evidence with this provider and may incur charges.",
+      $("lang").value === "ja"
+        ? `この計画だけ、Home（${result.contact}）に判断の説明と結果の報告を依頼します。保存した依頼の抜粋と目標、選択した根拠をこの提供元に送ります。料金が発生する場合があります。`
+        : `Let Home (${result.contact}) explain decisions and report results for this plan only. Updates share the saved request excerpt, goal and selected evidence with this provider and may incur charges.`,
     );
   }
   panel.oninput = savePlan;
@@ -3019,7 +3287,7 @@ function preview(result, manual = false, restoredBatch, project) {
         (manual ||
           tasks.some((t, i) => t.project !== result.tasks[i].project)) &&
         !confirm(
-          "Create local Git projects? " +
+          ui("Create local Git projects? ", "次の Git 案件を端末内に作成しますか？ ") +
             tasks
               .filter((t) => t.create)
               .map((t) => t.project)
@@ -3044,14 +3312,14 @@ function preview(result, manual = false, restoredBatch, project) {
     planPanels.delete(key);
     return editDraft(key, null);
   });
-  hubChat.scrollTop = hubChat.scrollHeight;
+  if (!box.parentElement.hidden) hubChat.scrollTop = hubChat.scrollHeight;
 }
 $("manual").onclick = () => {
   const goal = hubInput.value.trim();
-  if (!goal) return hubInput.focus();
+  if (!goal || attachment || requestLength() > 2000) return hubInput.focus();
   preview(
     {
-      message: "Review the target before starting.",
+      message: ui("Review the target before starting.", "作業を始める前に対象を確認してください。"),
       tasks: [
         {
           goal,
@@ -3091,14 +3359,102 @@ hubInput.addEventListener("paste", (event) => {
   event.preventDefault();
   for (const file of files) showLocalPreview(file);
 });
-function showLocalPreview(file) {
-  const lang = $("lang").value;
-  const node = MicromanagerRenderer.previewFile(file, lang);
-  const row = hubMessage(lang === "ja" ? "端末内のプレビュー・送信なし" : "Local preview · not sent", true);
-  node.addEventListener("preview-close", () => row.parentElement.remove(), { once: true });
-  row.append(node);
-  hubChat.scrollTop = hubChat.scrollHeight;
+const previewTray = $("previewTray"), imageStatus = $("imageStatus");
+let attachment, previewRoute;
+
+function imageRoute() {
+  return JSON.stringify([current, homeProfile().routing]);
 }
+function updateImageStatus() {
+  const ja = $("lang").value === "ja";
+  const status = $("imageSummary");
+  imageStatus.hidden = !previewTray.childElementCount;
+  $("detachImage").hidden = !attachment;
+  $("detachImage").textContent = ja ? "添付を外す" : "Detach";
+  if (attachment) {
+    const { file, recipient } = attachment;
+    status.textContent = ja
+      ? `送信時に「${file.name}」1件をメタデータごと Home（${recipient}）に送ります。本文を入力してください。`
+      : `Send will share only “${file.name}”, including metadata, with Home (${recipient}). Enter a message.`;
+  } else {
+    status.textContent = ja
+      ? "端末内のプレビューのみ。モデルには見えません。"
+      : "Local previews only. The model cannot see these files.";
+  }
+  for (const row of previewTray.children) {
+    row.toggleAttribute("data-attached", row === attachment?.row);
+    const button = row.querySelector(".attachImage");
+    if (button) button.disabled = !!attachment;
+  }
+  requestLength();
+}
+function detachImage() {
+  attachment = undefined;
+  updateImageStatus();
+}
+$("detachImage").onclick = detachImage;
+$("lang").addEventListener("change", updateImageStatus);
+
+function showLocalPreview(file) {
+  const lang = $("lang").value, ja = lang === "ja";
+  const row = document.createElement("div");
+  const node = MicromanagerRenderer.previewFile(file, lang);
+  const label = element(row, "span", "");
+  node.addEventListener("preview-close", () => {
+    row.remove();
+    if (attachment?.row === row) attachment = undefined;
+    updateImageStatus();
+  }, { once: true });
+  row.append(node);
+  if (snapshot && /^(image\/png|image\/jpeg|image\/webp)$/.test(file.type) &&
+      file.size && file.size <= 2 * 1024 * 1024) {
+    const { home, routing } = homeProfile();
+    const recipient = home.label ?? home.provider + "/" + home.model;
+    label.textContent = ja ? "端末内のプレビュー" : "Local preview";
+    node.querySelector("img").addEventListener("load", async () => {
+      // The local catalog check contains no file data, name or path.
+      const result = await api("plan.images", { current, routing }).catch(() => null);
+      if (!row.isConnected) return;
+      if (!result?.supported) {
+        label.textContent = ja ? "このモデルには画像を添付できません" : "Images unavailable for this model";
+        return;
+      }
+      label.remove();
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "attachImage";
+      button.textContent = ja ? `Home（${recipient}）に添付` : `Attach to Home (${recipient})`;
+      button.onclick = () => {
+        if (hubInput.readOnly || previewRoute !== imageRoute()) return;
+        attachment = { row, file, recipient };
+        updateImageStatus();
+        hubInput.focus();
+      };
+      row.prepend(button);
+      updateImageStatus();
+    }, { once: true });
+  } else {
+    label.textContent = ja
+      ? "プレビューのみ。添付は2 MiB以下のPNG・JPEG・WebPに対応"
+      : "Preview only. Attachments support PNG, JPEG and WebP up to 2 MiB.";
+  }
+  previewRoute = snapshot && imageRoute();
+  previewTray.append(row);
+  previewTray.scrollLeft = previewTray.scrollWidth;
+  updateImageStatus();
+}
+async function imageForSend(selected) {
+  const data = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(",")[1]);
+    reader.onerror = reader.onabort = () => reject(Error("Could not read the attachment."));
+    reader.readAsDataURL(selected.file);
+  });
+  if (selected !== attachment || imageRoute() !== previewRoute)
+    throw Error("The destination or attachment changed. Review the request.");
+  return { type: "image", mimeType: selected.file.type, data };
+}
+let launchVersion, launchPending;
 function launchOptions(){
  const ja=$("lang").value==="ja";
  $("homeOverviewLabel").textContent=ja?"概況":"Overview";
@@ -3106,15 +3462,40 @@ function launchOptions(){
  $("localPreview").title=ja?"画像・音声・動画を端末内で表示（送信なし）":"Preview local images, audio or video without uploading";
  $("autoLabel").textContent=ja?"新規DAGを自動承認して開始":"Approve and start new DAGs automatically";
  $("autoFollowLabel").textContent=ja?"Homeの自動報告（API料金が発生する場合あり）":"Home updates (may incur charges)";
- $("autoFollowOption").style.display=autoStart.checked?"":"none";
 }
-for(const toggle of [autoStart,autoFollow]){
- const key="studio-"+toggle.id;
- try{toggle.checked=localStorage.getItem(key)!=="off";}catch{}
- toggle.onchange=()=>{
-   try{localStorage.setItem(key,toggle.checked?"on":"off");}catch{}
-   launchOptions();
- };
+function setLaunchAvailability() {
+  autoStart.disabled = autoFollow.disabled = !launchVersion || !!launchPending;
+}
+async function syncLaunchPreferences(input) {
+  try {
+    const prefs = await api("launch.preferences", input, true);
+    if (
+      typeof prefs.version !== "string" || !prefs.version ||
+      typeof prefs.autoStart !== "boolean" || typeof prefs.autoFollow !== "boolean"
+    ) throw Error("Invalid preferences");
+    launchVersion = prefs.version;
+    autoStart.checked = prefs.autoStart;
+    autoFollow.checked = prefs.autoFollow;
+  } catch {
+    launchVersion = null;
+    autoStart.checked = autoFollow.checked = false;
+    $("launchStatus").textContent = $("lang").value === "ja"
+      ? "設定を確認できません。今回は計画の確認後に開始します。再読み込みして設定をご確認ください。"
+      : "Could not confirm preferences. Review each plan before starting. Reload to check your settings.";
+  } finally {
+    launchPending = null;
+    setLaunchAvailability();
+  }
+}
+for (const toggle of [autoStart, autoFollow]) {
+  toggle.onchange = () => {
+    launchPending = syncLaunchPreferences({
+      version: launchVersion,
+      autoStart: autoStart.checked,
+      autoFollow: autoFollow.checked,
+    });
+    setLaunchAvailability();
+  };
 }
 $("lang").addEventListener("change",launchOptions);
 $("lang").addEventListener("change", () => {
@@ -3123,51 +3504,63 @@ $("lang").addEventListener("change", () => {
 launchOptions();
 $("hubForm").onsubmit = async (e) => {
   e.preventDefault();
-  const text = hubInput.value.trim(),
+  const text = hubInput.value,
     key = homeKey;
-  if (!text || hubInput.readOnly) return;
-  if (window.routeHomeChoice?.(text)) return;
+  if (!text.trim() || hubInput.readOnly || requestLength() > 3000) return;
+  if (window.routeHomeChoice?.(text.trim(), !!attachment)) return;
   // Bind the reply to the project and model route selected at send time.
   const { routing } = homeProfile();
   const originProject = current;
+  const attachedQuery = $("attachedQuery").value;
   const conversation = conversations.get(key);
   const context = conversation && conversation.routing === routing ? conversation.turns : [];
+  const selected = attachment;
   hubInput.readOnly = true;
-  hubMessage(text, true);
-  const automatic=autoStart.checked;
+  previewTray.inert = $("detachImage").disabled = $("localPreview").disabled = true;
+  await launchPending;
+  const sent = hubMessage(text, true, false, originProject, routing);
+  const automatic = autoStart.checked && !conversationalReply(text);
   autoStart.disabled=autoFollow.disabled=true;
-  const waiting = hubMessage(automatic?"Planning and starting validated work…":"Planning…");
+  const waiting = hubMessage(automatic ? ui("Planning and starting validated work…", "計画を作成し、確認が済んだ作業を開始しています…") : ui("Planning…", "計画を作成しています…"), false, false, originProject, routing);
   try {
-    const r = await api("plan", {
+    const r = await submitHomePlan({
       autoStart:automatic,follow:automatic&&autoFollow.checked,
+      ...(selected ? { images: [await imageForSend(selected)] } : {}),
       text,
-      current,
+      current: originProject,
       routing,
       context,
-      query: $("attachedQuery").value,
+      query: attachedQuery,
     });
+    if (selected) {
+      element(sent, "small", ($("lang").value === "ja" ? "画像1件を送信 · " : "1 image sent · ") + selected.recipient);
+      selected.row.remove();
+      if (selected === attachment) detachImage();
+    }
     conversations.set(key, {
       routing,
       turns: [
         ...context.slice(-4),
-        text.slice(0, 1000),
+        text,
         (r.message + " " + JSON.stringify(r.tasks)).slice(0, 1000),
       ],
     });
     if(r.launch){
-      hubMessage(r.message, false, true, originProject);
+      hubMessage(r.message, false, true, originProject, routing);
       await showLaunch(r.launch);
-    }else preview(r, false, undefined, originProject);
+    }else preview(r, false, undefined, originProject, routing);
     if (key === homeKey) {
       hubInput.value = "";
+      requestLength();
       clearEvidence();
     }
     await editDraft(key, null);
   } catch (e) {
-    hubMessage(e.message);
+    hubMessage(e.message, false, false, originProject, routing);
   } finally {
     waiting.parentElement.remove();
-    autoStart.disabled=autoFollow.disabled=false;
+    setLaunchAvailability();
+    previewTray.inert = $("detachImage").disabled = $("localPreview").disabled = false;
     hubInput.readOnly = false;
   }
 };
@@ -3190,7 +3583,7 @@ $("project").onchange = () => {
   clearEvidence();
   current = $("project").value;
   choices();
-  if ($("task").value) $("task").onchange();
+  if (!activeHome() && $("task").value) $("task").onchange();
   else showHome();
 };
 Object.assign(words, {
@@ -3207,10 +3600,10 @@ Object.assign(words, {
   "Review plan": "復元した計画を確認",
 });
 document.body.classList.add("home");
-hubMessage(
+localize(hubMessage(
   "What should we work on? Mention projects by name or ask to create one. Turn off automatic start to review a new DAG first.",
-);
-const draftReady = loadDrafts();
+).querySelector("p"), "どの案件で何をしますか？ 案件名を指定するか、新規作成を依頼できます。開始前に計画を確認するには「新規DAGを自動承認して開始」をオフにしてください。モデルの呼び出しには料金がかかる場合があります。");
+const draftReady = Promise.all([loadDrafts(), syncLaunchPreferences()]);
 hubInput.readOnly = true;
 async function poll() {
   try {
@@ -3380,13 +3773,11 @@ function recoveryPanel(s, j, spec, v) {
     );
   }
   const controls = element(panel, "div", "", "recovery");
-  if (typeof v.enabled === "boolean" && Number.isSafeInteger(v.generation)) {
-    const verb = v.enabled ? "Pause scheduling" : "Resume scheduling";
-    const warning = v.enabled
-      ? "Running agents will continue."
-      : "Eligible steps may use paid models. Held steps stay on hold.";
-    action(controls, verb, async () => {
-      if (!confirm(verb + " for " + s.key + "? " + warning)) return;
+  if (s.data.declinedStep && s.data.generation === v.generation) {
+    action(controls, reviewPlanLabel(), () => manageDag(s));
+  } else if (canToggle(v)) {
+    action(controls, scheduleVerb(v.enabled), async () => {
+      if (!confirmScheduling(s, v)) return;
       const current = await api("inspect", { ...target(s), taskId: spec.id });
       if (!controls.isConnected || !audit.open || active !== s) return;
       if (
@@ -3402,11 +3793,7 @@ function recoveryPanel(s, j, spec, v) {
         );
         return;
       }
-      await api(v.enabled ? "auto.pause" : "auto.start", {
-        ...target(s),
-        expectedGeneration: v.generation,
-      });
-      await refresh();
+      await changeScheduling(s, v);
       if (controls.isConnected && audit.open && active === s) await inspect(j);
     });
   }
@@ -3694,7 +4081,7 @@ $("revisions").onclick = () => {
     );
   }
   function discard() {
-    return !dirty() || confirm("Discard unsaved model choices?");
+    return !dirty() || confirm(ui("Discard unsaved model choices?", "保存していないモデルの変更を破棄しますか？"));
   }
   function roleState(role) {
     const choice = $("pi-" + role),
@@ -3713,6 +4100,8 @@ $("revisions").onclick = () => {
             : user?.apiKey || user?.oauth
               ? "Connect"
               : "External";
+    if ($("lang").value === "ja") status.textContent =
+      ({ "Off": "オフ", "Key saved": "キー保存済み", "Connect": "接続", "External": "外部設定" })[status.textContent] ?? status.textContent;
     status.className = user?.stored ? "ok" : "purple";
     status.disabled = agy || !user;
     status.setAttribute(
@@ -3751,6 +4140,16 @@ $("revisions").onclick = () => {
       hint.textContent = "Cascade enabled in configuration. Architect and Supervisor required. Auditors · "+
         data.cascade.map(c=>modelLabel({...data.models[c.model],effort:c.effort})).join(" → ")+
         ". Additional reviews may incur charges. Lifetime attempt limit "+(data.attempts??10)+".";
+    if ($("lang").value === "ja") {
+      hint.textContent = conflict
+        ? "設計と QC には別のモデルを選ぶか、DAG 監督をオフにしてください。"
+        : !enabled
+          ? (data.cascade ? "この設定では設計と DAG 監督の両方が必要です。" : "自動相談はオフです。有効にするには QC より強い設計モデルと DAG 監督を選びます。両者は同じモデルでも構いません。")
+          : "確定した失敗が " + data.architectAfter + " 回続くと設計役に相談します。" +
+            (data.cascade ? "監査の順序は " + data.cascade.map(c=>modelLabel({...data.models[c.model],effort:c.effort})).join(" → ") + " です。" :
+             "失敗が " + data.supervisorAfter + " 回続くか、引き継ぎが止まると DAG 監督が確認します。") +
+            "追加の確認には料金がかかる場合があります。試行上限は " + (data.attempts ?? (data.cascade ? 10 : limit)) + " 回です。";
+    }
     $("piSave").disabled = conflict || (data.cascade&&!enabled) || !dirty();
   }
   function renderRoles() {
@@ -3772,11 +4171,20 @@ $("revisions").onclick = () => {
       : project
         ? "Pinned for this project. Role choices stay fixed when defaults change."
         : "Saved workspace defaults apply to roles that inherit them.";
+    if ($("lang").value === "ja") {
+      source = !project ? "ワークスペースの設定を使います。"
+        : projectNames.length ? "案件で指定した担当は " + projectNames.join("、") + " です。他の担当は共通設定を引き継ぎます。"
+        : "共通設定を引き継ぎます。";
+      $("piRoleSource").textContent = !data.overridden ? source : project
+        ? "この案件の担当を固定しています。共通設定の変更は反映されません。"
+        : "保存した共通設定は、設定を引き継ぐ担当に適用されます。";
+    }
     $("piReset").hidden = !data.overridden;
     $("piReset").onclick = () => {
       const target = project || "workspace defaults";
       if (
         confirm(
+          $("lang").value === "ja" ? (project || "共通設定") + " のモデル選択をすべてリセットしますか？ " + source + (dirty() ? "未保存の変更は失われます。" : "") :
           "Reset all model choices for " +
             target +
             "? " +
@@ -3796,9 +4204,9 @@ $("revisions").onclick = () => {
       row.className = "piLine";
       status.id = "piState-" + role;
       select.id = label.htmlFor = "pi-" + role;
-      label.textContent = name;
-      if(role==="home")select.add(new Option("Same as Planner","off"));
-      if (role === "supervisor") select.add(new Option("Off", "off"));
+      label.textContent = ui(name, { home: "相談窓口（Home）", planner: "計画（Planner）", implementer: "実装", qc: "品質確認（QC）", architect: "設計", supervisor: "DAG 監督" }[role]);
+      if(role==="home")select.add(new Option(ui("Same as Planner", "Planner と同じ"),"off"));
+      if (role === "supervisor") select.add(new Option(ui("Off", "オフ"), "off"));
       if (role === "architect" || role === "supervisor")
         select.setAttribute("aria-describedby", "piRecovery");
       data.models.forEach((m, index) => {
@@ -3817,7 +4225,7 @@ $("revisions").onclick = () => {
         }
         notice(
           project && dirty() && !data.overridden
-            ? "Saving pins every role for this project."
+            ? ui("Saving pins every role for this project.", "保存すると、この案件のすべての担当が固定されます。")
             : "",
         );
         roleState(role);
@@ -3851,7 +4259,7 @@ $("revisions").onclick = () => {
       data = result;
       renderRoles();
       notice(
-        reset ? "Reset for future work." : save ? "Saved for future work." : "",
+        reset ? ui("Reset for future work.", "今後の作業用にリセットしました。") : save ? ui("Saved for future work.", "今後の作業用に保存しました。") : "",
         "ok",
       );
       if (save)
@@ -3896,6 +4304,13 @@ $("revisions").onclick = () => {
                   " saved."
                 : "No credential saved in the Pi file.") +
               " This setting applies across projects. Access and billing depend on your provider.";
+    if ($("lang").value === "ja")
+      $("piStored").textContent = !accounts ? "アカウントの状態を取得できません。"
+        : !accounts.enabled ? "認証情報を管理するにはワークスペース設定で modelAuthFile を指定します。"
+        : !user ? "このワークスペースに Pi プロバイダーはありません。"
+        : !user.apiKey && !user.oauth ? "このプロバイダーは Studio の外で設定してください。"
+        : (user.stored ? (user.stored === "oauth" ? "OAuth ログイン" : "API キー") + "は保存済みです。" : "Pi に認証情報は保存されていません。") +
+          "設定は全案件に適用されます。利用条件と料金はプロバイダーにより異なります。";
     $("piMethods").hidden = !enabled || (!user.apiKey && !user.oauth);
     $("piOAuth").hidden = !user?.oauth;
     $("piKeyForm").hidden = !user?.apiKey;
@@ -4112,9 +4527,11 @@ $("revisions").onclick = () => {
     $("piRows").replaceChildren();
     $("piRecovery").hidden = true;
     $("piPlannerHint").hidden=false;
-    $("piPlannerHint").textContent="Home answers questions and reports results. Planner builds new DAGs. Using different models sends work requests to both providers and may add cost."+(snapshot.homePlanner?" New plans use "+snapshot.homePlanner+".":"");
+    $("piPlannerHint").textContent=$("lang").value === "ja"
+      ? "Home は質問への回答と結果の報告を担当し、Planner は計画を作成します。別のモデルを選ぶと依頼が両方のプロバイダーに送られ、追加料金がかかる場合があります。" + (snapshot.homePlanner ? "新しい計画には " + snapshot.homePlanner + " を使います。" : "")
+      : "Home answers questions and reports results. Planner builds new DAGs. Using different models sends work requests to both providers and may add cost."+(snapshot.homePlanner?" New plans use "+snapshot.homePlanner+".":"");
     scope.replaceChildren(
-      new Option("Workspace defaults", ""),
+      new Option(ui("Workspace defaults", "ワークスペース共通設定"), ""),
       ...snapshot.projects.map((p) => new Option(p.id, p.id)),
     );
     scope.value = current;

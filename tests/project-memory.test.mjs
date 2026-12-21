@@ -290,6 +290,7 @@ test("project notes outlive the model, and changes during planning invalidate au
         current: project,
         text: "Build parser",
         autoStart: true,
+        requestId: crypto.randomUUID(),
       }),
       /Memory changed/,
     );

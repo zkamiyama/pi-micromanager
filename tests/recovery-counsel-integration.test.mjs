@@ -11,13 +11,18 @@ import { PermissionLedger } from "../dist/automation/permissions.js";
 import { RecoverySupervisor } from "../dist/automation/recovery-supervisor.js";
 import { digest } from "../dist/automation/quality.js";
 
+import { projectProfile } from "../studio/profiles.mjs";
+import { questions } from "../dist/automation/report-projection.js";
+import { Supervision } from "../dist/automation/supervision.js";
+import { reportCommand } from "../dist/automation/workflow-reports.js";
+
 const ids = ["project","studio","workflow"];
 const model = name => ({provider:"fixture",model:name});
 const early = {architectAfter:1,supervisorAfter:2};
 
 // Exercise real workflow, permission and recovery transactions. The advisor
 // transport, worker execution and host checks use deterministic fixtures.
-function fixture(t,{thresholds=early,permission="allow"}={}) {
+function fixture(t,{thresholds=early,permission="allow",quality,compare=false}={}) {
   const dir = mkdtempSync(join(tmpdir(),"mm-rework-integration-"));
   let store, agents, ledger, permissions, supervisor, engine;
   const x = {calls:[], jobs:[], pass:false};
@@ -73,10 +78,13 @@ function fixture(t,{thresholds=early,permission="allow"}={}) {
     id:ids[2],title:"Release",maxQcRounds:6,
     permissions:{actions:{"git.commit":permission}},
     maxParallelByRole:{implementer:1,reviewer:1,planner:1,architect:1},
-    tasks:[{id:"api",title:"Implement endpoint",kind:"implementation",role:"implementer",dependsOn:[]}],
+    tasks:[{id:"api",title:"Implement endpoint",kind:"implementation",role:"implementer",dependsOn:[],
+      ...(quality?{acceptanceCriteria:["Working interface","Observed invalid input"]}:{})}],
   });
   ledger.save(...ids,{
-    workspaces:{api:"linked"}, test:{file:"node",args:["--test"]}, maxAttempts:6,
+    ...(quality?{quality}:{}),
+    ...(compare?{convergenceMode:"parallel",workspaces:{api:"linked","api-alt-2":"linked-b"}}:{workspaces:{api:"linked"}}),
+    test:{file:"node",args:["--test"]}, maxAttempts:6,
     models:{implementer:model("writer"),qc:model("reviewer"),architect:model("senior"),planner:model("planner")},
     recovery:{supervisor:model("monitor"),...thresholds},
   });
@@ -87,15 +95,21 @@ function fixture(t,{thresholds=early,permission="allow"}={}) {
     const b=agents.getRun(...ids,runId);
     assert.equal(b.phase,"running",status().status);
     assert.equal(kind,verdict?"qc":"implementation");
-    if(verdict)ledger.recordReport(b,{runId,kind:"qc",verdict,summary:"Boundary checked",at:Date.now()});
+    if(verdict)ledger.recordReport(b,{runId,kind:"qc",verdict,summary:"Boundary checked",at:Date.now(),
+      ...(quality?{counterexample:"Invalid command",checks:[1,2].map(id=>({
+        id, verdict, file:"a.js", line:1, evidence:"Boundary checked",
+      }))}:{})});
     agents.record(b,{kind:"agent_settled",sequence:1,at:Date.now(),text:"Agent settled"});
     await tick();
     assert.equal(agents.getRun(...ids,runId).phase,phase,status().status);
   }
   return Object.assign(x,{
-    task,status,tick,history,pending,resume,settle,
+    graph,task,status,tick,history,pending,resume,settle,
+    act:(id,action)=>store.act(...ids,graph().revision,id,action),
+    snapshot:()=>new Supervision({store,ledger,agents,supervisor,permissions,
+      durable:{usage:()=>({requests:1}),waiting:()=>false}}).reportSnapshot(...ids),
     decide:decision=>store.act(...ids,graph().revision,"owner-"+task().attempts,{type:"resolve_cascade",taskId:"api",decision}),
-    pause:()=>ledger.setStatus(...ids,false,"Operator paused"),
+    pause:(message="Operator paused")=>ledger.setStatus(...ids,false,message),
     approve:()=>permissions.decide(ids[0],ids[1],pending()[0].id,"approved",ids[2]),
     restart:async()=>{await close();start();},
     outcomes:()=>supervisor.status(status(),graph()).recoveryOutcomes,
@@ -279,4 +293,99 @@ test("a first-round pass never calls a cascade advisor",async t=>{
   await x.tick();await x.tick();await x.settle();await x.tick();await x.settle("pass");
   assert.equal(x.task().status,"passed");
   assert.equal(x.calls.length,0);
+});
+
+const profile=projectProfile({
+  models:["writer","reviewer","senior","planner","monitor"].map(model),
+  defaults:{roles:{architect:{model:2},qc:{model:1},planner:{model:3},supervisor:{model:4}}},
+},"alpha");
+const studio={thresholds:profile.recovery,quality:profile.quality,permission:"ask"};
+
+async function qcAttempt(x,verdict){
+  x.pass=true;
+  await x.tick();
+  assert.equal(x.pending().length,1,x.status().status);
+  x.approve();
+  await x.tick(); await x.tick(); await x.settle();
+  await x.tick(); await x.settle(verdict);
+}
+
+for(const first of ["inconclusive","fail"]){
+  test("Studio cascade counts only sealed consecutive failures across restart, first "+first,async t=>{
+    const x=fixture(t,studio);
+    await qcAttempt(x,first);
+    if(first==="inconclusive"){
+      assert.equal(x.status().enabled,false);
+      assert.deepEqual(questions(await x.snapshot())[0].options.map(o=>o.id),["resume"]);
+      await x.restart(); x.resume();
+    }
+    await qcAttempt(x,"fail");
+    await qcAttempt(x,"fail");
+    if(first==="inconclusive"){
+      x.pause("Paused safely: Error: Incomplete cascade failure evidence. Owner review required");
+      await x.restart();
+      assert.deepEqual(questions(await x.snapshot())[0].options.map(o=>o.id),["resume"]);
+      x.resume();
+    }
+    await x.restart(); await x.tick();
+    assert.equal(x.pending()[0]?.runId,"impl-api-4",x.status().status);
+    assert.equal(x.task().attempts,3);
+    assert.equal(x.task().qcRounds,3);
+    assert.equal(x.calls.length,first==="fail"?1:0);
+    await qcAttempt(x,first==="fail"?"pass":"fail");
+    if(first==="inconclusive"){
+      await x.restart(); await x.tick();
+      assert.equal(x.pending()[0]?.runId,"impl-api-5",x.status().status);
+      assert.equal(x.calls.length,1);
+      const context=JSON.parse(x.calls[0].prompt.split("\n").at(-1));
+      assert.deepEqual(context.failures.map(f=>f.attempt),[2,3,4]);
+      await qcAttempt(x,"fail");
+      await x.tick();
+      assert.equal(x.task().status,"needs_human");
+      assert.equal(x.task().attempts,5);
+      assert.equal(x.status().enabled,false);
+      x.decide("continue"); x.resume();
+      await qcAttempt(x,"pass");
+      assert.equal(x.calls.length,1);
+      assert.equal(x.task().attempts,6);
+    }
+    assert.equal(x.task().status,"passed");
+    assert.equal(x.task().qcRounds,x.task().attempts);
+  });
+}
+
+test("Ten failed writers expose one owner-controlled retry per alternative, with a separate Start",async t=>{
+  const x=fixture(t,{...studio,compare:true});
+  x.act("cmp",{type:"compare_future",source:"home",target:"api",attemptLimit:6,
+    reason:"Compare two options",approaches:["map","set"]});
+  for(let i=0;i<10;i++){
+    await x.tick(); x.approve(); await x.fail();
+  }
+  await x.tick(); await x.restart();
+  const snapshot=await x.snapshot(), posts=questions(snapshot);
+  assert.equal(snapshot.auto.enabled,false);
+  assert.match(snapshot.auto.status,/Review alternatives/);
+  assert.deepEqual(posts[0].options,[]);
+  assert.match(posts[0].status,/api · 1 attempt.*api-alt-2 · 1 attempt/);
+  const decisions=posts.filter(p=>p.kind==="intervention");
+  assert.deepEqual(decisions.map(p=>p.taskId),["api","api-alt-2"]);
+  for(const p of decisions){
+    assert.equal(x.graph().tasks[p.taskId].status,"needs_human");
+    assert.deepEqual(p.options.map(o=>o.id),["continue","reset-qc","reset-all","rethink"]);
+  }
+  const {input}=reportCommand(ids[2],{...decisions[0],id:"choice",revision:x.graph().revision,
+    generation:x.status().generation},"continue");
+  x.act(input.commandId,input.action);
+  assert.equal(x.task().cascade.permit,6);
+  assert.equal(x.status().enabled,false);
+  assert.ok(questions(await x.snapshot()).some(p=>p.options.some(o=>o.id==="resume")));
+  x.resume(); await x.tick();
+  assert.deepEqual(x.pending().map(p=>p.runId),["impl-api-6"]);
+  x.approve(); await x.fail(); await x.tick();
+  assert.equal(x.task().attempts,6);
+  assert.equal(x.graph().tasks["api-alt-2"].attempts,5);
+  assert.equal(x.graph().contests[0].winner,undefined);
+  const stopped=questions(await x.snapshot()).filter(p=>p.kind==="intervention");
+  assert.deepEqual(stopped[0].options.map(o=>o.id),["rethink"]);
+  assert.equal(stopped[1].options.length,4);
 });

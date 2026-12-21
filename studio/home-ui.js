@@ -1,7 +1,42 @@
 // Same Home transcript as the initial proposal. Reconcile by host question
 // identity so unrelated updates cannot move focus or retarget a reply.
 const homeRows = new Map();
+const suspendedEditors = new Map();
 const homeSeen = new Set();
+function focusClarification(key) {
+  // The Inbox row may outlive the revision that created it.
+  for (const row of homeRows.values()) {
+    if (!row.input || clarificationKey(row.s, row.post) !== key) continue;
+    hub.classList.remove("incoming");
+    row.input.scrollIntoView({ block: "center" });
+    row.input.focus({ preventScroll: true });
+    return;
+  }
+}
+// Keep the editor (including IME composition and selection) only while the
+// question and its target are unchanged. A confirmation still pins a post ID.
+function editorKey(s, post) {
+  if (!["clarification", "permission"].includes(post.kind)) return;
+  const { goal, request } = s.data.home;
+  const {
+    id,
+    revision,
+    generation,
+    automatic,
+    brief,
+    unavailable,
+    adviceId,
+    approval,
+    ...question
+  } = post;
+  return JSON.stringify([
+    s.key,
+    goal,
+    request,
+    question,
+    approval && { ...approval, id: undefined },
+  ]);
+}
 function homeProposal(s, result) {
   const row = hubMessage(s.key + " · " + s.title);
   const view = element(row, "div", "", "packet planWork homeQuestion");
@@ -57,13 +92,39 @@ function homeChoice(post, text) {
       (o.id.startsWith("select/") && value === o.id.slice(7)),
   );
 }
+function permissionCopy(s, p) {
+  if (p.approval) {
+    const commit = p.approval.action === "git.commit";
+    const question = commit
+      ? "この試行に限り、作業用ツリーでの編集とコミットを許可しますか？"
+      : p.question.includes("clean merge")
+        ? "確認済みのコミットを、早送りまたは承認済みの依存先との競合のないマージで統合しますか？"
+        : "統合先を確認済みのコミットまで早送りしますか？";
+    const advice = (commit
+      ? "作業範囲と合格条件を確認してください。モデルの呼び出しには料金がかかる場合があります。"
+      : "対象のコミットと統合先の基準を確認してください。") +
+      (s.data.enabled ? "許可すると次の作業を開始できます。" : "許可しても新しい作業の開始は停止したままです。");
+    return { question, advice };
+  }
+  if (p.kind === "recovery" && p.taskId && s.data.declinedStep === p.taskId)
+    return {
+      question: "試行を拒否しました。この DAG の新しい作業の開始は停止中です。",
+      advice: "再開前に計画を確認してください。独立した工程を続けるには、拒否した工程を編集可能なら削除するか、修正案を作成してください。",
+    };
+}
+function choiceJa(post, choice) {
+  if (post.approval && choice.id === "approved") return post.approval.action === "git.commit"
+    ? "今回の編集とコミットを許可" : "このコミットの統合を許可";
+  return { rejected: "今回は拒否", resume: "新しい作業の開始を再開", clarify: "回答を確認", rework: "手直しを依頼", extend: "QC を1回追加", accept_pass: "合格を採用" }[choice.id];
+}
 function subjectOf(s, p) {
   const a = p.approval;
+  const copy = $("lang").value === "ja" && permissionCopy(s, p);
   return [
     s.key,
     s.data.home.goal,
     p.taskId && p.taskId + " · " + p.title,
-    p.question,
+    copy?.question ?? p.question,
     p.status,
     p.report?.summary,
     a && a.action + " · " + a.runId,
@@ -72,7 +133,8 @@ function subjectOf(s, p) {
     p.headSha,
     p.requirements,
     ...(p.criteria ?? []),
-    p.advice,
+    copy?.advice ?? p.advice,
+    a && declineWarning(),
   ]
     .filter(Boolean)
     .join("\n");
@@ -92,30 +154,33 @@ function deliver(row, choice, reason = "", clear) {
   }
   const fee =
     choice.id === "resume"
-      ? "\nEligible steps may use paid models. Any held step stays held."
+      ? ui("\nEligible steps may use paid models. Any held step stays held.", "\n再開した工程で有料モデルを使う場合があります。保留中の工程は保留を維持します。")
       : "";
-  show(choice.label + " · " + s.project, subjectOf(s, post) + fee, [
+  const label = ui(choice.label, choiceJa(post, choice) ?? choice.label);
+  show(label + " · " + s.project, subjectOf(s, post) + fee, [
     [
-      choice.label,
+      label,
       async () => {
         try {
           if (!body.isConnected || homeRows.get(post.id) !== row)
-            throw Error("The Home question changed. Review again.");
+            throw Error(ui("The Home question changed. Review again.", "質問が変わりました。最新の内容を確認してください。"));
           await api("home.decide", targetRef);
           clear?.();
           await refresh();
         } catch (e) {
-          show("Decision not confirmed", e.message);
+          show(ui("Decision not confirmed", "判断を確定できませんでした"), e.message);
           void refresh().catch(() => {});
         }
       },
     ],
   ]);
 }
-// Short decisions in the main composer never become new project requests.
-// Require an explicit selection for multiple simultaneous questions.
-function routeHomeChoice(text) {
-  const rows = [...homeRows.values()].filter((row) => row.post.options.length);
+// Only explicit commands may open a confirmation from the main composer.
+// A conversational yes/no never selects a pending operation.
+function routeHomeChoice(text, hasImage = false) {
+  if (conversationalReply(text)) return false;
+  const rows = [...homeRows.values()].filter((row) =>
+    row.s?.project === current && row.post.options.length);
   const matched = rows.filter((row) => homeChoice(row.post, text));
   if (!matched.length) {
     if (
@@ -138,6 +203,12 @@ function routeHomeChoice(text) {
       "No matching decision",
       "Review the current Home messages before replying.",
     );
+    return true;
+  }
+  if (hasImage) {
+    show("Decision", $("lang").value === "ja"
+      ? "判断を送る前に画像の添付を外してください。"
+      : "Detach the image before sending a decision.");
     return true;
   }
   if (rows.length !== 1) {
@@ -170,14 +241,16 @@ function homeReply(row) {
   prompt.setAttribute("aria-label", "Reply to Home for " + s.key);
   prompt.maxLength = 1000;
   prompt.placeholder = "Ask about the tradeoffs or type a decision…";
-  element(
+  localize(prompt, "リスクや選択肢について質問するか、判断を入力…", "placeholder");
+  localize(prompt, s.key + " の Home に返信", "ariaLabel");
+  localize(element(
     sectionBox,
     "small",
     "Questions go to " +
       post.planner +
       " and may incur charges. Exact choices open a confirmation.",
     "muted",
-  );
+  ), "質問は " + post.planner + " に送られ、料金がかかる場合があります。選択肢を入力すると確認画面が開きます。");
   const response = element(sectionBox, "div", "");
   response.setAttribute("aria-live", "polite");
   let discussion = [];
@@ -192,7 +265,7 @@ function homeReply(row) {
       if (option) return deliver(row, option, row.reason?.value);
       const answer = await api("home.ask", {
         ...target(s),
-        id: post.id,
+        id: row.post.id,
         text,
         discussion,
       });
@@ -230,7 +303,7 @@ function homeReply(row) {
         async () => {
           const result = await api("home.change", {
             ...target(s),
-            id: post.id,
+            id: row.post.id,
             source,
             text: prompt.value.trim(),
           });
@@ -250,14 +323,15 @@ function homeReply(row) {
 function clarifySteps(row, recipients) {
   const answer=row.input.value.trim();
   if(!answer) return row.input.focus();
+  const targets = recipients.map(r => ({ r, id: r.post.id }));
   const scope=recipients.map(r=>r.s.key+" · "+r.post.taskId+" · "+r.post.title).join("\n");
   show("Send clarification?",scope+"\n"+row.post.question+"\n"+answer+
     "\nThis can resume paid work. No permissions will change.",[["Send to "+recipients.length+" step(s)",async()=>{
       let sent=0;
       try{
-        for(const r of recipients){
-          if(homeRows.get(r.post.id)!==r)throw Error("Question changed.");
-          await api("home.decide",{...target(r.s),id:r.post.id,choice:"clarify",answer});
+        for(const {r, id} of targets){
+          if(homeRows.get(id)!==r)throw Error("Question changed.");
+          await api("home.decide",{...target(r.s),id,choice:"clarify",answer});
           sent++;
         }
       }catch(e){show("Sent to "+sent+" of "+recipients.length+" steps",e.message);}
@@ -277,9 +351,11 @@ function homeCard(s, post) {
     "scope",
   );
   if (s.data.home.request && s.data.home.request !== s.data.home.goal)
-    element(body, "p", "Original request · " + s.data.home.request, "muted");
+    localize(element(body, "p", "Original request · " + s.data.home.request, "muted"), "元の依頼 · " + s.data.home.request);
   if (post.taskId) element(body, "p", post.taskId + " · " + post.title);
-  element(body, "b", post.question);
+  const copy = permissionCopy(s, post);
+  const question = element(body, "b", post.question);
+  if (copy) localize(question, copy.question);
   if (post.report) {
     element(body, "small", post.report.role);
     body.append(richMessage(post.report.summary, s.project));
@@ -287,11 +363,13 @@ function homeCard(s, post) {
   if (post.status) element(body, "p", post.status);
   if (post.approval) {
     const a = post.approval;
+    localize(element(body, "p", declineWarning("en"), "notice"), declineWarning("ja"));
     const details = section(
       body,
       "Scope and checks · " + a.runId,
       a.action === "git.integrate",
     );
+    localize(details.firstElementChild, "作業範囲と合格条件 · " + a.runId);
     element(
       details,
       "p",
@@ -338,13 +416,14 @@ function homeCard(s, post) {
       openAttempt({ ...target(s), ...r }),
     );
   }
-  element(body, "p", post.advice, "muted");
+  const guidance = element(body, "p", post.advice, "muted");
+  if (copy) localize(guidance, copy.advice);
   row.advice = element(body, "div", "", "homeBrief");
   row.advice.setAttribute("aria-live", "polite");
   const buttons = element(body, "div", "", "homeActions");
   if(post.kind==="clarification"){
     for(const criterion of post.criteria??[])if(criterion)element(body,"p",criterion);
-    element(body,"small","The answer goes to this step and its subsequent implementation and QC runs. Do not enter credentials. Use model settings for sign-in.");
+    localize(element(body,"small","The answer goes to this step and its subsequent implementation and QC runs. Do not enter credentials. Use model settings for sign-in."), "回答はこの工程と、その後の実装と QC に送られます。認証情報は入力せず、モデル設定からログインしてください。");
     row.input=field(body,"Clarify "+s.key+" · "+post.taskId,"textarea");
     row.input.maxLength=700;
     if(post.previousAnswer)action(buttons,"Review previous answer",()=>{row.input.value=post.previousAnswer;row.input.focus();});
@@ -352,8 +431,13 @@ function homeCard(s, post) {
     row.group=action(buttons,"Answer matching steps",()=>clarifySteps(row,row.matches));
     row.group.hidden=true;
   }
-  for (const o of post.options)
-    action(buttons, o.label, () => deliver(row, o, row.reason?.value));
+  if (post.kind === "recovery" && s.data.declinedStep === post.taskId && post.taskId)
+    action(buttons, reviewPlanLabel(), () => manageDag(s), true);
+  for (const o of post.options) {
+    const button = action(buttons, o.label, () => deliver(row, o, row.reason?.value));
+    const ja = choiceJa(post, o);
+    if (ja) localize(button, ja);
+  }
   action(buttons, "Reply to Home", homeReply(row), true);
   if (post.taskId)
     action(buttons, "Inspect step", () =>
@@ -367,12 +451,19 @@ function renderHomeUpdates() {
     hubChat.scrollHeight - hubChat.scrollTop - hubChat.clientHeight < 70;
   const oldTop = hubChat.scrollTop;
   const live = new Set();
+  const focused = document.activeElement;
+  const reconciling = new Set();
+  const editors = new Map(suspendedEditors);
+  suspendedEditors.clear();
+  for (const row of homeRows.values())
+    if (row.editor) editors.set(row.editor, row);
   const batches = new Map();
   for (const p of snapshot.projects)
     for (const t of p.tasks) {
       const s = scopes.get(p.id + "/" + t.workflow.definition.id),
         home = t.home;
       if (!home) continue;
+      if (home.reconciling) reconciling.add(s.key);
       if (home.total > 1 && home.posts.some((x) => x.kind === "complete")) {
         const group = batches.get(home.batch) ?? [];
         group.push(s);
@@ -409,20 +500,37 @@ function renderHomeUpdates() {
       }
       for (const post of home.posts) {
         live.add(post.id);
-        const row = homeRows.get(post.id) ?? homeCard(s, post);
+        const key = editorKey(s, post);
+        const row =
+          homeRows.get(post.id) ?? editors.get(key) ?? homeCard(s, post);
+        editors.delete(key);
+        if (!row.body.isConnected) {
+          hubChat.append(row.body.closest(".msg"));
+          if (document.activeElement === document.body)
+            row.savedFocus?.focus({ preventScroll: true });
+          row.savedFocus = null;
+        }
+        if (row.post.id !== post.id) homeRows.delete(row.post.id);
+        if (row.post.adviceId !== post.adviceId)
+          row.advice.replaceChildren();
+        row.post = post;
+        row.editor = key;
         homeRows.set(post.id, row);
         if (post.brief) updateAdvice(row.advice, post.brief, post.options, s);
         else if (post.unavailable)
           row.advice.textContent =
             "Home advice unavailable. The verified choices remain available.";
-        if (post.automatic && !homeSeen.has(post.id)) {
-          homeSeen.add(post.id);
+        const review = post.id + "/" + post.adviceId;
+        if (post.automatic && !homeSeen.has(review)) {
+          homeSeen.add(review);
           row.advice.textContent = "Home is reviewing this update…";
           api("home.brief", { ...target(s), id: post.id })
             .then((r) => {
-              if (r.message) updateAdvice(row.advice, r, post.options, s);
+              if (row.post.adviceId === post.adviceId && r.message)
+                updateAdvice(row.advice, r, post.options, s);
             })
             .catch(() => {
+              if (row.post.adviceId !== post.adviceId || row.post.brief) return;
               row.advice.textContent =
                 "Home advice unavailable. Review the local choices.";
             });
@@ -469,6 +577,13 @@ function renderHomeUpdates() {
       row.body.closest(".msg").remove();
       homeRows.delete(id);
     }
+  // A graph read can precede acknowledgement of its report. Keep those
+  // editors detached and outside the set of actionable owner requests.
+  for (const [key, row] of editors) {
+    if (!reconciling.has(row.s.key)) continue;
+    if (row.body.contains(focused)) row.savedFocus = focused;
+    suspendedEditors.set(key, row);
+  }
   hubChat.scrollTop = atEnd ? hubChat.scrollHeight : oldTop;
 }
 if (snapshot) renderHomeUpdates();

@@ -16,6 +16,7 @@ export interface ApprovalRequest {
   id:string;workflowId:string;taskId:string;
   action:PermissionAction;runId:string;headSha:string;
   target:string;state:ApprovalState;createdAt:string;updatedAt:string;
+  rejectedAtCurrentRevision?:true;
 }
 export interface PermissionOutcome {
   decision:"allow"|"ask"|"deny";approval?:ApprovalRequest;
@@ -119,7 +120,12 @@ export class PermissionLedger {
         if(!seen.has(row.id)&&approvalState(row,revision)==="pending")rows.push(row);
       }
     }
-    return rows.map(row=>({...row,state:approvalState(row,revision)}));
+    // Historical rejections remain receipts. Only this exact revision can
+    // block the next attempt after the owner reviews a plan change.
+    return rows.map(row=>({...row,state:approvalState(row,revision),
+      ...(row.state==="rejected"&&row.action==="git.commit"&&
+        commitSubject(row.taskId,row.runId,revision,row.target)===row.fingerprint?
+        {rejectedAtCurrentRevision:true as const}:{})}));
   }
   /** The commit permission is admitted before a fresh implementation attempt,
    * not after code has already been changed. A newer Workflow revision

@@ -73,6 +73,7 @@ try {
   });
   browser = await chromium.launch({ chromiumSandbox: true });
   const page = await browser.newPage();
+  await page.addInitScript(() => localStorage.setItem("studio-tip-language", "en"));
   page.setDefaultTimeout(8000);
   await page.goto("http://" + app.authority + "/#" + app.secret);
   await page.getByText("home-test", { exact: true }).waitFor();
@@ -266,12 +267,17 @@ async function checkHomeScope(page) {
   const displayed = await page.textContent("#model");
   gate.resolve();
   await ready();
+  const transcript = () => page.innerText("#hubChat");
+  assert.doesNotMatch(await transcript(), /Lint only|Reply for lint/);
   const build = await submit("Build only");
   assert.deepEqual(build.context, []);
   assert.equal(displayed, "lint-home");
   assert.equal(build.routing, "shared");
   await ready();
   await page.selectOption("#project", "lint");
+  assert.match(await transcript(), /Lint only/);
+  assert.match(await transcript(), /Reply for lint/);
+  assert.doesNotMatch(await transcript(), /Build only|Reply for build/);
   const again = await submit("Follow up");
   assert.deepEqual(again.context, ["Lint only", "Reply for lint []"]);
   await ready();
@@ -281,6 +287,7 @@ async function checkHomeScope(page) {
     .getByText("next-home", { exact: true })
     .waitFor();
   await page.check("#autoStart");
+  assert.doesNotMatch(await transcript(), /Follow up|Reply for lint/);
   const fresh = await submit("One launch");
   assert.deepEqual(fresh.context, []);
   assert.equal(fresh.routing, "next");

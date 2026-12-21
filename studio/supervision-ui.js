@@ -174,7 +174,7 @@ function manageDag(s) {
           view.remove();
           controls.hidden = false;
           select.disabled = false;
-        });
+        }, s.data.declinedStep ? info.tasks : []);
         audit.scrollTop = 0;
       };
       const manual = (change) => preview("dag.preview", { change });
@@ -246,6 +246,33 @@ function manageDag(s) {
         }
       }
       const editable = info.tasks.filter((t) => !t.blocked);
+      const declined = s.data.declinedStep;
+      if (declined && !info.enabled && generation === s.data.generation &&
+          revision === s.data.workflow.revision && !info.barrier) {
+        const ja = $("lang").value === "ja";
+        element(
+          controls,
+          "p",
+          ja
+            ? declined + " は拒否済みです。依存関係を確認し、手動で編集するか計画の変更を依頼してください。変更を適用しても再開するまで作業は始まりません。"
+            : declined + " was declined. Check dependencies, edit manually or request a new plan. Applying changes keeps scheduling paused until you resume.",
+          "notice",
+        );
+        if (info.tasks.length > 1 && editable.some((t) => t.id === declined) &&
+            !info.tasks.some((t) => t.after.includes(declined)))
+          action(
+            controls,
+            ja ? declined + " を除く変更を確認" : "Preview removal of " + declined,
+            () => manual({
+              kind: "revise",
+              reason: "Remove the declined step and keep independent work.",
+              add: [],
+              remove: [declined],
+              rewire: [],
+            }),
+            true,
+          );
+      }
       const steps = section(
         controls,
         "Current steps · " + info.tasks.length,
@@ -432,7 +459,7 @@ function manualEditor(box, editable, preview) {
   );
 }
 
-function renderChange(view, result, s, back) {
+function renderChange(view, result, s, back, original = []) {
   const { change, contest, ticket } = result;
   element(view, "h3", "Review changes · " + change.source);
   element(view, "p", change.reason);
@@ -484,6 +511,14 @@ function renderChange(view, result, s, back) {
       element(card, "pre", spec.description);
       for (const c of spec.acceptanceCriteria) element(card, "div", "• " + c);
     }
+  }
+  // The host diff only lists changed steps. Show the untouched steps too
+  // when the owner is deciding what to keep after a declined attempt.
+  const changed = new Set([...change.before, ...change.after].map((t) => t.id));
+  for (const t of original) {
+    if (changed.has(t.id)) continue;
+    const keep = $("lang").value === "ja" ? "維持" : "Keep";
+    element(view, "p", keep + " · " + t.id + " · " + t.title);
   }
   const bar = element(view, "div", "", "reviewBar");
   element(

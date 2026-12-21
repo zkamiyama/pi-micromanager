@@ -3,15 +3,20 @@ import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 
 // Discovery must not authenticate, read private custom endpoints, broaden
 // the host allowlist, or contact any provider.
+const localRuntime = () => ModelRuntime.create({
+  credentials: new InMemoryCredentialStore(),
+  modelsPath: null,
+  allowModelNetwork: false,
+  refreshOnCreate: false,
+});
+export async function supportsImages({ provider, model }) {
+  const selected = (await localRuntime()).getModel(provider, model);
+  return selected?.input?.includes("image") === true;
+}
 let snapshot;
 export async function piCatalog() {
   if (!snapshot)
-    snapshot = ModelRuntime.create({
-      credentials: new InMemoryCredentialStore(),
-      modelsPath: null,
-      allowModelNetwork: false,
-      refreshOnCreate: false,
-    })
+    snapshot = localRuntime()
       .then((runtime) =>
         runtime
           .getProviders()

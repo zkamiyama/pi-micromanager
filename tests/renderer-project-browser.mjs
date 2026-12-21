@@ -85,6 +85,9 @@ export async function testProjectMedia(browser, dir) {
     await page.selectOption("#project", "beta");
     gate.resolve();
     const card = page.locator("#hubChat .mm-message").last();
+    await card.waitFor({ state: "attached" });
+    assert.equal(await card.isVisible(), false);
+    await page.selectOption("#project", "alpha");
     await card.getByRole("button", { name: /alpha @ HEAD/ }).waitFor();
     assert.equal(await card.locator("button").count(), 1);
     assert.deepEqual(reads, []);

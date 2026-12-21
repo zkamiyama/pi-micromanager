@@ -253,6 +253,26 @@ test("A held diagnosis requires explicit resolution and a verified pass before a
   assert.deepEqual(choices(), ["accept_pass", "extend"]);
 });
 
+test("A declined attempt stays paused across restart and requires a reviewed plan", async (t) => {
+  const x = await setup(t, false);
+  const initial = await x.msg();
+  await x.call("auto.pause", initial);
+  const paused = await x.msg();
+  await x.call("home.decide", { ...paused, choice: "rejected" });
+  await x.restart();
+  const [recovery] = (await x.home()).posts;
+  assert.equal(recovery.kind, "recovery");
+  assert.equal(recovery.taskId, "step-1");
+  assert.equal(recovery.enabled, false);
+  assert.deepEqual(recovery.options, []);
+  assert.match(recovery.advice, /Review the plan/);
+  await assert.rejects(
+    x.call("home.decide", { ...(await x.msg()), choice: "resume" }),
+    /available/,
+  );
+  assert.equal((await x.home()).history.length, 1);
+});
+
 test("An approval after pausing cannot resume scheduling or redirect the original Home planner", async (t) => {
   const x = await setup(t);
   const b = await x.msg("beta");
