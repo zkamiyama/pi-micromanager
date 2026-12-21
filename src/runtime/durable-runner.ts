@@ -35,7 +35,7 @@ import {sandboxExec,type SandboxLimits} from "../security/sandbox.js";
 import {reportTools} from "./durable-reports.js";
 import {withModelBudget} from "../security/model-boundary.js";
 import {validateDiagnosticBudget} from "../core/automatic-diagnosis.js";
-import {RunSafetyLedger,DEFAULT_LIMITS,classifyInputOutcomes,type RunLimits} from "../security/run-safety.js";
+import {RunSafetyLedger,DEFAULT_LIMITS,classifyInputOutcomes,type RunLimits,type WorkflowBudget} from "../security/run-safety.js";
 
 export type DurableKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning"|"workflow_plan";
 export interface DurableLaunch {
@@ -60,7 +60,7 @@ interface DurableCallbacks {
   wake(binding:AgentBinding):void;
 }
 type Active={
-  idle:IdleWatch;liveness:RunLiveness;kind:DurableKind;stopWatch?:()=>void;
+  idle:IdleWatch;liveness:RunLiveness;kind:DurableKind;stopWatch?:()=>void;workflowBudget:WorkflowBudget;
   harness:Awaited<ReturnType<typeof Harness.open>>;root:Conversation;stream:AgentEventStream;
   progress:ToolProgress;binding:AgentBinding;closed:boolean;verified:boolean;finishing:boolean;seq:number;text:string;
   abortRequested:boolean;completion:Promise<void>|undefined;timer:ReturnType<typeof setTimeout>|undefined;
@@ -389,7 +389,7 @@ export class DurableRunHost {
           instructions:quality?.instructions??agentInstructions(kind,!!production),
         }});
         const stream=await watchEvents(harness,root.id,BACKGROUND_CONTEXT);
-        const live:Active={idle,liveness,kind,harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
+        const live:Active={idle,liveness,kind,workflowBudget,harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
           seq:0,text:"",abortRequested:false,completion:undefined,timer:undefined};
         stream.start(async events=>{
           if(live.closed)return;
@@ -470,23 +470,10 @@ export class DurableRunHost {
         return "uncertain_input";
       if(decision==="escalate")return "silent";
       const requestId=REMINDER_IDS[current.reminders];
-      if(!requestId||inputs.length>=256||safety.requests+inbox.items.length>=safety.limits.maxModelRequests)
-        return;
-      // A reminder could otherwise turn a successful final response into a
-      // rejected request. The SDK call boundary still enforces the shared cap.
-      const policy=productionPolicy(this.options.dataDirectory)?.limits??this.options.limits;
-      const limit=Math.min(...[safety.limits.maxWorkflowModelRequests??0,
-        policy?.maxWorkflowModelRequests??0].filter(n=>n>0));
-      if(Number.isFinite(limit)){
-        let used=inbox.items.length;
-        for(const member of this.options.agents.listWorkflow(b.projectId,b.orchestraWorkspaceId,b.workflowId)){
-          if(!isDurableSession(member.sessionId))continue;
-          const record=this.safety.get(sessionHash(member));
-          if(!record)return;
-          used+=record.requests;
-        }
-        if(used>=limit)return;
-      }
+      if(!requestId)return "uncertain_input";
+      const block=this.safety.reminderBlock(safety,live.workflowBudget,inbox.items.length);
+      if(block==="inventory")return "uncertain_input";
+      if(block||inputs.length>=256)return "budget";
       // Reserve before sending. A failed/ambiguous send cannot be retried
       // blindly or omitted from the proof at settlement.
       this.safety.trackInput(key,requestId);
@@ -507,10 +494,11 @@ export class DurableRunHost {
       const status=this.liveness(b);
       if(!status||status.state==="waiting"||!clock.due())return;
       const {reminders,lastProgressAt}=status;
-      this.options.onStall?.(current,{reminders,lastProgressAt,reason:result});
+      this.options.onStall?.(current,{reminders,lastProgressAt,reason:result==="budget"?"silent":result});
       this.options.ledger.recordQuality(current,"live-stall",result);
       clock.stop();live.stopWatch?.();
-      text=result==="silent"?"No response after queued reminders. Supervisor review needed.":
+      text=result==="budget"?"No remaining capacity for a recovery reminder. Supervisor review needed.":
+        result==="silent"?"No response after queued reminders. Supervisor review needed.":
         "Unconfirmed reminder delivery. Reconciliation required before any further input.";
     }
     this.options.activity(current,{kind:"error",at:Date.now(),sequence:++live.seq,text});

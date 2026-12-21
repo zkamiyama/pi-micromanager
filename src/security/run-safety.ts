@@ -19,6 +19,7 @@ export interface RunSafetyRecord {
   key:string;fingerprint:string;deadline:number;requests:number;tools:number;
   outcome:RunOutcome|null;limits:RunLimits;
 }
+export type WorkflowBudget={limit:number;members:()=>readonly string[];usage?:UsageScope};
 type WorkflowScope=Pick<UsageScope,"projectId"|"orchestraWorkspaceId"|"workflowId">;
 const digest=(s:string)=>createHash("sha256").update(s).digest("hex");
 // Distinct from the hexadecimal Durable session namespace. The shared prefix
@@ -117,8 +118,31 @@ export class RunSafetyLedger {
     if(now>=r.deadline)throw new Error("Run wall-clock budget exhausted");
     return r;
   }
-  consume(key:string,kind:"model"|"tool",now=Date.now(),
-    workflow?:{limit:number;members:()=>readonly string[];usage?:UsageScope}):ObserveUsage|undefined{
+  private workflowBlock(r:RunSafetyRecord,workflow?:WorkflowBudget,queued=0):"inventory"|"budget"|undefined{
+    const frozen=r.limits.maxWorkflowModelRequests??0,live=workflow?.limit??0;
+    const limit=frozen&&live?Math.min(frozen,live):frozen||live;
+    if(!limit)return;
+    const members=new Set(workflow?.members()??[]);
+    if(workflow?.usage){
+      const advice=this.db.prepare("SELECT key FROM safety_runs WHERE key GLOB ?")
+        .all(advicePrefix(workflow.usage)+"*") as {key:string}[];
+      for(const item of advice)members.add(item.key);
+    }
+    const keys=[...members];
+    const usage=this.db.prepare(`SELECT count(*) AS runs, coalesce(sum(requests),0) AS used
+      FROM safety_runs WHERE key IN (SELECT value FROM json_each(?))`)
+      .get(JSON.stringify(keys)) as {runs:number;used:number};
+    if(!members.has(r.key)||usage.runs!==keys.length)return "inventory";
+    if(usage.used+queued>=limit)return "budget";
+    return;
+  }
+  /** A non-charging preflight. A sibling could still claim capacity before
+   * the queued input is processed, so consume() rechecks under a writer lock. */
+  reminderBlock(r:RunSafetyRecord,workflow:WorkflowBudget,queued:number):"inventory"|"budget"|undefined{
+    if(r.requests+queued>=r.limits.maxModelRequests)return "budget";
+    return this.workflowBlock(r,workflow,queued);
+  }
+  consume(key:string,kind:"model"|"tool",now=Date.now(),workflow?:WorkflowBudget):ObserveUsage|undefined{
     let observe:ObserveUsage|undefined;
     this.db.exec("BEGIN IMMEDIATE");
     let exhausted=false,reason="Run "+kind+" budget exhausted";
@@ -130,24 +154,10 @@ export class RunSafetyLedger {
         // Count admitted requests, including failed attempts. Read membership
         // under the same writer lock as the increment so siblings cannot both
         // claim the last request. A tighter current host cap also applies on reopen.
-        const frozen=r.limits.maxWorkflowModelRequests??0,live=workflow?.limit??0;
-        const limit=frozen&&live?Math.min(frozen,live):frozen||live;
-        if(limit){
-          const members=new Set(workflow?.members()??[]);
-          if(workflow?.usage){
-            const advice=this.db.prepare("SELECT key FROM safety_runs WHERE key GLOB ?")
-              .all(advicePrefix(workflow.usage)+"*") as {key:string}[];
-            for(const item of advice)members.add(item.key);
-          }
-          const keys=[...members];
-          const usage=this.db.prepare(`SELECT count(*) AS runs, coalesce(sum(requests),0) AS used
-            FROM safety_runs WHERE key IN (SELECT value FROM json_each(?))`)
-            .get(JSON.stringify(keys)) as {runs:number;used:number};
-          if(!keys.includes(key)||usage.runs!==keys.length){
-            exhausted=true;reason="Workflow request inventory is incomplete";
-          }else if(usage.used>=limit){
-            exhausted=true;reason="Workflow model request budget exhausted";
-          }
+        const block=this.workflowBlock(r,workflow);
+        if(block){
+          exhausted=true;
+          reason=block==="inventory"?"Workflow request inventory is incomplete":"Workflow model request budget exhausted";
         }
       }
       if(exhausted){

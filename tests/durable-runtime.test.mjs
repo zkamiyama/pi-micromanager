@@ -7,6 +7,7 @@ import {tmpdir} from "node:os";
 import {createModels} from "@earendil-works/pi-ai/models";
 import {fauxProvider,fauxToolCall,fauxAssistantMessage,fauxText}
   from "@earendil-works/pi-ai/providers/faux";
+import {RunSafetyLedger} from "../dist/security/run-safety.js";
 import {AgentRegistry} from "../dist/runtime/registry.js";
 import {AutopilotLedger,parseAutopilotConfig} from "../dist/automation/ledger.js";
 import {DurableRunHost,isDurableSession,durableActivity,isSafeBashCommand,createDurableModels} from "../dist/runtime/durable-runner.js";
@@ -529,24 +530,52 @@ test("A missing admitted reminder escalates once without replay or successful se
   }finally{release();await x.close();}
 });
 
-test("No automatic steer is queued against an exhausted workflow request budget", async t=>{
+for(const budget of ["run","workflow","advisor","input"]){
+test("Exhausted "+budget+" capacity escalates once without a new steer or a change to proof rules", async t=>{
   t.mock.timers.enable({apis:["Date","setInterval"],now:Date.now()});
-  const x=fixture(),reminders=[];
+  const x=fixture(),reminders=[],stalls=[];
   let release;
   const first=new Promise(resolve=>{release=resolve;});
   x.options.canNudge=()=>true;
   x.options.onNudge=(_,count)=>reminders.push(count);
-  x.options.limits={maxWorkflowModelRequests:1,maxModelRequests:10,maxToolCalls:5,
+  x.options.onStall=(_,info)=>stalls.push(info);
+  x.options.limits={maxWorkflowModelRequests:budget==="workflow"?1:budget==="advisor"?2:0,
+    maxModelRequests:budget==="run"?1:10,maxToolCalls:5,
     maxRunMs:3_600_000,maxConcurrentRuns:2};
   x.faux.setResponses([async()=>{await first;return fauxAssistantMessage("Finished");}]);
   try{
-    await x.durable.launch(x.launch);
+    const binding=await x.durable.launch(x.launch);
     await untilObserved(()=>x.faux.state.callCount===1);
-    t.mock.timers.tick(600_000);
-    await new Promise(resolve=>setTimeout(resolve,20));
+    const worker=binding.sessionId.slice(8);
+    if(budget==="advisor"){
+      const runs=new RunSafetyLedger(join(x.data,"run-safety.sqlite"));
+      try{
+        const {key}=runs.reserveAdvice(binding,"existing-incident",x.options.limits);
+        runs.consume(key,"model",Date.now(),{limit:2,members:()=>[worker],
+          usage:{...binding,seat:"supervisor",kind:"recovery"}});
+        runs.finish(key,"failed");
+      }finally{runs.close();}
+    }
+    if(budget==="input"){
+      const runs=new RunSafetyLedger(join(x.data,"run-safety.sqlite"));
+      try{
+        // Simulate a full inventory of unconfirmed direct inputs.
+        for(let i=0;i<255;++i)runs.trackInput(worker,"test-"+i);
+      }finally{runs.close();}
+    }
+    t.mock.timers.tick(300_000);
+    await untilObserved(()=>stalls.length===1);
+    assert.equal(stalls[0].reason,"silent");
+    assert.equal(stalls[0].reminders,0);
+    assert.equal(x.ledger.qualityReceipt(binding,"live-stall"),"budget");
+    assert.equal(x.current().phase,"running");
+    t.mock.timers.tick(300_000);
+    assert.equal(stalls.length,1);
     release();
-    await untilObserved(()=>x.current().phase==="settled");
+    await untilObserved(()=>x.current().phase===(budget==="input"?"uncertain":"settled"));
     assert.deepEqual(reminders,[]);
-    x.durable.assertProvedCompleted(x.current());
+    if(budget==="input")assert.throws(()=>x.durable.assertProvedCompleted(x.current()));
+    else x.durable.assertProvedCompleted(x.current());
   }finally{release();await x.close();}
 });
+}

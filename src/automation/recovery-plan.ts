@@ -64,7 +64,7 @@ export function recoveryPrompt(context:ReturnType<typeof recoveryContext>, incid
   const goal = incident.reason === "rework"
     ? "Identify a different implementation strategy and the checks the next writer should perform. Choose pause if human action is necessary."
     : incident.reason === "silent"
-      ? "Two reminders produced no observable progress. Choose wait only if one final three-minute observation is justified. Otherwise choose pause and explain the next human check."
+      ? "The worker remains silent. The reminder limit or capacity has been reached. Choose wait only if one final three-minute observation is justified. Otherwise choose pause and explain the next human check."
       : "The host cannot prove a safe automatic transition. Explain what the owner should inspect and how to reconcile the problem.";
   const contract = [
     goal,
