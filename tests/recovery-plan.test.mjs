@@ -20,3 +20,24 @@ test("Supervisor counts the full graph and prioritizes the target and its neighb
   assert.ok(!JSON.stringify(snapshot).includes("private"));
   assert.throws(()=>recoveryContext(record,graph,[],{...issue,taskId:"missing"}));
 });
+
+import {recoveryPrompt,parseRecoveryPlan} from "../dist/automation/recovery-plan.js";
+test("An incident cannot authorize actions outside its host-selected set",()=>{
+  const plan=(action,fault=issue)=>parseRecoveryPlan(JSON.stringify({action,advice:"Check the trace."}),fault);
+  assert.equal(plan("wait").action,"wait");
+  for(const action of ["advise","approve","release","extend","retry","pass","merge","run"])assert.throws(()=>plan(action));
+  const missing={...issue,reason:"missing-qc"};
+  assert.throws(()=>plan("wait",missing));
+  assert.equal(plan("pause",missing).action,"pause");
+  assert.equal(plan("advise",{...issue,reason:"rework"}).action,"advise");
+  for(const value of ["{}",null,"private provider error",{action:"pause",advice:""},
+    {action:"wait",advice:"ok",taskId:"other"},{action:"wait",advice:"x".repeat(751)}])
+    assert.throws(()=>parseRecoveryPlan(JSON.stringify(value),issue),/^Error: Invalid recovery plan$/);
+});
+test("Oversized escaped data never cuts off a recovery JSON document",()=>{
+  const context=recoveryContext(record,graph,[],issue);
+  context.criteria=Array(20).fill("\u0002".repeat(240));
+  const prompt=recoveryPrompt(context,issue);
+  assert.ok(prompt.length<32000);
+  assert.equal(JSON.parse(prompt.split("\n").at(-1)).detailOmitted,true);
+});
