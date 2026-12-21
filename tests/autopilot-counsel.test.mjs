@@ -1,3 +1,4 @@
+import { digest } from "../dist/automation/quality.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -48,7 +49,7 @@ function fixture(t, {recovery = defaults, maxAttempts = 6, maxQcRounds = 6} = {}
       const {projectId,orchestraWorkspaceId,workflowId,taskId,runId,workspaceId,seat} = job;
       const reservation = {projectId,orchestraWorkspaceId,workflowId,taskId,runId,workspaceId,seat,requestId:"auto:"+runId};
       registry.reserve(reservation);
-      registry.assign(reservation,"durable:"+runId);
+      registry.assign(reservation,"durable:"+digest(JSON.stringify([...ids,runId])));
       return registry.update(registry.getRun(...ids,runId),"running");
     },
     async verify(){return verification;},
