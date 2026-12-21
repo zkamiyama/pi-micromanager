@@ -110,6 +110,8 @@ try {
       ? "Create two new local projects luna-alpha and luna-beta. In each write a README.md containing only the project name. One task and one step per project."
       : "Create a fixture <img src=x>",
   );
+  assert.equal(await p.isChecked("#autoStart"),true);
+  if(live)await p.uncheck("#autoStart");
   const planned = live
     ? p.waitForResponse((r) => r.url().endsWith("/api/plan"), {
         timeout: 100000,
@@ -151,6 +153,9 @@ try {
     for (const index of ["1", "0"]) {
       await p.click("#piSettings");
       if (index === "1") {
+        assert.equal(await p.inputValue("#pi-home"),"off");
+        await p.selectOption("#pi-home","1");
+        assert.equal(await p.inputValue("#pi-planner"),"0");
         await p.selectOption("#pi-architect", "1");
         assert.equal(await p.inputValue("#pi-supervisor"), "1");
         await p.selectOption("#pi-architect", "0");

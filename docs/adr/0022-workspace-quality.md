@@ -4,7 +4,7 @@ Accepted for new multi-project Studio tasks. Existing workflows keep their origi
 
 ## What changes for an owner
 
-Open Home, select a project and submit a request. Check the target, scope, exclusions, constraints, dependencies and criteria before starting. Each step has two to six editable behavior checks and one host-added scope check. A commit still requires an explicit decision for the current attempt. The planning model has no permission tool.
+Open Home, select a project and submit a request. See [ADR 0029](0029-home-planner.md) for the default automatic start and optional review. Each step has two to six editable behavior checks and one host-added scope check. A commit still requires an explicit decision for the current attempt. The planning model has no permission tool.
 
 New multi-project Studio plans preserve independent branches through joins. See [ADR 0025](0025-parallel-dag.md) for scheduling, Git integration and compatibility.
 
@@ -23,7 +23,7 @@ Home reports the selected steps and their reviewed commits only after the host c
 
 ### Provider calls and local records
 
-For a new model-generated plan, **Let Home** starts checked. While Studio is open, Home can send the filtered request excerpt, approved goal, recent decisions and selected evidence to the original planning provider for an explanation or recommendation. Each update may incur a charge. Clear the checkbox before **Start** to receive local updates only. Manual plans, restored drafts and older workflows also start with local updates only. If the original provider is unavailable, the local choices still work. Studio does not substitute another model or automatically retry a lost briefing.
+For a new model-generated plan, **Let Home** starts checked. While Studio is open, Home can send the filtered request excerpt, approved goal, recent decisions and selected evidence to the original Home provider for an explanation or recommendation. Each update may incur a charge. Clear the checkbox before **Start** to receive local updates only. Manual plans, restored drafts and older workflows also start with local updates only. If the original provider is unavailable, the local choices still work. Studio does not substitute another model or automatically retry a lost briefing.
 
 The private workspace database `home.sqlite` keeps the assignment mapping, approved goal, filtered request excerpt, planner identity, automatic summaries and decision receipts. These records belong to started assignments and survive clearing drafts. Keep secrets out of requests. Follow-up questions and replies are transient. The browser reopens the current questions, latest six decisions per assignment and verified results from local state.
 

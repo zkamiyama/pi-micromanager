@@ -15,7 +15,7 @@ const sha = (x) =>
   typeof x === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(x)
     ? x
     : undefined;
-const role = (x) => choice(x, "planner implementer qc reviewer architect host");
+const role = (x) => choice(x, "home planner implementer qc reviewer architect host");
 const actions =
   "start implementation_finished qc_finalized arm_diagnosis request_intervention plan_intervention cancel_amendment complete resume_after_diagnosis extend_qc_budget integrate prepare_final_integration final_merge_confirmed revise_future compare_future adopt_future";
 const time = (a, b) => (a.at ?? "").localeCompare(b.at ?? "");

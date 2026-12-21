@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { installUsage, reserveUsage } from "../dist/security/model-usage.js";
 
-export function beginPlannerUsage(state, provider, model) {
+export function beginPlannerUsage(state, provider, model, seat = "planner") {
   const file = join(state, "planner-usage.sqlite");
   const stat = lstatSync(file, { throwIfNoEntry: false });
   if (stat && (!stat.isFile() || stat.nlink !== 1))
@@ -22,7 +22,7 @@ export function beginPlannerUsage(state, provider, model) {
       orchestraWorkspaceId: "",
       workflowId: "",
       kind: "studio-routing",
-      seat: "planner",
+      seat,
       provider,
       model,
     });

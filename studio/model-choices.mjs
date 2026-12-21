@@ -10,7 +10,14 @@ import { join } from "node:path";
 import { digest } from "../dist/automation/quality.js";
 import { projectProfile, supervisorChoice } from "./profiles.mjs";
 
-const roles = ["planner", "implementer", "qc", "architect", "supervisor"];
+const roles = [
+  "home",
+  "planner",
+  "implementer",
+  "qc",
+  "architect",
+  "supervisor",
+];
 const hash = (value) => digest(JSON.stringify(value));
 const pairs = (fn) => Object.fromEntries(roles.map((role) => [role, fn(role)]));
 const check = (ok) => {
@@ -40,19 +47,28 @@ export function modelChoices(initial, state, hasProject) {
       const base = (id ? profiles?.[id] : defaults) ?? {};
       const changed = {
         ...base,
-        roles: pairs((role) => {
-          const index = selection[role];
-          // A persisted choice predating this role cannot authorize new calls.
-          if (role === "supervisor" && index == null) return null;
-          check(Number.isInteger(index) && index >= 0 && index < models.length);
-          const current =
-            base.roles?.[role] ??
-            defaults?.roles?.[role] ??
-            (role === "supervisor" && index === selection.architect
-              ? (base.roles?.architect ?? defaults?.roles?.architect)
-              : undefined);
-          return { ...current, model: index };
-        }),
+        roles: Object.fromEntries(
+          Object.entries(
+            pairs((role) => {
+              const index = selection[role];
+              // A persisted choice predating this role cannot authorize new calls.
+              if (role === "home" && index === undefined)
+                return base.roles?.home;
+              if ((role === "home" || role === "supervisor") && index == null)
+                return null;
+              check(
+                Number.isInteger(index) && index >= 0 && index < models.length,
+              );
+              const current =
+                base.roles?.[role] ??
+                defaults?.roles?.[role] ??
+                (role === "supervisor" && index === selection.architect
+                  ? (base.roles?.architect ?? defaults?.roles?.architect)
+                  : undefined);
+              return { ...current, model: index };
+            }),
+          ).filter(([, value]) => value !== undefined),
+        ),
       };
       if (id) cfg.profiles[id] = changed;
       else cfg.defaults = changed;
@@ -71,9 +87,13 @@ export function modelChoices(initial, state, hasProject) {
     return {
       models: models.map(({ provider, model }) => ({ provider, model })),
       roles: pairs((role) =>
-        role === "supervisor"
-          ? (supervisorChoice(config, selected)?.model ?? null)
-          : (selected[role]?.model ?? 0),
+        role === "home"
+          ? selected.home === null || selected.home === undefined
+            ? null
+            : (selected.home.model ?? 0)
+          : role === "supervisor"
+            ? (supervisorChoice(config, selected)?.model ?? null)
+            : (selected[role]?.model ?? 0),
       ),
       attempts: config.profiles[project]?.attempts ?? config.defaults?.attempts,
       architectAfter:

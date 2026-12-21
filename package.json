@@ -38,7 +38,7 @@
     "studio": "node studio/server.mjs",
     "build:studio": "tsc -p studio && vite build studio --outDir ../dist/studio --emptyOutDir",
     "demo:html": "node studio/preview.mjs",
-    "test:studio": "node tests/studio-browser.mjs && node tests/studio-owner.mjs && node tests/workspace-browser.mjs",
+    "test:studio": "node tests/studio-browser.mjs && node tests/studio-owner.mjs && node tests/workspace-browser.mjs && node tests/home-start-browser.mjs",
     "test:preview": "STUDIO_PREVIEW=1 node tests/studio-browser.mjs"
   },
   "devDependencies": {

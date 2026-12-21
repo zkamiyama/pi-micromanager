@@ -31,6 +31,36 @@ export function supervisorChoice(config, choices) {
   ok(Number.isInteger(choices.supervisor?.model));
   return choices.supervisor;
 }
+function resolveRole(config, k, choice) {
+  ok(
+    typeof choice === "object" &&
+      !Array.isArray(choice) &&
+      Object.keys(choice).every((name) => ["model", "effort"].includes(name)),
+  );
+  const { model = 0, effort } = choice;
+  ok(
+    Number.isInteger(model) &&
+      config.models[model] &&
+      (effort === undefined ||
+        ["minimal", "low", "medium", "high", "xhigh"].includes(effort)),
+  );
+  if (config.models[model].provider === "agy") {
+    ok(
+      config.agyWorker &&
+        config.models[model].model === "default" &&
+        (k === "implementer" || k === "qc"),
+    );
+    return { ...config.models[model] };
+  }
+  return { ...config.models[model], ...(effort ? { effort } : {}) };
+}
+export function homeModel(config, project) {
+  const choice = {
+    ...config.defaults?.roles,
+    ...config.profiles?.[project]?.roles,
+  }.home;
+  return choice == null ? undefined : resolveRole(config, "home", choice);
+}
 export function projectProfile(config, project, { legacyBatch = false } = {}) {
   const settings = Object.hasOwn(config.profiles ?? {}, project)
     ? config.profiles[project]
@@ -52,31 +82,12 @@ export function projectProfile(config, project, { legacyBatch = false } = {}) {
   );
   const choices = { ...config.defaults?.roles, ...settings.roles };
   ok(
-    Object.keys(choices).every((k) => roles.includes(k) || k === "supervisor"),
+    Object.keys(choices).every(
+      (k) => roles.includes(k) || k === "home" || k === "supervisor",
+    ),
   );
-  function resolve(k, choice) {
-    ok(
-      typeof choice === "object" &&
-        !Array.isArray(choice) &&
-        Object.keys(choice).every((name) => ["model", "effort"].includes(name)),
-    );
-    const { model = 0, effort } = choice;
-    ok(
-      Number.isInteger(model) &&
-        config.models[model] &&
-        (effort === undefined ||
-          ["minimal", "low", "medium", "high", "xhigh"].includes(effort)),
-    );
-    if (config.models[model].provider === "agy") {
-      ok(
-        config.agyWorker &&
-          config.models[model].model === "default" &&
-          (k === "implementer" || k === "qc"),
-      );
-      return { ...config.models[model] };
-    }
-    return { ...config.models[model], ...(effort ? { effort } : {}) };
-  }
+  const resolve = (k, choice) => resolveRole(config, k, choice);
+  homeModel(config, project);
   const models = Object.fromEntries(
     roles.map((k) => [k, resolve(k, choices[k] ?? {})]),
   );

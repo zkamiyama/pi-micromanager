@@ -1913,6 +1913,9 @@ SOFTWARE.
       margin: 8px;
       border-color: #4a4c62;
     }
+    .launchOptions {display:flex;gap:4px 14px;flex-wrap:wrap;padding:4px 6px;font-size:12px}
+    .launchOptions label {display:flex;align-items:center;gap:5px;cursor:pointer}
+    .launchOptions input {width:auto;margin:0;accent-color:var(--accent)}
     #hub .composer textarea {
       min-height: 64px;
       font-size: 14px;
@@ -2550,6 +2553,10 @@ SOFTWARE.
       </div>
       <div id="hubChat" class="list"></div>
       <form id="hubForm" class="composer">
+        <div class="launchOptions">
+          <label><input type="checkbox" id="autoStart" checked /><span id="autoLabel">Auto-start new DAGs</span></label>
+          <label id="autoFollowOption"><input type="checkbox" id="autoFollow" checked /><span id="autoFollowLabel">Home updates (may incur charges)</span></label>
+        </div>
         <button type="button" id="attachedQuery" hidden></button>
         <textarea
           id="hubInput"

@@ -101,3 +101,91 @@ test("Project resets preserve owner role overrides and resume workspace inherita
   await write("", defaults.revision, null);
   assert.deepEqual((await read("alpha")).roles, alpha.roles);
 });
+
+test("Home answers separately, delegates work to Planner, and starts only valid requested plans", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "home-start-"));
+  const cfg = {
+    projects: {},
+    state: join(root, "state"),
+    newProjectRoot: join(root, "projects"),
+    models: [
+      { provider: "faux", model: "faux-1" },
+      { provider: "faux", model: "faux-2" },
+    ],
+  };
+  const calls = [];
+  let invalid = false;
+  const open = () =>
+    workspace(
+      cfg,
+      () => {},
+      async (config, input, tool, system, frozen) => {
+        calls.push([
+          tool?.name,
+          frozen?.model ??
+            config.models[config.defaults.roles.planner.model].model,
+        ]);
+        if (tool?.name === "home_intake")
+          return {
+            delegate: input.request !== "question",
+            message: "Home reply",
+          };
+        if (tool) return { message: "status", recommend: "none" };
+        return {
+          message: "DAG",
+          tasks: [
+            {
+              project: "alpha",
+              goal: "Create parser",
+              steps: [
+                {
+                  title: "Parser",
+                  requirements: "Read",
+                  constraints: "Local",
+                  nonGoals: "No publishing",
+                  criteria: ["Read", "No writes"],
+                  after: invalid ? [1] : [],
+                },
+              ],
+            },
+          ],
+        };
+      },
+    );
+  let w = await open();
+  t.after(async () => {
+    await w.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const current = await w.execute("pi.models", { project: "" });
+  await w.execute("pi.select", {
+    project: "",
+    revision: current.revision,
+    roles: { ...current.roles, home: 1, planner: 0 },
+  });
+  await w.close();
+  w = await open();
+  assert.equal((await w.execute("pi.models", { project: "" })).roles.home, 1);
+  const ask = (text, autoStart = true) =>
+    w.execute("plan", { text, autoStart, follow: false });
+  assert.deepEqual((await ask("question")).tasks, []);
+  assert.deepEqual(calls, [["home_intake", "faux-2"]]);
+  invalid = true;
+  await assert.rejects(ask("work"), /dependency/);
+  invalid = false;
+  const plan = await ask("work", false);
+  assert.equal(plan.contact, "faux/faux-2");
+  assert.equal((await w.execute("overview", {})).projects.length, 0);
+  const result = await ask("work");
+  assert.equal(result.launch.results[0].started, true);
+  assert.deepEqual(calls.slice(-2), [
+    ["home_intake", "faux-2"],
+    [undefined, "faux-1"],
+  ]);
+  const info = await w.execute("dag.info", {
+    project: "alpha",
+    workflowId: result.launch.results[0].workflowId,
+  });
+  assert.equal(info.homePlanner, "faux/faux-2");
+  assert.equal(info.planner.model, "faux-1");
+});

@@ -2517,6 +2517,9 @@ async function submitBatch(input, panel) {
     planPanels.delete(key);
     await editDraft(key, null);
   }
+  await showLaunch(response);
+}
+async function showLaunch(response){
   await refresh();
   for (const r of response.results) {
     const label = r.started
@@ -2743,6 +2746,23 @@ $("manual").onclick = () => {
     true,
   );
 };
+const autoStart=$("autoStart"),autoFollow=$("autoFollow");
+function launchOptions(){
+ const ja=$("lang").value==="ja";
+ $("autoLabel").textContent=ja?"新規DAGを自動承認して開始":"Approve and start new DAGs automatically";
+ $("autoFollowLabel").textContent=ja?"Homeの自動報告（API料金が発生する場合あり）":"Home updates (may incur charges)";
+ $("autoFollowOption").style.display=autoStart.checked?"":"none";
+}
+for(const toggle of [autoStart,autoFollow]){
+ const key="studio-"+toggle.id;
+ try{toggle.checked=localStorage.getItem(key)!=="off";}catch{}
+ toggle.onchange=()=>{
+   try{localStorage.setItem(key,toggle.checked?"on":"off");}catch{}
+   launchOptions();
+ };
+}
+$("lang").addEventListener("change",launchOptions);
+launchOptions();
 $("hubForm").onsubmit = async (e) => {
   e.preventDefault();
   const text = hubInput.value.trim(),
@@ -2751,9 +2771,12 @@ $("hubForm").onsubmit = async (e) => {
   if (window.routeHomeChoice?.(text)) return;
   hubInput.readOnly = true;
   hubMessage(text, true);
-  const waiting = hubMessage("Planning…");
+  const automatic=autoStart.checked;
+  autoStart.disabled=autoFollow.disabled=true;
+  const waiting = hubMessage(automatic?"Planning and starting validated work…":"Planning…");
   try {
     const r = await api("plan", {
+      autoStart:automatic,follow:automatic&&autoFollow.checked,
       text,
       current,
       context: conversation.slice(-6),
@@ -2763,7 +2786,10 @@ $("hubForm").onsubmit = async (e) => {
       text,
       (r.message + " " + JSON.stringify(r.tasks)).slice(0, 1000),
     );
-    preview(r);
+    if(r.launch){
+      hubMessage(r.message);
+      await showLaunch(r.launch);
+    }else preview(r);
     if (key === homeKey) {
       hubInput.value = "";
       clearEvidence();
@@ -2773,6 +2799,7 @@ $("hubForm").onsubmit = async (e) => {
     hubMessage(e.message);
   } finally {
     waiting.parentElement.remove();
+    autoStart.disabled=autoFollow.disabled=false;
     hubInput.readOnly = false;
   }
 };
@@ -2813,7 +2840,7 @@ Object.assign(words, {
 });
 document.body.classList.add("home");
 hubMessage(
-  "What should we work on? Mention projects by name or ask to create one. Review the plan before starting.",
+  "What should we work on? Mention projects by name or ask to create one. Turn off automatic start to review a new DAG first.",
 );
 const draftReady = loadDrafts();
 hubInput.readOnly = true;
@@ -2825,9 +2852,9 @@ async function poll() {
       $("drafts").disabled = false;
       hubInput.readOnly = false;
     }
-    $("model").textContent =
-      snapshot.homePlanner ||
-      (snapshot.profiles[current]?.models.planner || snapshot.model).model;
+    const activeProfile=snapshot.profiles[current]??snapshot.defaultProfile;
+    const homeModel=activeProfile?.home;
+    $("model").textContent=homeModel?.label??homeModel?.model??snapshot.homePlanner??(activeProfile?.models.planner||snapshot.model).model;
   } catch (e) {
     $("model").textContent = e.message;
   }
@@ -3261,6 +3288,7 @@ $("revisions").onclick = () => {
     scope = $("piScope"),
     provider = $("piProvider");
   const labels = {
+    home: "Home",
     planner: "Planner",
     implementer: "Implementer",
     qc: "Quality check",
@@ -3301,7 +3329,7 @@ $("revisions").onclick = () => {
   function roleState(role) {
     const choice = $("pi-" + role),
       status = $("piState-" + role);
-    const model = data.models[choice.value];
+    const model = data.models[choice.value]??(role==="home"?data.models[$("pi-planner").value]:undefined);
     const user = account(model?.provider);
     const agy = model?.provider === "agy";
     status.textContent = !model
@@ -3393,6 +3421,7 @@ $("revisions").onclick = () => {
       status.id = "piState-" + role;
       select.id = label.htmlFor = "pi-" + role;
       label.textContent = name;
+      if(role==="home")select.add(new Option("Same as Planner","off"));
       if (role === "supervisor") select.add(new Option("Off", "off"));
       if (role === "architect" || role === "supervisor")
         select.setAttribute("aria-describedby", "piRecovery");
@@ -3403,6 +3432,7 @@ $("revisions").onclick = () => {
       });
       select.value = data.roles[role] ?? "off";
       select.onchange = () => {
+        if(role==="planner")roleState("home");
         if (role === "supervisor") suggest = false;
         if (role === "architect" && suggest) {
           $("pi-supervisor").value =
@@ -3705,9 +3735,8 @@ $("revisions").onclick = () => {
     browse.open = false;
     $("piRows").replaceChildren();
     $("piRecovery").hidden = true;
-    $("piPlannerHint").hidden = !snapshot.homePlanner;
-    $("piPlannerHint").textContent =
-      "Home previews use " + snapshot.homePlanner + ".";
+    $("piPlannerHint").hidden=false;
+    $("piPlannerHint").textContent="Home answers questions and reports results. Planner builds new DAGs. Using different models sends work requests to both providers and may add cost."+(snapshot.homePlanner?" New plans use "+snapshot.homePlanner+".":"");
     scope.replaceChildren(
       new Option("Workspace defaults", ""),
       ...snapshot.projects.map((p) => new Option(p.id, p.id)),

@@ -36,6 +36,7 @@ export function homeDesk({
   hosts,
   consult,
   available,
+  homeModel,
   notify,
   controls,
 }) {
@@ -96,7 +97,8 @@ export function homeDesk({
       if (from) from.batch = batch;
       for (const [i, { project, def, profile }] of plans.entries()) {
         const root = hash(rootFor(project));
-        const planner = from?.planner ?? profile.models.planner;
+        const planner =
+          from?.planner ?? homeModel?.(project) ?? profile.models.planner;
         db.prepare(
           "INSERT OR IGNORE INTO routes(scope,project,root,workflow,batch,goal,request,planner,automatic) VALUES(?,?,?,?,?,?,?,?,?)",
         ).run(

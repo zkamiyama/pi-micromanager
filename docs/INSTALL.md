@@ -92,7 +92,7 @@ Check the generated file. Adjust `models` and `modelAuthFile` to match your Pi s
 npm run studio -- "$lab/workspace.json"
 ```
 
-Look for **Studio workspace**. Open its private URL and select **Home** and **sample**. Try “Fix add.cjs so it adds two numbers. Cover positive and negative inputs with node:test.” Review the destination, scope and criteria before choosing **Start**. Use **Manual** to skip the planner. Starting a manual task still uses agents.
+Look for **Studio workspace**. Open its private URL and select **Home** and **sample**. Try “Fix add.cjs so it adds two numbers. Cover positive and negative inputs with node:test.” By default a valid new plan starts immediately. Turn off automatic start in Home before sending if you want to review the destination, scope and criteria before **Start**. Configure **Home** and **Planner** separately under **Role models**. Use **Manual** to skip the planner. Starting a manual task still uses agents.
 
 Scroll to zoom, drag to rearrange or double-click a node to maximize it. Open the shield to inspect test results and QC evidence. Review each commit request in the inbox. Approval applies to the current attempt. Git integration and publication are separate steps.
 
@@ -165,6 +165,6 @@ npm run diagnostics -- /absolute/path/to/state /private/path/incident.zip
 
 Start with `summary.md` and `diagnostics.json`. Check missing sources and dropped events before drawing conclusions. Follow an action from a click to its API request in `timeline.jsonl`. Use the trace for related server events and the workflow, task and run references for database records. The databases are read separately, so repeat the export if a delivery appears to be in flight.
 
-To consult Home, review the smaller excerpt and the named workspace planner in **Diagnostics**. **Send excerpt for diagnosis** may incur model charges. Reopen the dialog if the five-minute preview expires, another preview replaces it or the planner changes. **Draft repair request** fills an empty Home composer. Check the target repository and proposed test before sending. Diagnosis grants no execution or approval rights.
+To consult Home, review the smaller excerpt and the named Home model in **Diagnostics**. **Send excerpt for diagnosis** may incur model charges. Reopen the dialog if the five-minute preview expires, another preview replaces it or the planner changes. **Draft repair request** fills an empty Home composer. Check the target repository and proposed test before sending. Diagnosis grants no execution or approval rights.
 
 Studio keeps two local log segments of up to 256 KiB each in the private state directory. Browser events are rate-limited and may be lost if the tab closes during an outage. The export samples recent records with row and size limits. It excludes raw exception messages, request bodies, prompts, source code, test output, access keys and model reasoning. A hard crash before startup or a full disk can leave gaps. See [diagnostic boundaries](adr/0024-diagnostics.md).
