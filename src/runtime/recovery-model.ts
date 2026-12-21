@@ -17,7 +17,7 @@ interface AdviceRequest {
   dataDirectory:string;
   scope:{projectId:string;orchestraWorkspaceId:string;workflowId:string};
   incidentId:string;
-  conversation?:{purpose:"dag"|"recovery";permissions:unknown};
+  conversation?:{purpose:"dag"|"recovery"|"cascade";permissions:unknown;taskId?:string;level?:number;profile?:string};
   role:"architect"|"supervisor";
   model:ModelProfile;
   prompt:string;
@@ -70,7 +70,7 @@ export async function requestRecoveryAdvice(request:AdviceRequest):Promise<strin
   try{
     signal.throwIfAborted();
     assertAdmitted();
-    const native=request.conversation&&role==="supervisor";
+    const native=request.conversation&&(role==="supervisor"||request.conversation.purpose==="cascade");
     const {key}=safety.reserveAdvice(scope,incidentId,{...policy.limits,maxRunMs},!!native);
     let completed=false;
     try{

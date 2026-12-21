@@ -381,3 +381,13 @@ test("Studio preserves recovery evidence and rejects stale restarts through the 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("cascade requires explicit bounded model selections and cannot silently change the old routing",()=>{
+ const profile=(cascade,attempts=8,roles=explicit)=>projectProfile({models,defaults:{roles,cascade,attempts}},"");
+ const config=profile([{model:2,effort:"medium"},{model:1,effort:"low"}]);
+ assert.deepEqual(config.recovery.cascade,[{...models[2],effort:"medium"},{...models[1],effort:"low"}]);
+ assert.notEqual(config.quality.profile,profile(undefined).quality.profile);
+ for(const list of [[],[{model:3}],Array(4).fill({model:1})])assert.throws(()=>profile(list));
+ assert.throws(()=>profile([{model:2}],4));
+ assert.throws(()=>profile([{model:2}],8,{}));
+});

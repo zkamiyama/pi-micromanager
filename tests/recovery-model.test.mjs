@@ -185,3 +185,18 @@ test("Pi automatically compacts long DAG consultations and meters the summary",a
  assert.ok(restored>0);
  assert.equal(x.summary().requests,6+compacted);
 });
+
+test("cascade memory is private to a workflow, task and tier even for identical models",async t=>{
+ const x=fixture(t),seen=[];
+ x.faux.setResponses([1,2,3,4].map(()=>ctx=>{
+  seen.push(JSON.stringify(ctx.messages));
+  return fauxAssistantMessage(answer);
+ }));
+ for(const [taskId,level] of [["a",0],["a",1],["b",0],["a",0]]){
+   assert.equal(await x.request({conversation:{purpose:"cascade",permissions:"fixed",taskId,level},
+     incidentId:"tier-"+seen.length,prompt:"decision-"+seen.length}),answer);
+ }
+ assert.doesNotMatch(seen[1]+seen[2],/decision-0/);
+ assert.match(seen[3],/decision-0/);
+ assert.equal(x.summary().requests,4);
+});

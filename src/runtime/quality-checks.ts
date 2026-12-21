@@ -3,7 +3,7 @@ import { Type } from "@earendil-works/pi-ai";
 import { defineTool } from "@earendil-works/pi-durable";
 import { internalRunId } from "../core/identifiers.js";
 import {
-  qualityGate,
+  qualityGate, regressionPath,
   type Contract,
   type Proof,
 } from "../automation/quality.js";
@@ -283,6 +283,19 @@ export async function verifyQuality(
 ) {
   const { contract: c, binding: b, ledger } = e;
   const writer = { ...b, runId: internalRunId("impl", b.taskId, c.attempt) };
+  // A new green test cannot substitute for an earlier frozen regression.
+  for(let attempt=1;attempt<c.attempt;attempt++){
+    const prior={...b,runId:internalRunId("impl",b.taskId,attempt)};
+    const expected=ledger.qualityReceipt(prior,"red")??ledger.qualityReceipt(prior,"coverage");
+    if(!expected)continue;
+    const testFile=regressionPath(c.tdd,b.workflowId,b.taskId,attempt);
+    const contract={...c,testFile,attempt};
+    if(!testFile||expected!==await fingerprint({...e,contract},signal))
+      throw Error("Prior regression test changed. Owner review required.");
+    const check=await sandboxExec(e.root,focused(contract,true),true,e.limits,signal);
+    if(check.exitCode!==0||check.stdout!=="pass")
+      return {passed:false,details:"Prior regression failed at attempt "+attempt};
+  }
   const redHash = ledger.qualityReceipt(writer, "red");
   const coverage = ledger.qualityReceipt(writer, "coverage");
   let red = !c.testFile,

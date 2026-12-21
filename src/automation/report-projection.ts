@@ -198,6 +198,23 @@ export function questions(state: ReportSnapshot): Question[] {
     const report = state.diagnoses?.find((d) => d.amendment === a?.id);
     const options = [];
     const rounds = t.qcBudget ?? g.definition.maxQcRounds;
+    if(t.cascade && t.status==="needs_human" && t.attempts>=t.cascade.limit){
+      const available=state.canExtend&&!auto.enabled;
+      if(available&&t.attempts<Math.min(t.cascade.ceiling,auto.config.maxAttempts)&&t.qcRounds<rounds){
+        options.push(option("continue","Allow one retry with existing sessions"),
+          option("reset-qc","Allow one retry with a fresh QC session"),
+          option("reset-all","Allow one retry with fresh writer and QC sessions"));
+      }
+      if(available&&!t.cascade.rethink)options.push(option("rethink","Keep paused and reconsider the approach"));
+      const history="recoveryHistory" in auto?auto.recoveryHistory:[];
+      const last=history.find(e=>e.role==="architect"&&e.taskId===id&&["advise","pause"].includes(e.event));
+      include("intervention",id,"Cascade exhausted after "+t.attempts+" attempts. Goal unverified.",
+        "Review the evidence and decide whether to change the approach. A retry keeps cumulative budgets and requires a separate Start.",
+        options,{...(last?{report:{role:"Latest cascade advice",summary:publicText(last.summary,750),runId:last.runId}}:{}),
+        requirements:publicText(t.spec.description??""),criteria:t.spec.acceptanceCriteria?.map(x=>publicText(x))??[],
+        status:t.cascade.rethink?"Paused for replanning":"Owner decision required",rounds});
+      continue;
+    }
     if (report && t.lastQc?.verdict === "pass")
       options.push(option("accept_pass", "Accept verified pass"));
     if (report && t.qcRounds < rounds && t.attempts < auto.config.maxAttempts)

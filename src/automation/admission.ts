@@ -1,3 +1,4 @@
+import {cascadeContract} from "./counsel.js";
 /** Validate executable contracts as a whole, before provisioning or launching. */
 import {internalRunId} from "../core/identifiers.js";
 import {WorkflowError,applyAction,type WorkflowInstance} from "../core/workflow.js";
@@ -19,6 +20,14 @@ export function validateExecutionPlan(workflow:WorkflowInstance,config:Autopilot
   const tasks=Object.values(workflow.tasks);
   const sources=tasks.filter(t=>t.spec.kind==="implementation"&&t.spec.systemPurpose!=="final-integration");
   const fail=(code:string,message:string):never=>{throw new WorkflowError(code,message);};
+  const contract=cascadeContract(config);
+  for(const task of tasks){
+    if(task.spec.kind!=="implementation")continue;
+    if(task.attempts&&task.cascade?.fingerprint!==contract?.fingerprint)
+      fail("cascade_changed","Cannot change the cascade, models, checks or attempt limits after execution");
+    if(contract && (task.qcBudget??workflow.definition.maxQcRounds)<contract.limit)
+      fail("cascade_budget","QC budget cannot cover the configured cascade");
+  }
   if(workflow.contests?.some(c=>!c.winner&&c.attemptLimit!==config.maxAttempts))
     fail("attempt_limit","Resolve the comparison before changing attempt limits");
   if(workflow.contests?.length&&(config.publication||config.finalization))

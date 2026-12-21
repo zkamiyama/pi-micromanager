@@ -95,6 +95,7 @@ export function modelChoices(initial, state, hasProject) {
             ? (supervisorChoice(config, selected)?.model ?? null)
             : (selected[role]?.model ?? 0),
       ),
+      cascade: config.profiles[project]?.cascade ?? config.defaults?.cascade,
       attempts: config.profiles[project]?.attempts ?? config.defaults?.attempts,
       architectAfter:
         config.profiles[project]?.architectAfter ??

@@ -2912,7 +2912,11 @@ function recoveryLimit(attempts, supervisorAfter) {
 }
 function recoveryText(p) {
   if (!p.recovery) return "";
-  const { architectAfter = 3, supervisorAfter = 5, supervisor } = p.recovery;
+  const { architectAfter = 3, supervisorAfter = 5, supervisor, cascade } = p.recovery;
+  if(cascade) return "Architect after " + failures(architectAfter) + " · " + modelLabel(p.models.architect) +
+    "\nIndependent audits · " + cascade.map(modelLabel).join(" → ") +
+    "\nOwner review after " + (architectAfter + cascade.length + 1) + " unsuccessful attempts. Lifetime limit " + p.maxAttempts +
+    ". Audit calls may incur charges.\nDAG Supervisor for stalls · " + modelLabel(supervisor);
   return (
     "Architect after " +
     failures(architectAfter) +
@@ -3375,7 +3379,11 @@ $("revisions").onclick = () => {
           failures(data.supervisorAfter) +
           " or a stalled handoff."
         : "Automatic advice is off. Choose an Architect stronger than QC and a DAG Supervisor to enable it. You can use the same model for both.";
-    $("piSave").disabled = conflict || !dirty();
+    if(data.cascade && !conflict)
+      hint.textContent = "Cascade enabled in configuration. Architect and Supervisor required. Auditors · "+
+        data.cascade.map(c=>modelLabel({...data.models[c.model],effort:c.effort})).join(" → ")+
+        ". Additional paid reviews. Lifetime attempt limit "+(data.attempts??10)+".";
+    $("piSave").disabled = conflict || (data.cascade&&!enabled) || !dirty();
   }
   function renderRoles() {
     const projectNames = data.projectRoles.map((role) => labels[role]);
