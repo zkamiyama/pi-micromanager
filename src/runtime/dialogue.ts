@@ -35,7 +35,30 @@ function render(page: Awaited<ReturnType<Conversation["entries"]>>) {
     .slice(-10000);
 }
 
-async function transcript(path: string | Conversation) {
+async function transcript(path: string | Conversation, prompt?: string) {
+  if (typeof path !== "string" && prompt) {
+    const page = await path.entries({}, 256, undefined, ctx);
+    const items = [...page.items].reverse();
+    const user = (e: (typeof items)[number]) =>
+      e.model?.find((m) => m.role === "user");
+    const start = items.findIndex((e) => {
+      const msg = user(e);
+      return (
+        msg &&
+        (typeof msg.content === "string"
+          ? msg.content
+          : msg.content
+              .map((c) => (c.type === "text" ? c.text : ""))
+              .join("")) === prompt
+      );
+    });
+    if (start < 0) return "";
+    const end = items.findIndex((e, i) => i > start && user(e));
+    return render({
+      ...page,
+      items: items.slice(start, end < 0 ? undefined : end).reverse(),
+    });
+  }
   if (typeof path !== "string")
     return render(await path.entries({}, 64, undefined, ctx));
   if (!existsSync(path)) return "";
@@ -119,20 +142,16 @@ export function attach(rounds: Round[], window: number) {
   };
 }
 
-export async function restoreDialogue(
+export function* compatibleAttempts(
   job: LaunchJob | undefined,
   agents: AgentRegistry,
   ledger: AutopilotLedger,
-  verifiedPath: (b: AgentBinding) => string | Conversation,
-  window: number,
-  archive?: Entry[],
 ) {
   if (
     !job?.dialogue ||
     job.dialogue.reset ||
     !Number.isSafeInteger(job.dialogue.attempt) ||
-    job.dialogue.attempt < 2 ||
-    !Number.isFinite(window)
+    job.dialogue.attempt < 2
   )
     return;
   const prefix =
@@ -146,12 +165,8 @@ export async function restoreDialogue(
     job.runId !== internalRunId(prefix, job.taskId, job.dialogue.attempt)
   )
     return;
-  const rounds: Round[] = [];
-  for (
-    let i = job.dialogue.attempt - 1;
-    i >= 1 && (archive || !rounds.length);
-    i--
-  ) {
+
+  for (let i = job.dialogue.attempt - 1; i >= 1; i--) {
     const id = internalRunId(prefix, job.taskId, i);
     const b = agents.getRun(
       job.projectId,
@@ -200,9 +215,33 @@ export async function restoreDialogue(
       )
     )
       break;
+    yield { binding: b, job: old };
+    if (old.dialogue?.reset) break;
+  }
+}
+
+export async function restoreDialogue(
+  job: LaunchJob | undefined,
+  agents: AgentRegistry,
+  ledger: AutopilotLedger,
+  verifiedPath: (b: AgentBinding) => string | Conversation,
+  window: number,
+  archive?: Entry[],
+) {
+  if (!Number.isFinite(window)) return;
+  const rounds: Round[] = [];
+  for (const { binding: b, job: old } of compatibleAttempts(
+    job,
+    agents,
+    ledger,
+  )) {
+    const id = b.runId;
     let text = "";
     try {
-      text = await transcript(verifiedPath(b));
+      text = await transcript(
+        verifiedPath(b),
+        old.dialogue?.native ? old.prompt : undefined,
+      );
     } catch {
       break;
     }
@@ -236,7 +275,7 @@ export async function restoreDialogue(
         .slice(-2400),
       summary,
     });
-    if (old.dialogue?.reset) break;
+    if (!archive) break;
   }
   return rounds.length ? attach(rounds, window) : undefined;
 }

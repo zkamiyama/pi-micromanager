@@ -603,11 +603,11 @@ test("Every Durable request receives the current SDK tools and consumed report r
  }finally{await x.close();}
 });
 
-test("Durable QC resumes public dialogue after reopen without inheriting tool receipts",async()=>{
+test("Native QC reopens the Pi root with tool history but independent evidence",async()=>{
  const x=fixture();
  try{
    const save=(launch,attempt)=>x.ledger.recordLaunch({...launch.reservation,model:launch.model,
-     kind:"qc",prompt:launch.prompt,dialogue:{attempt,scope:"a".repeat(64)}});
+     kind:"qc",prompt:launch.prompt,dialogue:{native:true,attempt,scope:"a".repeat(64)}});
    save(x.launch,1);
    x.faux.setResponses([
      fauxAssistantMessage([fauxToolCall("mm_qc_report",{verdict:"fail",summary:"missing header"},{id:"old-call"})],{stopReason:"toolUse"}),
@@ -628,11 +628,14 @@ test("Durable QC resumes public dialogue after reopen without inheriting tool re
    const run=await x.durable.launch(next);
    await x.waitFor(()=>lookup);
    assert.match(lookup,/qc-alpha-1/);
-   assert.doesNotMatch(lookup,/old-call/);
+   assert.match(lookup,/old-call/);
    assert.notEqual(run.sessionId,b.sessionId);
    assert.match(seen,/Inspect response casing again/);
    assert.match(seen,/missing header/);
-   assert.doesNotMatch(seen,/old-call/);
+   assert.match(seen,/old-call/);
+   assert.match(x.ledger.qualityReceipt(run,"pi-root"),/^[a-f0-9]{64}$/);
+   assert.equal(x.ledger.qualityReceipt(run,"pi-root"),x.ledger.qualityReceipt(b,"pi-root"));
+   await assert.rejects(x.durable.reconnect(b,x.project,"qc"),/Sealed Run/);
    assert.ok(seen.indexOf("Inspect response")<seen.indexOf("Check updated"));
    assert.equal(x.ledger.report(run),undefined);
  }finally{await x.close();}
@@ -643,7 +646,7 @@ test("Implementation history is isolated by launch scope and model profile",asyn
  try{
    const scope="f".repeat(64);
    const first={...x.launch,reservation:{...x.r,seat:"implementer",runId:"impl-alpha-1",requestId:"auto:impl-alpha-1"}};
-   const job={...first.reservation,model:first.model,kind:first.kind,prompt:first.prompt,dialogue:{attempt:1,scope}};
+   const job={...first.reservation,model:first.model,kind:first.kind,prompt:first.prompt,dialogue:{native:true,attempt:1,scope}};
    x.ledger.recordLaunch(job);
    x.faux.setResponses([fauxAssistantMessage("Changed the decoder to accept tabs.")]);
    const original=await x.durable.launch(first);
@@ -653,7 +656,7 @@ test("Implementation history is isolated by launch scope and model profile",asyn
    });
    const receipt=x.ledger.sealEvidence(prior,"implementation","done");
    x.agents.seal("p","o",original.sessionId,receipt.ref);
-   const next={...job,runId:"impl-alpha-2",requestId:"auto:impl-alpha-2",dialogue:{attempt:2,scope}};
+   const next={...job,runId:"impl-alpha-2",requestId:"auto:impl-alpha-2",dialogue:{native:true,attempt:2,scope}};
    const {restoreDialogue}=await import("../dist/runtime/dialogue.js");
    for(const changed of [{workspaceId:"other"},{model:{...job.model,effort:"high"}},
      {model:{...job.model,model:"other"}},{dialogue:{attempt:2,scope:"other"}},
@@ -668,5 +671,20 @@ test("Implementation history is isolated by launch scope and model profile",asyn
    await x.durable.launch({...first,reservation:{...first.reservation,runId:next.runId,requestId:next.requestId}});
    await x.waitFor(()=>seen);
    assert.match(seen,/Changed the decoder to accept tabs/);
+   const current=await x.waitFor(()=>{
+     const b=x.agents.getRun("p","o","workflow",next.runId);
+     return b?.phase==="settled"&&b;
+   });
+   assert.equal(x.ledger.qualityReceipt(current,"pi-root"),x.ledger.qualityReceipt(original,"pi-root"));
+   const proof=x.ledger.sealEvidence(current,"implementation","revised");
+   x.agents.seal("p","o",current.sessionId,proof.ref);
+   const third={...next,runId:"impl-alpha-3",requestId:"auto:impl-alpha-3",dialogue:{native:true,attempt:3,scope,reset:true}};
+   x.ledger.recordLaunch(third);
+   let fresh;
+   x.faux.setResponses([ctx=>{fresh=JSON.stringify(ctx.messages);return fauxAssistantMessage("Independent");}]);
+   const restart=await x.durable.launch({...first,reservation:{...first.reservation,runId:third.runId,requestId:third.requestId}});
+   await x.waitFor(()=>fresh);
+   assert.notEqual(x.ledger.qualityReceipt(restart,"pi-root"),x.ledger.qualityReceipt(current,"pi-root"));
+   assert.doesNotMatch(fresh,/Changed the decoder to accept tabs/);
  }finally{await x.close();}
 });

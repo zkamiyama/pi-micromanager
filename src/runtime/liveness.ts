@@ -35,7 +35,7 @@ export class RunLiveness {
 
   constructor(inputs: readonly string[] = [], private escalated = false) {
     // Reopening never resets the per-Run limit, even after a lost reply.
-    this.reminders = REMINDER_IDS.filter(id => inputs.includes(id)).length;
+    this.reminders = REMINDER_IDS.filter(id => inputs.some(x=>x===id||x.startsWith(id+":"))).length;
   }
 
   progress(now = Date.now()): void {

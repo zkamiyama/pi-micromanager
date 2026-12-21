@@ -97,10 +97,10 @@ export class RunSafetyLedger {
     return this.reserveSlot(key,fingerprint,limits,startedAt);
   }
   /** One paid, non-replayable consultation. It cannot become a Durable proof. */
-  reserveAdvice(scope:WorkflowScope,incidentId:string,limits:RunLimits):RunSafetyRecord{
+  reserveAdvice(scope:WorkflowScope,incidentId:string,limits:RunLimits,native=false):RunSafetyRecord{
     if(!incidentId.trim()||incidentId.length>512)throw Error("Invalid recovery incident");
     const key=advicePrefix(scope)+digest(incidentId);
-    return this.reserveSlot(key,"advice",validateRunLimits({...limits,maxModelRequests:1}),Date.now());
+    return this.reserveSlot(key,"advice",validateRunLimits({...limits,maxModelRequests:native?Math.min(2,limits.maxModelRequests):1}),Date.now());
   }
   private reserveSlot(key:string,fingerprint:string,limits:RunLimits,startedAt:number):RunSafetyRecord{
     this.db.exec("BEGIN IMMEDIATE");

@@ -262,6 +262,7 @@ export class Supervision {
       const text = await requestRecoveryAdvice({
         scope: r,
         role: "supervisor",
+        conversation:{purpose:"dag",permissions:g.definition.permissions},
         model,
         prompt,
         agents: this.d.agents,

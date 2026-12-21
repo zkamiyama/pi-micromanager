@@ -2,6 +2,8 @@
 
 Updates ADR 0026 for ordinary Durable implementation and QC. Run identity, admission, approval, model choice, recovery and evidence rules are unchanged.
 
+[ADR 0028](0028-native-continuation.md) replaces projected retry context and read pruning with Pi continuity for new Durable jobs.
+
 ## What an agent sees
 
 Keep the goal and criteria ahead of historical material. Include a bounded excerpt from the last compatible attempt and its report, with verified commit and check metadata when available. Rework should address every unresolved subcase together. Existing bounded QC feedback still crosses from reviewer to writer. Never inherit a previous read receipt, approval or verdict as proof for this attempt.

@@ -17,7 +17,7 @@ export type JobKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning";
 export interface LaunchJob {
   contract?:Contract;
   inputs?:{taskId:string;runId:string;sha:string}[];
-  dialogue?:{attempt:number;scope:string;reset?:boolean};
+  dialogue?:{native?:boolean;attempt:number;scope:string;reset?:boolean};
   projectId:string; orchestraWorkspaceId:string;workflowId:string;taskId:string;
   runId:string;workspaceId:string;seat:Seat;kind:JobKind;model:ModelProfile;prompt:string;
   /** Exact snapshot a read-only QC worker must inspect. */
@@ -696,7 +696,7 @@ export class AutopilotEngine {
       if(this.stopping)return;
       const dialogue=record.config.runtime==="durable"&&!task.spec.systemPurpose&&
         (next.kind==="implementation"||next.kind==="qc")?{
-          attempt:task.attempts,
+          native:true,attempt:task.attempts,
           scope:digest(JSON.stringify([current.definition.permissions,this.port.policyFingerprint?.(),
             record.config.quality,record.config.test,requiredAncestors])),
           ...(repeatedFailure(task,known,this.ledger)?{reset:true}:{})
