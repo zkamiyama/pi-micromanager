@@ -100,30 +100,36 @@ export class Supervision {
     return;
   }
   private async comparisons(r: AutopilotRecord, g: WorkflowInstance) {
+    if (!g.contests?.length) return [];
     const { agents, ledger, store, durable, host, provisioner } = this.d;
     const keys = scope(r);
+    const barrier = planBarrier(g);
     const ids = new Set(
-      g.contests?.flatMap((c) => c.candidates.map((x) => x.id)),
+      g.contests.flatMap((c) => c.candidates.map((x) => x.id)),
     );
     const known = agents.listWorkflow(...keys, "all");
+    const runs = new Map<string, typeof known>();
+    for (const binding of known) {
+      if (!ids.has(binding.taskId)) continue;
+      const group = runs.get(binding.taskId);
+      if (group) group.push(binding);
+      else runs.set(binding.taskId, [binding]);
+    }
     const passes = verifiedPasses(r, g, known, ledger, store, ids, durable);
     const comparisons = [];
-    for (const c of g.contests ?? []) {
+    for (const c of g.contests) {
       const settled =
         settledComparison(g, c) &&
-        !known.some(
-          (b) =>
-            c.candidates.some((x) => x.id === b.taskId) && b.phase !== "sealed",
+        !c.candidates.some((x) =>
+          runs.get(x.id)?.some((b) => b.phase !== "sealed"),
         );
       const candidates = [];
       for (const x of c.candidates) {
         const t = g.tasks[x.id]!,
           pass = passes.get(x.id);
-        const run = known.find(
-          (b) =>
-            b.taskId === x.id &&
-            b.runId === t.lastQc?.runId &&
-            b.phase === "sealed",
+        const history = runs.get(x.id) ?? [];
+        const run = history.find(
+          (b) => b.runId === t.lastQc?.runId && b.phase === "sealed",
         );
         const evidence = run && ledger.evidence(run);
         const report =
@@ -134,12 +140,10 @@ export class Supervision {
           ledger.preparedTransition(run)?.details === evidence.text &&
           ledger.report(run);
         const usage = durable.usage(
-          known.filter(
-            (b) => b.taskId === x.id && ["implementer", "qc"].includes(b.seat),
-          ),
+          history.filter((b) => b.seat === "implementer" || b.seat === "qc"),
         );
         let blocked =
-          planBarrier(g) ??
+          barrier ??
           (c.winner
             ? "Already decided"
             : !settled
@@ -195,6 +199,7 @@ export class Supervision {
     return comparisons;
   }
   private async inspect(r: AutopilotRecord, g: WorkflowInstance) {
+    const barrier = planBarrier(g);
     const tasks = [];
     for (const t of Object.values(g.tasks)) {
       const id = t.spec.id;
@@ -203,7 +208,7 @@ export class Supervision {
         title: t.spec.title,
         after: t.spec.dependsOn.map((d) => d.taskId),
         status: t.status,
-        blocked: planBarrier(g) ?? (await this.lockReason(r, g, id)),
+        blocked: barrier ?? (await this.lockReason(r, g, id)),
         criteria: t.spec.acceptanceCriteria,
         requirements: t.spec.description,
       });
@@ -219,7 +224,7 @@ export class Supervision {
       comparisons,
       changes: g.changes ?? [],
       homeDecisions: this.d.supervisor.feedback(r),
-      barrier: planBarrier(g),
+      barrier,
       retired: g.retiredTaskIds ?? [],
       planner: r.config.models.planner,
       supervisor: r.config.recovery?.supervisor,

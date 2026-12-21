@@ -1,5 +1,5 @@
 /** Pure, deterministic workflow state machine. No model or filesystem I/O. */
-import {reviseFuture,canPropagate,sidelined,canStartRole,changeContest,type Contest,type PlanAction,type RevisionNote} from "./future-plan.js";
+import {reviseFuture,canPropagate,hasCurrentPass,contestFor,sidelined,canStartRole,changeContest,type Contest,type PlanAction,type RevisionNote} from "./future-plan.js";
 import {retryAllowed,type Cascade} from "./cascade.js";
 import {internalRunId,diagnosisTaskId,synthesisTaskId} from "./identifiers.js";
 import {validateAutomaticDirective,automaticEpisodeId,diagnosticBudget,type AutomaticDiagnosisDirective,type DiagnosticRunBudget,type DiagnosticModel} from "./automatic-diagnosis.js";
@@ -183,7 +183,7 @@ export function validateDefinition(def: WorkflowDefinition): void {
 }
 
 function satisfies(task: TaskState, gate: Gate): boolean {
-  if (gate === "qc_finalized") return task.lastQc !== undefined;
+  if (gate === "qc_finalized") return task.lastQc?.attempt === task.attempts;
   if (gate === "integrated") return task.status === "integrated";
   if (gate === "qc_passed") return task.status === "passed" || task.status === "integrated";
   return ["done", "passed", "integrated"].includes(task.status);
@@ -194,19 +194,14 @@ function dependencySatisfied(instance: WorkflowInstance, downstream: TaskState, 
   if (!upstream || (downstream.spec.kind==="implementation"&&!canPropagate(instance,dep.taskId))) return false;
   if (upstream.status !== "held") return satisfies(upstream, dep.gate);
   return downstream.spec.kind === "diagnosis" && downstream.parentTaskId === dep.taskId &&
-    dep.gate === "qc_finalized" && upstream.lastQc !== undefined;
+    dep.gate === "qc_finalized" && satisfies(upstream, dep.gate);
 }
 function releaseReady(instance: WorkflowInstance): void {
-  // Previously ready nodes must be re-blocked when a new human hold invalidates
-  // a QC dependency. Merely rejecting start() would leave a misleading Kanban card.
+  // Evaluate each waiting task once, including previously ready consumers.
+  // No gate distinguishes a blocked parent from a ready one.
   for (const t of Object.values(instance.tasks)) {
-    if (t.status === "ready" && !t.spec.dependsOn.every(d => dependencySatisfied(instance, t, d))) {
-      t.status = "blocked";
-    }
-  }
-  for (const t of Object.values(instance.tasks)) {
-    if (t.status !== "blocked") continue;
-    if (t.spec.dependsOn.every(d => dependencySatisfied(instance, t, d))) t.status = "ready";
+    if (t.status !== "ready" && t.status !== "blocked") continue;
+    t.status = t.spec.dependsOn.every(d => dependencySatisfied(instance, t, d)) ? "ready" : "blocked";
   }
 }
 export function newWorkflow(input: WorkflowDefinition, at: string): WorkflowInstance {
@@ -221,6 +216,17 @@ export function newWorkflow(input: WorkflowDefinition, at: string): WorkflowInst
 function taskById(instance: WorkflowInstance, id: string): TaskState {
   const task = Object.hasOwn(instance.tasks, id) ? instance.tasks[id] : undefined;
   invariant(task, "not_found", `No task ${id}`);
+  return task;
+}
+function checkComparisonBudget(instance: WorkflowInstance, task: TaskState): void {
+  const contest = contestFor(instance, task.spec.id);
+  invariant(!contest || task.attempts < contest.attemptLimit, "budget_exhausted",
+    "This alternative has no implementation attempts left");
+}
+function interventionTarget(instance: WorkflowInstance, id: string): TaskState {
+  const task = taskById(instance, id);
+  invariant(!sidelined(instance, id), "sidelined", "An unselected alternative is read-only");
+  if (task.status === "ready") checkComparisonBudget(instance, task);
   return task;
 }
 function installDiagnosis(instance: WorkflowInstance, amendment: Amendment): void {
@@ -290,8 +296,18 @@ function noOtherPendingIntervention(instance: WorkflowInstance, taskId: string):
     ["planning", "armed", "activated"].includes(a.status)),
     "barrier_exists", "Task already has an active or pending intervention");
 }
-function normalPostQcStatus(instance: WorkflowInstance, task: TaskState): TaskStatus {
+export function heldReviewMatches(instance: WorkflowInstance, task: TaskState, amendment: Amendment): boolean {
+  const qc = task.lastQc;
+  return !!qc && qc.attempt === task.attempts &&
+    (amendment.afterQcRunId === "next" || amendment.afterQcRunId === qc.runId) &&
+    // Rework can hit the cascade limit before another attempt even starts.
+    !(qc.verdict === "pass" && instance.amendments.some(a => a.status === "completed" &&
+      a.targetTaskId === task.spec.id && a.afterQcRunId === qc.runId));
+}
+function normalPostQcStatus(instance: WorkflowInstance, task: TaskState, amendment: Amendment): TaskStatus {
   invariant(task.lastQc, "invalid_transition", "No finalized QC to release");
+  // Older stores could hold the previous attempt after a failed host check.
+  if (!heldReviewMatches(instance, task, amendment)) return "needs_human";
   return task.lastQc.verdict === "pass" ? "passed" :
     task.qcRounds >= (task.qcBudget??instance.definition.maxQcRounds) ? "needs_human" : "ready";
 }
@@ -315,6 +331,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
     case "start": {
       const t = taskById(instance, action.taskId);
       invariant(!sidelined(instance,t.spec.id)&&t.status === "ready", "not_ready", `${t.spec.id} is not ready`);
+      checkComparisonBudget(instance, t);
       invariant(t.spec.dependsOn.every(d => dependencySatisfied(instance, t, d)), "blocked", "Dependencies not satisfied");
       invariant(canStartRole(instance,t), "capacity", "Role capacity exhausted");
       if(action.cascade&&!t.cascade){
@@ -345,7 +362,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
     }
 
     case "arm_diagnosis": {
-      const t = taskById(instance, action.targetTaskId);
+      const t = interventionTarget(instance, action.targetTaskId);
       invariant(t.spec.kind === "implementation" && ["ready", "running", "awaiting_qc"].includes(t.status),
         "invalid_transition", "Can only arm before QC finalization");
       invariant(validId(action.amendmentId) && validId(action.afterQcRunId), "invalid_id", "Invalid amendment or QC ID");
@@ -361,7 +378,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       break;
     }
     case "request_intervention": {
-      const t = taskById(instance, action.targetTaskId);
+      const t = interventionTarget(instance, action.targetTaskId);
       invariant(t.spec.kind === "implementation" && ["ready", "running", "awaiting_qc", "needs_human"].includes(t.status),
         "invalid_transition", "A task-scoped QC barrier needs an active or upcoming implementation");
       invariant(validId(action.interventionId) && validId(action.afterQcRunId),
@@ -375,8 +392,9 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       checkDiagnosisReservation(instance, action.interventionId);
       const exhausted=t.status==="needs_human";
       if(exhausted){
-        invariant(t.lastQc&&(action.afterQcRunId==="next"||action.afterQcRunId===t.lastQc.runId),
-          "qc_mismatch","An exhausted Task intervention must use its current frozen QC");
+        invariant(t.lastQc?.attempt===t.attempts && t.lastQc.verdict!=="pass" &&
+          (action.afterQcRunId==="next"||action.afterQcRunId===t.lastQc.runId),
+          "qc_mismatch","An exhausted Task intervention requires a current failed or inconclusive QC");
         t.status="held";
       }
       instance.amendments.push({
@@ -396,7 +414,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       a.agents = structuredClone(action.agents);
       a.planRationale = action.rationale.trim();
       if (t.status === "held") {
-        invariant(t.lastQc && (a.afterQcRunId === "next" || a.afterQcRunId === t.lastQc.runId),
+        invariant(heldReviewMatches(instance, t, a),
           "qc_mismatch", "Held QC run differs from intervention");
         a.status = "activated";
         installDiagnosis(instance, a);
@@ -414,7 +432,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       invariant(a && (a.status === "planning" || a.status === "armed"),
         "invalid_transition", "Only an unactivated intervention can be cancelled");
       const t = taskById(instance, a.targetTaskId);
-      if (t.status === "held") t.status = normalPostQcStatus(instance, t);
+      if (t.status === "held") t.status = normalPostQcStatus(instance, t, a);
       a.status = "cancelled";
       message = "Cancelled amendment " + a.id + "; restored " + t.spec.id + " -> " + t.status;
       break;
@@ -485,7 +503,8 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       invariant(t.status === "held", "invalid_transition", "Target not held");
       invariant(action.decision === "rework" || action.decision === "accept_pass",
         "invalid_decision", "Resume decision must be rework or accept_pass");
-      if (action.decision === "accept_pass") invariant(t.lastQc?.verdict === "pass", "invalid_transition", "Cannot accept a failing QC");
+      if (action.decision === "accept_pass") invariant(t.lastQc?.verdict === "pass" && heldReviewMatches(instance, t, a),
+        "invalid_transition", "Cannot accept a failing QC or a superseded review");
       if (action.decision === "rework") invariant(t.qcRounds < (t.qcBudget??instance.definition.maxQcRounds), "budget_exhausted", "QC budget exhausted; explicit budget amendment required");
       t.status = action.decision === "rework" ? "ready" : "passed";
       a.status = "completed";
@@ -505,7 +524,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       const original=Object.values(instance.tasks);
       invariant(original.every(t=>t.spec.kind==="implementation"?
         (["passed","integrated"].includes(t.status)&&
-          t.lastQc?.verdict==="pass"):
+          hasCurrentPass(instance,t)):
         t.status==="done"),"finalization_blocked",
         "All original implementation Tasks need QC PASS, and other Tasks must finish");
       const sources=original.filter(t=>t.spec.kind==="implementation");
@@ -536,7 +555,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
     case "final_merge_confirmed": {
       const final=taskById(instance,action.taskId);
       invariant(final.spec.systemPurpose==="final-integration"&&
-        ["passed","integrated"].includes(final.status)&&final.lastQc?.verdict==="pass"&&
+        ["passed","integrated"].includes(final.status)&&hasCurrentPass(instance,final)&&
         final.lastQc.headSha===action.headSha,"final_not_approved",
         "Only exact QC-passed final integration result may complete the Workflow");
       invariant(/^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+\/pull\/[1-9][0-9]{0,8}$/.test(action.prUrl),
@@ -547,7 +566,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       const sources=Object.values(instance.tasks).filter(t=>
         t.spec.systemPurpose!=="final-integration");
       invariant(sources.every(t=>t.spec.kind==="implementation"?
-        (["passed","integrated"].includes(t.status)&&t.lastQc?.verdict==="pass"):
+        (["passed","integrated"].includes(t.status)&&hasCurrentPass(instance,t)):
         t.status==="done"),"final_source_changed",
         "Final merge cannot overwrite unfinished or unverified original Tasks");
       for(const task of sources){
@@ -559,7 +578,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       break;
     }
     case "resolve_cascade": {
-      const t=taskById(instance,action.taskId), c=t.cascade;
+      const t=interventionTarget(instance,action.taskId), c=t.cascade;
       invariant(c&&t.status==="needs_human"&&t.attempts>=c.limit&&
         ["continue","reset-qc","reset-all","rethink"].includes(action.decision),
         "invalid_cascade","Expected a stopped cascade and an explicit owner choice");
@@ -578,7 +597,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       break;
     }
     case "extend_qc_budget": {
-      const t=taskById(instance,action.taskId);
+      const t=interventionTarget(instance,action.taskId);
       invariant(t.spec.kind==="implementation"&&["needs_human","held"].includes(t.status),
         "invalid_transition","Extend QC budget only for a held or exhausted implementation");
       invariant(Number.isSafeInteger(action.maxRounds)&&action.maxRounds<=100&&
@@ -593,6 +612,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
     }
     case "integrate": {
       const t = taskById(instance, action.taskId);
+      invariant(t.status !== "passed" || hasCurrentPass(instance,t), "stale_qc", "QC PASS belongs to a different attempt");
       invariant(canPropagate(instance,t.spec.id),"comparison_pending","Only the selected candidate can integrate");
       invariant(t.spec.systemPurpose!=="final-integration", "final_merge_required",
         "Final integration requires exact GitHub MERGED proof, not local integration");

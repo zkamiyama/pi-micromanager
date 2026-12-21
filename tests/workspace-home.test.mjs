@@ -203,7 +203,7 @@ test("A held diagnosis requires explicit resolution and a verified pass before a
     status: "held",
     attempts: 2,
     qcRounds: 2,
-    lastQc: { verdict: "rework" },
+    lastQc: { runId: "qc-s-2", attempt: 2, verdict: "fail" },
   };
   const state = {
     auto: { enabled: false, config: { maxAttempts: 4 } },
@@ -219,6 +219,7 @@ test("A held diagnosis requires explicit resolution and a verified pass before a
           status: "activated",
           targetTaskId: "s",
           synthesisTaskId: "report",
+          afterQcRunId: "qc-s-2",
         },
       ],
     },
@@ -237,6 +238,9 @@ test("A held diagnosis requires explicit resolution and a verified pass before a
   assert.deepEqual(choices(), ["rework"]);
   impl.lastQc.verdict = "pass";
   assert.deepEqual(choices(), ["accept_pass", "rework"]);
+  impl.lastQc.attempt = 1;
+  assert.deepEqual(choices(), ["rework"]);
+  impl.lastQc.attempt = 2;
   impl.qcRounds = 3;
   assert.deepEqual(choices(), ["accept_pass", "extend"]);
 });

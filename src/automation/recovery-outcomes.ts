@@ -1,3 +1,4 @@
+import { hasCurrentPass } from "../core/future-plan.js";
 /** Read-only observations for one workflow. A later pass does not establish
  * that recovery caused it, or that a queued reminder was ever delivered. */
 import { internalRunId } from "../core/identifiers.js";
@@ -81,7 +82,7 @@ export function verifiedPasses(
     const { id } = task.spec, qc = task.lastQc;
     if (task.spec.kind !== "implementation" || !affected.has(id) ||
         !["passed","integrated"].includes(task.status) || qc?.verdict !== "pass" ||
-        qc.attempt !== task.attempts || qc.attempt < 1 ||
+        !hasCurrentPass(workflow,task) ||
         !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(qc.headSha)) continue;
     try {
       const writer = receipt(internalRunId("impl",id,qc.attempt),id,qc.attempt,"implementation");
