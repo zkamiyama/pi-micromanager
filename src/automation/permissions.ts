@@ -10,7 +10,7 @@ import {permissionDecision,type PermissionAction} from "../core/permissions.js";
 import type {AutopilotLedger,PublicationConfig} from "./ledger.js";
 import {automationScope} from "./ledger.js";
 
-export type ApprovalState="pending"|"approved"|"rejected";
+export type ApprovalState="pending"|"approved"|"rejected"|"stale";
 export interface ApprovalRequest {
   id:string;workflowId:string;taskId:string;
   action:PermissionAction;runId:string;headSha:string;
@@ -41,6 +41,13 @@ function commitSubject(taskId:string,runId:string,revision:number,workspaceId:st
   return createHash("sha256").update(JSON.stringify([
     "git.commit",taskId,runId,revision,workspaceId])).digest("hex");
 }
+/** Leave historical decisions intact. Derive stale requests on read so existing
+ * ledgers need no migration and a read never writes a decision for the owner. */
+function approvalState(row:ApprovalRow,revision:number):ApprovalState{
+  if(row.state==="pending"&&row.action==="git.commit"&&
+    commitSubject(row.taskId,row.runId,revision,row.target)!==row.fingerprint)return "stale";
+  return row.state;
+}
 function integrationSubject(sourceId:string,runId:string,sha:string,
   targetTaskId:string,targetWorkspaceId:string,targetHead:string):string{
   return createHash("sha256").update(JSON.stringify([
@@ -70,15 +77,20 @@ export class PermissionLedger {
   close():void{this.db.close();}
   /** Retention must not miss an older approval outside the public 100-row page. */
   hasPending(p:string,o:string,workflowId:string):boolean{
-    this.workflows.get(p,o,workflowId);
-    return Boolean(this.db.prepare("SELECT 1 FROM workflow_approvals WHERE scope=? AND workflow_id=? AND state='pending' LIMIT 1")
-      .get(automationScope(p,o),workflowId));
+    const {revision}=this.workflows.get(p,o,workflowId);
+    const pending=this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals"+
+      " WHERE scope=? AND workflow_id=? AND state='pending'")
+      .iterate(automationScope(p,o),workflowId);
+    for(const row of pending)
+      if(approvalState(row as unknown as ApprovalRow,revision)==="pending")return true;
+    return false;
   }
   list(p:string,o:string,workflowId:string):ApprovalRequest[]{
-    this.workflows.get(p,o,workflowId);
-    return this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals"+
+    const {revision}=this.workflows.get(p,o,workflowId);
+    const rows=this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals"+
       " WHERE scope=? AND workflow_id=? ORDER BY created_at DESC LIMIT 100")
-      .all(automationScope(p,o),workflowId) as unknown as ApprovalRequest[];
+      .all(automationScope(p,o),workflowId) as unknown as ApprovalRow[];
+    return rows.map(row=>({...row,state:approvalState(row,revision)}));
   }
   /** The commit permission is admitted before a fresh implementation attempt,
    * not after code has already been changed. A newer Workflow revision

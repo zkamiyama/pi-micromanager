@@ -98,14 +98,22 @@ test("F05/F10: workflow ownership and unsealed leases are not UI-list-limited",(
   }finally{reg.close();rmSync(dir,{recursive:true,force:true});}
 });
 
-test("F09: every enabled scheduler record survives 200 newer disabled configs",()=>{
+test("F09: every enabled scheduler record survives 200 newer disabled configs",(t)=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.parse(at)});
   const dir=root(),ledger=new AutopilotLedger(join(dir,"ledger.sqlite"));
   try{
     ledger.save("p","o","older",config);
     ledger.setStatus("p","o","older",true,"running");
     for(let i=0;i<205;i++)ledger.save("p","o","disabled-"+i,config);
-    assert.equal(ledger.list().some(x=>x.workflowId==="older"),false);
+    const visible=ledger.list();
+    assert.equal(visible.length,200);
+    assert.equal(visible[0].workflowId,"disabled-204");
+    assert.equal(visible.at(-1).workflowId,"disabled-5");
+    assert.equal(visible.some(x=>x.workflowId==="older"),false);
     assert.equal(ledger.listEnabled().some(x=>x.workflowId==="older"),true);
+    t.mock.timers.tick(1);
+    ledger.setStatus("p","o","older",true,"updated");
+    assert.equal(ledger.list()[0].workflowId,"older");
   }finally{ledger.close();rmSync(dir,{recursive:true,force:true});}
 });
 test("F08: once prepared, CAS retry keeps the original verification receipt",()=>{

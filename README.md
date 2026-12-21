@@ -12,12 +12,33 @@ Manage Pi agents across Git repositories, follow their work in a live graph and 
 | Connect existing repositories | [Workspace configuration](docs/INSTALL.md#use-your-own-repositories) |
 | Use the PI WEB plugin | [Plugin installation](#development) |
 
+## Antigravity CLI workers (experimental)
+
+In a multi-project workspace, authenticate a trusted `agy` interactively first. Set `agyWorker` to its canonical absolute executable path outside Studio, repositories and state. Append `{"provider":"agy","model":"default"}` to the existing `models` array. If this is entry 1 (the second model), the following workspace fragment selects it for implementation and keeps review on the first Pi model. Reverse the indexes for Antigravity QC. Leave planner and architect on Pi.
+
+```json
+{
+  "agyWorker": "/home/owner/.local/bin/agy",
+  "defaults": {
+    "requireDistinctQc": true,
+    "roles": { "implementer": { "model": 1 }, "qc": { "model": 0 } }
+  }
+}
+```
+
+The trusted CLI runs as the local owner outside the sandbox. Each turn starts a separate tool-free agent and sends system instructions, messages, tool definitions and results, potentially including source code, to Antigravity. Its account, default model, retention and billing apply. Pi reasoning settings do not select the CLI model. Numeric SDK rate placeholders do not measure CLI charges. Distinct profiles cannot guarantee different underlying models.
+
+The [CLI](https://antigravity.google/docs/cli/headless/) must emit an initial request-review event with an empty tool list before receiving input. Native tools and unsupported versions fail closed. Pi Durable validates each proposed action, applies the existing sandbox and approval policy, and gives review sessions read-only tools. Test the account on a disposable repository before regular use.
+
 ## Multi-project Studio
 
 On Linux or WSL, install Node.js 22.19+, Git, Bubblewrap and Pi. Run `npm ci` and `npm run build`. Sign in with Pi and adapt [workspace.json](examples/workspace.json) to your own absolute paths. Start with `npm run studio -- /absolute/path/to/workspace.json` and open the private URL printed in the terminal. Keep the fragment secret.
 
+- Open the model name in Home to choose **Models** or **Accounts**. Only entries from the owner's `models` list appear. Choose defaults or a specific project. Saving a project pins all four roles for future tasks. Existing workflows retain their profiles. Editing the model list, initial defaults or project profiles resets the saved choices at the next start.
+- For sign-in, set `modelAuthFile` to an existing, private Pi credential file outside the project, state and Studio directories. Use a separate owner-only file containing `{}` for a fresh account. A saved credential indicates storage only. Check your provider's third-party billing before starting work. Replacing a credential can affect active work using the same file. Use Pi directly for providers with multi-field setup.
 - The house opens the workspace chat and inbox. Select a project for context, describe changes across projects and inspect each proposed destination and dependency before choosing **Start**. **Manual** prepares a single task without calling the planner.
 - The planner sends the request, recent chat context, project IDs and task summaries to the selected planner model. Starting tasks may incur further charges. The planner cannot grant permissions. Review each commit request individually. Git integration and publication are separate from task completion.
+- Optional [Antigravity CLI](https://antigravity.google/docs/cli/headless) for Home previews only. Sign in interactively with `agy`, then set the top-level `"agyPlanner": "/absolute/path/to/agy"` in your private workspace JSON. Use a trusted CLI and account. Studio sends the same planning context to Antigravity, which may retain history and incur charges. The CLI runs in a temporary folder under your account, outside the worker sandbox. It must report an empty tool list and request-review mode before receiving context. Unsupported versions or extra tools stop the request. Remove the setting to restore Pi planning. Pi still runs the actual tasks and QC.
 - For existing repositories set `projects` to a map such as `{"alpha":"/home/owner/code/alpha"}`. Omit `newProjectRoot` to forbid creation. Use disjoint directories for existing repositories, Studio, private state and new projects. State and creation directories must be owner-only (0700). Use a separate state directory per configuration. Keep the Pi auth file private and outside these roots.
 - Drag a node, scroll to zoom and double-click to maximize. Use **Now** to steer a running session or **Next** to queue a follow-up. Project and task records survive restart. Workspace chat, drafts and unstarted plans last only for the page session. Activity shows recent records (up to 60 per session). A task may have a separate QC run. The default Node profile requires a witnessed failing test, green rerun, sandboxed `node --test` and independent cited QC. See [quality profiles, Python, Lean and evidence](docs/adr/0022-workspace-quality.md) for role and project configuration.
 - Run `npm run test:studio` for browser tests. With explicit account authorization, `node tests/workspace-browser.mjs --use-luna` uses the signed-in owner's model to plan two temporary repositories, checks the UI and rejects one pending request. It removes the temporary repositories after the test.
@@ -101,6 +122,8 @@ The older preview-before-approval Sol workflow remains available. See
 
 ## Architecture and ADRs
 
+[Autonomy review and regression scenarios](docs/AUTONOMY_REVIEW.md)
+
 Product/runtime/deployment ownership and the #36–#38 work split: [ADR-0018](docs/adr/0018-runtime-deployment-and-evidence-ownership.md).
 
 Issue-by-issue product-layer decisions, alternatives, ownership and acceptance gates for #2/#3/#4/#5/#36/#37/#86/#89: [ADR-0019](docs/adr/0019-bounded-product-capabilities-and-issue-disposition.md). Design adoption is not implementation or deployment completion.
@@ -131,6 +154,8 @@ turn completion/retry, and reentrant scheduler admission. See the
 These are deterministic mocked-Pi and core SQLite tests; the existing CI
 also exercises disposable real Git Worktrees and GitHub publication
 mocks. They do **not** replace authenticated PI WEB host soak tests.
+
+For [matched recovery evaluations](docs/RECOVERY_EVALUATION.md), compare verified offline snapshots of the same tasks and retain missing or incomplete trials in the report.
 
 ## Development
 

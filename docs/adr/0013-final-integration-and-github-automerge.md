@@ -59,7 +59,11 @@ enabling `managedWorktrees` alone never enables GitHub auto-merge.
 2. An idempotent `prepare_final_integration` Workflow command
    atomically appends **one** system-marked `mm-final-integration`
    Task to the DAG, depending on every original implementation's
-   QC PASS (and every other Task's completion).
+   QC PASS and every other Task's completion. The scheduler and host
+   recheck these dependencies when constructing and verifying the Git
+   merge list. A completed diagnosis or synthesis satisfies its completion
+   gate without adding a commit. Only approved implementation Tasks
+   supply commit SHAs, in dependency order.
 3. The existing Autopilot engine opens a **fresh implementation Pi
    Session** in the dedicated final Worktree. Its prompt supplies the
    exact frozen QC source SHA list and requires Git merges, conflict
@@ -121,6 +125,11 @@ or claim to have merged.
 
 ## Limits and scope
 
+- Configuration and Start reserve one of the 512 graph slots for the
+  final Task. The control plane includes pending interventions when
+  checking this limit. A planning request needs up to five slots, and an
+  armed plan needs one per investigator plus one for synthesis. Replaying
+  an accepted command uses its receipt without reserving more slots.
 - This is **not** a replacement for PI WEB Session sandboxing.
   `ask/deny` constrain Micromanager's own host executor, not
   arbitrary Pi tool subprocesses; stricter credential isolation

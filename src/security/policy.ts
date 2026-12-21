@@ -1,3 +1,4 @@
+import {validateAgyWorker} from "./agy-worker.js";
 /** Host-owned settings: never accept a Workflow's assertion of isolation. */
 import {realpathSync} from "node:fs";
 import {validateModelAuthFile} from "./auth-source.js";
@@ -10,6 +11,7 @@ export interface ProductionPolicy {
   publication:Array<{repository:string;baseBranch:string}>;limits:RunLimits;
   maxCommandMs:number;maxWorkspaceBytes:number;storage:StorageLimits;diagnostics:TestDiagnosticPolicy;
   modelAuthFile?:string;
+  agyWorker?:string;
   localRetention?:{maxBytes:number;maxAgeDays:number;autoReclaimWorktrees:boolean};
 }
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
@@ -23,10 +25,15 @@ function bound(v:unknown,d:number,min:number,max:number):number{
 export function isWithin(root:string,path:string):boolean{
   const rel=relative(root,path);return !rel||rel!==".."&&!rel.startsWith(".."+sep)&&!isAbsolute(rel);
 }
+export function parseProductionLimits(value:unknown):RunLimits{
+  if(value!==undefined&&(!object(value)||Object.keys(value).some(k=>!Object.hasOwn(DEFAULT_LIMITS,k))))
+    throw new Error("Unknown production budget field");
+  return validateRunLimits({...DEFAULT_LIMITS,maxConcurrentRuns:4,...(value as Partial<RunLimits>??{})});
+}
 export function parseProductionPolicy(value:unknown):ProductionPolicy|undefined{
   if(value===undefined)return;
   if(!object(value)||(value.mode!=="production"&&value.mode!=="local-owner"))throw new Error("Explicit host production policy required");
-  if(Object.keys(value).some(k=>!["mode","projectRoots","models","publication","limits","maxCommandMs","maxWorkspaceBytes","storage","diagnostics","modelAuthFile","localRetention"].includes(k)))
+  if(Object.keys(value).some(k=>!["mode","projectRoots","models","publication","limits","maxCommandMs","maxWorkspaceBytes","storage","diagnostics","modelAuthFile","agyWorker","localRetention"].includes(k)))
     throw new Error("Unknown production policy field");
   if(!Array.isArray(value.projectRoots)||!value.projectRoots.length||value.projectRoots.length>32)
     throw new Error("Production requires 1..32 explicit project roots");
@@ -49,9 +56,7 @@ export function parseProductionPolicy(value:unknown):ProductionPolicy|undefined{
       baseBranch.endsWith("/")||baseBranch.endsWith(".")||baseBranch.endsWith(".lock"))throw new Error("Unsafe publication destination");
     return {repository,baseBranch};
   });
-  if(value.limits!==undefined&&(!object(value.limits)||Object.keys(value.limits).some(k=>!Object.hasOwn(DEFAULT_LIMITS,k))))
-    throw new Error("Unknown production budget field");
-  const limits=validateRunLimits({...DEFAULT_LIMITS,maxConcurrentRuns:4,...(value.limits as Partial<RunLimits>??{})});
+  const limits=parseProductionLimits(value.limits);
   const local=value.mode==="local-owner";
   if(!local&&value.localRetention!==undefined)throw new Error("Local retention requires explicit local-owner profile");
   const rawRetention=value.localRetention??{};
@@ -63,9 +68,14 @@ export function parseProductionPolicy(value:unknown):ProductionPolicy|undefined{
     maxAgeDays:bound(rawRetention.maxAgeDays,30,1,365),
     autoReclaimWorktrees:rawRetention.autoReclaimWorktrees!==false,
   }:undefined;
+  if(value.agyWorker!==undefined&&!local)throw Error("agyWorker requires local-owner mode");
+  const agyWorker=value.agyWorker===undefined?undefined:validateAgyWorker(value.agyWorker,projectRoots);
+  if(models.some(m=>m.provider==="agy"&&(!agyWorker||m.model!=="default")))
+    throw Error("Antigravity roles require agyWorker and agy/default");
   const modelAuthFile=value.modelAuthFile===undefined?undefined:
     validateModelAuthFile(value.modelAuthFile,projectRoots);
   return {mode:value.mode,projectRoots,models,publication,limits,...(localRetention?{localRetention}:{}),storage:parseStorageLimits(value.storage),diagnostics:parseTestDiagnosticPolicy(value.diagnostics),
+    ...(agyWorker?{agyWorker}:{}),
     ...(modelAuthFile?{modelAuthFile}:{}),
     maxCommandMs:bound(value.maxCommandMs,60_000,1000,120_000),
     maxWorkspaceBytes:bound(value.maxWorkspaceBytes,512*1024*1024,1024*1024,4*1024*1024*1024)};
@@ -84,8 +94,9 @@ export function assertProductionConfig(policy:ProductionPolicy,config:unknown,de
   if(!object(config)||config.runtime!=="durable")throw new Error("Production requires the isolated Durable runtime");
   if(!object(config.test)||config.test.execution!=="sandbox")throw new Error("Production forbids trusted-host verification");
   if(!object(config.models))throw new Error("Production model profiles required");
-  for(const raw of Object.values(config.models)){
+  for(const [role,raw] of Object.entries(config.models)){
     if(!object(raw))throw new Error("Invalid model profile");
+    if(raw.provider==="agy"&&role!=="implementer"&&role!=="qc")throw Error("Unsupported agy role");
     assertProductionModel(policy,{provider:text(raw.provider,120),model:text(raw.model,160)});
   }
   if(!object(definition))throw new Error("Production Workflow required");

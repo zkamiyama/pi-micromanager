@@ -69,3 +69,17 @@ test('Task-scoped hold survives SQLite restart and command-ID replays', () => {
     assert.equal(store.get('p', 'w', 'example').amendments.length, 1);
   } finally { store?.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('Workflow list breaks same-millisecond ties by newest insertion within its scope', () => withStore(store => {
+  const at = '2026-12-21T00:00:00.000Z';
+  for (let i = 0; i <= 100; i++) {
+    store.create('p', 'w', { ...def(), id: 'wf-' + String(i).padStart(3, '0') }, at);
+  }
+  store.create('p', 'other', def(), at);
+  const rows = store.list('p', 'w');
+  assert.equal(rows.length, 100);
+  assert.equal(rows[0].definition.id, 'wf-100');
+  assert.equal(rows.at(-1).definition.id, 'wf-001');
+  store.act('p', 'w', 'wf-000', 0, 'start', {type:'start', taskId:'test'}, '2026-12-21T00:00:00.001Z');
+  assert.equal(store.list('p', 'w')[0].definition.id, 'wf-000');
+}));

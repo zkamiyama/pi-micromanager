@@ -70,6 +70,14 @@ try {
       tdd === "node"
         ? 'import test from "node:test";import fs from "node:fs";import assert from "node:assert/strict";test("source",()=>assert.equal(fs.existsSync("source"),true));'
         : 'import unittest, os\nclass Test(unittest.TestCase):\n def test_source(self): self.assertTrue(os.path.exists("source"))\n';
+    if (tdd === "node") {
+      await write(
+        file,
+        body + 'test("setup", () => { throw Error("missing fixture"); });',
+      );
+      await assert.rejects(call("mm_red"), /assertion/);
+      await assert.rejects(write("source", "pass"), /mm_red/);
+    }
     await write(file, body);
     await call("mm_red");
     await write("source", "pass");

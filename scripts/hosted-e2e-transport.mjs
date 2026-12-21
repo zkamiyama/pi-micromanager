@@ -69,7 +69,8 @@ export function wrapAcceptanceExec(exec,trial){
    count('createCalls');
    if(trial.mode==='rehearsal'){
     state=update(s=>{s.pr={number:1,url:'https://github.com/'+trial.repository+'/pull/1',headRefName:trial.head,
-      baseRefName:trial.base,headRefOid:s.headSha,isDraft:true,state:'OPEN',autoMergeRequest:null};s.prNumber=1;});
+      baseRefName:trial.base,headRefOid:s.headSha,isCrossRepository:false,
+      body:args[args.indexOf('--body')+1],isDraft:true,state:'OPEN',autoMergeRequest:null};s.prNumber=1;});
     return ok(state.pr.url+'\n');
    }
    return mutate(request);

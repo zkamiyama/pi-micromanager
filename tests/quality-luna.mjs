@@ -1,20 +1,42 @@
 // Opt-in paid acceptance. The only permission covers one synthetic commit on a temporary repository.
-import { workspace } from "../studio/workspace.mjs";
 import { execFileSync } from "node:child_process";
-import { openStudio } from "../studio/server.mjs";
-import { chromium } from "playwright";
 import {
   mkdtempSync,
   rmSync,
   mkdirSync,
   writeFileSync,
   readFileSync,
+  existsSync,
+  realpathSync,
+  statSync,
 } from "node:fs";
 import { tmpdir, homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { snapshotState } from "../dist/security/offline-backup.js";
 import assert from "node:assert/strict";
-if (!process.argv.includes("--use-luna"))
-  throw Error("Explicit --use-luna required");
+const [approve, flag, destination, ...extra] = process.argv.slice(2);
+if (approve !== "--use-luna") throw Error("Explicit --use-luna required");
+if (flag !== undefined) {
+  // Reject malformed capture options before starting any billed calls.
+  if (
+    flag !== "--snapshot" ||
+    !destination ||
+    extra.length ||
+    !isAbsolute(destination) ||
+    resolve(destination) !== destination ||
+    realpathSync(dirname(destination)) !== dirname(destination) ||
+    existsSync(destination) ||
+    !statSync(dirname(destination)).isDirectory() ||
+    statSync(dirname(destination)).mode & 0o077 ||
+    statSync(dirname(destination)).uid !== process.getuid()
+  )
+    throw Error(
+      "Use --snapshot with a fresh absolute target in a private directory",
+    );
+}
+const { workspace } = await import("../studio/workspace.mjs");
+const { openStudio } = await import("../studio/server.mjs");
+const { chromium } = await import("playwright");
 const d = mkdtempSync(join(tmpdir(), "quality-luna-"));
 const project = "fixture",
   workflowId = "wk-check-0";
@@ -45,7 +67,14 @@ try {
     execFileSync("/usr/bin/git", args, {
       cwd: root,
       stdio: "pipe",
-      env: { HOME: d, PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1" },
+      env: {
+        HOME: d,
+        PATH: "/usr/bin:/bin",
+        GIT_CONFIG_NOSYSTEM: "1",
+        // A fresh fixture must start at the same commit in both study arms.
+        GIT_AUTHOR_DATE: "2000-01-01T00:00:00Z",
+        GIT_COMMITTER_DATE: "2000-01-01T00:00:00Z",
+      },
     });
   git("init", "-q", "-b", "main");
   const bug = "export const inc = n => n - 1;\n";
@@ -196,6 +225,18 @@ try {
     process.env.MM_LEAN_ROOT ? "with Lean" : "",
   );
 } finally {
-  await w?.close();
-  rmSync(d, { force: true, recursive: true });
+  try {
+    await w?.close();
+    const state = join(cfg.state, "host-" + project);
+    if (destination && existsSync(state)) {
+      const receipt = await snapshotState(
+        state,
+        destination,
+        "Matched recovery evaluation",
+      );
+      console.log(JSON.stringify({ workflowId, digest: receipt.digest }));
+    }
+  } finally {
+    rmSync(d, { force: true, recursive: true });
+  }
 }

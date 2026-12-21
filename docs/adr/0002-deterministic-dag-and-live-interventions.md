@@ -70,6 +70,21 @@ Implemented: validated static DAG, capacity limits, pure state transitions, boun
 
 Not yet implemented: actual Pi dispatch, lease expiry/recovery, evidence snapshots, human-authored policy attribution, cross-process reaper, observable worktree/merge gates, automatic retries/escalation, conditional DAG replan editor, full audit retention. The UI clearly labels simulation mode.
 
+## Workflow creation retries
+
+The store records a digest of the parsed original definition in a revision-zero
+receipt in the same transaction as creation. Retrying that definition in the
+same scope returns the current revision, including any holds and generated
+Tasks. A changed definition still conflicts. Action command IDs cannot claim
+the internal creation receipt.
+
+Older rows have no creation receipt. For those rows the store checks the
+original definition by excluding the system finalizer and the nodes owned
+by activated or completed amendments. Each generated diagnosis and synthesis
+must match its saved parent. Inconsistent ownership prevents replay. User
+Tasks retain their original order and identity even if their names resemble
+generated IDs. Reading a legacy workflow does not rewrite it.
+
 ## Test scenarios
 
 - Reject cycles and missing dependencies.

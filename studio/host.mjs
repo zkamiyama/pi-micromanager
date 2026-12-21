@@ -1,3 +1,4 @@
+import { qualityHistory } from "./quality-history.mjs";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
@@ -8,6 +9,8 @@ import { createControlPlane } from "../dist/pi-web/control-plane.js";
 import { guardedHostExecution } from "../dist/security/host-execution.js";
 import { parseProductionPolicy, isWithin } from "../dist/security/policy.js";
 import { assertWorkspaceBoundary } from "../dist/security/workspace-boundary.js";
+import { AgentRegistry } from "../dist/runtime/registry.js";
+import { isDurableSession } from "../dist/runtime/durable-runner.js";
 import { gitValue } from "../dist/automation/git.js";
 import { AutopilotLedger, automationScope } from "../dist/automation/ledger.js";
 
@@ -177,46 +180,7 @@ export async function localHost({ project, state, ...settings }, notify) {
         return r.workspace;
       },
       async metrics() {
-        const runs = await request("agents.list", { view: "all" });
-        const ledger = new AutopilotLedger(
-          join(dataDirectory, "autopilot.sqlite"),
-        );
-        try {
-          const revisions = new Map();
-          for (const b of runs) {
-            if (b.phase !== "sealed" || !["implementer", "qc"].includes(b.seat))
-              continue;
-            const ver = ledger.findLaunch(b)?.contract?.version;
-            if (
-              !ver ||
-              !b.evidenceRef ||
-              ledger.evidence(b)?.ref !== b.evidenceRef
-            )
-              continue;
-            const op = ledger.preparedTransition(b)?.action;
-            const row = revisions.get(ver) ?? {
-              version: ver,
-              attempts: 0,
-              green: 0,
-              reviews: 0,
-              passed: 0,
-              inconclusive: 0,
-            };
-            if (op?.type === "implementation_finished") {
-              row.attempts++;
-              if (op.testsPassed) row.green++;
-            }
-            if (op?.type === "qc_finalized") {
-              row.reviews++;
-              if (op.verdict === "pass") row.passed++;
-              if (op.verdict === "inconclusive") row.inconclusive++;
-            }
-            revisions.set(ver, row);
-          }
-          return [...revisions.values()];
-        } finally {
-          ledger.close();
-        }
+        return qualityHistory(dataDirectory, id, main.id);
       },
       async inspect(workflowId, taskId) {
         const workflow = await request("get", workflowId);
@@ -270,19 +234,55 @@ export async function localHost({ project, state, ...settings }, notify) {
         }
       },
       async diff(workflowId, runId) {
-        const runs = await request("agents.list", { view: "all" });
-        const run = runs.find(
-          (r) => r.workflowId === workflowId && r.runId === runId,
+        const wf = await request("get", workflowId);
+        // The project activity feed is capped and may omit earlier reviews.
+        const agents = new AgentRegistry(join(dataDirectory, "agents.sqlite"));
+        let run;
+        try {
+          run = agents.getRun(id, main.id, workflowId, runId);
+        } finally {
+          agents.close();
+        }
+        if (
+          run?.seat !== "qc" ||
+          run.phase !== "sealed" ||
+          !run.evidenceRef ||
+          !isDurableSession(run.sessionId) ||
+          wf.tasks[run.taskId]?.spec.kind !== "implementation"
+        )
+          throw Error("A sealed QC run is required");
+
+        // A later attempt can replace lastQc while a review is open.
+        // Only this session's sealed transition identifies the requested SHA.
+        const ledger = new AutopilotLedger(
+          join(dataDirectory, "autopilot.sqlite"),
         );
-        if (!run) throw Error("Unknown run");
+        let sha;
+        try {
+          const evidence = ledger.evidence(run);
+          const prepared = ledger.preparedTransition(run);
+          const action = prepared?.action;
+          if (
+            evidence?.ref !== run.evidenceRef ||
+            evidence.sessionId !== run.sessionId ||
+            evidence.kind !== "qc" ||
+            prepared?.kind !== "qc" ||
+            evidence.text !== prepared.details ||
+            action?.type !== "qc_finalized" ||
+            action.runId !== runId ||
+            action.taskId !== run.taskId ||
+            typeof action.headSha !== "string" ||
+            !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(action.headSha)
+          )
+            throw Error("QC commit unavailable");
+          sha = action.headSha;
+        } finally {
+          ledger.close();
+        }
         const ws = (
           await lookup({ projectId: id, workspaceId: run.workspaceId })
         ).workspace;
         if (ws.isMain) throw Error("No isolated worktree");
-        const wf = await request("get", workflowId);
-        const sha = wf.tasks[run.taskId]?.lastQc?.headSha;
-        if (!sha || !/^[0-9a-f]{40,64}$/.test(sha))
-          throw Error("QC commit unavailable");
         return (
           await gitValue(safe, ws.path, [
             "show",

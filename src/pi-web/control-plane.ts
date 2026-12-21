@@ -21,7 +21,7 @@ import { type RuntimeActivity, type RuntimeControl } from "../runtime/protocol.j
 import { AutopilotLedger, parseAutopilotConfig } from "../automation/ledger.js";
 import { QuickLaunchLedger, type QuickGoal } from "../automation/quick-launch.js";
 import {linearizeImplementationDag} from "../automation/dag-linearization.js";
-import {validateExecutionPlan} from "../automation/admission.js";
+import {assertFinalizationCapacity,validateExecutionPlan} from "../automation/admission.js";
 import {newWorkflow} from "../core/workflow.js";
 import { AutopilotEngine } from "../automation/engine.js";
 import { createHostExecutor } from "../automation/host-port.js";
@@ -818,10 +818,12 @@ const plugin:PiWebServerPlugin={
               !["request_intervention","cancel_amendment","resume_after_diagnosis","extend_qc_budget"].includes(action.type))
               throw new WorkflowError("autopilot_owns_transition",
                 "Autopilot owns real Task/QC transitions; simulation commands cannot overwrite its history");
-            if(action.type==="request_intervention"){
-              const current=store.get(p,o,workflowId);
-              if(ledger.get(p,o,workflowId)?.config.finalization&&!current.tasks["mm-final-integration"]&&current.definition.tasks.length+6>512)
-                throw new Error("Reserve diagnosis and final integration Task slots before intervention");
+            if ((action.type === "request_intervention" || action.type === "arm_diagnosis") &&
+                ledger.get(p,o,workflowId)?.config.finalization &&
+                !store.wasApplied(p,o,workflowId,id(input.commandId))) {
+              const incoming = action.type === "arm_diagnosis" && Array.isArray(action.agents)
+                ? action.agents.length + 1 : 5;
+              assertFinalizationCapacity(store.get(p,o,workflowId), incoming);
             }
             if(action.type==="extend_qc_budget"&&(running||agents.hasUnsealedAutomatedRun(p,o,workflowId)))
               throw new Error("Pause and reconcile unsealed Runs before extending a QC budget");

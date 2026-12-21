@@ -1,3 +1,6 @@
+import {agyModels} from "./agy-model.js";
+import {validateAgyWorker} from "../security/agy-worker.js";
+import {ToolProgress,recoveryHint,cycleHint} from "./tool-progress.js";
 import {agentInstructions} from "../automation/quality.js";
 /** Pi Durable one-shot sessions. Runtime success is proved from committed input
  * outcomes, not merely from an idle Harness or a model-authored report. */
@@ -12,7 +15,8 @@ import {ModelRuntime} from "@earendil-works/pi-coding-agent";
 import type {Models} from "@earendil-works/pi-ai/models";
 import type {ModelThinkingLevel} from "@earendil-works/pi-ai";
 import {Harness,createRegistry,defineExtension,defineTool,watchEvents,
-  type AgentEvent,type AgentEventStream,type Conversation,type ToolRegistration} from "@earendil-works/pi-durable";
+  type AgentEvent,type AgentEventStream,type Conversation,type ToolExecutionApi,type ToolRegistration} from "@earendil-works/pi-durable";
+import {IdleWatch} from "./idle-watch.js";
 import {CodingTools} from "@earendil-works/pi-durable/tools";
 import {NodeExecutionEnv} from "@earendil-works/pi-durable/env/node";
 import {openNodeSqliteStorage} from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -25,7 +29,7 @@ import {productionPolicy,assertProductionModel} from "../security/policy.js";
 import {validateModelAuthFile} from "../security/auth-source.js";
 import {verifyQuality} from "./quality-checks.js";
 import {productionTools} from "./production-tools.js";
-import {sandboxExec,inspectSandboxWorkspace} from "../security/sandbox.js";
+import {sandboxExec,type SandboxLimits} from "../security/sandbox.js";
 import {reportTools} from "./durable-reports.js";
 import {withModelBudget} from "../security/model-boundary.js";
 import {validateDiagnosticBudget} from "../core/automatic-diagnosis.js";
@@ -51,8 +55,9 @@ interface DurableCallbacks {
   wake(binding:AgentBinding):void;
 }
 type Active={
+  idle:IdleWatch;
   harness:Awaited<ReturnType<typeof Harness.open>>;root:Conversation;stream:AgentEventStream;
-  binding:AgentBinding;closed:boolean;verified:boolean;finishing:boolean;seq:number;text:string;
+  progress:ToolProgress;binding:AgentBinding;closed:boolean;verified:boolean;finishing:boolean;seq:number;text:string;
   abortRequested:boolean;completion:Promise<void>|undefined;timer:ReturnType<typeof setTimeout>|undefined;
 };
 const ID=/^durable:([a-f0-9]{64})$/;
@@ -159,11 +164,16 @@ export class DurableRunHost {
     if(!this.modelsPromise)this.modelsPromise=createDurableModels(authFile).catch(error=>{this.modelsPromise=undefined;throw error;});
     return this.modelsPromise;
   }
-  private async validatedModels(model:ModelProfile):Promise<Models>{
+  private async validatedModels(model:ModelProfile,kind:DurableKind):Promise<Models>{
     const levels=new Set(["off","minimal","low","medium","high","xhigh","max"]);
     if(model.effort!==undefined&&!levels.has(model.effort))throw new Error("Unsupported Pi Durable thinking level: "+model.effort);
     const production=productionPolicy(this.options.dataDirectory);
     if(production)assertProductionModel(production,model);
+    if(model.provider==="agy"){
+      if(production?.mode!=="local-owner"||!production.agyWorker||model.model!=="default"||
+        (kind!=="implementation"&&kind!=="qc"))throw Error("Antigravity worker role not admitted");
+      return agyModels(validateAgyWorker(production.agyWorker,[...production.projectRoots,this.options.dataDirectory]));
+    }
     const models=await this.configuredModels();
     if(!models.getModel(model.provider,model.model))throw new Error("Pi Durable model is not in the configured Pi catalog: "+model.provider+"/"+model.model);
     if(!this.options.models){
@@ -213,7 +223,7 @@ export class DurableRunHost {
     const found=this.active.get(sid);if(found&&!found.closed)return found;
     const opening=this.opening.get(sid);if(opening)return opening;
     const future=(async()=>{
-      const models=await this.validatedModels(model);
+      const models=await this.validatedModels(model,kind);
       if(this.closing)throw new Error("Durable host shutting down during open");
       const contract=this.safetyContract(r,canonical,kind,model,Date.parse(binding.createdAt));
       const record=this.safety.reserve(key,contract.fingerprint,contract.limits,Date.parse(binding.createdAt));
@@ -274,20 +284,69 @@ export class DurableRunHost {
       registry.install(defineExtension({name:"micromanager-durable-reports",tools:[provided,...(contractTool?[contractTool]:[]),...discovery]}));
       // Enforce at the actual executable boundary; hook exceptions can be
       // swallowed by the public SDK's observational hook dispatcher.
+      const progress=new ToolProgress(record.limits.maxRepeatedToolErrors);
+      const failedTool=(name:string,args:unknown,error:unknown,api:ToolExecutionApi)=>{
+        const decision=progress.failure(name,args,error);
+        if(!decision)return;
+        if(decision==="stop")this.safety.finish(key,"failed");
+        const text=decision==="cycle"?cycleHint:decision==="hint"?recoveryHint:"Repeated tool error limit reached. Inspect this Run before continuing.";
+        api.diagnostic({severity:decision==="stop"?"error":"warn",code:decision==="cycle"?"tool_error_cycle":"repeated_tool_error",message:text});
+        const live=this.active.get(sid),current=this.current(binding);
+        if(live&&!live.closed&&current?.sessionId===sid)
+          this.options.activity(current,{kind:"error",at:Date.now(),sequence:++live.seq,text});
+      };
+      const idleMs=record.limits.idleWarningMs??0;
+      const idle=new IdleWatch(idleMs,()=>{
+        const live=this.active.get(sid);
+        if(!live||live.idle!==idle||live.closed||this.closing||live.finishing||live.abortRequested)return;
+        // Activity is observational. A reporting error must never reject the
+        // provider call or change the authoritative outcome of a live Run.
+        try{
+          const current=this.current(binding);
+          if(current?.sessionId!==sid||current.phase!=="running"||current.abortRequested===1)return;
+          this.options.activity(current,{kind:"error",at:Date.now(),sequence:++live.seq,
+            text:"No model progress observed for "+idleMs+" ms. Check the active provider before intervening. The Run is still active."});
+        }catch{/* The normal supervisor remains responsible for terminal proof. */}
+      });
       const budgetedTools=(tools:readonly ToolRegistration[])=>tools.map(tool=>({
         ...tool,async execute(args:never,api:never,context:never){
           thisHost.assertLive();thisHost.safety.consume(key,"tool");
           const original=(context as {abortSignal?:AbortSignal}|undefined)?.abortSignal;
           const signal=original?AbortSignal.any([original,thisHost.stopSignal.signal]):thisHost.stopSignal.signal;
-          return tool.execute(args,api,withAbortSignal(signal,context));
+          let result;
+          idle.beginTool();
+          try{
+            result=await tool.execute(args,api,withAbortSignal(signal,context));
+          }catch(error){
+            if(!signal.aborted)failedTool(tool.name,args,
+              ["throw",error instanceof Error?error.message:String(error)],api);
+            throw error;
+          }finally{idle.endTool();}
+          if(!signal.aborted){
+            if(result.isError)failedTool(tool.name,args,["error",result.output,result.diagnostics],api);
+            else progress.reset();
+          }
+          return result;
         },
       })) as ToolRegistration[];
       const thisHost=this;
       registry.install(defineExtension({name:"micromanager-coding-tools",tools:budgetedTools(coding)}));
       registry.install(defineExtension({name:"micromanager-durable-reports",
         tools:budgetedTools([provided,...(contractTool?[contractTool]:[]),...discovery])}));
+      const workflowBudget={
+        limit:contract.limits.maxWorkflowModelRequests??0,
+        usage:{projectId:r.projectId,orchestraWorkspaceId:r.orchestraWorkspaceId,
+          workflowId:r.workflowId,seat:r.seat,kind,provider:model.provider,model:model.model},
+        members:()=>this.options.agents.listWorkflow(r.projectId,r.orchestraWorkspaceId,r.workflowId)
+          .filter(b=>isDurableSession(b.sessionId)).map(b=>sessionHash(b)),
+      };
       const harness=await Harness.open(await openNodeSqliteStorage(this.path(r)),{
-        models:withModelBudget(models,()=>{this.assertLive();this.safety.consume(key,"model");},contract.maxOutputTokens),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
+        models:withModelBudget(models,()=>{
+          this.assertLive();
+          const observe=this.safety.consume(key,"model",Date.now(),workflowBudget);
+          progress.nextRequest();
+          return observe;
+        },contract.maxOutputTokens),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
           stream:{maxRetries:0,timeoutMs:120_000},retry:{maxRetries:2},
           progress:{partialIntervalMs:100,outputIntervalMs:100}},
         env:({cwd})=>{
@@ -307,11 +366,13 @@ export class DurableRunHost {
           instructions:quality?.instructions??agentInstructions(kind,!!production),
         }});
         const stream=await watchEvents(harness,root.id,BACKGROUND_CONTEXT);
-        const live:Active={harness,root,stream,binding,closed:false,verified:false,finishing:false,
+        const live:Active={idle,harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
           seq:0,text:"",abortRequested:false,completion:undefined,timer:undefined};
         stream.start(async events=>{
           if(live.closed)return;
           for(const event of events){
+            if(event.type==="message_start"||event.type==="message_end"||
+              (event.type==="message_update"&&event.changes.length>0))idle.progress();
             const v=durableActivity(event,live.text,++live.seq);if(!v)continue;live.text=v.text;
             const b=this.current(binding);
             if(b?.sessionId!==sid||b.phase==="sealed"||b.phase==="failed")continue;
@@ -341,9 +402,10 @@ export class DurableRunHost {
   }
   private supervise(live:Active):Promise<void>{
     if(live.completion)return live.completion;
+    live.idle.start();
     live.completion=live.root.waitForIdle(BACKGROUND_CONTEXT).then(async()=>{
       if(live.closed||this.closing)return;
-      live.finishing=true;
+      live.idle.close();live.finishing=true;
       const b=live.binding,key=sessionHash(this.reservation(b));
       let current=this.current(b);
       if(!current||["sealed","settled","failed"].includes(current.phase))return;
@@ -372,6 +434,7 @@ export class DurableRunHost {
       }
       this.options.wake(current);
     }).catch(()=>{
+      live.idle.close();
       if(live.closed||this.closing)return;
       const current=this.current(live.binding);
       if(current?.sessionId&&!["settled","sealed","failed"].includes(current.phase)){
@@ -381,6 +444,13 @@ export class DurableRunHost {
     });
     return live.completion;
   }
+  // A saved conversation proves no capability of the current host.
+  // sandboxExec inspects the Workspace before starting the read-only probe.
+  private async checkSandbox(cwd:string,limits:SandboxLimits):Promise<void>{
+    const probe=await sandboxExec(cwd,["/bin/true"],true,limits,this.stopSignal.signal);
+    if(probe.exitCode!==0)throw new Error("Production sandbox preflight failed");
+    this.assertLive();
+  }
   async launch(spec:DurableLaunch):Promise<AgentBinding>{
     this.assertLive();
     const capacityPolicy=productionPolicy(this.options.dataDirectory);
@@ -389,17 +459,13 @@ export class DurableRunHost {
     if(this.closing)throw new Error("Durable host shutting down");
     if(this.options.agents.getRun(r.projectId,r.orchestraWorkspaceId,r.workflowId,r.runId))
       throw new Error("Durable Run already reserved; reconcile, never replay blindly");
-    await this.validatedModels(spec.model);
+    await this.validatedModels(spec.model,spec.kind);
     if(this.closing)throw new Error("Durable host shutting down");
     spec.assertAdmitted?.();
     if(!spec.prompt.trim()||spec.prompt.length>16000||!isAbsolute(spec.cwd)||realpathSync(spec.cwd)!==resolve(spec.cwd))
       throw new Error("Invalid bounded prompt or canonical Worktree");
     const production=productionPolicy(this.options.dataDirectory);
-    if(production){
-      inspectSandboxWorkspace(spec.cwd,production.maxWorkspaceBytes);
-      const probe=await sandboxExec(spec.cwd,["/bin/true"],true,production,this.stopSignal.signal);
-      if(probe.exitCode!==0)throw new Error("Production sandbox preflight failed");
-    }
+    if(production)await this.checkSandbox(spec.cwd,production);
     this.assertLive();spec.assertAdmitted?.();
     if(production)assertStorageAdmission(this.options.dataDirectory,production.storage);
     const startedAt=Date.now();
@@ -434,6 +500,7 @@ export class DurableRunHost {
       binding.effort&&binding.effort!==spec.model.effort)throw new Error("Recovery model identity changed");
     const live=await this.open(binding,spec.cwd,spec.kind,spec.model),key=sessionHash(spec.reservation);
     try{
+      if(capacityPolicy)await this.checkSandbox(spec.cwd,capacityPolicy);
       const entries=await live.root.entries({},1,undefined,BACKGROUND_CONTEXT);
       const inspection=await live.harness.inspect(BACKGROUND_CONTEXT);
       if(entries.items.length||inspection.tasks.length||inspection.submissions.length||live.verified)
@@ -475,9 +542,15 @@ export class DurableRunHost {
       });
       if(uncertain)throw new Error("Interrupted non-replay-safe Durable Tool requires human reconciliation");
       if(!this.safety.inputs(key).includes("mm:"+key))throw new Error("Legacy input inventory is unproved; no automatic replay");
-      if(inspection.tasks.length||inspection.submissions.length)this.safety.assertActive(key);
+      const pending=inspection.tasks.length>0||inspection.submissions.length>0;
+      if(pending){
+        const policy=productionPolicy(this.options.dataDirectory);
+        if(policy)await this.checkSandbox(cwd,policy);
+        if(live.closed)throw new Error("Durable Run stopped during recovery");
+        this.safety.assertActive(key);
+      }
       live.verified=true;
-      if(inspection.tasks.length||inspection.submissions.length){live.harness.resume();void this.supervise(live);return "running";}
+      if(pending){live.harness.resume();void this.supervise(live);return "running";}
       await this.supervise(live);
       const current=this.current(binding)!;
       return current.phase==="settled"||current.phase==="sealed"?"settled":"uncertain";
@@ -498,6 +571,7 @@ export class DurableRunHost {
       if(!text||text.length>16000||!text.trim())throw new Error("Bounded nonempty Durable message required");
       this.safety.trackInput(sessionHash(this.reservation(binding)),requestId);
       await live.root.submit({type:"input",content:text,requestId,whenBusy:action},BACKGROUND_CONTEXT);
+      live.progress.reset();live.idle.progress();
     }
     return {requestId,status:"ok",message:"Durable "+action+" admitted durably"};
   }
@@ -512,7 +586,7 @@ export class DurableRunHost {
     if(!binding.sessionId)return;
     const pending=this.stoppingRuns.get(binding.sessionId);if(pending)return pending;
     const live=this.active.get(binding.sessionId);if(!live){if(this.stopFailure)throw this.stopFailure;return;}
-    live.closed=true;if(live.timer)clearTimeout(live.timer);this.active.delete(binding.sessionId);
+    live.closed=true;live.idle.close();if(live.timer)clearTimeout(live.timer);this.active.delete(binding.sessionId);
     // A sealed Run remains a live shutdown obligation until close is proven.
     const flight=(async()=>{
       await live.stream.stop().catch(()=>{});
@@ -591,7 +665,7 @@ export class DurableRunHost {
     this.closeFlight=(async()=>{
       await Promise.allSettled([...this.opening.values()]);
       const closing=[...this.active.values()];
-      for(const live of closing){live.closed=true;if(live.timer)clearTimeout(live.timer);}
+      for(const live of closing){live.closed=true;live.idle.close();if(live.timer)clearTimeout(live.timer);}
       const results=await Promise.allSettled([
         ...this.stopping,
         ...closing.map(async live=>{
