@@ -19,12 +19,16 @@ export function validateExecutionPlan(workflow:WorkflowInstance,config:Autopilot
   const tasks=Object.values(workflow.tasks);
   const sources=tasks.filter(t=>t.spec.kind==="implementation"&&t.spec.systemPurpose!=="final-integration");
   const fail=(code:string,message:string):never=>{throw new WorkflowError(code,message);};
+  if(workflow.contests?.some(c=>!c.winner&&c.attemptLimit!==config.maxAttempts))
+    fail("attempt_limit","Resolve the comparison before changing attempt limits");
+  if(workflow.contests?.length&&(config.publication||config.finalization))
+    fail("local_only","Parallel comparisons require a local workflow without publication");
   if(sources.length>100)fail("workspace_capacity","At most 100 original implementation Workspaces are supported");
   if(config.finalization){
     if(sources.length<1||sources.length>64)fail("finalization_capacity","Final integration needs 1..64 source Tasks");
     assertFinalizationCapacity(workflow);
   }
-  if(config.managedWorktrees&&sources.length+(config.finalization?1:0)>(config.maxManagedWorktrees??32))
+  if(config.managedWorktrees&&new Set([...Object.keys(config.workspaces),...sources.map(t=>t.spec.id)]).size+(config.finalization?1:0)>(config.maxManagedWorktrees??32))
     fail("worktree_capacity","Managed Worktree budget exceeded before Git mutation");
   // ff-only can consume multiple predecessors only when their approved
   // histories already form one chain. Independent fan-in requires an explicit

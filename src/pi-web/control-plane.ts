@@ -1,4 +1,8 @@
+import {WorkflowReports,type ReportPort,reportCommand} from "../automation/workflow-reports.js";
 import {productionPolicy} from "../security/policy.js";
+import {requireCleanGit} from "../automation/git.js";
+import {Supervision} from "../automation/supervision.js";
+import {RecoverySupervisor} from "../automation/recovery-supervisor.js";
 import {LocalMaintenance} from "../automation/local-maintenance.js";
 import {LOCAL_IMAGE_MAX_BASE64} from "../automation/local-image.js";
 import {LocalJournal} from "../automation/local-journal.js";
@@ -70,6 +74,8 @@ function plannedRunId(task:TaskState,seat:Seat):string {
 type Fanout={scope:string;send:(payload:JsonValue)=>void};
 /** Only the PI WEB entry point loads SDK capability descriptors at runtime. */
 export function createControlPlane(capabilities:{
+  studioPlans?:true;
+  reporting?:ReportPort;
   sessions:typeof PI_WEB_HOST_PI_SESSIONS_CAPABILITY;
   events:typeof PI_WEB_HOST_PI_SESSION_EVENTS_CAPABILITY;
   workspaces:typeof PI_WEB_HOST_WORKSPACES_CAPABILITY;
@@ -135,6 +141,9 @@ const plugin:PiWebServerPlugin={
   const startFlights=new Map<string,Promise<AutopilotRecord>>();
   const durable=new DurableRunHost({
     dataDirectory:host.dataDirectory,lifetimeSignal:host.lifetimeSignal,agents,ledger,
+    canNudge:binding=>automationReady&&supervisor.canNudge(binding),
+    onNudge:(binding,n)=>ledger.recovery.reminder(binding,n),
+    onStall:(binding,detail)=>supervisor.stall(binding,detail),
     finalContracts:binding=>{
       const workflow=store.get(binding.projectId,binding.orchestraWorkspaceId,binding.workflowId);
       const final=workflow.tasks[binding.taskId];
@@ -159,6 +168,10 @@ const plugin:PiWebServerPlugin={
     wake:binding=>scheduleAutopilot(binding.projectId,binding.orchestraWorkspaceId,
       binding.workflowId),
   });
+  let reports:WorkflowReports|undefined;
+  const supervisor:RecoverySupervisor=new RecoverySupervisor({ledger,store,agents,permissions,durable,
+    homeFeedback:(w,p,o)=>reports?.owns(p,o)?reports.feedback(w):[],
+    dataDirectory:host.dataDirectory,signal:host.lifetimeSignal});
   const localPolicy=productionPolicy(host.dataDirectory)?.localRetention;
   const localJournal:LocalJournal|undefined=localPolicy?new LocalJournal({dataDirectory:host.dataDirectory,workflows:store,agents,ledger,host,
     policy:localPolicy,workspaces:()=>workspaces,
@@ -239,7 +252,10 @@ const plugin:PiWebServerPlugin={
     if(host.lifetimeSignal.aborted||!automationReady)return;
     const cfg=ledger.get(projectId,workspaceId,workflowId);
     if(cfg?.enabled&&autopilot)queueMicrotask(()=>{
-      if(!host.lifetimeSignal.aborted)void autopilot!.tick(cfg).then(()=>scheduleLocalMaintenance(projectId,workspaceId,workflowId));
+      if(!host.lifetimeSignal.aborted)void autopilot!.tick(cfg).then(()=>{
+        reportChange(projectId,workspaceId,workflowId);
+        scheduleLocalMaintenance(projectId,workspaceId,workflowId);
+      });
     });
   }
   const orchestraKey=(project:string,orchestraWorkspaceId:string)=>JSON.stringify([project,orchestraWorkspaceId]);
@@ -426,7 +442,11 @@ const plugin:PiWebServerPlugin={
   }
   async function restoreEnabledAutopilots():Promise<void>{
     for(const cfg of ledger.listEnabled()){
-      try{await reconcileWorkflow(cfg);}
+      try{
+        await reconcileWorkflow(cfg);
+        if(cfg.config.recovery&&ledger.recovery.interrupted(cfg))
+          ledger.setProgress(cfg,false,"Paused after interrupted recovery review. Inspect the original incident before resuming.");
+      }
       catch(error){
         ledger.setStatus(cfg.projectId,cfg.orchestraWorkspaceId,cfg.workflowId,false,
           "Paused on restart: "+String(error).slice(0,800));
@@ -434,7 +454,7 @@ const plugin:PiWebServerPlugin={
     }
   }
   const executor=createHostExecutor({
-      host,workflows:store,agents,durable,
+      host,workflows:store,agents,ledger,durable,
       getRuntime:(p,o,w)=>ledger.get(p,o,w)?.config.runtime??"pi-web",
       getSessions:()=>sessions,getWorkspaces:()=>workspaces,probe,
       validateRun:plannedRunId,notify:notifyRun,
@@ -445,8 +465,14 @@ const plugin:PiWebServerPlugin={
       },
       replaySettledReport,
     });
+  let plans:Supervision|undefined;
   autopilot=new AutopilotEngine(store,agents,ledger,{
     ...executor,
+    reviewing:record=>supervisor.busy(record)||!!plans?.consulting(record),
+    consult:(record,workflow,c)=>supervisor.consult(record,workflow,c),
+    counselResult:(record,workflow,c)=>supervisor.result(record,workflow,c),
+    exhaustedReport:(r,g,taskId,runId)=>supervisor.anomaly(r,g,"missing-qc",taskId,runId),
+    anomaly:(r,g,reason,taskId,runId)=>supervisor.anomaly(r,g,reason,taskId,runId),
     publish:(record,workflow)=>publisher.step(record,workflow),
     converge:(record,workflow)=>convergence.step(record,workflow),
     authorizeImplementation:(record,workflow,taskId,nextAttempt)=>{
@@ -457,6 +483,21 @@ const plugin:PiWebServerPlugin={
         record.workflowId,taskId,nextAttempt,workspaceId).decision;
     },
   });
+  if(capabilities.studioPlans)plans=new Supervision({host,ledger,store,agents,permissions,durable,
+    engine:autopilot,supervisor,convergence,provisioner,start:startConfiguredAutopilot,
+    changing:key=>startFlights.has(key)||recoveryFlights.has(key)});
+  if(plans&&capabilities.reporting) {
+    const port=capabilities.reporting;
+    reports=new WorkflowReports(join(host.dataDirectory,"autopilot.sqlite"),port,
+      w=>plans!.reportSnapshot(port.projectId,port.workspaceId,w),
+      ()=>host.logger.error("Workflow report delivery deferred"),{
+        decided:(w,id,choice)=>permissions.recorded(port.projectId,port.workspaceId,w,id,choice),
+        applied:(w,id)=>store.wasApplied(port.projectId,port.workspaceId,w,id),
+      });
+  }
+  function reportChange(p:string,o:string,w:string) {
+    if(reports?.owns(p,o))reports.changed(w);
+  }
   async function launchGoalProposal(p:string,o:string,goal:string,
     provider:string,model:string,effort:string|undefined,
     token:string,oneCommand:boolean,runtime:AgentRuntime="durable"){
@@ -574,6 +615,12 @@ const plugin:PiWebServerPlugin={
               const missing=Object.values(workflow.tasks).filter(t=>
                 t.spec.kind==="implementation"&&
                 t.spec.systemPurpose!=="final-integration"&&!workspacesByTask[t.spec.id]);
+              for(const contest of workflow.contests??[]){
+                if(contest.winner)continue;
+                const bases=new Set(contest.candidates.map(c=>provisioner.find(p,o,workflowId,c.id)?.baseSha));
+                if(bases.delete(undefined))bases.add(await requireCleanGit(host,projectRoot));
+                if(bases.size!==1)throw Error("Alternative worktrees require the same starting commit");
+              }
               const needsFinal=ready.config.finalization?.workspaceId==="auto";
               if(missing.length||needsFinal){
                 for(const task of missing){
@@ -581,6 +628,11 @@ const plugin:PiWebServerPlugin={
                   const plan=await provisioner.ensure(p,o,workflowId,task.spec.id,projectRoot,()=>ledger.assertCurrent(ready,false));
                   workspacesByTask[task.spec.id]=await resolveManagedGitWorkspace(
                     workspaces,p,plan.path);
+                }
+                for(const contest of workflow.contests??[]){
+                  if(contest.winner)continue;
+                  const bases=new Set(contest.candidates.map(c=>provisioner.find(p,o,workflowId,c.id)?.baseSha));
+                  if(bases.has(undefined)||bases.size!==1)throw Error("Alternative worktree baselines differ");
                 }
                 let finalization=ready.config.finalization;
                 if(needsFinal&&finalization){
@@ -770,7 +822,8 @@ const plugin:PiWebServerPlugin={
       sessions=capabilities.resolve(sessionsCap);
       sessionEvents=capabilities.resolve(eventsCap);
       workspaces=capabilities.resolve(workspacesCap);
-      bootstrap=restoreEnabledAutopilots().then(()=>{
+      bootstrap=restoreEnabledAutopilots().then(async()=>{
+        await reports?.restore();
         if(host.lifetimeSignal.aborted)return;
         // Validate persisted configuration before enabling a background timer.
         const enabled=ledger.listEnabled();
@@ -780,8 +833,9 @@ const plugin:PiWebServerPlugin={
         automationTimer=setInterval(()=>{
           if(host.lifetimeSignal.aborted)return;
           try{
+            void reports?.retry().catch(()=>host.logger.error("Workflow report retry deferred"));
             for(const cfg of ledger.listEnabled())
-              void autopilot!.tick(cfg).then(()=>scheduleLocalMaintenance(cfg.projectId,cfg.orchestraWorkspaceId,cfg.workflowId));
+              scheduleAutopilot(cfg.projectId,cfg.orchestraWorkspaceId,cfg.workflowId);
             for(const job of quick.pending())scheduleQuick(job);
           }catch(error){
             automationReady=false;
@@ -802,16 +856,52 @@ const plugin:PiWebServerPlugin={
       });
     },
     peer:{
-      async request(ctx){
+      request:async function dispatch(ctx:ServerPluginPeerRequestContext):Promise<JsonValue>{
         ctx.signal.throwIfAborted();host.lifetimeSignal.throwIfAborted();
         const p=ctx.project.id,o=ctx.workspace.id;
         switch(ctx.operation){
           case "list":return j(store.list(p,o));
           case "get":return j(store.get(p,o,id(ctx.input)));
           case "create":return j(store.create(p,o,ctx.input));
+          case "auto.report.answer":
+          case "auto.report.inspect":
+          case "auto.report.state":{
+            if(!reports?.owns(p,o))throw Error("No reporting authority for this workspace");
+            const input=object(ctx.input),w=id(input.workflowId);
+            await bootstrap;
+            if(ctx.operation==="auto.report.answer"){
+              return j(await reports.answer({workflowId:w,id:id(input.id),choice:id(input.choice),
+                conversationId:id(input.conversationId),
+                revision:typeof input.revision==="number"?input.revision:NaN,
+                generation:typeof input.generation==="number"?input.generation:NaN,
+              },async(post,choice)=>{
+                const command=reportCommand(w,post,choice);
+                await dispatch({...ctx,operation:command.operation,input:j(command.input)});
+              }));
+            }
+            if(ctx.operation==="auto.report.inspect")await reports.refresh(w);
+            else await reports.settled(w);
+            const workflow=store.get(p,o,w),cfg=ledger.get(p,o,w);
+            return j({workflow,delivered:reports.acknowledged(w),auto:cfg?supervisor.status(cfg,workflow):undefined,
+              approvals:permissions.list(p,o,w,true)});
+          }
+          case "auto.plan.info":
+          case "auto.plan.preview":
+          case "auto.plan.suggest":
+          case "auto.plan.apply":{
+            if(!plans)throw Error("Workspace Studio only");
+            const input=object(ctx.input);
+            const result=await plans.execute(ctx.operation,p,o,id(input.workflowId),ctx.project.path,input);
+            if(ctx.operation==="auto.plan.apply")reportChange(p,o,id(input.workflowId));
+            return j(result);
+          }
           case "act":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
+            if(input.expectedGeneration!==undefined&&input.expectedGeneration!==ledger.get(p,o,workflowId)?.generation)
+              throw Error("Scheduling changed. Review the latest Home question.");
             const action=object(input.action) as unknown as WorkflowAction;
+            if(["revise_future","compare_future","adopt_future"].includes(action.type))
+              throw Error("Use the reviewed Studio plan operation");
             const running=ledger.get(p,o,workflowId)?.enabled===true;
             const automatedRuns=agents.hasAutomatedRun(p,o,workflowId);
             if((running||automatedRuns)&&
@@ -830,6 +920,7 @@ const plugin:PiWebServerPlugin={
             if(!Number.isSafeInteger(input.expectedRevision))throw new WorkflowError("invalid_revision","Expected revision required");
             const next=store.act(p,o,workflowId,input.expectedRevision as number,
               id(input.commandId),action);
+            reportChange(p,o,workflowId);
             if(running)scheduleAutopilot(p,o,workflowId);
             return j(next);
           }
@@ -974,7 +1065,12 @@ const plugin:PiWebServerPlugin={
             const input=object(ctx.input),approvalId=id(input.approvalId);
             if(input.decision!=="approved"&&input.decision!=="rejected")
               throw new Error("Approval decision must be approved or rejected");
+            if(input.expectedGeneration!==undefined&&
+              (ledger.get(p,o,id(input.workflowId))?.generation!==input.expectedGeneration||
+               store.get(p,o,id(input.workflowId)).revision!==input.expectedRevision))
+              throw Error("Workflow changed. Review the latest Home question.");
             const approved=permissions.decide(p,o,approvalId,input.decision,id(input.workflowId));
+            reportChange(p,o,approved.workflowId);
             scheduleAutopilot(p,o,approved.workflowId);
             return j(approved);
           }
@@ -1111,8 +1207,8 @@ const plugin:PiWebServerPlugin={
           }
           case "auto.status":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
-            store.get(p,o,workflowId);
-            return j(ledger.get(p,o,workflowId)??null);
+            const graph=store.get(p,o,workflowId),record=ledger.get(p,o,workflowId);
+            return j(record?supervisor.status(record,graph):null);
           }
           case "auto.configure":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
@@ -1129,7 +1225,10 @@ const plugin:PiWebServerPlugin={
               throw new WorkflowError("missing_worktrees",
                 "Configure a linked Worktree per Task or opt into managedWorktrees: "+missing.join(", "));
             validateExecutionPlan(workflow,config);
-            return j(ledger.save(p,o,workflowId,config));
+            if(reports?.owns(p,o))reports.bind(workflowId);
+            const configured=ledger.save(p,o,workflowId,config);
+            reportChange(p,o,workflowId);
+            return j(configured);
           }
           case "auto.recover.unstarted":{
             const input=object(ctx.input),binding=registered(ctx,id(input.sessionId));
@@ -1158,17 +1257,26 @@ const plugin:PiWebServerPlugin={
             return j(agents.get(p,o,binding.sessionId!));
           }
           case "auto.start":{
-            const workflowId=id(object(ctx.input).workflowId);
-            return j(await startConfiguredAutopilot(p,o,workflowId,ctx.project.path));
+            const input=object(ctx.input),workflowId=id(input.workflowId);
+            if(input.expectedGeneration!==undefined&&input.expectedGeneration!==ledger.get(p,o,workflowId)?.generation)
+              throw Error("Autopilot generation changed. Refresh before starting.");
+            if(input.expectedRevision!==undefined&&store.get(p,o,workflowId).revision!==input.expectedRevision)
+              throw Error("Workflow changed. Review the latest Home question.");
+            const started=await startConfiguredAutopilot(p,o,workflowId,ctx.project.path);
+            reportChange(p,o,workflowId);
+            return j(started);
           }
           case "auto.pause":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
             store.get(p,o,workflowId);
+            if(input.expectedGeneration!==undefined&&input.expectedGeneration!==ledger.get(p,o,workflowId)?.generation)
+              throw Error("Autopilot generation changed. Refresh before pausing.");
             ledger.setStatus(p,o,workflowId,false,"Paused by operator. Running Pi Sessions are not aborted.");
             const paused=ledger.get(p,o,workflowId)!;
             try{await publisher.cancelScheduled(paused);}catch(error){
               ledger.setProgress(paused,false,"Paused locally; legacy GitHub cancellation needs attention: "+String(error).slice(0,700));
             }
+            reportChange(p,o,workflowId);
             return j(ledger.get(p,o,workflowId));
           }
           case "agents.list":{
@@ -1361,12 +1469,14 @@ const plugin:PiWebServerPlugin={
       // closing the ledger and Workflow/Run DBs. PI WEB has already cancelled
       // our lifetime signal, so hosted Pi operations fail closed if interrupted.
       const drained=autopilot?.stop();
+      await supervisor.close();
       const quickDrain=Promise.allSettled([...quickFlights.values()]);
       if(bootstrap)await bootstrap;
       if(drained)await drained;
       await quickDrain;
       await Promise.allSettled([...startFlights.values(),...recoveryFlights.values()]);
       await maintenance?.close();
+      await reports?.close();
       await durable.close();
       worktreeRetention?.close();localJournal?.close();
       for(const bridge of live.values())bridge.stop();

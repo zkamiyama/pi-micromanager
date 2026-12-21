@@ -17,11 +17,11 @@ export function agyPlanner(file, schema, instructions) {
         join(dir, agent + ".md"),
         `---
 name: ${agent}
-description: Propose workspace tasks for owner review.
+description: Advise the workspace owner and propose plans for review.
 excludeDefaultComponents: true
 tools: []
 ---
-${instructions.replace("Use propose_workspace_plan exactly once.", "Return one JSON object matching the supplied schema.")}
+${instructions.replace(/Use (?:propose_workspace_plan exactly|home_update) once\./, "Return one JSON object matching the supplied schema.")}
 `,
       );
       return await run(file, cwd, schema, payload);
@@ -96,7 +96,17 @@ function run(file, cwd, schema, payload) {
           !plan &&
           event === "result" &&
           result.status === "SUCCESS" &&
-          Array.isArray(result.structured_output?.tasks)
+          // Home also accepts replies and DAG proposals. Each caller
+          // validates its own fields before displaying or using the result.
+          result.structured_output &&
+          typeof result.structured_output === "object" &&
+          !Array.isArray(result.structured_output) &&
+          schema.required.every((key) =>
+            Object.hasOwn(result.structured_output, key),
+          ) &&
+          Object.keys(result.structured_output).every((key) =>
+            Object.hasOwn(schema.properties, key),
+          )
         ) {
           plan = result.structured_output;
         } else if (

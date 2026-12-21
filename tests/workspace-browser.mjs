@@ -1,6 +1,13 @@
 import { chromium } from "playwright";
 import { openStudio } from "../studio/server.mjs";
-import { mkdirSync, mkdtempSync, rmdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmdirSync,
+  rmSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import assert from "node:assert/strict";
@@ -52,6 +59,34 @@ try {
     .locator("#model")
     .getByText(live ? "gpt-6-luna" : "faux-1")
     .waitFor();
+  const waitSaved = () =>
+    p.locator('#drafts[data-state="saved"]').waitFor({ state: "attached" });
+  if (!live) {
+    await p.fill("#hubInput", "Private by default");
+    await p.reload();
+    await p.locator('#drafts[data-state="off"]').waitFor();
+    assert.equal(await p.inputValue("#hubInput"), "");
+    await p.click("#drafts");
+    await p.selectOption("#draftDays", "7");
+    await waitSaved();
+    await p.click("#draftClose");
+    await p.route(
+      "**/api/drafts.put",
+      (route) =>
+        route.fulfill({ status: 409, json: { error: "Draft write failed" } }),
+      { times: 1 },
+    );
+    await p.fill("#hubInput", "保留中の作業");
+    await p.locator('#drafts[data-state="error"]').waitFor();
+    assert.equal(await p.inputValue("#hubInput"), "保留中の作業");
+    await p.click("#drafts");
+    await p.getByRole("button", { name: "Retry save" }).click();
+    await waitSaved();
+    await p.getByRole("button", { name: "Delete", exact: true }).click();
+    await p.getByText("No saved drafts yet.").waitFor();
+    await p.click("#draftClose");
+    assert.equal(await p.inputValue("#hubInput"), "");
+  }
   await p.fill(
     "#hubInput",
     live
@@ -82,8 +117,28 @@ try {
     );
   if (!live) {
     const draft = await p.inputValue('[aria-label="Goal"]');
+    await p.fill('[aria-label="Requirements"]', "Edited before Start");
+    await waitSaved();
+    await p.reload();
+    await waitSaved();
+    assert.equal(await p.inputValue("#hubInput"), draft);
+    assert.equal(await button("Start").count(), 0);
+    await p.click("#drafts");
+    await button("Review plan").click();
+    assert.equal(await p.inputValue('[aria-label="Target project"]'), "alpha");
+    assert.equal(
+      await p.inputValue('[aria-label="Requirements"]'),
+      "Edited before Start",
+    );
+    assert.equal(await p.locator(".packet img").count(), 0);
     for (const index of ["1", "0"]) {
       await p.click("#piSettings");
+      if (index === "1") {
+        await p.selectOption("#pi-architect", "1");
+        assert.equal(await p.inputValue("#pi-supervisor"), "1");
+        await p.selectOption("#pi-architect", "0");
+        assert.equal(await p.inputValue("#pi-supervisor"), "off");
+      }
       await p.selectOption("#pi-qc", index);
       await p.click("#piSave");
       await p.getByText("Saved for future work.").waitFor();
@@ -93,6 +148,26 @@ try {
       await p.keyboard.press("Escape");
       assert.equal(await p.inputValue('[aria-label="Goal"]'), draft);
     }
+    await p.click("#piSettings");
+    await p.locator("#pi-supervisor").waitFor();
+    assert.equal(await p.inputValue("#pi-supervisor"), "off");
+    await p.selectOption("#pi-supervisor", "1");
+    assert.ok(await p.isDisabled("#piSave"));
+    await p.selectOption("#pi-supervisor", "off");
+    await p.selectOption("#pi-architect", "1");
+    await p.selectOption("#pi-supervisor", "2");
+    assert.match(await p.innerText("#piRecovery"), /6 attempts/);
+    assert.match(await p.innerText("#piRecovery"), /charges/);
+    await p.click("#piSave");
+    await p.getByText("Saved for future work.").waitFor();
+    await p.click("#piClose");
+    await button("Start").click();
+    await p.getByText("Review changed settings", { exact: true }).waitFor();
+    await p.keyboard.press("Escape");
+    const preview = await p.innerText(".packet .policy");
+    assert.match(preview, /Architect.*opencode-go/);
+    assert.match(preview, /DAG Supervisor.*openai-codex/);
+    assert.match(preview, /charges/);
   }
   console.log("Plan OK");
   if (!live) {
@@ -101,6 +176,7 @@ try {
     mkdirSync(join(dir, "projects", "alpha"));
     p.once("dialog", (dialog) => dialog.accept());
   }
+  if (live) await p.uncheck(".homeFollow input");
   await button("Start").click();
   if (!live) {
     await button("Retry remaining").waitFor();
@@ -149,6 +225,20 @@ try {
   if (live) {
     await p.selectOption("#project", "luna-beta");
     await p.selectOption("#project", "luna-alpha");
+  } else {
+    await waitSaved();
+    await p.reload();
+    await waitSaved();
+    assert.equal(await p.inputValue("#hubInput"), "");
+    await p.click("#drafts");
+    assert.equal(await button("Review plan").count(), 0);
+    await p.click("#draftClose");
+    await p.click("#backDAG");
+    assert.equal(await p.inputValue("#cell0 textarea"), "Saved draft");
+    await p.locator("#cell0 .cap").dblclick();
+    assert.equal(await p.inputValue("#focusInput"), "Saved draft");
+    await p.click("#focusExit");
+    await checkDraftDelivery(p);
   }
   await p.click("#home");
   await p.click("#revisions");
@@ -189,8 +279,51 @@ try {
     assert.doesNotMatch(await body.textContent(), /98%/);
   }
   await p.click("#auditClose");
-  await button("Reject").click();
+  if (live) await button("Reject").click();
+  else {
+    const card = p.locator('#hubChat [data-kind="permission"]');
+    await card.waitFor();
+    assert.equal(await card.locator("img").count(), 0);
+    await p.fill("#hubInput", "承認");
+    await p.press("#hubInput", "Enter");
+    await p
+      .locator("#actions button")
+      .filter({ hasText: "Allow attempt" })
+      .waitFor({ timeout: 5000 });
+    await p.keyboard.press("Escape");
+    await p.fill("#hubInput", "");
+    await p.setViewportSize({ width: 390, height: 844 });
+    await card.getByRole("button", { name: "Reply to Home" }).click();
+    const reply = card.getByRole("textbox");
+    await p.route(
+      "**/api/home.ask",
+      (route) =>
+        route.fulfill({
+          json: { message: "Review <img src=x>", recommend: "rejected" },
+        }),
+      { times: 1 },
+    );
+    await reply.fill("What are the risks?");
+    await reply.press("Enter");
+    await card.getByText("Home recommends · Decline").waitFor();
+    assert.equal(await card.locator("img").count(), 0);
+    await reply.fill("却下");
+    await reply.press("Enter");
+    await p.locator("#actions button").waitFor();
+    assert.equal(
+      await p
+        .locator("#inboxList button")
+        .filter({ hasText: "Reject" })
+        .count(),
+      1,
+    );
+  }
   await p.click("#actions button");
+  if (!live)
+    await p
+      .locator("#hubChat .homeReceipt")
+      .filter({ hasText: "Decline" })
+      .waitFor();
   await p.waitForFunction(
     (n) =>
       Array.from(document.querySelectorAll("#inboxList button")).filter(
@@ -204,7 +337,10 @@ try {
     await p.click("#piSettings");
     await p.locator("#pi-qc").waitFor();
     assert.equal(await p.inputValue("#piScope"), "alpha");
+    assert.equal(await p.inputValue("#pi-supervisor"), "2");
     await p.selectOption("#pi-qc", "1");
+    assert.ok(await p.isDisabled("#piSave"));
+    await p.selectOption("#pi-architect", "2");
     await p.click("#piState-qc");
     assert.equal(await p.inputValue("#piProvider"), "opencode-go");
     await p.click("#piBrowse summary");
@@ -255,12 +391,23 @@ try {
     assert.equal(await p.inputValue("#pi-qc"), "0");
     assert(await p.locator("#piReset").isHidden());
     await p.click("#piClose");
+    await p.click("#drafts");
+    await p.selectOption("#draftDays", "0");
+    await p.locator('#drafts[data-state="off"]').waitFor();
+    await p.reload();
+    await p.locator('#drafts[data-state="off"]').waitFor();
+    await p.click("#backDAG");
+    assert.equal(await p.inputValue("#cell0 textarea"), "");
+    await p.click("#home");
     console.log(
       "PASS scoped model selection, temporary Pi key and OAuth cancel",
     );
   }
   assert.deepEqual(errors, []);
   if (!live) {
+    await checkHomeRouting(p);
+    await checkSupervision(p);
+    await checkRecovery(p);
     await checkInbox(p);
     assert.deepEqual(errors, []);
   }
@@ -276,6 +423,65 @@ try {
   rmSync(dir, { recursive: true, force: true });
 }
 
+async function checkDraftDelivery(p) {
+  // Give the restored node a different run. Intercept every send so this
+  // test cannot enqueue a real agent command, even on regression.
+  let sends = 0;
+  const overview = async (route) => {
+    const json = await (await route.fetch()).json();
+    const t = json.projects[0].tasks[0];
+    t.runs = [
+      {
+        taskId: t.workflow.definition.tasks[0].id,
+        phase: "running",
+        seat: "worker",
+        runId: "impl-step-1-2",
+        sessionId: "fixture",
+      },
+    ];
+    await route.fulfill({ json });
+  };
+  const send = async (route) => {
+    const input = route.request().postDataJSON();
+    assert.equal(input.runId, "impl-step-1-2");
+    assert.equal(input.text, "Saved draft");
+    sends++;
+    await route.fulfill(
+      sends === 1
+        ? { status: 409, json: { error: "Fixture conflict" } }
+        : { json: {} },
+    );
+  };
+  await p.route("**/api/overview", overview);
+  await p.route("**/api/agents.command", send);
+  await p.reload();
+  await p.click("#backDAG");
+  const input = p.locator("#cell0 textarea");
+  assert.equal(await input.inputValue(), "Saved draft");
+  p.once("dialog", (dialog) => dialog.dismiss());
+  await input.press("Enter");
+  assert.equal(sends, 0);
+  p.once("dialog", (dialog) => dialog.accept());
+  await input.press("Enter");
+  await p.getByText("Fixture conflict", { exact: true }).waitFor();
+  await p.keyboard.press("Escape");
+  assert.equal(await input.inputValue(), "Saved draft");
+  p.once("dialog", (dialog) => dialog.accept());
+  await input.press("Enter");
+  await p.waitForFunction(() => {
+    const input = document.querySelector("#cell0 textarea");
+    return input && !input.readOnly && input.value === "";
+  });
+  assert.equal(sends, 2);
+  await p.unroute("**/api/agents.command", send);
+  await p.unroute("**/api/overview", overview);
+  await p.reload();
+  await p.click("#backDAG");
+  assert.equal(await input.inputValue(), "");
+  await input.fill("Draft to clear");
+  await p.locator('#drafts[data-state="saved"]').waitFor({ state: "attached" });
+}
+
 async function checkInbox(p) {
   await p.setViewportSize({ width: 1400, height: 900 });
   // Reproduce a background worker plus two sibling questions in the same workflow.
@@ -288,6 +494,7 @@ async function checkInbox(p) {
     const tasks = ["Background", "First decision", "Second decision"].map(
       (title, i) => ({ ...spec, id: "step-" + (i + 1), title }),
     );
+    delete t.workflow.contests;
     t.workflow.definition.tasks = tasks;
     t.workflow.tasks = Object.fromEntries(
       tasks.map((spec, i) => [
@@ -334,4 +541,328 @@ async function checkInbox(p) {
   await list.getByRole("button").waitFor();
   await p.click("#closeInbox");
   await p.locator("#hubInput").waitFor();
+}
+
+async function checkRecovery(p) {
+  // Reproduce paused recovery with untrusted model text. Intercept scheduling
+  // so even a broken test cannot dispatch paid work.
+  const events = [
+    {
+      taskId: "step-1",
+      at: 1000,
+      role: "architect",
+      event: "advise",
+      summary: "Inspect the fixture <img src=x>",
+    },
+    {
+      taskId: "step-1",
+      at: 2000,
+      role: "supervisor",
+      event: "pause",
+      summary: "Waiting for owner review",
+      runId: "sample-run",
+    },
+  ];
+  let resumes = 0,
+    epoch = 3,
+    workflowId;
+  const overview = async (route) => {
+    const json = await (await route.fetch()).json();
+    const t = json.projects[0].tasks[0];
+    workflowId = t.workflow.definition.id;
+    t.workflow.tasks["step-1"].status = "ready";
+    t.enabled = false;
+    t.status = "Stopped";
+    // The event log lists newer rows first. A decision can share the
+    // millisecond of the request it supersedes.
+    t.recoveryHistory = [
+      events[1],
+      { ...events[1], event: "review", summary: "Review requested" },
+    ];
+    if (resumes) {
+      t.status =
+        "Paused after interrupted recovery review. Inspect the original incident before resuming.";
+      t.recoveryHistory = [
+        { ...events[1], event: "wait", summary: "Observe the worker" },
+      ];
+    }
+    await route.fulfill({ json });
+  };
+  const inspect = async (route) => {
+    const json = await (await route.fetch()).json();
+    json.recoveryHistory = [
+      ...events.toReversed(),
+      { ...events[0], event: "progress", summary: "The worker replied" },
+      { ...events[0], event: "wait", summary: "Observe the worker" },
+      {
+        ...events[0],
+        event: "recovered",
+        summary: "Read-only recheck returned fail",
+      },
+    ];
+    json.recoveryOutcomes = {
+      intervened: 3,
+      verifiedPassed: 1,
+      pending: 0,
+      held: 0,
+      needsHuman: 1,
+      unknown: 1,
+      qcAcknowledged: 2,
+      reportRecovered: 1,
+    };
+    json.enabled = false;
+    json.generation = epoch;
+    await route.fulfill({ json });
+  };
+  const restart = async (route) => {
+    assert.deepEqual(route.request().postDataJSON(), {
+      project: "alpha",
+      workflowId,
+      expectedGeneration: epoch,
+    });
+    resumes++;
+    await route.fulfill({ json: {} });
+  };
+  await p.route("**/api/overview", overview);
+  await p.route("**/api/inspect", inspect);
+  await p.route("**/api/auto.start", restart);
+  await p.setViewportSize({ width: 1400, height: 900 });
+  await p.reload();
+  await p.getByRole("button", { name: "Review recovery" }).click();
+  const panel = p.locator("#auditBody");
+  await panel.getByText(/Waiting for owner review/).waitFor();
+  assert.match(await panel.innerText(), /sample-run/);
+  assert.match(await panel.innerText(), /Inspect the fixture <img src=x>/);
+  assert.equal(await panel.locator("img").count(), 0);
+  assert.match(await panel.innerText(), /Report recovered/);
+  assert.match(await panel.innerText(), /Activity resumed/);
+  assert.match(await panel.innerText(), /Observation window/);
+  assert.equal(await panel.locator(".pass").count(), 0);
+  await panel.getByText("Workflow outcomes after intervention").click();
+  assert.match(await panel.innerText(), /1 later passed verified QC/);
+  assert.match(await panel.innerText(), /1 unknown/);
+  await p.setViewportSize({ width: 390, height: 844 });
+  const resume = panel.getByRole("button", { name: "Resume scheduling" });
+  epoch++;
+  p.once("dialog", (dialog) => dialog.accept());
+  await resume.click();
+  await panel.getByText(/changed/i).waitFor();
+  assert.equal(resumes, 0);
+  await p.click("#auditRefresh");
+  p.once("dialog", (dialog) => dialog.accept());
+  const res = p.waitForResponse((r) => r.url().endsWith("/api/auto.start"));
+  await resume.click();
+  await res;
+  assert.equal(resumes, 1);
+  await p.click("#auditClose");
+  await p.setViewportSize({ width: 1400, height: 900 });
+  await p.reload();
+  await p
+    .locator("#inboxList")
+    .getByText(/Recovery interrupted/)
+    .waitFor();
+  await p.getByRole("button", { name: "Review recovery" }).waitFor();
+  assert.equal(await p.innerText("#inboxStats"), "0 running · 1 needs you");
+  assert.equal(resumes, 1);
+  await p.unroute("**/api/overview", overview);
+  await p.unroute("**/api/inspect", inspect);
+  await p.unroute("**/api/auto.start", restart);
+}
+
+async function checkSupervision(p) {
+  const pane = p.locator("#auditBody");
+  const fill = (name, value) =>
+    pane.getByLabel(name, { exact: true }).fill(value);
+  const click = (name) =>
+    pane.getByRole("button", { name, exact: true }).click();
+  const apply = async () => {
+    await pane.getByText("Review changes · home").waitFor();
+    await click("Apply changes");
+    await pane.getByText("Saved", { exact: true }).waitFor();
+    await click("Open DAG");
+  };
+  await p.click("#findEvidence");
+  await fill("Search terms", "missing-result");
+  await click("Search");
+  await pane.getByText("No matching sealed evidence").waitFor();
+  await p.click("#auditClose");
+  await p.click("#manageDag");
+  await pane.getByText("Edit steps manually").click();
+  await click("Add step");
+  await fill("New ID", "verify");
+  await fill("Title", "Check the output");
+  await fill("After IDs", "step-1");
+  await fill("Requirements", "Check both results.");
+  await fill("Constraints", "Offline only.");
+  await fill("Out of scope", "No network.");
+  await fill("Criteria · 2–6 lines", "Result matches\nDetect mismatches");
+  await fill("Reason for change", "Check output after building");
+  await click("Preview edits");
+  await apply();
+  await p.locator("#cell1").waitFor();
+  await p.click("#editDag");
+  await pane.getByText("Start parallel alternatives").click();
+  await pane.getByLabel("Unstarted step").selectOption("verify");
+  await fill("Approaches · one per line", "Direct check\nTable-driven check");
+  await fill("Comparison reason", "Compare verification strategies");
+  await click("Preview alternatives");
+  await pane.getByText("Table-driven check").waitFor();
+  await apply();
+  await p.locator("#cell2").waitFor();
+  await p.click("#editDag");
+  await pane.getByText("Alternatives · verify").waitFor();
+  await p.setViewportSize({ width: 390, height: 844 });
+  assert.ok(
+    await p
+      .locator("#audit")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  );
+  await p.click("#auditClose");
+  await p.setViewportSize({ width: 1400, height: 900 });
+  // Present a settled fixture and check the exact request. The real server
+  // still rejects selection without the required sealed receipts.
+  await p.route(
+    "**/api/dag.info",
+    async (route) => {
+      const json = await (await route.fetch()).json();
+      const group = json.comparisons[0];
+      Object.assign(group.candidates[1], {
+        status: "passed",
+        attempts: 1,
+        blocked: null,
+        verified: true,
+        qc: {
+          verdict: "pass",
+          runId: "qc-verify-alt-2-1",
+          headSha: "b".repeat(40),
+        },
+        checks: [
+          {
+            file: "test.mjs",
+            line: 7,
+            verdict: "pass",
+            evidence: "Rejects a mismatch <img src=x>",
+          },
+        ],
+        usage: { requests: 4, estimatedUsd: 0.125 },
+      });
+      await route.fulfill({ json });
+    },
+    { times: 1 },
+  );
+  await p.click("#editDag");
+  await pane.getByText(/Rejects a mismatch/).waitFor();
+  assert.equal(await pane.locator("img").count(), 0);
+  assert.equal(
+    await pane
+      .getByRole("button", { name: "Select verify", exact: true })
+      .count(),
+    0,
+  );
+  await pane.getByText(/4 model requests .*0.1250/).waitFor();
+  await fill("Selection reason", "Verified mismatch handling");
+  const response = p.waitForResponse("**/api/dag.preview");
+  await click("Select verify-alt-2");
+  const refused = await response;
+  assert.equal(refused.status(), 400);
+  assert.deepEqual(refused.request().postDataJSON().change, {
+    kind: "adopt",
+    winner: "verify-alt-2",
+    target: "verify",
+    reason: "Verified mismatch handling",
+  });
+  await p
+    .locator("#detail")
+    .filter({ hasText: /Wait for all reviews/ })
+    .waitFor();
+  await p.keyboard.press("Escape");
+  await p.click("#auditClose");
+  await p.click("#home");
+  console.log(
+    "PASS local evidence search, Home edit, DAG comparison, phone review and stale selection",
+  );
+}
+
+async function checkHomeRouting(p) {
+  let complete = 0,
+    decisions = 0;
+  const overview = async (route) => {
+    const json = await (await route.fetch()).json();
+    const project = json.projects[0];
+    const base = project.tasks[0];
+    project.tasks = [0, 1].map((index) => {
+      const t = structuredClone(base);
+      t.workflow.definition.id = "wk-route-" + index;
+      const common = {
+        id: "request" + index,
+        planner: "fixture",
+        advice: "Local summary",
+      };
+      const post =
+        index < complete
+          ? {
+              ...common,
+              id: "done" + index,
+              kind: "complete",
+              question: "Verified " + index,
+              results: [],
+              options: [],
+            }
+          : {
+              ...common,
+              kind: "recovery",
+              question: "Continue " + index + "?",
+              report: { role: "supervisor", summary: "Inspect the fixture." },
+              options: [{ id: "resume", label: "Resume scheduling" }],
+            };
+      t.home = {
+        batch: "fixture",
+        total: 2,
+        goal: "Goal " + index,
+        request: "Check both",
+        history: [],
+        posts: [post],
+      };
+      return t;
+    });
+    await route.fulfill({ json });
+  };
+  const trap = async (route) => {
+    decisions++;
+    await route.fulfill({ status: 409, json: { error: "Unexpected request" } });
+  };
+  await p.route("**/api/overview", overview);
+  await p.route("**/api/plan", trap);
+  await p.route("**/api/home.decide", trap);
+  await p.reload();
+  await p.locator("#hubChat").getByText("Continue 1?").waitFor();
+  await p.fill("#hubInput", "再開");
+  await p.press("#hubInput", "Enter");
+  await p
+    .locator("#title")
+    .filter({ hasText: "Choose a request" })
+    .waitFor({ timeout: 5000 });
+  await p.keyboard.press("Escape");
+  await p
+    .locator('[data-workflow="alpha/wk-route-1"]')
+    .getByRole("button", { name: "Resume scheduling" })
+    .click();
+  await p.locator("#actions button").waitFor();
+  assert.match(await p.textContent("#detail"), /Goal 1/);
+  await p.keyboard.press("Escape");
+  assert.equal(decisions, 0);
+  const summary = p.locator("#hubChat").getByText(/All 2 assignments passed/);
+  complete = 1;
+  await p.reload();
+  await p.locator("#hubChat").getByText("Verified 0").waitFor();
+  assert.equal(await summary.count(), 0);
+  complete = 2;
+  await p.reload();
+  await summary.waitFor();
+  assert.equal(await summary.count(), 1);
+  await p.unroute("**/api/overview", overview);
+  await p.unroute("**/api/plan", trap);
+  await p.unroute("**/api/home.decide", trap);
+  await p.reload();
+  console.log("PASS Home question routing and combined completion");
 }

@@ -1,0 +1,194 @@
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { digest } from "../dist/automation/quality.js";
+
+function check(ok) {
+  if (!ok) throw Error("Invalid draft or retention setting");
+}
+
+function fields(value, keys) {
+  check(
+    value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      Object.keys(value).length === keys.length &&
+      keys.every((k) => Object.hasOwn(value, k)),
+  );
+}
+
+const id = (x) => typeof x === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(x);
+const text = (x) =>
+  typeof x === "string" && x.length <= 16000 && !x.includes("\0");
+
+// Preserve incomplete edits, never creation consent, commands, session handles
+// or a prior policy review. The normal launch path still validates every field.
+function validate(kind, value) {
+  if (kind === "home") {
+    fields(value, ["text"]);
+    check(text(value.text));
+  } else if (kind === "step") {
+    fields(value, ["text", "revision", "runId"]);
+    check(
+      text(value.text) &&
+        Number.isSafeInteger(value.revision) &&
+        value.revision >= 0 &&
+        (value.runId === null || id(value.runId)),
+    );
+  } else {
+    fields(value, ["tasks"]);
+    check(
+      Array.isArray(value.tasks) &&
+        value.tasks.length &&
+        value.tasks.length <= 6,
+    );
+    for (const task of value.tasks) {
+      fields(task, ["project", "goal", "steps"]);
+      check(
+        text(task.project) &&
+          text(task.goal) &&
+          Array.isArray(task.steps) &&
+          task.steps.length &&
+          task.steps.length <= 8,
+      );
+      for (const [i, step] of task.steps.entries()) {
+        const labels = ["title", "requirements", "constraints", "nonGoals"];
+        fields(step, [...labels, "criteria", "after"]);
+        check(
+          labels.every((k) => text(step[k])) &&
+            Array.isArray(step.criteria) &&
+            step.criteria.length <= 2106 &&
+            step.criteria.every(text) &&
+            Array.isArray(step.after) &&
+            step.after.every((n) => Number.isInteger(n) && n >= 1 && n <= i) &&
+            new Set(step.after).size === step.after.length,
+        );
+      }
+    }
+  }
+}
+
+export function draftStore({ state, projects, newProjectRoot }, hasProject) {
+  // Dynamically created projects share the same creation root. Adding one
+  // must not invalidate unrelated drafts on the next Studio restart.
+  const scope = digest(
+    JSON.stringify([state, newProjectRoot, Object.entries(projects).sort()]),
+  );
+  const db = new DatabaseSync(join(state, "drafts.sqlite"));
+  db.exec(`
+    PRAGMA foreign_keys=ON;
+    PRAGMA secure_delete=ON;
+    CREATE TABLE IF NOT EXISTS retention (
+      scope TEXT PRIMARY KEY, days INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS drafts (
+      scope TEXT NOT NULL REFERENCES retention(scope) ON DELETE CASCADE,
+      key TEXT NOT NULL, version TEXT NOT NULL, at INTEGER NOT NULL,
+      value TEXT NOT NULL, PRIMARY KEY(scope,key)
+    );
+  `);
+  const expire = db.prepare(`DELETE FROM drafts WHERE at <= ? - 86400000 *
+    (SELECT days FROM retention WHERE scope=drafts.scope)`);
+  expire.run(Date.now());
+
+  function put(input, now) {
+    fields(input, ["key", "version", "value"]);
+    const { key, version, value } = input;
+    check(typeof key === "string" && key.length <= 180);
+    const parts = key.split("/");
+    const [kind, target, wf, task] = parts;
+    check(
+      (kind === "home" &&
+        parts.length === 2 &&
+        (target === "" || hasProject(target))) ||
+        (kind === "step" &&
+          parts.length === 4 &&
+          hasProject(target) &&
+          id(wf) &&
+          id(task)) ||
+        (kind === "plan" &&
+          parts.length === 2 &&
+          id(target) &&
+          target.length <= 39),
+    );
+    if (value !== null) validate(kind, value);
+    const saved = db
+      .prepare("SELECT version FROM drafts WHERE scope=? AND key=?")
+      .get(scope, key);
+    if ((saved?.version ?? null) !== version)
+      throw Error(
+        "Draft changed or expired. Reopen Studio before saving again.",
+      );
+    if (value === null) {
+      db.prepare("DELETE FROM drafts WHERE scope=? AND key=?").run(scope, key);
+      return { version: null };
+    }
+    const body = JSON.stringify(value);
+    const bytes = Buffer.byteLength(body);
+    const other = db
+      .prepare(
+        `SELECT count(*) AS n,
+      coalesce(sum(length(CAST(value AS BLOB))),0) AS bytes
+      FROM drafts WHERE scope=? AND key<>?`,
+      )
+      .get(scope, key);
+    if (
+      bytes > 240000 ||
+      other.n >= 128 ||
+      other.bytes + bytes > 2 * 1024 * 1024
+    )
+      throw Error(
+        "Draft limit reached. Shorten the draft or remove another saved draft.",
+      );
+    const next = randomUUID();
+    db.prepare(
+      "INSERT OR REPLACE INTO drafts(scope,key,version,at,value) VALUES(?,?,?,?,?)",
+    ).run(scope, key, next, now, body);
+    return { version: next };
+  }
+  function act(op, input, now) {
+    expire.run(now);
+    if (op === "drafts.settings") {
+      fields(input, ["days"]);
+      check([0, 1, 7, 30].includes(input.days));
+      if (input.days === 0) {
+        db.prepare("DELETE FROM retention WHERE scope=?").run(scope);
+      } else {
+        db.prepare(
+          `INSERT INTO retention(scope,days) VALUES(?,?)
+          ON CONFLICT(scope) DO UPDATE SET days=excluded.days`,
+        ).run(scope, input.days);
+        expire.run(now);
+      }
+    }
+    const days =
+      db.prepare("SELECT days FROM retention WHERE scope=?").get(scope)?.days ??
+      0;
+    if (op === "drafts.put") {
+      if (!days) throw Error("Draft saving is disabled.");
+      return put(input, now);
+    }
+    check(op === "drafts.settings" || op === "drafts.list");
+    const items = db
+      .prepare(
+        "SELECT key,version,at,value FROM drafts WHERE scope=? ORDER BY at DESC,rowid DESC",
+      )
+      .all(scope)
+      .map((row) => ({ ...row, value: JSON.parse(row.value) }));
+    return { days, items };
+  }
+  return {
+    close: () => db.close(),
+    execute(op, input) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const result = act(op, input, Date.now());
+        db.exec("COMMIT");
+        return result;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
+}

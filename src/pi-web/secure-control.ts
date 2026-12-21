@@ -174,7 +174,10 @@ const plugin:PiWebServerPlugin={...base,async activate(host){
         if(!request)throw new Error("Control-plane request endpoint unavailable");
         if(policy){
           assertProductionProject(policy,ctx.project.path);
-          if(["auto.start","auto.propose","auto.quick.start","auto.worktree.create","auto.recover.unstarted"].includes(ctx.operation))
+          // A confirmed resume through the reporting channel must pass the
+          // same production configuration and storage gates as a direct start.
+          const resumeReport=ctx.operation==="auto.report.answer"&&object(ctx.input)&&ctx.input.choice==="resume";
+          if(resumeReport||["auto.start","auto.propose","auto.quick.start","auto.worktree.create","auto.recover.unstarted"].includes(ctx.operation))
             assertStorageAdmission(host.dataDirectory,policy.storage);
           if(["agents.create","agents.attach","agents.configure"].includes(ctx.operation))
             throw new Error("Manual native Pi execution is forbidden in production");
@@ -188,7 +191,7 @@ const plugin:PiWebServerPlugin={...base,async activate(host){
             const workflow=await request({...ctx,operation:"get",input:input.workflowId});
             assertProductionConfig(policy,parseAutopilotConfig(input.config),object(workflow)?workflow.definition:undefined);
           }
-          if(ctx.operation==="auto.start"){
+          if(resumeReport||ctx.operation==="auto.start"){
             if(!object(input)||typeof input.workflowId!=="string")throw new Error("Workflow identity required");
             const record=await request({...ctx,operation:"auto.status",input:{workflowId:input.workflowId}});
             const workflow=await request({...ctx,operation:"get",input:input.workflowId});

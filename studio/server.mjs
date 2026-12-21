@@ -171,6 +171,8 @@ export async function openStudio(config, port = 0) {
     for (const [path, file, mime] of [
       ["/", "workspace.html", "text/html"],
       ["/workspace.js", "workspace.js", "text/javascript"],
+      ["/home-ui.js","home-ui.js","text/javascript"],
+      ["/supervision-ui.js", "supervision-ui.js", "text/javascript"],
     ])
       app.get(path, (_, res) =>
         res

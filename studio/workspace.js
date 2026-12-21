@@ -132,9 +132,9 @@ const names = [],
   ];
 const agent = (i) =>
     '<span class="avatar" style="--a:#' +
-    colors[i].split(" ")[0] +
+    colors[i % colors.length].split(" ")[0] +
     ";--b:#" +
-    colors[i].split(" ")[1] +
+    colors[i % colors.length].split(" ")[1] +
     '">' +
     names[i][0] +
     "</span>",
@@ -207,9 +207,9 @@ function detail(j) {
   highlight();
   show(
     id(j) + "　" + jobs[j],
-    names[j % 8] +
+    names[j] +
       "　" +
-      roles[j % 8] +
+      roles[j] +
       "　" +
       labels[state(j)] +
       "　" +
@@ -231,7 +231,7 @@ function rows() {
     jobs
       .map((job, j) => {
         if (!slots.some(([k]) => k === j)) return "";
-        const a = j % 8,
+        const a = j,
           s = state(j);
         return actor !== -1 && a !== actor
           ? ""
@@ -266,7 +266,7 @@ function feed(keep = false) {
     hold = keep && el.scrollHeight - el.clientHeight - old > 2;
   $("events").innerHTML =
     events
-      .map(([j, s, g, t, d, a = j % 8, at], i) =>
+      .map(([j, s, g, t, d, a = j, at], i) =>
         (actor !== -1 && actor !== a) ||
         ($("filter").selectedIndex && s < 2 && !events[i][7])
           ? ""
@@ -301,7 +301,7 @@ function feed(keep = false) {
   highlight();
 }
 function eventDetail(i) {
-  let [j, s, g, t, d, a = j % 8, at] = events[i];
+  let [j, s, g, t, d, a = j, at] = events[i];
   show(
     t,
     at +
@@ -322,7 +322,6 @@ let active,
   jobs,
   stack,
   logs,
-  drafts,
   modes,
   anchors,
   unseen,
@@ -353,7 +352,7 @@ function miniLine(j, m) {
     m.at.slice(3) +
     "</time><span>" +
     (m.tool ? '<span class="tool">' + icon(m.tool, 12) + "</span>" : "") +
-    (m.who !== j % 8
+    (m.who !== j
       ? "<strong>" + (m.who < 0 ? "You" : names[m.who]) + "</strong>"
       : "") +
     esc(m.text) +
@@ -412,9 +411,13 @@ let tx = 0,
   prior = null;
 const W = 294,
   H = 222;
+function positionKey() {
+  const rev = active.data.workflow.changes?.at(-1)?.revision;
+  return "node-pos:" + active.key + (rev ? "/" + rev : "");
+}
 function persist() {
   try {
-    localStorage.setItem("node-pos:" + active.key, JSON.stringify(coords));
+    localStorage.setItem(positionKey(), JSON.stringify(coords));
   } catch {}
 }
 const at = (j) => {
@@ -429,7 +432,7 @@ function content(j, m) {
   return j === big ? message(m) : miniLine(j, m);
 }
 function node(j) {
-  const a = j % 8,
+  const a = j,
     s = state(j),
     [x, y] = at(j);
   return (
@@ -554,6 +557,11 @@ function graph() {
     drawn.map(node).join("") +
     "</div></div>";
   const g = $("graph");
+  const manage = action(g.previousElementSibling, "Edit DAG", () =>
+    manageDag(active),
+  );
+  manage.id = "editDag";
+  $("motion").after(manage);
   for (const j of drawn) {
     const box = $("cell" + j),
       mini = $("mini" + j),
@@ -595,10 +603,25 @@ function graph() {
         mark();
       }
     });
-    input.value = drafts[j] || "";
+    const taskId = specs[j].id,
+      key = stepKey(active, taskId);
+    input.value = drafts.get(key)?.value?.text || "";
     send.disabled = !input.value.trim();
     input.oninput = () => {
-      drafts[j] = input.value;
+      const prior = drafts.get(key)?.value;
+      if ((prior?.text || "") !== input.value)
+        editDraft(
+          key,
+          input.value
+            ? {
+                text: input.value,
+                revision: prior?.revision ?? active.data.workflow.revision,
+                runId: prior
+                  ? prior.runId
+                  : (running(active, taskId)?.runId ?? null),
+              }
+            : null,
+        );
       send.disabled = !input.value.trim();
     };
     timing.selectedIndex = modes[j] || 0;
@@ -616,6 +639,11 @@ function graph() {
     };
     form.onsubmit = (e) => {
       e.preventDefault();
+      if (key !== stepKey(active, specs[j]?.id))
+        return show(
+          "Task changed",
+          "Reopen this DAG before sending a message.",
+        );
       sendNode(j, input, timing);
     };
   }
@@ -850,7 +878,7 @@ function mark() {
     '<button class="focus" data-action="focusNode(selected)">' +
     id(selected) +
     " " +
-    names[selected % 8] +
+    names[selected] +
     "</button>" +
     neighbors(selected);
   for (const j of drawn) {
@@ -990,7 +1018,7 @@ function go(n, j = selected) {
   main.classList.toggle("live", n === 2);
   main.classList.remove("talking");
 
-  if (forced && actor !== -1 && actor !== j % 8) actor = -1;
+  if (forced && actor !== -1 && actor !== j) actor = -1;
   $("pick").value = String(actor);
   if (n === 4 && innerWidth >= 960) {
     expanded = true;
@@ -998,7 +1026,7 @@ function go(n, j = selected) {
   }
   selected = j;
   page = n;
-  if ((n === 0 || n === 1) && actor >= 0 && j % 8 !== actor) {
+  if ((n === 0 || n === 1) && actor >= 0 && j !== actor) {
     actor = -1;
     $("pick").selectedIndex = 0;
   }
@@ -1023,7 +1051,7 @@ function go(n, j = selected) {
 }
 $("pick").onchange = () => {
   actor = Number($("pick").value);
-  const j = actor < 0 ? selected : slots.find(([j]) => j % 8 === actor)[0];
+  const j = actor < 0 ? selected : slots.find(([j]) => j === actor)[0];
   if (page === 2) {
     if (actor >= 0) focusNode(j);
     else fitGraph();
@@ -1183,7 +1211,7 @@ function full(j) {
   hideTip();
   if (!overlay.open) focusReturn = $("cell" + j).querySelector(".cap");
   focusJob = j;
-  const a = j % 8;
+  const a = j;
   const opening = !overlay.open;
   overlay.innerHTML =
     '<div id="focusBar">' +
@@ -1220,12 +1248,12 @@ function full(j) {
     '</button></div><div class="list" id="focusLog"></div><button class="purple" id="focusMore" hidden>↓ New messages</button>' +
     '<form id="focusCompose"><textarea id="focusInput" rows="3" placeholder="Message ' +
     names[a] +
-    '…" aria-label="Message"></textarea><div class="flex"><select id="focusTiming" aria-label="Timing"><option>Now</option><option>Next</option></select><small>Active runs only</small><span class="grow"></span><small class="key">Shift + Enter ↵</small><button class="primary" id="focusSend">' +
+    '…" aria-label="Message"></textarea><div class="flex"><select id="focusTiming" aria-label="Timing"><option>Now</option><option>Next</option></select><small id="focusDraft" role="status"></small><span class="grow"></span><small class="key">Shift + Enter ↵</small><button class="primary" id="focusSend">' +
     icon("send-horizontal") +
     " Send</button></div></form></section>";
   $("focusPick").replaceChildren(
     ...drawn.map(
-      (k) => new Option(id(k) + " · " + names[k % 8] + " / " + jobs[k], k),
+      (k) => new Option(id(k) + " · " + names[k] + " / " + jobs[k], k),
     ),
   );
   $("focusPick").value = String(j);
@@ -1248,7 +1276,8 @@ function full(j) {
   const input = $("focusInput"),
     timing = $("focusTiming"),
     form = $("cell" + j).querySelector("form");
-  input.value = drafts[j] || "";
+  input.value = form.querySelector("textarea").value;
+  draftStatus();
   timing.selectedIndex = modes[j] || 0;
   input.oninput = () => {
     const source = form.querySelector("textarea");
@@ -1364,6 +1393,14 @@ overlay.onclose = () => {
 
 const tipMap = {
   "#home": ["全プロジェクトのチャットと通知", "Workspace chat and inbox"],
+  "#editDag, #manageDag": [
+    "未着手の手順を変更、並行案を比較・採用",
+    "Edit future steps or compare and adopt alternatives",
+  ],
+  "#findEvidence": [
+    "全案件で過去の失敗と QC の根拠を検索",
+    "Search sealed evidence across projects",
+  ],
   "#backDAG": ["現在のタスクへ戻る", "Return to current task"],
   "#toggleInbox": ["全体の通知を開く", "All notifications"],
   "#closeInbox": ["チャットに戻る", "Back to chat"],
@@ -1589,7 +1626,7 @@ function hubMessage(text, user = false) {
         icon("house", 16) +
         "</span>") +
     '<div><div class="flex"><b>' +
-    (user ? "You" : "Workspace") +
+    (user ? "You" : "Home") +
     "</b><time>" +
     new Date().toLocaleTimeString("en-GB") +
     "</time></div><p></p></div>";
@@ -1615,7 +1652,7 @@ let snapshot,
 const state = (j) => stack[j],
   footer = (j) => summary[j],
   reason = footer;
-async function api(op, input = {}) {
+async function api(op, input = {}, keepalive = false) {
   const res = await fetch("/api/" + op, {
     method: "POST",
     headers: {
@@ -1623,6 +1660,7 @@ async function api(op, input = {}) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(input),
+    keepalive,
   });
   if (res.status === 403) throw Error("Reopen the private Studio URL.");
   const data = await res.json();
@@ -1766,7 +1804,70 @@ function renderInbox() {
         approval(next, s, a),
         JSON.stringify([s.key, "approval", a.id]),
       );
+    for (const contest of s.data.workflow.contests ?? []) {
+      if (
+        contest.winner ||
+        !contest.candidates.every((x) => {
+          const t = s.data.workflow.tasks[x.id];
+          return (
+            t &&
+            (["passed", "needs_human"].includes(t.status) ||
+              (t.status === "ready" && t.attempts >= contest.attemptLimit))
+          );
+        })
+      )
+        continue;
+      const box = packet(
+        next,
+        s.project + " · Review alternatives",
+        s.title + " · " + contest.target,
+      );
+      action(box, "Compare results", () => manageDag(s), true);
+      attention(box, JSON.stringify([s.key, "compare", contest.target]));
+    }
+    const latest = new Map();
+    for (const entry of s.data.recoveryHistory ?? []) {
+      const prev = latest.get(entry.taskId);
+      // The event log supplies the most recent receipt first on time ties.
+      if (!prev || entry.at > prev.at) latest.set(entry.taskId, entry);
+    }
+    const interrupted =
+      s.data.enabled === false &&
+      s.data.status?.startsWith("Paused after interrupted recovery review");
     for (const t of Object.values(s.data.workflow.tasks)) {
+      if (
+        s.data.workflow.contests?.some(
+          (c) =>
+            c.winner &&
+            c.winner.id !== t.spec.id &&
+            c.candidates.some((x) => x.id === t.spec.id),
+        )
+      )
+        continue;
+      const last = latest.get(t.spec.id);
+      const unfinished =
+        interrupted && ["review", "wait"].includes(last?.event);
+      if (
+        s.data.enabled === false &&
+        (unfinished || ["failed", "pause"].includes(last?.event)) &&
+        !["passed", "done", "integrated"].includes(t.status)
+      ) {
+        const box = packet(
+          next,
+          s.project +
+            " · " +
+            t.spec.id +
+            (unfinished ? " · Recovery interrupted" : " · Recovery paused"),
+          t.spec.title + "\n" + last.summary.slice(0, 220),
+        );
+        action(box, "Review recovery", (b) => {
+          inspectInbox(s, t.spec.id, b);
+          const j = specs.findIndex((item) => item.id === t.spec.id);
+          if (j >= 0) return inspect(j);
+        });
+        attention(box, JSON.stringify([s.key, "recovery", t.spec.id, last.at]));
+        continue;
+      }
       if (!["failed", "held", "needs_human", "rejected"].includes(t.status))
         continue;
       const label =
@@ -1789,6 +1890,7 @@ function renderInbox() {
     // A workflow summary can repeat a step or approval already shown above.
     if (before !== notifications.size) continue;
     if (
+      interrupted ||
       /paused safely|failed|inconclusive|needs_human|exhausted|rejected|awaiting human|denied|needs integration/i.test(
         s.data.status,
       )
@@ -1852,11 +1954,44 @@ function renderInbox() {
 function syncGraph(fresh) {
   const t = active.data,
     w = t.workflow;
+  const revision = w.changes?.at(-1)?.revision ?? 0;
+  if (
+    !fresh &&
+    (active.layoutRevision !== revision ||
+      JSON.stringify(specs) !== JSON.stringify(w.definition.tasks))
+  ) {
+    // An index can now refer to a different step. Never move chat or a
+    // pending input to the new occupant. Drafts are keyed by stable IDs.
+    if (overlay.open) overlay.close();
+    drawn = [];
+    big = -1;
+    actor = -1;
+    anchors = [];
+    modes = [];
+    unseen = [];
+    fresh = true;
+  }
+  active.layoutRevision = revision;
   specs = w.definition.tasks;
-  jobs = specs.map((x) => x.title);
+  jobs = specs.map((x) => {
+    const c = w.contests?.find((c) => c.candidates.some((a) => a.id === x.id));
+    if (!c) return x.title;
+    const outcome = c.winner
+      ? c.winner.id === x.id
+        ? "Selected"
+        : "Archived"
+      : x.id;
+    return outcome + " · " + x.title;
+  });
   const index = (id) => specs.findIndex((x) => x.id === id);
   const level = [],
     levels = {};
+  // A newly appended prerequisite can precede an earlier task.
+  const depth = (j) =>
+    (level[j] ??= Math.max(
+      0,
+      ...specs[j].dependsOn.map((d) => 1 + depth(index(d.taskId))),
+    ));
   edges = [];
   slots = [];
   initial = {};
@@ -1871,7 +2006,7 @@ function syncGraph(fresh) {
     roles[j] = x.role.replace(/[^a-zA-Z]/g, "");
     const deps = (x.dependsOn || []).map((a) => index(a.taskId));
     for (const a of deps) edges.push([a, j]);
-    const col = (level[j] = Math.max(0, ...deps.map((a) => level[a] + 1))),
+    const col = depth(j),
       row = levels[col] || 0;
     levels[col] = row + 1;
     slots.push([j, col, row]);
@@ -1916,7 +2051,7 @@ function syncGraph(fresh) {
   if (fresh) {
     coords = structuredClone(initial);
     try {
-      const c = JSON.parse(localStorage.getItem("node-pos:" + active.key));
+      const c = JSON.parse(localStorage.getItem(positionKey()));
       for (const [j] of slots)
         if (
           c?.[j]?.length === 2 &&
@@ -1969,7 +2104,226 @@ function syncGraph(fresh) {
     }
   }
 }
+// Keep unsent text in memory even when the host's opt-in storage is unavailable.
+// Node positions can change. A message always belongs to one task ID.
+const drafts = new Map(),
+  planPanels = new Map();
+const stepKey = (s, taskId) => "step/" + s.key + "/" + taskId;
+const running = (s, taskId) =>
+  s.data.runs.find(
+    (r) => r.taskId === taskId && r.phase === "running" && r.sessionId,
+  );
+let homeKey,
+  draftDays = 0,
+  draftError = "";
+function draftStatus() {
+  const all = Array.from(drafts.values());
+  const error = draftError || all.find((d) => d.error)?.error;
+  const busy = all.some((d) => d.pending || d.timer);
+  const state = error
+    ? "error"
+    : !draftDays
+      ? "off"
+      : busy
+        ? "saving"
+        : "saved";
+  $("drafts").dataset.state = state;
+  $("draftState").textContent = {
+    error: "Unsaved",
+    off: "Off",
+    saving: "Saving…",
+    saved: "Saved",
+  }[state];
+  $("drafts").title = error || "Manage workspace drafts";
+  if ($("focusDraft"))
+    $("focusDraft").textContent =
+      state === "off"
+        ? "Active runs only"
+        : "Drafts · " + $("draftState").textContent;
+  $("home").classList.toggle("danger", !!error);
+}
+async function loadDrafts() {
+  try {
+    const data = await api("drafts.list");
+    draftDays = data.days;
+    for (const d of data.items) drafts.set(d.key, d);
+  } catch (e) {
+    draftError = "Drafts unavailable. Reopen Studio. " + e.message;
+  }
+  draftStatus();
+}
+function editDraft(key, value, immediate = false) {
+  const d = drafts.get(key) || { key, version: null };
+  d.value = value;
+  d.at = Date.now();
+  drafts.set(key, d);
+  if (!draftDays) {
+    if (!value) drafts.delete(key);
+    return;
+  }
+  clearTimeout(d.timer);
+  if (immediate || !value) return flushDraft(d);
+  d.timer = setTimeout(() => flushDraft(d), 240);
+  draftStatus();
+}
+// Serialize writes per key so an older response cannot overwrite newer edits.
+// A version conflict leaves this tab's copy available for manual recovery.
+function flushDraft(d) {
+  clearTimeout(d.timer);
+  d.timer = null;
+  if (d.pending) return d.pending;
+  d.pending = (async () => {
+    while (true) {
+      const { key, version, value } = d;
+      // Small edits can finish during a reload. Large plans exceed the
+      // browser's shared keepalive budget and use ordinary fetch.
+      const result = await api(
+        "drafts.put",
+        { key, version, value },
+        JSON.stringify(value).length < 14000,
+      );
+      d.version = result.version;
+      d.error = "";
+      if (value === d.value) {
+        if (!value) drafts.delete(key);
+        break;
+      }
+      clearTimeout(d.timer);
+      d.timer = null;
+    }
+  })()
+    .catch((e) => {
+      d.error = e.message;
+    })
+    .finally(() => {
+      d.pending = null;
+      draftStatus();
+    });
+  draftStatus();
+  return d.pending;
+}
+function flushDrafts() {
+  return Promise.all(
+    Array.from(drafts.values(), (d) => (d.timer ? flushDraft(d) : d.pending)),
+  );
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) flushDrafts();
+});
+window.addEventListener("pagehide", flushDrafts);
+hubInput.oninput = () =>
+  editDraft(homeKey, hubInput.value ? { text: hubInput.value } : null);
+function renderDrafts() {
+  const list = $("draftList");
+  list.replaceChildren();
+  $("draftDays").value = String(draftDays);
+  $("draftDays").disabled = !!draftError;
+  if (draftError) return element(list, "p", draftError, "danger");
+  if (!draftDays) return;
+  for (const d of Array.from(drafts.values()).sort((a, b) => b.at - a.at)) {
+    if (!d.version && !d.error) continue;
+    const { key, value } = d;
+    const [kind, id] = key.split("/");
+    const plan = kind === "plan";
+    const label = plan
+      ? "Plan"
+      : kind === "home"
+        ? "Home · " + (id || "All projects")
+        : key.slice(5).replaceAll("/", " · ");
+    const row = packet(list, label, new Date(d.at).toLocaleString());
+    if (value)
+      element(
+        row,
+        "p",
+        plan
+          ? value.tasks.map((t) => t.project + " · " + t.goal).join("\n")
+          : value.text,
+      );
+    if (d.error) element(row, "p", d.error, "danger");
+    const buttons = element(row, "div", "", "actions");
+    if (plan && value)
+      action(buttons, "Review plan", async () => {
+        await refresh();
+        $("draftDialog").close();
+        if (planPanels.has(key))
+          planPanels.get(key).scrollIntoView({ block: "nearest" });
+        else
+          preview(
+            {
+              ...value,
+              message:
+                "Restored plan · review current targets, models and checks before starting.",
+            },
+            true,
+            id,
+          );
+      });
+    if (d.error)
+      action(buttons, "Retry save", async () => {
+        await flushDraft(d);
+        renderDrafts();
+      });
+    action(buttons, "Delete", async () => {
+      const prior = d.value;
+      await editDraft(key, null, true);
+      if (d.error) d.value = prior;
+      else {
+        if (key === homeKey) {
+          hubInput.value = "";
+          clearEvidence();
+        }
+        if (plan) {
+          planPanels.get(key)?.remove();
+          planPanels.delete(key);
+        }
+        if (active) {
+          const j = specs.findIndex((t) => stepKey(active, t.id) === key);
+          const input = $("cell" + j)?.querySelector("textarea");
+          if (input) {
+            input.value = "";
+            input.oninput();
+          }
+        }
+      }
+      renderDrafts();
+    });
+  }
+  if (!list.childNodes.length)
+    element(list, "p", "No saved drafts yet.", "muted");
+}
+$("drafts").onclick = async () => {
+  await flushDrafts();
+  renderDrafts();
+  $("draftDialog").showModal();
+};
+$("draftClose").onclick = () => $("draftDialog").close();
+$("draftDays").onchange = async (e) => {
+  const days = Number(e.target.value);
+  e.target.disabled = true;
+  try {
+    await flushDrafts();
+    const data = await api("drafts.settings", { days });
+    draftDays = data.days;
+    for (const d of drafts.values()) {
+      if (!days || d.at <= Date.now() - days * 86400000) {
+        d.version = null;
+        d.error = "";
+      }
+    }
+  } catch (err) {
+    show("Draft settings unchanged", err.message);
+  } finally {
+    draftStatus();
+    renderDrafts();
+  }
+};
+
 function choices() {
+  const key = "home/" + current;
+  if (homeKey !== key) {
+    homeKey = key;
+    hubInput.value = drafts.get(key)?.value?.text || "";
+  }
   $("project").replaceChildren(
     ...snapshot.projects.map((p) => new Option(p.id, p.id)),
   );
@@ -1981,22 +2335,23 @@ function choices() {
   );
   $("task").disabled = !list.length;
   $("backDAG").disabled = !list.length;
+  $("manageDag").disabled = !scopes.size;
   if (active?.project === current) $("task").value = active.code;
 }
 function openScope(s) {
   if (!s) return;
   if (active) {
     saveScroll();
-    Object.assign(active, { drafts, modes, anchors, unseen, grid });
+    Object.assign(active, { modes, anchors, unseen, grid });
   }
   active = s;
+  if (current !== s.project) clearEvidence();
   current = s.project;
   choices();
   drawn = [];
   big = -1;
   actor = -1;
   grid = s.grid || false;
-  drafts = s.drafts || [];
   modes = s.modes || [];
   anchors = s.anchors || [];
   unseen = s.unseen || Array(8).fill(0);
@@ -2027,6 +2382,7 @@ async function refresh() {
         }
       $("model").textContent = data.model.model;
       choices();
+      window.renderHomeUpdates?.();
       renderInbox();
       if (active) syncGraph(false);
       previous = key;
@@ -2051,14 +2407,27 @@ async function sendNode(j, input, timing) {
   if (!text || input.readOnly) return;
   const s = active,
     taskId = specs[j].id,
-    run = s.data.runs.find(
-      (r) => r.taskId === taskId && r.phase === "running" && r.sessionId,
-    );
+    key = stepKey(s, taskId),
+    prior = drafts.get(key)?.value,
+    run = running(s, taskId);
   if (!run)
     return show(
       "No active session",
       "Send when this agent is running. Your draft is retained.",
     );
+  if (
+    prior &&
+    (prior.revision !== s.data.workflow.revision ||
+      prior.runId !== run.runId) &&
+    !confirm(
+      "The workflow or run changed since this draft was written. Send to the current agent for " +
+        s.key +
+        " · " +
+        taskId +
+        "?",
+    )
+  )
+    return;
   input.readOnly = true;
   try {
     await api("agents.command", {
@@ -2070,12 +2439,18 @@ async function sendNode(j, input, timing) {
       action: timing.selectedIndex ? "followUp" : "steer",
       text,
     });
-    if (active === s && input.value.trim() === text) {
-      input.value = "";
-      input.oninput();
-      if (overlay.open && focusJob === j) {
-        $("focusInput").value = "";
-        $("focusInput").oninput();
+    if (drafts.get(key)?.value === prior) {
+      await editDraft(key, null);
+      if (active === s && !drafts.get(key)?.value && specs[j]?.id === taskId) {
+        const source = $("cell" + j)?.querySelector("textarea");
+        if (source) {
+          source.value = "";
+          source.oninput();
+        }
+        if (overlay.open && focusJob === j) {
+          $("focusInput").value = "";
+          $("focusInput").oninput();
+        }
       }
     }
     await refresh();
@@ -2132,7 +2507,12 @@ async function submitBatch(input, panel) {
     );
     return;
   }
-  panel?.remove();
+  if (panel) {
+    const key = "plan/" + input.batch;
+    panel.remove();
+    planPanels.delete(key);
+    await editDraft(key, null);
+  }
   await refresh();
   for (const r of response.results) {
     const label = r.started
@@ -2147,11 +2527,13 @@ async function submitBatch(input, panel) {
   hubChat.scrollTop = hubChat.scrollHeight;
 }
 
-function preview(result, manual = false) {
+function preview(result, manual = false, restoredBatch) {
   const box = hubMessage(result.message);
   if (!result.tasks.length) return;
-  const batch = "b" + crypto.randomUUID().slice(0, 12);
+  const batch = restoredBatch || "b" + crypto.randomUUID().slice(0, 12);
+  const key = "plan/" + batch;
   const panel = document.createElement("div");
+  planPanels.set(key, panel);
   box.append(panel);
   const routes = result.tasks.map((t) => {
     const row = packet(panel, "Project", "");
@@ -2229,6 +2611,30 @@ function preview(result, manual = false) {
       steps: steps.map((f) => f()),
     });
   });
+  // Only persist editable input. Restore always rebuilds the policy review.
+  const savePlan = () => {
+    if (draftDays)
+      editDraft(key, {
+        tasks: routes.map((f) => {
+          const { project, goal, steps } = f();
+          return { project, goal, steps };
+        }),
+      });
+  };
+  let follow;
+  if (result.origin) {
+    const label = element(panel, "label", "", "homeFollow");
+    follow = element(label, "input", "");
+    follow.type = "checkbox";
+    follow.checked = true;
+    label.append(
+      "Let Home (" +
+        result.contact +
+        ") explain decisions and report results in this chat. Studio keeps a filtered request excerpt and goal. Updates share these and selected evidence with this provider and may incur charges.",
+    );
+  }
+  panel.oninput = savePlan;
+  if (!restoredBatch) savePlan();
   action(
     panel,
     "Start",
@@ -2270,11 +2676,23 @@ function preview(result, manual = false) {
         )
       )
         return;
-      await submitBatch({ batch, tasks }, panel);
+      panel.inert = true;
+      try {
+        await submitBatch(
+          { batch, tasks, origin: result.origin, follow: follow?.checked },
+          panel,
+        );
+      } finally {
+        panel.inert = false;
+      }
     },
     true,
   );
-  action(panel, "Cancel", () => panel.remove());
+  action(panel, "Cancel", () => {
+    panel.remove();
+    planPanels.delete(key);
+    return editDraft(key, null);
+  });
   hubChat.scrollTop = hubChat.scrollHeight;
 }
 $("manual").onclick = () => {
@@ -2310,8 +2728,10 @@ $("manual").onclick = () => {
 };
 $("hubForm").onsubmit = async (e) => {
   e.preventDefault();
-  const text = hubInput.value.trim();
+  const text = hubInput.value.trim(),
+    key = homeKey;
   if (!text || hubInput.readOnly) return;
+  if (window.routeHomeChoice?.(text)) return;
   hubInput.readOnly = true;
   hubMessage(text, true);
   const waiting = hubMessage("Planning…");
@@ -2320,13 +2740,18 @@ $("hubForm").onsubmit = async (e) => {
       text,
       current,
       context: conversation.slice(-6),
+      query: $("attachedQuery").value,
     });
     conversation.push(
       text,
       (r.message + " " + JSON.stringify(r.tasks)).slice(0, 1000),
     );
     preview(r);
-    hubInput.value = "";
+    if (key === homeKey) {
+      hubInput.value = "";
+      clearEvidence();
+    }
+    await editDraft(key, null);
   } catch (e) {
     hubMessage(e.message);
   } finally {
@@ -2350,6 +2775,7 @@ $("closeInbox").onclick = () => hub.classList.remove("incoming");
 $("task").onchange = $("backDAG").onclick = () =>
   openScope(scopes.get(current + "/" + $("task").value));
 $("project").onchange = () => {
+  clearEvidence();
   current = $("project").value;
   choices();
   if ($("task").value) $("task").onchange();
@@ -2364,14 +2790,24 @@ Object.assign(words, {
   Reject: "拒否",
   "Open DAG": "作業グラフを開く",
   Cancel: "キャンセル",
+  Drafts: "下書きの保存と管理",
+  "Close drafts": "下書きの管理を閉じる",
+  "Review plan": "復元した計画を確認",
 });
 document.body.classList.add("home");
 hubMessage(
   "What should we work on? Mention projects by name or ask to create one. Review the plan before starting.",
 );
+const draftReady = loadDrafts();
+hubInput.readOnly = true;
 async function poll() {
   try {
+    await draftReady;
     await refresh();
+    if ($("drafts").disabled) {
+      $("drafts").disabled = false;
+      hubInput.readOnly = false;
+    }
     $("model").textContent =
       snapshot.homePlanner ||
       (snapshot.profiles[current]?.models.planner || snapshot.model).model;
@@ -2417,12 +2853,41 @@ function modelLabel(m) {
     ? m.provider + "/" + m.model + (m.effort ? " · " + m.effort : "")
     : "—";
 }
+const failures = (n) => n + (n === 1 ? " failure" : " failures");
+function recoveryLimit(attempts, supervisorAfter) {
+  return (
+    "Up to " +
+    attempts +
+    (attempts === 1 ? " attempt" : " attempts") +
+    " per step. Extra calls may incur charges." +
+    (attempts <= supervisorAfter
+      ? " The limit can prevent a retry after advice."
+      : "")
+  );
+}
+function recoveryText(p) {
+  if (!p.recovery) return "";
+  const { architectAfter = 3, supervisorAfter = 5, supervisor } = p.recovery;
+  return (
+    "Architect after " +
+    failures(architectAfter) +
+    " · " +
+    modelLabel(p.models.architect) +
+    "\nDAG Supervisor after " +
+    failures(supervisorAfter) +
+    " or a stalled handoff · " +
+    modelLabel(supervisor) +
+    "\n" +
+    recoveryLimit(p.maxAttempts, supervisorAfter)
+  );
+}
 function profileText(p) {
   return (
     "Dev " +
     modelLabel(p.models.implementer) +
     "    QC " +
     modelLabel(p.models.qc) +
+    (p.recovery ? "\n" + recoveryText(p) : "") +
     "\nTDD " +
     p.tdd +
     "  ·  " +
@@ -2460,20 +2925,135 @@ async function readAudit(title, load, display) {
     if (auditEpoch === epoch) body.textContent = e.message;
   }
 }
-function inspect(j) {
-  const s = active,
-    spec = specs[j];
-  $("auditRefresh").onclick = () => inspect(j);
+function recoveryPanel(s, j, spec, v) {
+  const history = v.recoveryHistory ?? [];
+  if (!history.length && !v.recovery) return;
+  const panel = section(
+    body,
+    "Recovery · " + history.length + " recent events",
+    history.length > 0,
+  );
+  if (v.recovery) fact(panel, "Policy", recoveryText(v));
+  const outcomes = v.recoveryOutcomes;
+  if (outcomes?.intervened) {
+    const group = section(panel, "Workflow outcomes after intervention");
+    fact(
+      group,
+      "Steps",
+      [
+        outcomes.intervened + " with intervention",
+        outcomes.verifiedPassed + " later passed verified QC",
+        outcomes.held + " held",
+        outcomes.needsHuman + " need review",
+        outcomes.pending + " pending",
+        outcomes.unknown + " unknown",
+      ].join(" · "),
+    );
+    fact(
+      group,
+      "Handoffs",
+      [
+        outcomes.qcAcknowledged + " with QC acknowledgment",
+        outcomes.reportRecovered + " with a recovered report",
+      ].join(" · "),
+    );
+    element(
+      group,
+      "p",
+      "Each step counts once per measure. A later pass does not establish what caused it.",
+      "muted",
+    );
+  }
+  const controls = element(panel, "div", "", "recovery");
+  if (typeof v.enabled === "boolean" && Number.isSafeInteger(v.generation)) {
+    const verb = v.enabled ? "Pause scheduling" : "Resume scheduling";
+    const warning = v.enabled
+      ? "Running agents will continue."
+      : "Eligible steps may use paid models. Held steps stay on hold.";
+    action(controls, verb, async () => {
+      if (!confirm(verb + " for " + s.key + "? " + warning)) return;
+      const current = await api("inspect", { ...target(s), taskId: spec.id });
+      if (!controls.isConnected || !audit.open || active !== s) return;
+      if (
+        current.generation !== v.generation ||
+        current.enabled !== v.enabled
+      ) {
+        controls.replaceChildren();
+        element(
+          controls,
+          "span",
+          "Scheduling changed. Refresh before intervening.",
+          "err",
+        );
+        return;
+      }
+      await api(v.enabled ? "auto.pause" : "auto.start", {
+        ...target(s),
+        expectedGeneration: v.generation,
+      });
+      await refresh();
+      if (controls.isConnected && audit.open && active === s) await inspect(j);
+    });
+  }
+  if (v.runs.some((r) => r.phase === "running")) {
+    action(controls, "Open live chat", () => {
+      if (active !== s || specs[j]?.id !== spec.id) return;
+      audit.close();
+      full(j);
+      $("focusInput")?.focus();
+    });
+  }
+  const roles = {
+    host: "Host",
+    architect: "Architect",
+    supervisor: "DAG Supervisor",
+  };
+  const labels = {
+    nudge: "Reminder",
+    review: "Review",
+    advise: "Advice",
+    pause: "Paused",
+    failed: "Failed",
+    stale: "Discarded",
+    wait: "Observation window",
+    progress: "Activity resumed",
+    recovered: "Report recovered",
+    qc_ack: "QC accepted handoff",
+    recheck: "Recheck",
+  };
+  for (const e of history) {
+    // Report delivery and acknowledgments carry no verdict.
+    const state = ["pause", "failed"].includes(e.event) ? "fail" : "";
+    fact(
+      panel,
+      roles[e.role] ?? e.role,
+      [new Date(e.at).toLocaleString(), labels[e.event] ?? e.event, e.runId]
+        .filter(Boolean)
+        .join(" · ") +
+        "\n" +
+        e.summary,
+      state,
+    );
+  }
+}
+function inspect(j, runId, s = active, spec = specs[j]) {
+  $("auditRefresh").onclick = () => inspect(j, runId, s, spec);
   return readAudit(
-    id(j) + " · " + spec.title,
+    spec.id + " · " + spec.title,
     () => api("inspect", { ...target(s), taskId: spec.id }),
     (v) => {
+      if (runId) spec = v.spec;
       const runs = v.runs;
       picker.replaceChildren(
         ...runs.map(
           (r) => new Option(r.seat + " · " + r.id + " · " + r.phase, r.id),
         ),
       );
+      if (runId) {
+        if (!runs.some((r) => r.id === runId && r.phase === "sealed"))
+          throw Error("This sealed attempt is no longer available");
+        picker.value = runId;
+      }
       picker.hidden = !runs.length;
       function render() {
         body.replaceChildren();
@@ -2492,6 +3072,7 @@ function inspect(j) {
               modelLabel(v.models.qc),
           );
         if (v.version) fact(body, "Profile", profileText(v).split("\n").at(-1));
+        if (!runId && j >= 0) recoveryPanel(s, j, spec, v);
         if (r?.action?.headSha || r?.sha)
           fact(body, "Commit", r.action?.headSha || r.sha);
         const criteria = section(
@@ -2574,7 +3155,8 @@ function inspect(j) {
             dep.taskId,
             dep.gate +
               " · " +
-              (s.data.workflow.tasks[dep.taskId].lastQc?.headSha || "pending"),
+              (s.data?.workflow.tasks[dep.taskId]?.lastQc?.headSha ||
+                "pending"),
           );
         if (r) {
           const instructions = section(
@@ -2662,9 +3244,10 @@ $("revisions").onclick = () => {
     provider = $("piProvider");
   const labels = {
     planner: "Planner",
-    architect: "Architect",
     implementer: "Implementer",
     qc: "Quality check",
+    architect: "Architect",
+    supervisor: "DAG Supervisor",
   };
   const auth = (input) => api("pi.auth", input);
   let data,
@@ -2680,7 +3263,10 @@ $("revisions").onclick = () => {
   }
   function changes() {
     return Object.fromEntries(
-      Object.keys(labels).map((role) => [role, Number($("pi-" + role).value)]),
+      Object.keys(labels).map((role) => {
+        const value = $("pi-" + role).value;
+        return [role, value === "off" ? null : Number(value)];
+      }),
     );
   }
   function dirty() {
@@ -2698,25 +3284,52 @@ $("revisions").onclick = () => {
     const choice = $("pi-" + role),
       status = $("piState-" + role);
     const model = data.models[choice.value];
-    const user = account(model.provider);
-    const agy = model.provider === "agy";
-    status.textContent = agy
-      ? "agy CLI"
-      : user?.stored === "oauth"
-        ? "OAuth"
-        : user?.stored === "api_key"
-          ? "Key saved"
-          : user?.apiKey || user?.oauth
-            ? "Connect"
-            : "External";
+    const user = account(model?.provider);
+    const agy = model?.provider === "agy";
+    status.textContent = !model
+      ? "Off"
+      : agy
+        ? "agy CLI"
+        : user?.stored === "oauth"
+          ? "OAuth"
+          : user?.stored === "api_key"
+            ? "Key saved"
+            : user?.apiKey || user?.oauth
+              ? "Connect"
+              : "External";
     status.className = user?.stored ? "ok" : "purple";
     status.disabled = agy || !user;
     status.setAttribute(
       "aria-label",
-      labels[role] + " · " + model.provider + " · " + status.textContent,
+      labels[role] +
+        (model ? " · " + model.provider : "") +
+        " · " +
+        status.textContent,
     );
-    status.onclick = () => tab(true, model.provider);
-    $("piSave").disabled = !dirty();
+    status.onclick = user ? () => tab(true, model.provider) : null;
+    const picked = changes();
+    const qc = data.models[picked.qc],
+      architect = data.models[picked.architect];
+    const enabled = picked.supervisor !== null;
+    const conflict =
+      enabled &&
+      qc.provider === architect.provider &&
+      qc.model === architect.model;
+    const hint = $("piRecovery");
+    hint.hidden = false;
+    hint.className = conflict ? "err" : "muted";
+    const limit = data.attempts ?? 6;
+    hint.textContent = conflict
+      ? "Choose an Architect different from QC or turn off the DAG Supervisor."
+      : enabled
+        ? recoveryLimit(limit, data.supervisorAfter) +
+          " Choose a stronger Architect than QC for advice after " +
+          failures(data.architectAfter) +
+          ". The DAG Supervisor reviews the workflow after " +
+          failures(data.supervisorAfter) +
+          " or a stalled handoff."
+        : "Automatic advice is off. Choose an Architect stronger than QC and a DAG Supervisor to enable it. You can use the same model for both.";
+    $("piSave").disabled = conflict || !dirty();
   }
   function renderRoles() {
     const projectNames = data.projectRoles.map((role) => labels[role]);
@@ -2735,14 +3348,14 @@ $("revisions").onclick = () => {
     $("piRoleSource").textContent = !data.overridden
       ? source
       : project
-        ? "Pinned for this project. All four roles stay fixed when defaults change."
+        ? "Pinned for this project. Role choices stay fixed when defaults change."
         : "Saved workspace defaults apply to roles that inherit them.";
     $("piReset").hidden = !data.overridden;
     $("piReset").onclick = () => {
       const target = project || "workspace defaults";
       if (
         confirm(
-          "Reset all four model choices for " +
+          "Reset all model choices for " +
             target +
             "? " +
             source +
@@ -2752,6 +3365,7 @@ $("revisions").onclick = () => {
         void models(true, true);
     };
     $("piRows").replaceChildren();
+    let suggest = data.suggestSupervisor;
     for (const [role, name] of Object.entries(labels)) {
       const row = document.createElement("div"),
         label = document.createElement("label"),
@@ -2761,13 +3375,22 @@ $("revisions").onclick = () => {
       status.id = "piState-" + role;
       select.id = label.htmlFor = "pi-" + role;
       label.textContent = name;
+      if (role === "supervisor") select.add(new Option("Off", "off"));
+      if (role === "architect" || role === "supervisor")
+        select.setAttribute("aria-describedby", "piRecovery");
       data.models.forEach((m, index) => {
         if (m.provider === "agy" && !["implementer", "qc"].includes(role))
           return;
         select.add(new Option(modelLabel(m), index));
       });
-      select.value = data.roles[role];
+      select.value = data.roles[role] ?? "off";
       select.onchange = () => {
+        if (role === "supervisor") suggest = false;
+        if (role === "architect" && suggest) {
+          $("pi-supervisor").value =
+            select.value === $("pi-qc").value ? "off" : select.value;
+          roleState("supervisor");
+        }
         notice(
           project && dirty() && !data.overridden
             ? "Saving pins every role for this project."
@@ -3063,6 +3686,7 @@ $("revisions").onclick = () => {
     accounts = null;
     browse.open = false;
     $("piRows").replaceChildren();
+    $("piRecovery").hidden = true;
     $("piPlannerHint").hidden = !snapshot.homePlanner;
     $("piPlannerHint").textContent =
       "Home previews use " + snapshot.homePlanner + ".";

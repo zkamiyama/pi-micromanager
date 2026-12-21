@@ -1,3 +1,4 @@
+import { searchProject } from "./evidence.mjs";
 import { qualityHistory } from "./quality-history.mjs";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -58,7 +59,10 @@ function execute({
     if (signal.aborted) stop();
   });
 }
-export async function localHost({ project, state, ...settings }, notify) {
+export async function localHost(
+  { project, state, studioPlans, reporting, ...settings },
+  notify,
+) {
   const root = realpathSync(project),
     packageRoot = realpathSync(fileURLToPath(new URL("..", import.meta.url)));
   const id = digest(root),
@@ -145,6 +149,12 @@ export async function localHost({ project, state, ...settings }, notify) {
   // Local capability identifiers are internal to this adapter. No native session transport.
   const server = secureControlPlane(
     createControlPlane({
+      studioPlans,
+      reporting: reporting && {
+        ...reporting,
+        projectId: id,
+        workspaceId: main.id,
+      },
       sessions: { id: "pi-sessions" },
       events: { id: "pi-session-events" },
       workspaces: { id: "workspaces" },
@@ -179,23 +189,44 @@ export async function localHost({ project, state, ...settings }, notify) {
         if (r.workspace.path !== path) throw Error("Workspace mismatch");
         return r.workspace;
       },
+      search(needle, limit) {
+        return searchProject(dataDirectory, id, main.id, needle, limit);
+      },
       async metrics() {
         return qualityHistory(dataDirectory, id, main.id);
       },
       async inspect(workflowId, taskId) {
         const workflow = await request("get", workflowId);
         if (!Object.hasOwn(workflow.tasks, taskId)) throw Error("Unknown task");
-        const runs = (await request("agents.list", { view: "all" })).filter(
-          (r) => r.workflowId === workflowId && r.taskId === taskId,
+        const status = await request("auto.status", { workflowId });
+        const registry = new AgentRegistry(
+          join(dataDirectory, "agents.sqlite"),
         );
+        let runs;
+        try {
+          runs = registry
+            .listWorkflow(id, main.id, workflowId)
+            .filter((r) => r.taskId === taskId);
+        } finally {
+          registry.close();
+        }
         const ledger = new AutopilotLedger(
           join(dataDirectory, "autopilot.sqlite"),
         );
         try {
-          const record = ledger.get(id, main.id, workflowId);
-          const cfg = record?.config;
+          const cfg = status?.config;
           return {
+            spec: workflow.tasks[taskId].spec,
             models: cfg?.models,
+            recovery: cfg?.recovery,
+            maxAttempts: cfg?.maxAttempts,
+            enabled: status?.enabled,
+            generation: status?.generation,
+            recoveryOutcomes: status?.recoveryOutcomes?.tasks,
+            recoveryHistory: (status?.recoveryHistory ?? [])
+              .filter((e) => e.taskId === taskId)
+              .sort((a, b) => b.at - a.at)
+              .slice(0, 40),
             test: cfg?.test,
             version: cfg?.quality?.version,
             tdd: cfg?.quality?.tdd,

@@ -8,9 +8,9 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { digest } from "../dist/automation/quality.js";
-import { projectProfile } from "./profiles.mjs";
+import { projectProfile, supervisorChoice } from "./profiles.mjs";
 
-const roles = ["planner", "implementer", "qc", "architect"];
+const roles = ["planner", "implementer", "qc", "architect", "supervisor"];
 const hash = (value) => digest(JSON.stringify(value));
 const pairs = (fn) => Object.fromEntries(roles.map((role) => [role, fn(role)]));
 const check = (ok) => {
@@ -35,15 +35,22 @@ export function modelChoices(initial, state, hasProject) {
       check(
         validScope(id) &&
           selection &&
-          Object.keys(selection).length === roles.length,
+          Object.keys(selection).every((role) => roles.includes(role)),
       );
       const base = (id ? profiles?.[id] : defaults) ?? {};
       const changed = {
         ...base,
         roles: pairs((role) => {
           const index = selection[role];
+          // A persisted choice predating this role cannot authorize new calls.
+          if (role === "supervisor" && index == null) return null;
           check(Number.isInteger(index) && index >= 0 && index < models.length);
-          const current = base.roles?.[role] ?? defaults?.roles?.[role];
+          const current =
+            base.roles?.[role] ??
+            defaults?.roles?.[role] ??
+            (role === "supervisor" && index === selection.architect
+              ? (base.roles?.architect ?? defaults?.roles?.architect)
+              : undefined);
           return { ...current, model: index };
         }),
       };
@@ -63,10 +70,24 @@ export function modelChoices(initial, state, hasProject) {
     };
     return {
       models: models.map(({ provider, model }) => ({ provider, model })),
-      roles: pairs((role) => selected[role]?.model ?? 0),
+      roles: pairs((role) =>
+        role === "supervisor"
+          ? (supervisorChoice(config, selected)?.model ?? null)
+          : (selected[role]?.model ?? 0),
+      ),
+      attempts: config.profiles[project]?.attempts ?? config.defaults?.attempts,
+      architectAfter:
+        config.profiles[project]?.architectAfter ??
+        config.defaults?.architectAfter ??
+        3,
+      supervisorAfter:
+        config.profiles[project]?.supervisorAfter ??
+        config.defaults?.supervisorAfter ??
+        5,
+      suggestSupervisor: selected.supervisor === undefined,
       overridden: choices.has(project),
-      projectRoles: roles.filter(
-        (role) => profiles?.[project]?.roles?.[role] != null,
+      projectRoles: roles.filter((role) =>
+        Object.hasOwn(profiles?.[project]?.roles ?? {}, role),
       ),
       revision: hash([source, project, ...choices]),
     };

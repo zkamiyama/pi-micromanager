@@ -1,5 +1,6 @@
 /** Durable, exact-subject approvals for autonomous publication.
  * These records authorize one QC commit+destination, never arbitrary shell access. */
+import {canPropagate} from "../core/future-plan.js";
 import {internalRunId} from "../core/identifiers.js";
 import {randomUUID,createHash} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
@@ -75,6 +76,11 @@ export class PermissionLedger {
         UNIQUE(scope,workflow_id,task_id,action,fingerprint));`);
   }
   close():void{this.db.close();}
+  hasPendingTarget(p:string,o:string,w:string,taskId:string):boolean {
+    return !!this.db.prepare("SELECT 1 FROM workflow_approvals WHERE scope=? AND workflow_id=? "+
+      "AND action='git.integrate' AND state='pending' AND json_extract(target,'$[0]')=? LIMIT 1")
+      .get(automationScope(p,o),w,taskId);
+  }
   /** Retention must not miss an older approval outside the public 100-row page. */
   hasPending(p:string,o:string,workflowId:string):boolean{
     const {revision}=this.workflows.get(p,o,workflowId);
@@ -85,11 +91,20 @@ export class PermissionLedger {
       if(approvalState(row as unknown as ApprovalRow,revision)==="pending")return true;
     return false;
   }
-  list(p:string,o:string,workflowId:string):ApprovalRequest[]{
+  list(p:string,o:string,workflowId:string,includePending=false):ApprovalRequest[]{
     const {revision}=this.workflows.get(p,o,workflowId);
     const rows=this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals"+
-      " WHERE scope=? AND workflow_id=? ORDER BY created_at DESC LIMIT 100")
+      " WHERE scope=? AND workflow_id=? ORDER BY created_at DESC,rowid DESC LIMIT 100")
       .all(automationScope(p,o),workflowId) as unknown as ApprovalRow[];
+    if(includePending&&rows.length===100){
+      const seen=new Set(rows.map(a=>a.id));
+      const pending=this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals"+
+        " WHERE scope=? AND workflow_id=? AND state='pending'").iterate(automationScope(p,o),workflowId);
+      for(const a of pending){
+        const row=a as unknown as ApprovalRow;
+        if(!seen.has(row.id)&&approvalState(row,revision)==="pending")rows.push(row);
+      }
+    }
     return rows.map(row=>({...row,state:approvalState(row,revision)}));
   }
   /** The commit permission is admitted before a fresh implementation attempt,
@@ -135,7 +150,7 @@ export class PermissionLedger {
     const workflow=this.workflows.get(p,o,workflowId);
     const parent=workflow.tasks[sourceTaskId],child=workflow.tasks[targetTaskId];
     const configured=this.settings.get(p,o,workflowId)?.config.workspaces[targetTaskId];
-    if(!parent||parent.spec.kind!=="implementation"||
+    if(!canPropagate(workflow,sourceTaskId)||!parent||parent.spec.kind!=="implementation"||
       !["passed","integrated"].includes(parent.status)||
       parent.lastQc?.verdict!=="pass"||
       parent.lastQc.runId!==runId||parent.lastQc.headSha!==sourceSha||
@@ -205,6 +220,10 @@ export class PermissionLedger {
     return {decision:row.state==="approved"?"allow":
       row.state==="rejected"?"deny":"ask",approval:row};
   }
+  recorded(p:string,o:string,w:string,id:string,decision:string):boolean {
+    return !!this.db.prepare("SELECT 1 FROM workflow_approvals WHERE scope=? AND workflow_id=? AND id=? AND state=?")
+      .get(automationScope(p,o),w,id,decision);
+  }
   decide(p:string,o:string,id:string,decision:"approved"|"rejected",expectedWorkflowId?:string):ApprovalRequest{
     if(!/^[0-9a-f-]{36}$/.test(id))throw new Error("Invalid approval identifier");
     if(decision!=="approved"&&decision!=="rejected")throw new Error("Invalid approval decision");
@@ -234,7 +253,7 @@ export class PermissionLedger {
         throw new Error("Invalid stored integration target");
       const [targetTaskId,targetWorkspaceId,targetHead]=target as string[];
       const child=workflow.tasks[targetTaskId!];
-      if(!task||task.spec.kind!=="implementation"||
+      if(!canPropagate(workflow,row.taskId)||!task||task.spec.kind!=="implementation"||
         !["passed","integrated"].includes(task.status)||
         task.lastQc?.verdict!=="pass"||
         task.lastQc.runId!==row.runId||task.lastQc.headSha!==row.headSha||

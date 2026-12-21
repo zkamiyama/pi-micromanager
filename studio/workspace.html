@@ -2134,6 +2134,22 @@ SOFTWARE.
     #inboxList .attention b {
       color: var(--wait);
     }
+    #hubChat .homeQuestion {white-space:normal;margin:7px 0;border-left:3px solid var(--accent);line-height:1.45}
+    #hubChat .homeQuestion[data-kind="complete"] {border-left-color:var(--ok)}
+    #hubChat .homeQuestion p,#hubChat .homeQuestion pre {white-space:pre-wrap;font:inherit;overflow-wrap:anywhere}
+    #hubChat .homeQuestion .scope {font:12px/1.6 monospace;color:var(--muted)}
+    #hubChat .homeQuestion button {height:auto;white-space:normal;text-align:left}
+    #hubChat .homeBrief {margin:9px 0;background:#23243a;border-radius:6px;padding:6px 10px}
+    #hubChat .homeBrief:empty {display:none}
+    #hubChat .homeFollow {display:flex;align-items:start;gap:8px;line-height:1.5;font-size:12px;max-width:720px;margin:8px}
+    #hubChat .homeFollow input {width:auto;flex:none;margin:3px 0;accent-color:var(--accent)}
+    #hubChat .homeQuestion .reply {margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
+    #hubChat .homeQuestion .reply textarea {margin:6px 0}
+    #hubChat .homeActions {display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:10px}
+    #hubChat .homeActions button {margin:0;min-height:36px}
+    @media (max-width:600px) {
+      #hubChat .homeActions button {min-height:44px}
+    }
     #hubChat p {
       overflow-wrap: anywhere;
     }
@@ -2264,6 +2280,24 @@ SOFTWARE.
       color: var(--accent);
       background: var(--sel);
     }
+    #drafts[data-state="error"] {
+      color: var(--err);
+    }
+    #draftDialog {
+      max-height: 85dvh;
+    }
+    #draftDialog select,
+    #draftDialog button {
+      min-height: 32px;
+    }
+    #draftList .packet {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    #draftList .packet p {
+      max-height: 8em;
+      overflow: auto;
+    }
     #piSetup {
       width: min(600px, 96vw);
       max-height: 94dvh;
@@ -2346,7 +2380,22 @@ SOFTWARE.
       margin: 10px 0;
     }
     #piRows .piLine {
-      grid-template-columns: 104px 1fr 92px;
+      grid-template-columns: 112px minmax(0, 1fr) 92px;
+    }
+    #piRecovery {
+      border-left: 2px solid var(--accent);
+      padding: 6px 10px;
+      background: var(--bar);
+    }
+    #piRecovery.err {
+      border-color: var(--wait);
+    }
+    #auditBody .recovery {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 6px 0 10px;
     }
     #piRows button {
       font-size: 12px;
@@ -2389,13 +2438,25 @@ SOFTWARE.
       #piSetup select {
         min-height: 40px;
       }
-      #piSetup .piLine {
-        grid-template-columns: 1fr auto;
+      #piSetup .piLine,
+      #piRows .piLine {
+        grid-template-columns: minmax(0, 1fr) auto;
         gap: 2px;
+        margin: 6px 0;
+      }
+      #piSetup p, #piSetup .piTabs {
+        margin: 8px 0;
       }
       #piSetup .piLine select {
         grid-row: 2;
         grid-column: 1/-1;
+      }
+      #piSetup .piFoot {
+        margin-top: 8px;
+        padding-top: 8px;
+      }
+      #auditBody .fact {
+        grid-template-columns: 84px minmax(0, 1fr);
       }
       #piRows button {
         min-height: 30px;
@@ -2403,6 +2464,41 @@ SOFTWARE.
       #piSettings {
         max-width: 37%;
       }
+    }
+    #attachedQuery:not([hidden]) {display:flex; color:var(--accent); white-space:normal; height:auto}
+    #attachedQuery[hidden] {display:none}
+    #auditTitle {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .planWork {line-height:1.5;overflow-wrap:anywhere}
+    .planWork p {margin:6px 0;color:var(--muted)}
+    .planWork h3 {margin:14px 0 4px;font-size:13px;color:var(--ink)}
+    .planWork .fields {display:flex;gap:8px;align-items:end;flex-wrap:wrap;margin:8px 0}
+    .planWork label {display:block;flex:1 1 130px;color:var(--muted);font-size:12px}
+    .planWork input,.planWork select,.planWork textarea {display:block;width:100%;margin-top:4px;
+      border:1px solid #41485f;border-radius:5px;background:#10121b;color:var(--ink);padding:7px 9px;
+      height:auto;font:inherit;resize:vertical}
+    .planWork textarea {min-height:64px}
+    .planWork button,#auditBody .planBtn {padding:7px 11px;margin:4px 5px 0 0;height:auto;
+      border:1px solid #444966;background:#282c40;color:#ddd9ff;border-radius:5px;white-space:normal}
+    .planWork button.primary {background:#c0b5ff;color:#171625;border-color:transparent}
+    .planWork button:hover:not(:disabled){filter:brightness(1.14)}
+    .planWork button:disabled {opacity:.48}
+    .planWork article {padding:10px 12px;background:#1b1e2b;border:1px solid #35394c;border-radius:7px;margin:7px 0}
+    .planWork article b {color:#d0c8ff}
+    .planWork .variants {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(212px,100%),1fr));gap:8px}
+    .planWork .variants article {margin:2px 0;display:flex;flex-direction:column;align-items:stretch}
+    .planWork .variants article button:last-child {margin-top:auto}
+    .planWork .variants article button + button:last-child {margin-top:6px}
+    .planWork .passText {color:var(--ok)}
+    .planWork .notice {color:var(--wait)}
+    .planWork .edited {border-left:3px solid var(--ok)}
+    .planWork .removed {border-left:3px solid var(--err)}
+    .planWork .reviewBar {position:sticky;bottom:0;background:#13151ef7;padding:9px 0}
+    @media(max-width:560px){
+      #hubStats {display:none}
+      #hub .head{gap:3px}
+      #hub .head button{padding-inline:5px}
+      #auditBody .planWork .fact {display:block}
+      .planWork .fact b {display:block}
     }
   </style>
   <nav>
@@ -2440,6 +2536,10 @@ SOFTWARE.
       <div class="head">
         <b>Workspace</b><span id="hubStats" class="muted"></span
         ><span class="grow"></span
+        ><button id="findEvidence" aria-label="Search evidence"><i data-i="search"></i></button
+        ><button id="manageDag" aria-label="Manage DAG" disabled>Edit DAG</button
+        ><button id="drafts" disabled aria-haspopup="dialog" aria-label="Drafts">
+          Drafts <small id="draftState" role="status"></small></button
         ><button id="revisions" aria-label="Quality history">
           <i data-i="activity"></i></button
         ><button id="toggleInbox" aria-label="Inbox"></button
@@ -2449,6 +2549,7 @@ SOFTWARE.
       </div>
       <div id="hubChat" class="list"></div>
       <form id="hubForm" class="composer">
+        <button type="button" id="attachedQuery" hidden></button>
         <textarea
           id="hubInput"
           rows="3"
@@ -2522,6 +2623,23 @@ SOFTWARE.
     </div>
     <div id="auditBody"></div>
   </dialog>
+  <dialog id="draftDialog" aria-labelledby="draftTitle">
+    <div class="flex">
+      <b id="draftTitle">Workspace drafts</b><span class="grow"></span>
+      <button id="draftClose" aria-label="Close drafts"><i data-i="x"></i></button>
+    </div>
+    <p>Keep Home requests, node messages and unstarted plans on this Studio host. Anyone with owner access can read them. Keep secrets out of drafts.</p>
+    <label class="flex">Keep after last edit
+      <select id="draftDays" class="outline">
+        <option value="0">Off · delete saved copies</option>
+        <option value="1">1 day</option>
+        <option value="7">7 days</option>
+        <option value="30">30 days</option>
+      </select>
+    </label>
+    <p class="muted">Messages return to their original project or node. Review plans against current settings. Nothing sends or starts automatically.</p>
+    <div id="draftList"></div>
+  </dialog>
   <dialog id="piSetup" aria-labelledby="piTitle">
     <div class="flex">
       <i data-i="settings-2"></i>
@@ -2546,10 +2664,10 @@ SOFTWARE.
         <button id="piReset" class="outline">Reset models</button>
       </div>
       <div id="piRows"></div>
+      <p id="piRecovery" class="muted" aria-live="polite" hidden></p>
       <div class="flex piFoot">
         <span class="grow muted"
-          >Only models allowed in your workspace are listed. Running tasks keep
-          their settings.</span
+          >Allowed models only. Running tasks keep their settings.</span
         >
         <button id="piSave" class="primary">Save models</button>
       </div>
@@ -2618,4 +2736,6 @@ SOFTWARE.
     <p id="piNotice" role="status"></p>
   </dialog>
   <script src="/workspace.js"></script>
+  <script src="/supervision-ui.js"></script>
+  <script src="/home-ui.js"></script>
 </html>

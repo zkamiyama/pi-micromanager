@@ -1,6 +1,7 @@
 /** Host-owned run limits and terminal facts. Never a model's own verdict. */
 import {installUsage,reserveUsage,type UsageScope,type ObserveUsage} from "./model-usage.js";
 import {DatabaseSync} from "node:sqlite";
+import {createHash} from "node:crypto";
 import {mkdirSync,chmodSync,lstatSync} from "node:fs";
 import {dirname} from "node:path";
 export interface RunLimits {
@@ -17,6 +18,14 @@ export type RunOutcome="completed"|"aborted"|"failed"|"uncertain";
 export interface RunSafetyRecord {
   key:string;fingerprint:string;deadline:number;requests:number;tools:number;
   outcome:RunOutcome|null;limits:RunLimits;
+}
+export type WorkflowBudget={limit:number;members:()=>readonly string[];usage?:UsageScope};
+type WorkflowScope=Pick<UsageScope,"projectId"|"orchestraWorkspaceId"|"workflowId">;
+const digest=(s:string)=>createHash("sha256").update(s).digest("hex");
+// Distinct from the hexadecimal Durable session namespace. The shared prefix
+// keeps membership available even when a response (and its usage) was lost.
+function advicePrefix(scope:WorkflowScope):string{
+  return "advice:"+digest(JSON.stringify([scope.projectId,scope.orchestraWorkspaceId,scope.workflowId]))+":";
 }
 export function validateRunLimits(v:RunLimits):RunLimits{
   for(const [k,min,max] of [["maxModelRequests",1,500],["maxToolCalls",1,2000],
@@ -56,6 +65,17 @@ export class RunSafetyLedger {
     if(!row)return;
     const {limits_json,...rest}=row;return {...rest,limits:validateRunLimits(JSON.parse(limits_json))};
   }
+  /** A missing Run or price must never turn a partial estimate into a total. */
+  usage(keys:readonly string[]){
+    const row=this.db.prepare(`WITH chosen AS (SELECT DISTINCT value FROM json_each(?))
+      SELECT count(*) AS found, coalesce(sum(requests),0) AS requests,
+      (SELECT count(usd) FROM model_usage WHERE run_key IN chosen) AS priced,
+      (SELECT sum(usd) FROM model_usage WHERE run_key IN chosen) AS usd
+      FROM safety_runs WHERE key IN chosen`).get(JSON.stringify(keys)) as
+      {found:number;requests:number;priced:number;usd:number|null};
+    if(row.found!==keys.length)return {requests:null,estimatedUsd:null};
+    return {requests:row.requests,estimatedUsd:row.priced===row.requests?row.usd:null};
+  }
   retirement(key:string):{evidenceRef:string;artifactId:string;state:string}|undefined{
     return this.db.prepare("SELECT evidenceRef,artifactId,state FROM retired_runs WHERE key=?").get(key) as {evidenceRef:string;artifactId:string;state:string}|undefined;
   }
@@ -74,13 +94,22 @@ export class RunSafetyLedger {
     validateRunLimits(limits);
     if(!/^[a-f0-9]{64}$/.test(key)||!fingerprint||fingerprint.length>128||!Number.isSafeInteger(startedAt)||startedAt<0)
       throw new Error("Invalid run-safety identity");
+    return this.reserveSlot(key,fingerprint,limits,startedAt);
+  }
+  /** One paid, non-replayable consultation. It cannot become a Durable proof. */
+  reserveAdvice(scope:WorkflowScope,incidentId:string,limits:RunLimits):RunSafetyRecord{
+    if(!incidentId.trim()||incidentId.length>512)throw Error("Invalid recovery incident");
+    const key=advicePrefix(scope)+digest(incidentId);
+    return this.reserveSlot(key,"advice",validateRunLimits({...limits,maxModelRequests:1}),Date.now());
+  }
+  private reserveSlot(key:string,fingerprint:string,limits:RunLimits,startedAt:number):RunSafetyRecord{
     this.db.exec("BEGIN IMMEDIATE");
     try{
       const existing=this.get(key);
+      if(existing&&key.startsWith("advice:"))throw Error("Recovery request already reserved");
       if(existing){if(existing.fingerprint!==fingerprint)throw new Error("Frozen runtime contract changed");
         this.db.exec("COMMIT");return existing;}
-      const count=this.db.prepare("SELECT COUNT(*) AS n FROM safety_runs WHERE outcome IS NULL OR outcome='uncertain'").get() as {n:number};
-      if(count.n>=limits.maxConcurrentRuns)throw new Error("Host-wide run admission budget exhausted");
+      if(!this.hasCapacity(limits))throw new Error("Host-wide run admission budget exhausted");
       this.db.prepare("INSERT INTO safety_runs(key,fingerprint,deadline,limits_json) VALUES(?,?,?,?)")
         .run(key,fingerprint,startedAt+limits.maxRunMs,JSON.stringify(limits));
       this.db.exec("COMMIT");return this.get(key)!;
@@ -88,7 +117,10 @@ export class RunSafetyLedger {
   }
   hasCapacity(limits:RunLimits):boolean{
     validateRunLimits(limits);
-    const row=this.db.prepare("SELECT COUNT(*) AS n FROM safety_runs WHERE outcome IS NULL OR outcome='uncertain'").get() as {n:number};
+    // A crashed tool-free request cannot mutate a checkout or resume. Only its
+    // concurrency lease expires. Its claim and all spent requests stay charged.
+    const row=this.db.prepare(`SELECT COUNT(*) AS n FROM safety_runs WHERE outcome='uncertain'
+      OR (outcome IS NULL AND (key NOT GLOB 'advice:*' OR deadline>?))`).get(Date.now()) as {n:number};
     return row.n<limits.maxConcurrentRuns;
   }
   assertActive(key:string,now=Date.now()):RunSafetyRecord{
@@ -97,8 +129,31 @@ export class RunSafetyLedger {
     if(now>=r.deadline)throw new Error("Run wall-clock budget exhausted");
     return r;
   }
-  consume(key:string,kind:"model"|"tool",now=Date.now(),
-    workflow?:{limit:number;members:()=>readonly string[];usage?:UsageScope}):ObserveUsage|undefined{
+  private workflowBlock(r:RunSafetyRecord,workflow?:WorkflowBudget,queued=0):"inventory"|"budget"|undefined{
+    const frozen=r.limits.maxWorkflowModelRequests??0,live=workflow?.limit??0;
+    const limit=frozen&&live?Math.min(frozen,live):frozen||live;
+    if(!limit)return;
+    const members=new Set(workflow?.members()??[]);
+    if(workflow?.usage){
+      const advice=this.db.prepare("SELECT key FROM safety_runs WHERE key GLOB ?")
+        .all(advicePrefix(workflow.usage)+"*") as {key:string}[];
+      for(const item of advice)members.add(item.key);
+    }
+    const keys=[...members];
+    const usage=this.db.prepare(`SELECT count(*) AS runs, coalesce(sum(requests),0) AS used
+      FROM safety_runs WHERE key IN (SELECT value FROM json_each(?))`)
+      .get(JSON.stringify(keys)) as {runs:number;used:number};
+    if(!members.has(r.key)||usage.runs!==keys.length)return "inventory";
+    if(usage.used+queued>=limit)return "budget";
+    return;
+  }
+  /** A non-charging preflight. A sibling could still claim capacity before
+   * the queued input is processed, so consume() rechecks under a writer lock. */
+  reminderBlock(r:RunSafetyRecord,workflow:WorkflowBudget,queued:number):"inventory"|"budget"|undefined{
+    if(r.requests+queued>=r.limits.maxModelRequests)return "budget";
+    return this.workflowBlock(r,workflow,queued);
+  }
+  consume(key:string,kind:"model"|"tool",now=Date.now(),workflow?:WorkflowBudget):ObserveUsage|undefined{
     let observe:ObserveUsage|undefined;
     this.db.exec("BEGIN IMMEDIATE");
     let exhausted=false,reason="Run "+kind+" budget exhausted";
@@ -110,18 +165,10 @@ export class RunSafetyLedger {
         // Count admitted requests, including failed attempts. Read membership
         // under the same writer lock as the increment so siblings cannot both
         // claim the last request. A tighter current host cap also applies on reopen.
-        const frozen=r.limits.maxWorkflowModelRequests??0,live=workflow?.limit??0;
-        const limit=frozen&&live?Math.min(frozen,live):frozen||live;
-        if(limit){
-          const keys=[...new Set(workflow?.members()??[])];
-          const usage=this.db.prepare(`SELECT count(*) AS runs, coalesce(sum(requests),0) AS used
-            FROM safety_runs WHERE key IN (SELECT value FROM json_each(?))`)
-            .get(JSON.stringify(keys)) as {runs:number;used:number};
-          if(!keys.includes(key)||usage.runs!==keys.length){
-            exhausted=true;reason="Workflow request inventory is incomplete";
-          }else if(usage.used>=limit){
-            exhausted=true;reason="Workflow model request budget exhausted";
-          }
+        const block=this.workflowBlock(r,workflow);
+        if(block){
+          exhausted=true;
+          reason=block==="inventory"?"Workflow request inventory is incomplete":"Workflow model request budget exhausted";
         }
       }
       if(exhausted){

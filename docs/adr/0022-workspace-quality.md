@@ -10,6 +10,47 @@ If a step joins independent branches, Git cannot guarantee a fast-forward from b
 
 Use the shield on a node or maximized chat to inspect the run. Choose an attempt to see the role instructions, initial input, selected model, context, criteria, citations and host evidence. The view excludes private reasoning and credentials. The initial input does not include later steering or an SDK's internal formatting. Use refresh for an open inspector.
 
+## Answer in Home
+
+When you start a plan, the [Orchestrator records the return route](0023-workflow-reports.md) for each assignment under the original request. You can switch projects or reopen Studio. The Home conversation shows the project, workflow and affected step for each question. When the Supervisor pauses, check its findings here. You can also review a commit request, inspect the checks, select a verified alternative or resolve a completed diagnosis.
+
+1. Read the original goal and the current choices. Use **Reply to Home** on that message for questions about risks or tradeoffs. Asking a question can incur a model charge.
+2. Choose an action or type a short reply such as `approve`, `decline` or `resume`. The main input accepts a decision when only one question has choices. For simultaneous requests, reply on the matching message.
+3. Confirm the operation and its target. Home can recommend an option. Only you can authorize it. Changes to the workflow or scheduling invalidate old confirmations. Choosing a winner also requires a reason and review of the exact DAG change.
+4. Check the receipt in Home. The scheduler uses the confirmed decision and the next Supervisor consultation receives recent decisions for that workflow. An enabled workflow can continue. If scheduling was paused, choose **Resume scheduling** when ready. Resuming preserves outstanding holds and permissions.
+
+Home reports the selected steps and their reviewed commits only after the host can verify the sealed implementation, tests and independent QC for each one. A multi-project request also gets a combined result once all its assignments have verified results. Local completion leaves Git integration and publication separate.
+
+### Provider calls and local records
+
+For a new model-generated plan, **Let Home** starts checked. While Studio is open, Home can send the filtered request excerpt, approved goal, recent decisions and selected evidence to the original planning provider for an explanation or recommendation. Each update may incur a charge. Clear the checkbox before **Start** to receive local updates only. Manual plans, restored drafts and older workflows also start with local updates only. If the original provider is unavailable, the local choices still work. Studio does not substitute another model or automatically retry a lost briefing.
+
+The private workspace database `home.sqlite` keeps the assignment mapping, approved goal, filtered request excerpt, planner identity, automatic summaries and decision receipts. These records belong to started assignments and survive clearing drafts. Keep secrets out of requests. Follow-up questions and replies are transient. The browser reopens the current questions, latest six decisions per assignment and verified results from local state.
+
+## Change future steps
+
+In multi-project Studio, choose **Edit DAG** from Home or the graph. Select the workflow and check the reason beside each locked step. For example, to split `parse` into `decode` and `validate`, remove `parse`, add the two new IDs, and redirect consumers to `validate` in the same edit. Give `decode` the original prerequisites and make `validate` depend on `decode`. Keep Git history linear at joins. The editor rejects independent fan-in so the reviewed dependencies remain exact.
+
+The owner can edit manually or ask Home or the configured Supervisor for a proposal. A request may send the current plan, requirements and selected evidence to that provider and incur charges. The owner reviews a preview tied to one project, workflow, graph revision and scheduling generation. It expires after ten minutes or a Studio restart. Applying the same preview twice shares one operation. If work advances, refresh and review again. A failed restart after a saved change leaves scheduling paused.
+
+Only unstarted implementation steps can change. A pending intervention, a held task or final integration blocks edits. The host also checks reservations, active work, the Git branch and clean baseline, pending integration requests and prior integration receipts before saving. Removing a step retires its ID and keeps any worktree. The 32-worktree limit includes those retained worktrees. The graph records the latest 20 changes with their reasons and before/after specifications. New edges from previously integrated steps still require verified Git ancestry.
+
+### Compare implementations
+
+Select one editable step and describe two or three approaches, one per line. Each candidate has its own branch, worktree, attempts and independent QC. They share the starting commit, requirements, criteria, models and test policy. Only the writer sees its assigned approach. Approving the comparison lets two sibling writers run concurrently within Studio's two-run limit. Other steps retain their usual role limits. Each attempt can incur charges and still requires commit permission.
+
+Dependent work waits for a decision. After the reviews settle or the attempt limits are reached, the inbox opens a side-by-side comparison. It includes findings, citations, attempt and model request counts, and an estimated cost for writer and QC calls when all prices are available. A failed candidate can never win. The host requires sealed writer and QC runs, matching durable outcomes, successful verification, a current QC pass and a clean checkout at the reviewed commit. If no candidate qualifies, inspect the failed attempts.
+
+Review the selected run, commit and reason before applying. Studio redirects dependencies to that exact winner, preserves other results for inspection and excludes them from scheduling and integration. Git still checks the source and destination before an approved fast-forward. Comparisons are limited to managed local workflows without publication or final integration.
+
+### Search across projects
+
+**Search evidence** runs a literal search over sealed QC findings and failed host checks in mounted projects. Open an attempt to inspect it locally. The search returns up to 30 matches. **Attach search to Home** or the optional search field in a change request sends up to six matching summaries and citations to the provider. These are untrusted references. The search excludes transcripts, prompts and raw private diagnostics, and filters fields with sensitive markers. Check project confidentiality before sharing any findings. This operation gives workers and QC no access to another repository.
+
+### Explain current permissions
+
+For each Durable model call, the host reads the active SDK tool list and the same runtime gates used to enforce the reproduction test, report and QC requirements. It supplies the available operations, restrictions and reasons with the request. This live information stays separate from the stored initial prompt. Home and Supervisor receive the actions allowed by the current proposal or recovery rules. Only the host can apply changes, admit work and enforce approvals. No operation selects another model.
+
 ## Quality history
 
 Open **Quality history** on Home to compare attempts within a project and saved profile version. Tests count all sealed implementation attempts. QC counts all sealed reviews including inconclusive verdicts. Each retry counts once. Unsealed sessions and diagnostic work are outside these counts. **Profile unavailable** shows writer and reviewer runs without a matching version separately, including legacy runs.
@@ -28,7 +69,7 @@ Once Studio has saved the profile, repeating the same launch for that project an
 
 ## Recover an incomplete launch
 
-If Start stops partway through a batch, reopen Home with the same workspace configuration. The inbox lists the ten most recent incomplete batches. Check each destination and current workflow status. **Retry remaining** asks for confirmation and can create projects and start paid work. It reuses the approved task order and workflow IDs. It cannot restart a configured workflow, including one paused by the operator. Use the DAG to decide whether to start a configured workflow.
+If Start stops partway through a batch, reopen Home with the same workspace configuration. The inbox lists the ten most recent incomplete batches. Check each destination and current workflow status. **Retry remaining** asks for confirmation and can create projects and start paid work. It reuses the approved task order and workflow IDs. It cannot restart a configured workflow, including one paused by the operator. Review the configured workflow in Home before resuming it.
 
 Studio records the approved task fields in the private workspace database `batches.sqlite` before creating the first project. Keep this database with the project state. Once all projects have saved their workflow profiles, Studio clears the pending task text and retains the batch ID, request digest, profile versions and confirmation flags. A changed destination, order or workflow definition requires a new batch ID. An unfinished task cannot start under a different profile. If a crash left a directory outside the project registry, inspect it manually. Studio never adopts or overwrites it on retry.
 
@@ -49,7 +90,8 @@ Adapt [the starter profile](../../examples/workspace.json). The following fields
       "planner": {"model": 0, "effort": "low"},
       "implementer": {"model": 0, "effort": "medium"},
       "qc": {"model": 1, "effort": "high"},
-      "architect": {"model": 0}
+      "architect": {"model": 0},
+      "supervisor": null
     },
     "requireDistinctQc": true,
     "attempts": 3,
@@ -68,7 +110,17 @@ Adapt [the starter profile](../../examples/workspace.json). The following fields
 }
 ```
 
-Project keys match the exact local project ID, including planned new projects. The planner uses the current selection or defaults when there is no selection. A project can replace a role entry or the entire test command. A custom command and its dependencies must exist in the read-only sandbox. Choose an effort the provider supports. The default uses the first model for all roles. Requiring distinct QC checks provider and model IDs, which cannot establish that two services have independent training or behavior.
+Project keys match the exact local project ID, including planned new projects. The planner uses the current selection or defaults when there is no selection. A project can replace a role entry or the entire test command. A custom command and its dependencies must exist in the read-only sandbox. Choose an effort the provider supports. The default uses the first model for the four original roles and leaves the Supervisor off. Requiring distinct QC checks provider and model IDs, which cannot establish that two services have independent training or behavior.
+
+## Recovery advice
+
+In Home, open **Role models**. Choose an Architect you consider stronger than QC. Studio checks that the provider and model pair differs from QC. It cannot rank models. When you first select a distinct Architect, Studio suggests that model for the DAG Supervisor. You can pick another Pi model or choose **Off**. Saved four-role preferences from older versions keep advice off.
+
+In the owner configuration, set `roles.architect` to an explicit model index different from QC. If you omit `roles.supervisor`, the Architect also serves as Supervisor. Use `"supervisor": {"model": 2}` to select the third allowed model or `"supervisor": null` to disable advice. Both roles require Pi. A new workflow with advice enabled requires a reviewed profile. Check the models and attempt limit before starting. An additional model call can send task details and failure evidence to the provider and incur charges.
+
+After three consecutive verified failures, Studio can ask the Architect for guidance before another attempt. After five, the DAG Supervisor can review the problem. The Supervisor can also review a stalled handoff. To change the failure thresholds, set `architectAfter` and `supervisorAfter` in `defaults` or a project profile. Use increasing integers from 1 to 9. New workflows with advice default to six attempts and six QC rounds per step. An explicit `attempts` value sets both limits for these workflows. Leave room for a retry after each threshold. Existing workflows keep their approved limits.
+
+Open **Review recovery** in the inbox for a paused step, or open the shield in its DAG node. The inspector shows the saved policy and up to 40 recent events for that step. Workflow outcomes count steps with interventions across the DAG. A later verified QC pass cannot establish whether an intervention helped. Pausing prevents new admissions while active sessions continue. Resuming requires confirmation in the inspector and leaves held steps in place. Use **Open live chat** to steer a running session.
 
 ## Runtime invariants
 

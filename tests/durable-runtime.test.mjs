@@ -7,6 +7,7 @@ import {tmpdir} from "node:os";
 import {createModels} from "@earendil-works/pi-ai/models";
 import {fauxProvider,fauxToolCall,fauxAssistantMessage,fauxText}
   from "@earendil-works/pi-ai/providers/faux";
+import {RunSafetyLedger} from "../dist/security/run-safety.js";
 import {AgentRegistry} from "../dist/runtime/registry.js";
 import {AutopilotLedger,parseAutopilotConfig} from "../dist/automation/ledger.js";
 import {DurableRunHost,isDurableSession,durableActivity,isSafeBashCommand,createDurableModels} from "../dist/runtime/durable-runner.js";
@@ -366,4 +367,238 @@ test("F06 planning: interrupted provisional Plan cannot become an accepted settl
     assert.throws(()=>x.durable.assertProvedCompleted(x.current()),/persisted successful/);
     assert.equal(slow.state.callCount,submitted,"Aborted Plan must never resubmit to the provider");
   }finally{await x.close();}
+});
+
+async function untilObserved(condition) {
+  // A real upper bound even when the liveness clock advances in virtual time.
+  const deadline=performance.now()+5000;
+  while(!condition()){
+    if(performance.now()>=deadline)throw Error("Expected Durable observation did not arrive");
+    await new Promise(resolve=>setTimeout(resolve,10));
+  }
+}
+
+test("A stalled implementation receives two same-conversation steers then one escalation, never a synthetic completion", async t=>{
+  t.mock.timers.enable({apis:["Date","setInterval"],now:Date.now()});
+  const x=fixture("implementation"),reminders=[],stalls=[],seen=[];
+  x.r.seat="implementer";
+  x.options.canNudge=()=>true;
+  x.options.onNudge=(binding,count)=>reminders.push([binding.runId,count]);
+  x.options.onStall=(binding,info)=>stalls.push([binding.runId,info]);
+  let release;
+  const blocked=new Promise(resolve=>{release=resolve;});
+  const respond=({messages})=>{
+    seen.push(...messages.filter(m=>m.role==="user").map(m=>m.content));
+    return fauxAssistantMessage("Finishing existing work");
+  };
+  x.faux.setResponses([async()=>{await blocked;return fauxAssistantMessage("Progress");},respond,respond]);
+  try{
+    const binding=await x.durable.launch(x.launch);
+    await untilObserved(()=>x.faux.state.callCount===1);
+    const start=x.durable.liveness(binding).lastProgressAt;
+    assert.equal(x.durable.liveness({...binding,workflowId:"unrelated"}),undefined);
+    t.mock.timers.tick(285_000);
+    await new Promise(resolve=>setTimeout(resolve,20));
+    assert.equal(reminders.length,0);
+    t.mock.timers.tick(15_000);
+    await untilObserved(()=>reminders.length===1);
+    t.mock.timers.tick(180_000);
+    await untilObserved(()=>reminders.length===2);
+    t.mock.timers.tick(180_000);
+    await untilObserved(()=>stalls.length===1);
+    t.mock.timers.tick(300_000);
+    assert.deepEqual(reminders,[[x.r.runId,1],[x.r.runId,2]]);
+    assert.deepEqual(stalls,[[x.r.runId,{reminders:2,lastProgressAt:start,reason:"silent"}]]);
+    assert.equal(x.ledger.qualityReceipt(binding,"live-stall"),"silent");
+    assert.equal(x.durable.liveness(binding).state,"escalated");
+    assert.equal(x.faux.state.callCount,1);
+    assert.equal(x.current().phase,"running");
+    assert.equal(x.reports.length,0);
+    assert.throws(()=>x.durable.assertProvedCompleted(x.current()));
+    release();
+    await untilObserved(()=>x.current().phase==="settled");
+    assert.equal(x.current().sessionId,binding.sessionId);
+    assert.match(JSON.stringify(seen),/Host reminder 1 of 2/);
+    assert.match(JSON.stringify(seen),/Host reminder 2 of 2/);
+    assert.equal(x.durable.liveness(binding),undefined);
+    x.durable.assertProvedCompleted(x.current());
+    assert.equal(x.wakes.length,1);
+  }finally{release();await x.close();}
+});
+
+test("Held QC receives no input, recovers after release, and stops reminders as soon as the report is stored", async t=>{
+  t.mock.timers.enable({apis:["Date","setInterval"],now:Date.now()});
+  const x=fixture(),reminders=[],stalls=[];
+  let permitted=false,release,finish,observed;
+  const first=new Promise(resolve=>{release=resolve;});
+  const last=new Promise(resolve=>{finish=resolve;});
+  x.options.canNudge=()=>permitted;
+  x.options.onNudge=(_,count)=>reminders.push(count);
+  x.options.onStall=(_,info)=>stalls.push(info);
+  x.faux.setResponses([
+    async()=>{await first;return fauxAssistantMessage("Finishing review");},
+    ({messages})=>{
+      observed=JSON.stringify(messages);
+      return fauxAssistantMessage([fauxToolCall("mm_qc_report",
+        {verdict:"inconclusive",summary:"Source evidence unavailable"},
+        {id:"reported"})],{stopReason:"toolUse"});
+    },
+    async()=>{await last;return fauxAssistantMessage("Review recorded");},
+  ]);
+  try{
+    const binding=await x.durable.launch(x.launch);
+    await untilObserved(()=>x.faux.state.callCount===1);
+    assert.equal(x.durable.liveness(binding).state,"waiting");
+    t.mock.timers.tick(300_000);
+    await new Promise(resolve=>setTimeout(resolve,20));
+    permitted=true;
+    t.mock.timers.tick(285_000);
+    await new Promise(resolve=>setTimeout(resolve,20));
+    assert.deepEqual(reminders,[]);
+    t.mock.timers.tick(15_000);
+    await untilObserved(()=>reminders.length===1);
+    release();
+    await untilObserved(()=>x.faux.state.callCount===3);
+    assert.match(observed,/submit mm_qc_report exactly once/);
+    assert.equal(x.reports.length,1);
+    assert.equal(x.ledger.report(binding).verdict,"inconclusive");
+    assert.equal(x.durable.liveness(binding).state,"waiting");
+    t.mock.timers.tick(600_000);
+    await new Promise(resolve=>setTimeout(resolve,20));
+    assert.deepEqual(reminders,[1]);
+    assert.deepEqual(stalls,[]);
+    assert.throws(()=>x.durable.assertProvedCompleted(x.current()));
+    finish();
+    await untilObserved(()=>x.current().phase==="settled");
+    x.durable.assertProvedCompleted(x.current());
+  }finally{release();finish();await x.close();}
+});
+
+test("Pending operator steering has priority, and direct messages cannot spoof a reminder", async t=>{
+  t.mock.timers.enable({apis:["Date","setInterval"],now:Date.now()});
+  const x=fixture(),reminders=[];
+  let release;
+  const first=new Promise(resolve=>{release=resolve;});
+  x.options.canNudge=()=>true;
+  x.options.onNudge=(_,count)=>reminders.push(count);
+  x.faux.setResponses([
+    async()=>{await first;return fauxAssistantMessage("Need more evidence");},
+    fauxAssistantMessage("Followed operator request"),
+  ]);
+  try{
+    const binding=await x.durable.launch(x.launch);
+    await untilObserved(()=>x.faux.state.callCount===1);
+    await assert.rejects(x.durable.command(binding,x.project,"qc","steer","mm:reminder:1","user"),
+      /Reserved Durable reminder/);
+    await x.durable.command(binding,x.project,"qc","steer","user-message","Inspect the new test");
+    t.mock.timers.tick(900_000);
+    await new Promise(resolve=>setTimeout(resolve,20));
+    release();
+    await untilObserved(()=>x.current().phase==="settled");
+    assert.deepEqual(reminders,[]);
+    assert.equal(x.faux.state.callCount,2);
+    x.durable.assertProvedCompleted(x.current());
+  }finally{release();await x.close();}
+});
+
+test("A missing admitted reminder escalates once without replay or successful settlement", async t=>{
+  t.mock.timers.enable({apis:["Date","setInterval"],now:Date.now()});
+  const x=fixture(),reminders=[],stalls=[];
+  let release;
+  const first=new Promise(resolve=>{release=resolve;});
+  x.options.canNudge=()=>true;
+  x.options.onNudge=(_,count)=>reminders.push(count);
+  x.options.onStall=(_,info)=>stalls.push(info.reason);
+  x.faux.setResponses([async()=>{await first;return fauxAssistantMessage("Done");}]);
+  try{
+    const binding=await x.durable.launch(x.launch);
+    await untilObserved(()=>x.faux.state.callCount===1);
+    // Model the crash between reserving an input and committing its Pi inbox entry.
+    const db=new DatabaseSync(join(x.data,"run-safety.sqlite"));
+    try{
+      db.prepare("INSERT INTO safety_inputs VALUES(?,?)").run(binding.sessionId.slice(8),"mm:reminder:1");
+    }finally{db.close();}
+    t.mock.timers.tick(300_000);
+    await untilObserved(()=>stalls.length===1);
+    t.mock.timers.tick(600_000);
+    release();
+    await untilObserved(()=>x.current().phase==="uncertain");
+    assert.deepEqual(stalls,["uncertain_input"]);
+    assert.deepEqual(reminders,[]);
+    assert.equal(x.faux.state.callCount,1);
+    assert.throws(()=>x.durable.assertProvedCompleted(x.current()));
+  }finally{release();await x.close();}
+});
+
+for(const budget of ["run","workflow","advisor","input"]){
+test("Exhausted "+budget+" capacity escalates once without a new steer or a change to proof rules", async t=>{
+  t.mock.timers.enable({apis:["Date","setInterval"],now:Date.now()});
+  const x=fixture(),reminders=[],stalls=[];
+  let release;
+  const first=new Promise(resolve=>{release=resolve;});
+  x.options.canNudge=()=>true;
+  x.options.onNudge=(_,count)=>reminders.push(count);
+  x.options.onStall=(_,info)=>stalls.push(info);
+  x.options.limits={maxWorkflowModelRequests:budget==="workflow"?1:budget==="advisor"?2:0,
+    maxModelRequests:budget==="run"?1:10,maxToolCalls:5,
+    maxRunMs:3_600_000,maxConcurrentRuns:2};
+  x.faux.setResponses([async()=>{await first;return fauxAssistantMessage("Finished");}]);
+  try{
+    const binding=await x.durable.launch(x.launch);
+    await untilObserved(()=>x.faux.state.callCount===1);
+    const worker=binding.sessionId.slice(8);
+    if(budget==="advisor"){
+      const runs=new RunSafetyLedger(join(x.data,"run-safety.sqlite"));
+      try{
+        const {key}=runs.reserveAdvice(binding,"existing-incident",x.options.limits);
+        runs.consume(key,"model",Date.now(),{limit:2,members:()=>[worker],
+          usage:{...binding,seat:"supervisor",kind:"recovery"}});
+        runs.finish(key,"failed");
+      }finally{runs.close();}
+    }
+    if(budget==="input"){
+      const runs=new RunSafetyLedger(join(x.data,"run-safety.sqlite"));
+      try{
+        // Simulate a full inventory of unconfirmed direct inputs.
+        for(let i=0;i<255;++i)runs.trackInput(worker,"test-"+i);
+      }finally{runs.close();}
+    }
+    t.mock.timers.tick(300_000);
+    await untilObserved(()=>stalls.length===1);
+    assert.equal(stalls[0].reason,"silent");
+    assert.equal(stalls[0].reminders,0);
+    assert.equal(x.ledger.qualityReceipt(binding,"live-stall"),"budget");
+    assert.equal(x.current().phase,"running");
+    t.mock.timers.tick(300_000);
+    assert.equal(stalls.length,1);
+    release();
+    await untilObserved(()=>x.current().phase===(budget==="input"?"uncertain":"settled"));
+    assert.deepEqual(reminders,[]);
+    if(budget==="input")assert.throws(()=>x.durable.assertProvedCompleted(x.current()));
+    else x.durable.assertProvedCompleted(x.current());
+  }finally{release();await x.close();}
+});
+}
+test("Every Durable request receives the current SDK tools and consumed report restriction",async()=>{
+ const x=fixture();
+ const seen=[];
+ const {getCurrentSystemPrompt,getCurrentTools}=await import("@earendil-works/pi-ai");
+ const observe=ctx=>{
+   const prompt=getCurrentSystemPrompt(ctx.messages);
+   const line=prompt.split("\n").find(s=>s.startsWith('{"role":"qc","available":'));
+   seen.push({permissions:line?JSON.parse(line):null,tools:getCurrentTools(ctx.messages).map(t=>t.name)});
+ };
+ try{
+   x.faux.setResponses([
+     ctx=>{observe(ctx);return fauxAssistantMessage([fauxToolCall("mm_qc_report",{verdict:"pass",summary:"Checked."},{id:"ok"})],{stopReason:"toolUse"});},
+     ctx=>{observe(ctx);return fauxAssistantMessage("Done");},
+   ]);
+   await x.durable.launch(x.launch);await x.waitFor(()=>x.current()?.phase==="settled");
+   assert.equal(seen.length,2);
+   assert.deepEqual(seen[0].permissions?.available,seen[0].tools);
+   assert.ok(seen[0].permissions.available.includes("mm_qc_report"));
+   assert.match(seen[0].permissions.unavailable.write,/Read-only/);
+   assert.match(seen[1].permissions.unavailable.mm_qc_report,/already submitted/);
+   assert.ok(!seen[1].permissions.available.includes("mm_qc_report"));
+ }finally{await x.close();}
 });

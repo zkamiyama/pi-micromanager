@@ -14,8 +14,10 @@ import {Type} from "@earendil-works/pi-ai";
 import {ModelRuntime} from "@earendil-works/pi-coding-agent";
 import type {Models} from "@earendil-works/pi-ai/models";
 import type {ModelThinkingLevel} from "@earendil-works/pi-ai";
-import {Harness,createRegistry,defineExtension,defineTool,watchEvents,
+import {InboxDoc,LiveDoc,type SubmissionId,Harness,createRegistry,defineExtension,defineTool,watchEvents,
   type AgentEvent,type AgentEventStream,type Conversation,type ToolExecutionApi,type ToolRegistration} from "@earendil-works/pi-durable";
+import {RunLiveness,REMINDER_IDS,CHECK_INTERVAL_MS,silentGeneration,reminderText,
+  type LivenessSnapshot,type StallDetail} from "./liveness.js";
 import {IdleWatch} from "./idle-watch.js";
 import {CodingTools} from "@earendil-works/pi-durable/tools";
 import {NodeExecutionEnv} from "@earendil-works/pi-durable/env/node";
@@ -28,12 +30,13 @@ import {readonlyDiscoveryTools} from "./repository-discovery.js";
 import {productionPolicy,assertProductionModel} from "../security/policy.js";
 import {validateModelAuthFile} from "../security/auth-source.js";
 import {verifyQuality} from "./quality-checks.js";
-import {productionTools} from "./production-tools.js";
+import {capabilities} from "./capabilities.js";
+import {productionTools,restrictedTest} from "./production-tools.js";
 import {sandboxExec,type SandboxLimits} from "../security/sandbox.js";
 import {reportTools} from "./durable-reports.js";
 import {withModelBudget} from "../security/model-boundary.js";
 import {validateDiagnosticBudget} from "../core/automatic-diagnosis.js";
-import {RunSafetyLedger,DEFAULT_LIMITS,classifyInputOutcomes,type RunLimits} from "../security/run-safety.js";
+import {RunSafetyLedger,DEFAULT_LIMITS,classifyInputOutcomes,type RunLimits,type WorkflowBudget} from "../security/run-safety.js";
 
 export type DurableKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning"|"workflow_plan";
 export interface DurableLaunch {
@@ -46,6 +49,9 @@ export interface FinalQcContract {
 interface DurableCallbacks {
   dataDirectory:string;agents:AgentRegistry;ledger:AutopilotLedger;
   finalContracts?(binding:AgentBinding):FinalQcContract[];
+  canNudge?(binding:AgentBinding):boolean;
+  onNudge?(binding:AgentBinding,reminders:number):void;
+  onStall?(binding:AgentBinding,detail:StallDetail):void;
   models?:Models;
   limits?:RunLimits;
   lifetimeSignal?:AbortSignal;
@@ -55,7 +61,7 @@ interface DurableCallbacks {
   wake(binding:AgentBinding):void;
 }
 type Active={
-  idle:IdleWatch;
+  idle:IdleWatch;liveness:RunLiveness;kind:DurableKind;stopWatch?:()=>void;workflowBudget:WorkflowBudget;
   harness:Awaited<ReturnType<typeof Harness.open>>;root:Conversation;stream:AgentEventStream;
   progress:ToolProgress;binding:AgentBinding;closed:boolean;verified:boolean;finishing:boolean;seq:number;text:string;
   abortRequested:boolean;completion:Promise<void>|undefined;timer:ReturnType<typeof setTimeout>|undefined;
@@ -142,6 +148,26 @@ export class DurableRunHost {
     if(this.closing)throw new Error("Durable host shutting down");
   }
   connected(id:string):boolean{return this.active.get(id)?.closed===false;}
+  liveness(binding:AgentBinding):LivenessSnapshot|undefined{
+    if(!binding.sessionId||binding.sessionId!==identity(binding))return;
+    const live=this.active.get(binding.sessionId);
+    if(!live||!live.verified||live.closed||live.finishing||live.abortRequested||this.closing)return;
+    const current=this.current(binding);
+    if(current?.sessionId!==binding.sessionId||current.phase!=="running"||current.abortRequested)return;
+    return live.liveness.snapshot(!this.allowReminder(live,current));
+  }
+  private allowReminder(live:Active,current:AgentBinding):boolean{
+    if(!current.requestId.startsWith("auto:")||
+      !(live.kind==="implementation"&&current.seat==="implementer"||live.kind==="qc"&&current.seat==="qc"))
+      return false;
+    // The control plane checks workflow generation, approval and hold state.
+    // Once QC has reported, only the normal runtime proof can finish the Run.
+    try{return this.options.canNudge?.(current)===true&&!this.options.ledger.report(current);}
+    catch{return false;}
+  }
+  usage(bindings:readonly AgentBinding[]){
+    return this.safety.usage(bindings.map(b=>sessionHash(b)));
+  }
   hasAdmissionCapacity():boolean{
     this.assertLive();
     return this.safety.hasCapacity(productionPolicy(this.options.dataDirectory)?.limits??this.options.limits??DEFAULT_LIMITS);
@@ -254,13 +280,15 @@ export class DurableRunHost {
       const review=quality&&kind==="qc"?{count:quality.count,read:(file:string,line:number)=>
         !!ranges.get(file)?.some(([a,b])=>line>=a&&line<=b)}:undefined;
       const discovery=production?[]:readonlyDiscoveryTools(canonical);
+      const passBlocked=()=>contracts&&seen.size!==contracts.length?
+        "Read every frozen source contract before PASS":quality?.testFile&&
+        (!ranges.has(quality.testFile)||![...ranges.keys()].some(k=>k!==quality.testFile))?
+        "Use read on the regression test and the actual source before PASS":"";
       const reports=reportTools(kind,binding.runId,report=>{
         this.safety.assertActive(key);
         const b=this.current(binding);
         if(!b?.sessionId||b.sessionId!==sid)throw new Error("Durable report not authorized by exact Run reservation");
-        if(report.kind==="qc"&&report.verdict==="pass"&&quality?.testFile&&
-           (!ranges.has(quality.testFile)||![...ranges.keys()].some(k=>k!==quality.testFile)))
-           throw Error("Use read on the regression test and the actual source before PASS");
+        if(report.kind==="qc"&&report.verdict==="pass"&&passBlocked())throw Error(passBlocked());
         this.options.report(b,report);
       },Date.parse(binding.createdAt),contracts?()=>seen.size===contracts.length:undefined,review);
       const provided=kind==="qc"?reports.qc:kind==="planning"?reports.plan:kind==="workflow_plan"?reports.proposal:reports.task;
@@ -269,8 +297,9 @@ export class DurableRunHost {
       if(production&&kind==="implementation"&&binding.taskId==="mm-final-integration"&&
         (!allowedMerges.length||allowedMerges.length>64||allowedMerges.some(sha=>!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha))))
         throw new Error("Final integration lacks a frozen broker merge allowlist; legacy Run needs reconciliation");
+      const environment=production&&quality?{root:canonical,contract:quality,binding,ledger,limits:production}:undefined;
       const coding=(production?productionTools(canonical,kind==="implementation",allowedMerges,
-        production,()=>this.safety.assertActive(key),quality?{root:canonical,contract:quality,binding,ledger,limits:production}:undefined,review?observe:undefined):CodingTools.tools??[]).map(tool=>{
+        production,()=>this.safety.assertActive(key),environment,review?observe:undefined):CodingTools.tools??[]).map(tool=>{
         if(tool.name==="read")return {...tool,replay:"safe" as const};
         if(tool.name!=="bash")return tool;
         return {...tool,async execute(args:never,api:never,context:never){
@@ -295,6 +324,7 @@ export class DurableRunHost {
         if(live&&!live.closed&&current?.sessionId===sid)
           this.options.activity(current,{kind:"error",at:Date.now(),sequence:++live.seq,text});
       };
+      const liveness=new RunLiveness(this.safety.inputs(key),!!ledger.qualityReceipt(binding,"live-stall"));
       const idleMs=record.limits.idleWarningMs??0;
       const idle=new IdleWatch(idleMs,()=>{
         const live=this.active.get(sid);
@@ -314,14 +344,14 @@ export class DurableRunHost {
           const original=(context as {abortSignal?:AbortSignal}|undefined)?.abortSignal;
           const signal=original?AbortSignal.any([original,thisHost.stopSignal.signal]):thisHost.stopSignal.signal;
           let result;
-          idle.beginTool();
+          idle.beginTool();liveness.beginTool();
           try{
             result=await tool.execute(args,api,withAbortSignal(signal,context));
           }catch(error){
             if(!signal.aborted)failedTool(tool.name,args,
               ["throw",error instanceof Error?error.message:String(error)],api);
             throw error;
-          }finally{idle.endTool();}
+          }finally{idle.endTool();liveness.endTool();}
           if(!signal.aborted){
             if(result.isError)failedTool(tool.name,args,["error",result.output,result.diagnostics],api);
             else progress.reset();
@@ -344,9 +374,12 @@ export class DurableRunHost {
         models:withModelBudget(models,()=>{
           this.assertLive();
           const observe=this.safety.consume(key,"model",Date.now(),workflowBudget);
-          progress.nextRequest();
+          progress.nextRequest();liveness.progress();
           return observe;
-        },contract.maxOutputTokens),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
+        },contract.maxOutputTokens,context=>capabilities(context,{
+          kind,isolated:!!production,writeTestOnly:kind==="implementation"?restrictedTest(environment):"",
+          submitted:!!ledger.report(contractBinding),passBlocked:kind==="qc"?passBlocked():"",
+        })),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
           stream:{maxRetries:0,timeoutMs:120_000},retry:{maxRetries:2},
           progress:{partialIntervalMs:100,outputIntervalMs:100}},
         env:({cwd})=>{
@@ -366,11 +399,12 @@ export class DurableRunHost {
           instructions:quality?.instructions??agentInstructions(kind,!!production),
         }});
         const stream=await watchEvents(harness,root.id,BACKGROUND_CONTEXT);
-        const live:Active={idle,harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
+        const live:Active={idle,liveness,kind,workflowBudget,harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
           seq:0,text:"",abortRequested:false,completion:undefined,timer:undefined};
         stream.start(async events=>{
           if(live.closed)return;
           for(const event of events){
+            liveness.observe(event);
             if(event.type==="message_start"||event.type==="message_end"||
               (event.type==="message_update"&&event.changes.length>0))idle.progress();
             const v=durableActivity(event,live.text,++live.seq);if(!v)continue;live.text=v.text;
@@ -400,12 +434,91 @@ export class DurableRunHost {
       text:"Run wall-clock budget exhausted; interruption requested"});
     try{await live.root.abort(BACKGROUND_CONTEXT);}catch{await this.stopRun(current).catch(()=>{});}
   }
+  private watchLiveness(live:Active):void{
+    if(!this.options.canNudge||!(live.kind==="implementation"||live.kind==="qc"))return;
+    let checking=false;
+    const interval=setInterval(()=>{
+      if(checking)return;
+      checking=true;
+      void this.checkLiveness(live).catch(()=>{
+        // Recheck authority at the next observation. An admitted but missing
+        // reminder is caught by the input inventory and cannot be replayed.
+      }).finally(()=>{checking=false;});
+    },CHECK_INTERVAL_MS);
+    interval.unref();
+    live.stopWatch=()=>clearInterval(interval);
+  }
+  private async checkLiveness(live:Active):Promise<void>{
+    const b=live.binding,clock=live.liveness;
+    const status=this.liveness(b);
+    if(!status||status.state==="waiting"){clock.waiting();return;}
+    if(!clock.due())return;
+    const key=sessionHash(b),conversationId=live.root.id;
+    const result=await live.root.commit(async tx=>{
+      // Conversation.submit() can start a new turn if a completion wins the
+      // race. Queue a steer only while still busy, in one public Pi transaction.
+      const run=await tx.doc(LiveDoc,conversationId);
+      const inbox=await tx.doc(InboxDoc,conversationId);
+      const own=new Set<SubmissionId>();
+      const admitted:string[]=[];
+      let uncertain=false;
+      for(const request of REMINDER_IDS){
+        const previous=await tx.submissionByRequest(conversationId,request);
+        if(previous?.type==="input"&&previous.status!=="unanswered"){
+          own.add(previous.id);admitted.push(request);
+        }
+        else if(previous)uncertain=true;
+      }
+      if(!silentGeneration(run,inbox,own)){clock.waiting();return;}
+      const current=this.liveness(b),decision=clock.due();
+      if(!current||!decision||current.state==="waiting")return;
+      const safety=this.safety.assertActive(key);
+      const inputs=this.safety.inputs(key);
+      const tracked=REMINDER_IDS.filter(id=>inputs.includes(id));
+      if(uncertain||own.size!==tracked.length||own.size!==current.reminders||
+        tracked.some((id,i)=>id!==admitted[i]||id!==REMINDER_IDS[i]))
+        return "uncertain_input";
+      if(decision==="escalate")return "silent";
+      const requestId=REMINDER_IDS[current.reminders];
+      if(!requestId)return "uncertain_input";
+      const block=this.safety.reminderBlock(safety,live.workflowBudget,inbox.items.length);
+      if(block==="inventory")return "uncertain_input";
+      if(block||inputs.length>=256)return "budget";
+      // Reserve before sending. A failed/ambiguous send cannot be retried
+      // blindly or omitted from the proof at settlement.
+      this.safety.trackInput(key,requestId);
+      const {id}=await tx.createSubmission({conversationId,requestId,type:"input",status:"queued"});
+      inbox.items.push({id,mode:"steer",content:reminderText(live.kind==="qc",current.reminders+1)});
+      return "queued";
+    },BACKGROUND_CONTEXT);
+    if(!result||this.closing||live.closed)return;
+    const current=this.current(b);
+    if(!current||current.sessionId!==b.sessionId)return;
+    let text:string;
+    if(result==="queued"){
+      clock.queued();
+      const count=clock.snapshot().reminders;
+      text="Queued recovery reminder "+count+" of "+REMINDER_IDS.length+". Awaiting a response.";
+      try{this.options.onNudge?.(current,count);}catch{/* The Pi submission remains authoritative. */}
+    }else{
+      const status=this.liveness(b);
+      if(!status||status.state==="waiting"||!clock.due())return;
+      const {reminders,lastProgressAt}=status;
+      this.options.onStall?.(current,{reminders,lastProgressAt,reason:result==="budget"?"silent":result});
+      this.options.ledger.recordQuality(current,"live-stall",result);
+      clock.stop();live.stopWatch?.();
+      text=result==="budget"?"No remaining capacity for a recovery reminder. Supervisor review needed.":
+        result==="silent"?"No response after queued reminders. Supervisor review needed.":
+        "Unconfirmed reminder delivery. Reconciliation required before any further input.";
+    }
+    this.options.activity(current,{kind:"error",at:Date.now(),sequence:++live.seq,text});
+  }
   private supervise(live:Active):Promise<void>{
     if(live.completion)return live.completion;
-    live.idle.start();
+    live.idle.start();live.liveness.progress();this.watchLiveness(live);
     live.completion=live.root.waitForIdle(BACKGROUND_CONTEXT).then(async()=>{
       if(live.closed||this.closing)return;
-      live.idle.close();live.finishing=true;
+      live.stopWatch?.();live.idle.close();live.finishing=true;
       const b=live.binding,key=sessionHash(this.reservation(b));
       let current=this.current(b);
       if(!current||["sealed","settled","failed"].includes(current.phase))return;
@@ -434,7 +547,7 @@ export class DurableRunHost {
       }
       this.options.wake(current);
     }).catch(()=>{
-      live.idle.close();
+      live.stopWatch?.();live.idle.close();
       if(live.closed||this.closing)return;
       const current=this.current(live.binding);
       if(current?.sessionId&&!["settled","sealed","failed"].includes(current.phase)){
@@ -569,9 +682,10 @@ export class DurableRunHost {
       await live.root.abort(BACKGROUND_CONTEXT);
     }else{
       if(!text||text.length>16000||!text.trim())throw new Error("Bounded nonempty Durable message required");
+      if(REMINDER_IDS.some(id=>id===requestId))throw new Error("Reserved Durable reminder identity");
       this.safety.trackInput(sessionHash(this.reservation(binding)),requestId);
       await live.root.submit({type:"input",content:text,requestId,whenBusy:action},BACKGROUND_CONTEXT);
-      live.progress.reset();live.idle.progress();
+      live.progress.reset();live.idle.progress();live.liveness.progress();
     }
     return {requestId,status:"ok",message:"Durable "+action+" admitted durably"};
   }
@@ -586,7 +700,7 @@ export class DurableRunHost {
     if(!binding.sessionId)return;
     const pending=this.stoppingRuns.get(binding.sessionId);if(pending)return pending;
     const live=this.active.get(binding.sessionId);if(!live){if(this.stopFailure)throw this.stopFailure;return;}
-    live.closed=true;live.idle.close();if(live.timer)clearTimeout(live.timer);this.active.delete(binding.sessionId);
+    live.closed=true;live.stopWatch?.();live.idle.close();if(live.timer)clearTimeout(live.timer);this.active.delete(binding.sessionId);
     // A sealed Run remains a live shutdown obligation until close is proven.
     const flight=(async()=>{
       await live.stream.stop().catch(()=>{});
@@ -665,7 +779,7 @@ export class DurableRunHost {
     this.closeFlight=(async()=>{
       await Promise.allSettled([...this.opening.values()]);
       const closing=[...this.active.values()];
-      for(const live of closing){live.closed=true;live.idle.close();if(live.timer)clearTimeout(live.timer);}
+      for(const live of closing){live.closed=true;live.stopWatch?.();live.idle.close();if(live.timer)clearTimeout(live.timer);}
       const results=await Promise.allSettled([
         ...this.stopping,
         ...closing.map(async live=>{

@@ -1,0 +1,531 @@
+// Shares the authenticated transport and inspector with the workspace.
+function field(box, label, tag = "input", value = "", hint = "") {
+  const input = element(element(box, "label", label), tag, "");
+  input.value = value;
+  input.placeholder = hint;
+  input.setAttribute("aria-label", label);
+  return input;
+}
+function clearEvidence() {
+  $("attachedQuery").value = "";
+  $("attachedQuery").hidden = true;
+}
+$("attachedQuery").onclick = clearEvidence;
+function openAttempt(row) {
+  const s = scopes.get(row.project + "/" + row.workflowId) ?? {
+    project: row.project,
+    code: row.workflowId,
+  };
+  return inspect(-1, row.runId, s, { id: row.taskId, title: row.runId });
+}
+function showChecks(box, row) {
+  for (const c of row.checks ?? []) {
+    const p = element(box, "p", c.file + ":" + c.line + " · " + c.evidence);
+    p.className = c.verdict === "pass" ? "passText" : "notice";
+  }
+  if (row.counterexample)
+    element(box, "p", "Challenge · " + row.counterexample);
+}
+function findEvidence(initial = "") {
+  $("auditRefresh").onclick = () => findEvidence(initial);
+  return readAudit(
+    "Search evidence",
+    () => null,
+    () => {
+      const panel = element(body, "div", "", "planWork");
+      element(
+        panel,
+        "p",
+        "Search sealed QC findings and failed checks in this workspace. This search runs locally.",
+      );
+      const line = element(panel, "div", "", "fields");
+      const query = field(
+        line,
+        "Search terms",
+        "input",
+        initial,
+        "Project, file, failure, task or run ID",
+      );
+      query.maxLength = 120;
+      const results = element(panel, "div", "");
+      const search = action(
+        line,
+        "Search",
+        async () => {
+          const q = query.value.trim();
+          if (!q) return;
+          const { rows, more } = await api("evidence.search", { query: q });
+          if (!results.isConnected || q !== query.value.trim()) return;
+          results.replaceChildren();
+          $("auditRefresh").onclick = () => findEvidence(q);
+          element(
+            results,
+            "h3",
+            rows.length
+              ? more
+                ? "Latest 30 matches"
+                : rows.length === 1
+                  ? "1 match"
+                  : rows.length + " matches"
+              : "No matching sealed evidence",
+          );
+          if (rows.length) {
+            const attach = element(results, "div", "");
+            element(
+              attach,
+              "p",
+              "Home can send up to six matching summaries and citations to the planning provider with your next request.",
+            );
+            action(attach, "Attach search to Home", () => {
+              const button = $("attachedQuery");
+              button.hidden = false;
+              button.value = q;
+              button.textContent = "Evidence · " + q + "   ×";
+              audit.close();
+              hubInput.focus();
+            });
+          }
+          for (const r of rows) {
+            const card = element(results, "article", "");
+            element(
+              card,
+              "b",
+              r.project + " / " + r.workflowId + " / " + r.taskId,
+            );
+            element(
+              card,
+              "p",
+              r.kind +
+                " · " +
+                r.outcome +
+                " · attempt " +
+                r.attempt +
+                " · " +
+                r.headSha.slice(0, 12),
+            );
+            element(card, "div", r.summary);
+            if (r.failures?.length) element(card, "p", r.failures.join(" · "));
+            showChecks(card, r);
+            action(card, "Open attempt", () => openAttempt(r));
+          }
+        },
+        true,
+      );
+      query.onkeydown = (e) => {
+        if (e.key === "Enter" && !e.isComposing) search.click();
+      };
+      query.focus();
+      if (initial) search.click();
+    },
+  );
+}
+$("findEvidence").onclick = () => findEvidence($("attachedQuery").value);
+$("manageDag").onclick = () =>
+  manageDag(
+    scopes.get(current + "/" + $("task").value) ?? scopes.values().next().value,
+  );
+function manageDag(s) {
+  if (!s) return;
+  $("auditRefresh").onclick = () => manageDag(s);
+  return readAudit(
+    "Manage DAG",
+    () => api("dag.info", target(s)),
+    (info) => {
+      const panel = element(body, "div", "", "planWork");
+      const { revision, generation } = info;
+      const scope = { ...target(s), revision, generation };
+      const select = field(panel, "Workflow", "select");
+      for (const entry of scopes.values())
+        select.add(new Option(entry.key + " · " + entry.title, entry.key));
+      select.value = s.key;
+      select.onchange = () => manageDag(scopes.get(select.value));
+      element(
+        panel,
+        "p",
+        "Revision " +
+          revision +
+          " · " +
+          (info.enabled ? "Scheduling on" : "Scheduling paused") +
+          " · " +
+          info.remaining +
+          " free worktrees",
+      );
+      const controls = element(panel, "div", "");
+      const preview = async (op, args) => {
+        if (controls.inert || controls.hidden) return;
+        controls.inert = true;
+        let result;
+        try {
+          result = await api(op, { ...scope, ...args });
+        } finally {
+          controls.inert = false;
+        }
+        if (!panel.isConnected || !audit.open) return;
+        if (op === "dag.home" || op === "dag.supervisor") {
+          audit.close();
+          showHome();
+          homeProposal(s, result);
+          return;
+        }
+        controls.hidden = true;
+        select.disabled = true;
+        const view = element(panel, "div", "");
+        renderChange(view, result, s, () => {
+          view.remove();
+          controls.hidden = false;
+          select.disabled = false;
+        });
+        audit.scrollTop = 0;
+      };
+      const manual = (change) => preview("dag.preview", { change });
+      if (info.barrier) element(controls, "p", info.barrier, "notice");
+      for (const group of info.comparisons) {
+        const decision = group.winner;
+        element(
+          controls,
+          "h3",
+          "Alternatives · " +
+            group.target +
+            (decision ? " · " + decision.id + " selected" : ""),
+        );
+        if (decision)
+          element(controls, "p", decision.source + " · " + decision.reason);
+        const grid = element(controls, "div", "", "variants");
+        const reason = decision ? null : field(controls, "Selection reason");
+        for (const candidate of group.candidates) {
+          const card = element(grid, "article", "");
+          const { id, status, attempts, qc, blocked, approach, summary } =
+            candidate;
+          element(card, "b", id + " · " + status);
+          element(card, "div", approach);
+          element(
+            card,
+            "p",
+            attempts +
+              (attempts === 1 ? " attempt" : " attempts") +
+              (qc
+                ? " · QC " + qc.verdict + " · " + qc.headSha.slice(0, 12)
+                : ""),
+          );
+          if (candidate.verified)
+            element(card, "div", "Verified tests and QC", "passText");
+          const { requests, estimatedUsd } = candidate.usage;
+          element(
+            card,
+            "p",
+            (requests === null
+              ? "Unknown usage"
+              : requests +
+                (requests === 1 ? " model request" : " model requests")) +
+              " · " +
+              (estimatedUsd === null
+                ? "Price unavailable"
+                : "Est. $" + estimatedUsd.toFixed(4)),
+          );
+          if (summary) element(card, "div", summary);
+          showChecks(card, candidate);
+          if (qc)
+            action(card, "Open QC", () =>
+              openAttempt({ ...target(s), taskId: id, runId: qc.runId }),
+            );
+          if (decision) continue;
+          if (blocked) element(card, "p", blocked, "notice");
+          else
+            action(
+              card,
+              "Select " + id,
+              () =>
+                manual({
+                  kind: "adopt",
+                  target: group.target,
+                  winner: id,
+                  reason: reason.value,
+                }),
+              true,
+            );
+        }
+      }
+      const editable = info.tasks.filter((t) => !t.blocked);
+      const steps = section(
+        controls,
+        "Current steps · " + info.tasks.length,
+        true,
+      );
+      for (const t of info.tasks)
+        fact(
+          steps,
+          t.id,
+          t.title +
+            " · " +
+            t.status +
+            (t.after.length ? "\nAfter " + t.after.join(", ") : "") +
+            "\n" +
+            (t.blocked || "Editable"),
+          t.blocked ? "" : "pass",
+        );
+      if (!info.barrier) {
+        const ask = section(controls, "Ask for a change", true);
+        const text = field(
+          ask,
+          "Request",
+          "textarea",
+          "",
+          "Split a step, adjust dependencies or compare approaches…",
+        );
+        const query = field(
+          ask,
+          "Search across projects (optional)",
+          "input",
+          "",
+          "Include up to six matching evidence summaries",
+        );
+        element(
+          ask,
+          "p",
+          "The selected provider receives this request, DAG details and requested evidence. Calls may incur charges. Review the result before applying it.",
+        );
+        const send = (op) =>
+          preview(op, { text: text.value, query: query.value });
+        action(ask, "Ask Home", () => send("dag.home"), true);
+        action(ask, "Ask Supervisor", () => send("dag.supervisor")).disabled =
+          !info.supervisor;
+        element(
+          ask,
+          "p",
+          "Home · " +
+            (info.homePlanner ||
+              snapshot.homePlanner ||
+              modelLabel(info.planner)) +
+            "   /   Supervisor · " +
+            (info.supervisor
+              ? modelLabel(info.supervisor)
+              : "Off for this workflow"),
+        );
+        if (editable.length && info.remaining > 0) {
+          const compare = section(controls, "Start parallel alternatives");
+          const task = field(compare, "Unstarted step", "select");
+          for (const t of editable)
+            task.add(new Option(t.id + " · " + t.title, t.id));
+          const approaches = field(
+            compare,
+            "Approaches · one per line",
+            "textarea",
+            "",
+            "First approach\nSecond approach",
+          );
+          const reason = field(compare, "Comparison reason");
+          action(compare, "Preview alternatives", () =>
+            manual({
+              kind: "compare",
+              target: task.value,
+              approaches: lines(approaches.value),
+              reason: reason.value,
+            }),
+          );
+        }
+        manualEditor(
+          section(controls, "Edit steps manually"),
+          editable,
+          manual,
+        );
+      }
+      if (info.changes.length) {
+        const history = section(
+          controls,
+          "Change history · " + info.changes.length,
+        );
+        for (const c of [...info.changes].reverse()) {
+          const entry = section(
+            history,
+            "Revision " + c.revision + " · " + c.source + " · " + c.reason,
+          );
+          for (const side of ["before", "after"])
+            for (const t of c[side])
+              fact(
+                entry,
+                side,
+                t.id +
+                  " · " +
+                  t.title +
+                  "\nAfter " +
+                  (t.dependsOn.map((d) => d.taskId).join(", ") || "none"),
+              );
+        }
+      }
+    },
+  );
+}
+const lines = (text) =>
+  text
+    .split("\n")
+    .map((x) => x.trim())
+    .filter(Boolean);
+function manualEditor(box, editable, preview) {
+  element(
+    box,
+    "p",
+    "List prerequisite IDs separated by commas. To split a step, remove it, add its replacements and update the affected dependencies together.",
+  );
+  const ids = (input) =>
+    input.value
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
+  const existing = editable.map((t) => {
+    const line = element(box, "div", "", "fields");
+    const after = field(line, t.id + " · after", "input", t.after.join(", "));
+    const keep = field(line, t.id + " · action", "select");
+    keep.add(new Option("Keep", "keep"));
+    keep.add(new Option("Remove", "remove"));
+    keep.onchange = () => {
+      after.disabled = keep.value === "remove";
+    };
+    return { t, after, keep };
+  });
+  const additions = element(box, "div", "");
+  const tasks = new Map();
+  action(box, "Add step", () => {
+    const card = element(additions, "article", "");
+    const row = element(card, "div", "", "fields");
+    const id = field(row, "New ID", "input", "", "lowercase-id"),
+      title = field(row, "Title"),
+      after = field(row, "After IDs");
+    const requirements = field(card, "Requirements", "textarea"),
+      constraints = field(card, "Constraints"),
+      nonGoals = field(card, "Out of scope"),
+      criteria = field(card, "Criteria · 2–6 lines", "textarea");
+    tasks.set(card, () => ({
+      id: id.value,
+      title: title.value,
+      after: ids(after),
+      requirements: requirements.value,
+      constraints: constraints.value,
+      nonGoals: nonGoals.value,
+      criteria: lines(criteria.value),
+    }));
+    action(card, "Discard step", () => {
+      tasks.delete(card);
+      card.remove();
+    });
+    id.focus();
+  });
+  const reason = field(box, "Reason for change");
+  action(
+    box,
+    "Preview edits",
+    () => {
+      const change = {
+        kind: "revise",
+        reason: reason.value,
+        add: [...tasks.values()].map((get) => get()),
+        remove: [],
+        rewire: [],
+      };
+      for (const { t, after, keep } of existing) {
+        if (keep.value === "remove") change.remove.push(t.id);
+        else if (ids(after).join(",") !== t.after.join(","))
+          change.rewire.push({ id: t.id, after: ids(after) });
+      }
+      return preview(change);
+    },
+    true,
+  );
+}
+
+function renderChange(view, result, s, back) {
+  const { change, contest, ticket } = result;
+  element(view, "h3", "Review changes · " + change.source);
+  element(view, "p", change.reason);
+  if (contest) {
+    if (contest.winner) {
+      const w = contest.winner;
+      fact(view, "Adopt", w.id + " · " + w.runId + "\n" + w.headSha, "pass");
+      element(
+        view,
+        "p",
+        "Only the selected commit can reach dependent steps. Git integration retains its own approval.",
+      );
+    } else {
+      element(
+        view,
+        "p",
+        "Each approach uses a separate worktree with the same requirements and independent QC. Two writers can run at once. Extra calls may incur charges.",
+        "notice",
+      );
+      for (const c of contest.candidates) fact(view, c.id, c.approach);
+    }
+  }
+  for (const old of change.before.filter(
+    (x) => !change.after.some((y) => y.id === x.id),
+  )) {
+    const card = element(view, "article", "", "removed");
+    element(card, "b", "Remove · " + old.id + " · " + old.title);
+    element(card, "p", old.description);
+  }
+  for (const spec of change.after) {
+    const old = change.before.find((x) => x.id === spec.id);
+    const deps = (t) =>
+      t.dependsOn.map((d) => d.taskId + " (" + d.gate + ")").join(", ") ||
+      "none";
+    const card = element(view, "article", "", "edited");
+    element(
+      card,
+      "b",
+      (old ? "Keep" : "Add") + " · " + spec.id + " · " + spec.title,
+    );
+    element(
+      card,
+      "p",
+      "Depends on · " +
+        (old && deps(old) !== deps(spec) ? deps(old) + " → " : "") +
+        deps(spec),
+    );
+    if (!old) {
+      element(card, "pre", spec.description);
+      for (const c of spec.acceptanceCriteria) element(card, "div", "• " + c);
+    }
+  }
+  const bar = element(view, "div", "", "reviewBar");
+  element(
+    bar,
+    "p",
+    result.enabled
+      ? "Scheduling will continue under the current profile. Check new approval requests."
+      : "Scheduling will remain paused. You can resume from Home.",
+  );
+  action(bar, back ? "Back to edit" : "Discard preview", () => {
+    if (back) back();
+    else view.closest(".msg").remove();
+  });
+  action(
+    bar,
+    "Apply changes",
+    async () => {
+      const saved = await api("dag.apply", { ...target(s), ticket });
+      await refresh();
+      if (!view.isConnected) return;
+      view.replaceChildren();
+      fact(
+        view,
+        "Saved",
+        "Revision " +
+          saved.revision +
+          " · " +
+          (saved.enabled ? "Scheduling on" : "Scheduling paused"),
+        "pass",
+      );
+      if (saved.warning) element(view, "p", saved.warning, "notice");
+      action(
+        view,
+        "Open DAG",
+        () => {
+          audit.close();
+          openScope(s);
+        },
+        true,
+      );
+      action(view, "Review DAG", () => manageDag(s));
+    },
+    true,
+  );
+}

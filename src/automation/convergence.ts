@@ -6,6 +6,7 @@ import {DatabaseSync} from "node:sqlite";
 import {mkdirSync} from "node:fs";
 import {dirname} from "node:path";
 import type {PiWebHostWorkspacesV1} from "@jmfederico/pi-web/server-plugin-api";
+import {canPropagate,contestFor} from "../core/future-plan.js";
 import type {WorkflowStore} from "../core/store.js";
 import type {WorkflowInstance,TaskState} from "../core/workflow.js";
 import type {AgentRegistry,AgentBinding} from "../runtime/registry.js";
@@ -60,6 +61,20 @@ export class AutomaticIntegrator {
         UNIQUE(scope,workflow_id,source_task_id,target_task_id,qc_run_id));`);
   }
   close():void{this.db.close();}
+  hasTarget(p:string,o:string,w:string,taskId:string):boolean {
+    return !!this.db.prepare("SELECT 1 FROM auto_git_convergence WHERE scope=? AND workflow_id=? AND target_task_id=? LIMIT 1")
+      .get(automationScope(p,o),w,taskId);
+  }
+  // A later edit can add consumers of a previously integrated source.
+  // Only visit new edges. Never take a lease on an existing active writer.
+  private targets(r:AutopilotRecord,g:WorkflowInstance,s:TaskState) {
+    if(s.spec.kind!=="implementation"||!["passed","integrated"].includes(s.status)||!canPropagate(g,s.spec.id))return [];
+    return Object.values(g.tasks).filter(t=>
+      t.spec.kind==="implementation"&&!t.spec.systemPurpose&&t.spec.dependsOn.some(d=>d.taskId===s.spec.id)&&
+      !t.spec.dependsOn.some(d=>{const c=contestFor(g,d.taskId);return c&&!c.winner;})&&
+      (s.status==="passed"||(g.changes?.length&&t.attempts===0&&s.lastQc&&
+        this.get(r.projectId,r.orchestraWorkspaceId,r.workflowId,s.spec.id,t.spec.id,s.lastQc.runId)?.state!=="completed")));
+  }
   list(p:string,o:string,workflowId:string):ConvergenceReceipt[]{
     this.opt.workflows.get(p,o,workflowId);
     return this.db.prepare("SELECT "+COLS+" FROM auto_git_convergence"+
@@ -104,7 +119,7 @@ export class AutomaticIntegrator {
   private source(record:AutopilotRecord,workflow:WorkflowInstance,task:TaskState):AgentBinding{
     const p=record.projectId,o=record.orchestraWorkspaceId,w=record.workflowId;
     const qc=task.lastQc;
-    if(task.status!=="passed"||task.spec.kind!=="implementation"||
+    if(!["passed","integrated"].includes(task.status)||!canPropagate(workflow,task.spec.id)||task.spec.kind!=="implementation"||
       qc?.verdict!=="pass"||!gitSha(qc.headSha))
       throw new Error("Automatic integration requires a current QC PASS");
     const binding=this.opt.agents.getRun(p,o,w,qc.runId);
@@ -130,7 +145,7 @@ export class AutomaticIntegrator {
       throw new Error("Autopilot stopped or Task Worktree assignments changed");
     const workflow=this.opt.workflows.get(p,o,w);
     const source=workflow.tasks[sourceId],target=workflow.tasks[targetId];
-    if(!source||source.status!=="passed"||
+    if(!source||!["passed","integrated"].includes(source.status)||!canPropagate(workflow,sourceId)||
       source.lastQc?.runId!==runId||source.lastQc.headSha!==sourceSha||
       !target||target.spec.kind!=="implementation"||
       target.attempts!==0||!["ready","blocked"].includes(target.status)||
@@ -170,10 +185,7 @@ export class AutomaticIntegrator {
       await preceding;
       const targets=new Set<string>();
       for(const source of Object.values(workflow.tasks)){
-        if(source.status!=="passed"||source.spec.kind!=="implementation")continue;
-        for(const child of Object.values(workflow.tasks)){
-          if(child.spec.kind!=="implementation"||child.spec.systemPurpose==="final-integration"||
-            !child.spec.dependsOn.some(d=>d.taskId===source.spec.id))continue;
+        for(const child of this.targets(record,workflow,source)){
           const id=record.config.workspaces[child.spec.id];if(id)targets.add(id);
         }
       }
@@ -202,14 +214,7 @@ export class AutomaticIntegrator {
     Promise<"acted"|"waiting"|"denied"|"none">{
     const p=record.projectId,o=record.orchestraWorkspaceId,w=record.workflowId;
     for(const source of Object.values(workflow.tasks)){
-      if(source.status!=="passed"||source.spec.kind!=="implementation")continue;
-      const targets=Object.values(workflow.tasks).filter(task=>
-        task.spec.kind==="implementation"&&
-        // A final integration Run must deliberately combine independent
-        // branch histories and solve conflicts, not be preemptively mutated
-        // by the safe-only dependent fast-forward service.
-        task.spec.systemPurpose!=="final-integration"&&
-        task.spec.dependsOn.some(dep=>dep.taskId===source.spec.id));
+      const targets=this.targets(record,workflow,source);
       if(!targets.length)continue;
       const binding=this.source(record,workflow,source);
       const qc=source.lastQc!;
@@ -294,6 +299,7 @@ export class AutomaticIntegrator {
         this.complete(row);
         return "acted";
       }
+      if(source.status==="integrated")continue;
       // Re-resolve ALL dependent Worktrees and their current Git ancestry
       // before declaring the upstream Task integrated; an earlier child may
       // have changed while an independent target was being inspected.

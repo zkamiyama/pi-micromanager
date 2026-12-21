@@ -34,7 +34,10 @@ export function batchStore(state) {
           "Batch ID already used for a different request or project root.",
         );
       if (!saved) {
-        const pending = tasks.map((t) => ({
+        const pending = tasks.map((t, index) => ({
+          ...(plans[index].profile.recovery
+            ? { reviewedProfile: versions[index] }
+            : {}),
           project: t.project,
           create: t.create === true,
           goal: t.goal.trim(),

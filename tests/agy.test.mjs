@@ -60,3 +60,85 @@ process.exitCode=${code};
   fake([], null);
   await assert.rejects(plan(), /Antigravity/);
 });
+
+test("Tool-free agy routes each Home follow-up through its reviewed response schema", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "agy-home-"));
+  const file = join(root, "test-agy");
+  const cfg = {
+    projects: {},
+    newProjectRoot: join(root, "projects"),
+    state: join(root, "state"),
+    models: [{ provider: "faux", model: "faux-1" }],
+    agyPlanner: file,
+  };
+  const task = {
+    project: "alpha",
+    goal: "Local report",
+    steps: [
+      {
+        title: "Write report",
+        requirements: "Read local data",
+        constraints: "Offline",
+        nonGoals: "No publishing",
+        criteria: ["Preserve ordering", "Show errors"],
+        after: [],
+      },
+    ],
+  };
+  writeFileSync(
+    file,
+    `#!/usr/bin/env node
+const args=process.argv;
+const fields=JSON.parse(args[args.indexOf("--json-schema")+1]).properties;
+const init={agent:args[args.indexOf("--agent")+1],tools:[],permission_mode:"request-review"};
+console.log(JSON.stringify({event:"init",init}));
+let data="";
+process.stdin.on("data",c=>data+=c);
+process.stdin.on("end",()=>{
+  const input=JSON.parse(JSON.parse(data).message.content);
+  const plan={message:"Ready",tasks:[${JSON.stringify(task)}]};
+  if(fields.recommend && input.originalRequest!=="Inspect locally")process.exit(2);
+  const answer=fields.tasks || input.ownerReply==="wrong schema" ? plan :
+    fields.change ? {change:{kind:"decline",reason:"No change needed"}} :
+    {message:"Check the scope",recommend:"rejected"};
+  console.log(JSON.stringify({event:"result",result:{status:"SUCCESS",structured_output:answer}}));
+});
+`,
+    { mode: 0o700 },
+  );
+  const w = await workspace(cfg, () => {});
+  t.after(async () => {
+    await w.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const plan = await w.execute("plan", { text: "Inspect locally" });
+  const {
+    results: [result],
+  } = await w.execute("launch", { ...plan, follow: true, batch: "follow" });
+  assert.equal(result.started, true, result.error);
+  let post;
+  for (let i = 0; i < 100; i++) {
+    [post] = (await w.execute("overview")).projects[0].tasks[0].home.posts;
+    if (post?.approval) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(post.planner, "Antigravity (agy)");
+  const ref = { project: "alpha", workflowId: result.workflowId, id: post.id };
+  assert.equal((await w.execute("home.brief", ref)).recommend, "rejected");
+  await assert.rejects(
+    w.execute("home.ask", { ...ref, text: "wrong schema" }),
+    /Antigravity/,
+  );
+  await assert.rejects(
+    w.execute("home.change", {
+      ...ref,
+      source: "home",
+      text: "Split the task",
+    }),
+    /No change needed/,
+  );
+  assert.equal(
+    (await w.execute("overview")).projects[0].tasks[0].home.posts[0].id,
+    post.id,
+  );
+});

@@ -1,4 +1,5 @@
 /** Durable DAG-to-Pi dispatcher. No unverified model prose advances a Task. */
+import { canStartRole, contestFor, sidelined, settledComparison, canPropagate } from "../core/future-plan.js";
 import { WorkflowError, automaticTaskContract, type WorkflowInstance, type WorkflowAction, type TaskState } from "../core/workflow.js";
 import {internalRunId,internalCommandId} from "../core/identifiers.js";
 import {automaticDiagnosisDirective,type DiagnosticRunBudget} from "../core/automatic-diagnosis.js";
@@ -7,6 +8,9 @@ import { AgentRegistry, type AgentBinding, type Seat } from "../runtime/registry
 import { StaleControlError, AutopilotLedger, type AutopilotConfig, type ModelProfile, type AutopilotRecord } from "./ledger.js";
 
 import {makeContract,protocol,type Contract} from "./quality.js";
+import { checkedCounsel, counselRequest, markFailure, writerAdvice, type CounselRequest, type CounselResult } from "./counsel.js";
+import {acknowledgeQc,assertDurableReview,assertRecoveryJob,assertReviewIdentity,missingQc,recoveryJob,recoveryRunId} from "./report-recovery.js";
+import type {Anomaly} from "./recovery-plan.js";
 import { finalMergeShas } from "./final-sources.js";
 export type JobKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning";
 export interface LaunchJob {
@@ -37,6 +41,10 @@ export interface ExecutorPort {
   checkSnapshot?(binding:AgentBinding,expectedSha:string):Promise<void>;
   /** Re-read an already settled Pi Session's durable report without replaying a turn. */
   recoverReport?(binding:AgentBinding):Promise<void>;
+  /** A live review occupies a workflow slot until the model returns. */
+  reviewing?(record:AutopilotRecord):boolean;
+  anomaly?(record:AutopilotRecord,workflow:WorkflowInstance,reason:Anomaly,taskId:string,runId?:string):Promise<void>;
+  exhaustedReport?(record:AutopilotRecord,workflow:WorkflowInstance,taskId:string,runId:string):Promise<void>;
   /** Host-owned persisted Durable proof, required before using any report. */
   assertCompleted?(binding:AgentBinding):void;
   onTransition?(binding:AgentBinding):void;
@@ -48,6 +56,10 @@ export interface ExecutorPort {
    * admitting any Task that might otherwise start on stale source. */
   converge?(record:AutopilotRecord,workflow:WorkflowInstance):
     Promise<"acted"|"waiting"|"denied"|"none">;
+  /** Read-only advice for a single proved rework boundary. The host owns the
+   * durable claim and must persist a result before admission can continue. */
+  consult?(record:AutopilotRecord,workflow:WorkflowInstance,request:CounselRequest):Promise<CounselResult>;
+  counselResult?(record:AutopilotRecord,workflow:WorkflowInstance,request:CounselRequest):CounselResult|undefined;
   /** Authorize a modifying Pi attempt before opening its Session. */
   authorizeImplementation?(record:AutopilotRecord,workflow:WorkflowInstance,
     taskId:string,nextAttempt:number):"allow"|"ask"|"deny";
@@ -87,7 +99,8 @@ export function buildJobPrompt(workflow:WorkflowInstance,task:TaskState,kind:Job
     task.parentTaskId===a.targetTaskId&&a.status==="activated");
   const human=intervention?"\nHuman intervention "+intervention.id+":\n"+
     (intervention.instruction??"")+"\nPlanner rationale:\n"+(intervention.planRationale??"")+"\n":"";
-  const common=human+"Workflow: "+workflow.definition.title+"\nTask: "+task.spec.title+
+  const approach=kind==="implementation"?contestFor(workflow,task.spec.id)?.candidates.find(c=>c.id===task.spec.id)?.approach:undefined;
+  const common=human+(approach?"Approach for this implementation only: "+approach+"\n":"")+"Workflow: "+workflow.definition.title+"\nTask: "+task.spec.title+
     "\nTask ID: "+task.spec.id+"\nDependencies: "+depends+
     (task.spec.description?"\nRequirements:\n"+task.spec.description+"\n":"")+
     (criteria?"\nAcceptance criteria:\n"+criteria+"\n":"")+
@@ -232,9 +245,7 @@ export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[
     if(full)break;
     if(task.status!=="ready")continue;
     if(task.spec.kind==="implementation"&&task.attempts>=config.maxAttempts)continue;
-    const active=Object.values(workflow.tasks).filter(t=>t.status==="running"&&
-      t.spec.role===task.spec.role).length;
-    if(active>=workflow.definition.maxParallelByRole[task.spec.role])continue;
+    if(!canStartRole(workflow,task)||sidelined(workflow,task.spec.id))continue;
     if(task.spec.role==="reviewer"&&
       reviewerSlots(workflow,agents)>=workflow.definition.maxParallelByRole.reviewer)continue;
     if(task.spec.role==="planner"&&
@@ -261,12 +272,24 @@ export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[
 }
 export class AutopilotEngine {
   private readonly busy=new Set<string>();
-  private readonly flights=new Set<Promise<void>>();
+  private readonly flights=new Set<Promise<unknown>>();
+  private readonly ticks=new Map<string,Promise<void>>();
   private stopping=false;
   constructor(private readonly workflow:WorkflowStore,private readonly agents:AgentRegistry,
     private readonly ledger:AutopilotLedger,private readonly port:ExecutorPort){}
   private key(record:AutopilotRecord):string {
     return JSON.stringify([record.projectId,record.orchestraWorkspaceId,record.workflowId]);
+  }
+  /** The owner holds this same per-workflow exclusion across Git inspection and CAS. */
+  async withAdmissionLock<T>(record:AutopilotRecord,fn:()=>Promise<T>):Promise<T> {
+    const key=this.key(record);
+    const tick=this.ticks.get(key);
+    if(tick)await tick;
+    if(this.stopping||this.busy.has(key))throw Error("Scheduling in progress. Refresh and retry.");
+    this.busy.add(key);
+    const flight=Promise.resolve().then(fn);
+    this.flights.add(flight);
+    try{return await flight;}finally{this.busy.delete(key);this.flights.delete(flight);}
   }
   /** Stop admitting new ticks and wait before callers close the backing SQLite stores. */
   async stop():Promise<void>{
@@ -275,10 +298,15 @@ export class AutopilotEngine {
   }
   /** Tick is re-entrant safe in one server plugin lifetime; durable run IDs protect restarts. */
   tick(record:AutopilotRecord):Promise<void>{
-    if(this.stopping)return Promise.resolve();
+    const key=this.key(record);
+    if(this.stopping||this.busy.has(key))return Promise.resolve();
     const flight=this.runTick(record);
+    this.ticks.set(key,flight);
     this.flights.add(flight);
-    void flight.finally(()=>this.flights.delete(flight)).catch(()=>{});
+    void flight.finally(()=>{
+      this.flights.delete(flight);
+      if(this.ticks.get(key)===flight)this.ticks.delete(key);
+    }).catch(()=>{});
     return flight;
   }
   private async runTick(record:AutopilotRecord):Promise<void>{
@@ -313,11 +341,18 @@ export class AutopilotEngine {
       return;
     }
     this.ledger.recordLaunch(job);
-    return this.port.launch(job);
+    const binding=await this.port.launch(job);
+    if(job.kind==="qc"&&!this.stopping&&this.ledger.get(job.projectId,job.orchestraWorkspaceId,job.workflowId)?.config.recovery){
+      assertReviewIdentity(binding,job);
+      const current=this.workflow.get(job.projectId,job.orchestraWorkspaceId,job.workflowId);
+      acknowledgeQc(this.ledger,this.workflow,this.agents,current,binding);
+    }
+    return binding;
   }
   private async step(record:AutopilotRecord):Promise<void>{
     if(this.stopping)return;
     const p=record.projectId,o=record.orchestraWorkspaceId,workflowId=record.workflowId;
+    if(this.port.reviewing?.(record))return;
     const current=this.workflow.get(p,o,workflowId);
     const known=this.agents.listWorkflow(p,o,workflowId,"all");
     // A crash after committing a Workflow action but before sealing the Run must
@@ -327,12 +362,26 @@ export class AutopilotEngine {
       const evidence=this.ledger.evidence(binding);
       if(!evidence)throw new Error("Committed automation action has no evidence receipt");
       const sealed=this.agents.seal(p,o,binding.sessionId!,evidence.ref);
+      this.sealReportSource(sealed);
       this.recoverInconclusivePause(record,current,[sealed]);
       this.port.onTransition?.(sealed);
       return;
     }
+    // The registry and Workflow have different transactions. A crash can leave
+    // the original read lease open after the replacement was already sealed.
+    for(const source of known.filter(b=>b.phase==="settled"&&b.seat==="qc"&&b.runId.startsWith("qc-"))){
+      const id=recoveryRunId(source.runId);
+      const retry=known.find(b=>b.runId===id&&b.phase==="sealed");
+      if(retry&&this.sealReportSource(retry))return;
+    }
     // A previous process may have sealed the Run just before the pause write.
     if(this.recoverInconclusivePause(record,current,known))return;
+    // A crash after accepted dispatch can lose the caller's ACK. Recover it
+    // from the existing bound Session before considering any new admission.
+    if(record.config.recovery)for(const b of known){
+      if(b.seat==="qc"&&b.requestId.startsWith("auto:")&&["running","settled"].includes(b.phase))
+        acknowledgeQc(this.ledger,this.workflow,this.agents,current,b);
+    }
     // Resolve the planner's typed proposal, even when the human QC hold was
     // armed before the QC completed.
     let cancelledPlannerRunning=false;
@@ -415,6 +464,11 @@ export class AutopilotEngine {
       const kind=binding.seat==="qc"&&task.spec.kind==="implementation"?"qc":kindOf(task);
       const desired=expectedRunId(task);
       if(binding.runId!==desired)continue; // Historical settled Run, not current attempt.
+      if(kind==="qc"&&task.status==="awaiting_qc"&&record.config.recovery&&
+        (!this.ledger.report(binding)||this.ledger.evidence(binding)?.kind===missingQc)){
+        if(await this.reinspect(record,current,task,binding,known))return;
+        continue;
+      }
       if(kind==="implementation"&&task.status==="running"||
         kind==="qc"&&task.status==="awaiting_qc"||
         (kind==="diagnosis"||kind==="synthesis")&&task.status==="running"){
@@ -430,6 +484,8 @@ export class AutopilotEngine {
       if(!binding.requestId.startsWith("auto:"))
         throw new Error("Active Task has a manually owned Run "+binding.runId+
           "; reconcile before enabling automatic execution");
+      if(record.config.recovery&&!binding.abortRequested&&["uncertain","failed"].includes(binding.phase))
+        await this.port.anomaly?.(record,current,"uncertain-run",binding.taskId,binding.runId);
       if(["uncertain","blocked","failed","reserved","created","connected","configured"].includes(binding.phase))
         throw new Error("Run "+binding.runId+" needs reconciliation ("+binding.phase+"); no duplicate Session will start");
     }
@@ -482,6 +538,27 @@ export class AutopilotEngine {
       const automatic=automaticTaskContract(current,current.tasks[next.taskId]!);
       if(automatic&&automatic.budget.deadline<=Date.now())throw new Error("Automatic diagnosis deadline exhausted; human review required");
       const nextAttempt=current.tasks[next.taskId]!.attempts+1;
+      const request=counselRequest(record,current.tasks[next.taskId]!,known,this.ledger,this.workflow);
+      if(request){
+        this.ledger.assertCurrent(record);
+        let stored=this.port.counselResult?.(record,current,request);
+        if(!stored){
+          if(!this.port.consult||!this.port.counselResult)
+            throw Error("No recovery advisor available for "+next.taskId);
+          this.ledger.setProgress(record,true,"Consulting "+request.role+" before rework on "+next.taskId);
+          const result=await this.port.consult(record,current,request);
+          if(this.stopping)return;
+          this.ledger.assertCurrent(record);
+          if(this.workflow.get(p,o,workflowId).revision!==current.revision)return;
+          stored=checkedCounsel(this.port.counselResult(record,current,request));
+          if(stored.action!==result.action||stored.advice!==result.advice)
+            throw Error("Recovery decision differs from its durable receipt");
+        }
+        if(checkedCounsel(stored).action==="pause"){
+          this.ledger.setProgress(record,false,"Review "+request.role+" advice before resuming "+next.taskId);
+          return;
+        }
+      }
       if(current.tasks[next.taskId]?.spec.kind==="implementation"&&
         this.port.authorizeImplementation){
         const decision=this.port.authorizeImplementation(record,current,
@@ -516,16 +593,26 @@ export class AutopilotEngine {
         // Fresh Pi context for every rework, but preserve bounded QC/evidence
         // feedback as explicit input rather than repeating the original prompt.
         const previous=known.filter(b=>b.taskId===task.spec.id&&b.phase==="sealed"&&
-          (b.seat==="qc"||b.seat==="implementer")).slice(0,4);
+          (b.seat==="qc"||b.seat==="implementer")&&
+          this.ledger.evidence(b)?.kind!==missingQc).slice(0,4);
         const synthesis=reworkSynthesis(current,task,known,this.ledger);
-        // Keep the latest QC findings inside the existing four-snippet budget.
+        // Read the exact receipt again after the durable start. Never repeat a
+        // paid consultation while reconstructing a launch after a restart.
+        const request=counselRequest(record,task,known,this.ledger,this.workflow);
+        const advice=request?writerAdvice(request,this.port.counselResult?.(record,current,request)):undefined;
+        const dependencies=advice?sources.splice(0):[];
+        // Give advice and synthesis priority inside the four-snippet budget.
+        if(advice)sources.push(advice);
         if(synthesis)sources.push(synthesis);
-        for(const b of previous.slice(0,synthesis?3:4)){
+        const slots=4-Number(!!synthesis)-Number(!!advice);
+        for(const b of previous.slice(0,slots)){
           const report=this.ledger.report(b);
           const failed=report?.kind==="qc"?report.checks?.filter(x=>x.verdict!=="pass").map(x=>"#"+x.id+" "+x.file+":"+x.line+" "+x.evidence).join(" | "):undefined;
-          const note=failed?failed+" | "+report?.summary:this.ledger.evidence(b)?.text??report?.summary;
-          if(note)sources.push(b.runId+": "+note.slice(0,synthesis?800:950));
+          const publicEvidence=this.ledger.evidence(b)?.text.split(" privateDiagnostic=",1)[0];
+          const note=failed?failed+" | "+report?.summary:publicEvidence??report?.summary;
+          if(note)sources.push(b.runId+": "+note.slice(0,synthesis||advice?800:950));
         }
+        if(advice)sources.push(...dependencies.slice(0,4-sources.length));
       }
       const quality=record.config.quality;
       const contract=quality&&!task.spec.systemPurpose&&task.spec.kind==="implementation"?
@@ -594,7 +681,7 @@ export class AutopilotEngine {
     }
     // Max-attempt exhaustion is never treated as QC success.
     const exhausted=Object.values(current.tasks).find(t=>t.spec.kind==="implementation"&&
-      t.status==="ready"&&t.attempts>=record.config.maxAttempts);
+      t.status==="ready"&&t.attempts>=record.config.maxAttempts&&!contestFor(current,t.spec.id));
     if(exhausted)throw new Error("Task "+exhausted.spec.id+
       " exceeded "+record.config.maxAttempts+" implementation attempts; human review required");
     const waitingHuman=current.amendments.find(a=>a.status==="activated"&&a.synthesisTaskId&&
@@ -604,13 +691,18 @@ export class AutopilotEngine {
         "Awaiting human resume decision on "+waitingHuman.targetTaskId);
       return;
     }
-    const exhaustedQc=Object.values(current.tasks).find(t=>t.status==="needs_human");
+    const comparison=current.contests?.find(c=>!c.winner&&settledComparison(current,c));
+    if(comparison){
+      this.ledger.setProgress(record,false,"Compare alternatives for "+comparison.target+" and select a verified winner");
+      return;
+    }
+    const exhaustedQc=Object.values(current.tasks).find(t=>t.status==="needs_human"&&!contestFor(current,t.spec.id));
     if(exhaustedQc){
       this.ledger.setProgress(record,false,"QC budget exhausted for "+exhaustedQc.spec.id+
         "; inspect frozen evidence and explicitly extend budget or request diagnosis");
       return;
     }
-    const unfinished=Object.values(current.tasks).some(t=>
+    const unfinished=Object.values(current.tasks).some(t=>!sidelined(current,t.spec.id)&&
       ["ready","running","awaiting_qc","blocked","held"].includes(t.status));
     if(!unfinished){
       if(cancelledPlannerRunning){
@@ -630,17 +722,77 @@ export class AutopilotEngine {
       ["running","configured","connected","created","reserved","uncertain"].includes(b.phase));
     const pendingSol=current.amendments.some(a=>a.status==="planning");
     if(!occupied&&!pendingSol){
-      const needsIntegration=Object.values(current.tasks).filter(t=>t.status==="passed")
+      const needsIntegration=Object.values(current.tasks).filter(t=>t.status==="passed"&&canPropagate(current,t.spec.id))
         .map(t=>t.spec.id);
       if(needsIntegration.length){
         this.ledger.setProgress(record,false,
           "QC passed; explicit integration required for "+needsIntegration.join(", ").slice(0,400));
       }else if(!Object.values(current.tasks).some(t=>t.status==="ready"||
         t.status==="running"||t.status==="awaiting_qc")){
+        const stalled=Object.values(current.tasks).find(t=>t.status==="blocked");
+        if(stalled&&record.config.recovery&&!Object.values(current.tasks).some(t=>t.status==="held"))
+          await this.port.anomaly?.(record,current,"blocked-graph",stalled.spec.id);
         this.ledger.setProgress(record,false,
           "Workflow has no admitted work; resolve held/blocked Tasks explicitly");
       }
     }
+  }
+  /** A completed Durable input is final. Only the independent, read-only QC
+   * can be repeated, once, for this exact pending implementation. */
+  private async reinspect(record:AutopilotRecord,current:WorkflowInstance,task:TaskState,
+    source:AgentBinding,known:AgentBinding[]):Promise<boolean>{
+    if(!this.port.assertCompleted||!this.port.checkSnapshot)
+      throw Error("QC reinspection needs Durable completion and Git proof");
+    this.port.assertCompleted(source);
+    const job=recoveryJob(this.ledger,current,source);
+    const retry=known.find(b=>b.runId===job.runId);
+    if(!retry){
+      if(workflowCapacity(current,known,record.config.maxConcurrentRuns).full||
+        reviewerSlots(current,known)>=current.definition.maxParallelByRole.reviewer)return false;
+      await this.port.checkSnapshot(source,job.headSha!);
+      if(this.stopping)return true;
+      this.ledger.assertCurrent(record);
+      if(this.workflow.get(record.projectId,record.orchestraWorkspaceId,record.workflowId).revision!==current.revision)
+        return true;
+      this.ledger.sealEvidence(source,missingQc,"No structured verdict. Fresh read-only QC "+job.runId+" at "+job.headSha);
+      assertRecoveryJob(this.ledger,current,source,job);
+      const launched=await this.launch({...job,controlGeneration:record.generation});
+      if(launched)this.ledger.setProgress(record,true,"Rechecking "+task.spec.id+" after missing QC report");
+      return true;
+    }
+    if(retry.phase==="running")return false;
+    if(retry.phase!=="settled")throw Error("QC reinspection needs Run reconciliation ("+retry.phase+")");
+    assertDurableReview(retry);
+    assertReviewIdentity(retry,job);
+    assertRecoveryJob(this.ledger,current,source,this.ledger.launchFor(retry));
+    this.port.assertCompleted(retry);
+    if(!this.ledger.report(retry)){
+      this.ledger.assertCurrent(record);
+      await this.port.exhaustedReport?.(record,current,task.spec.id,retry.runId);
+      throw Error("QC report still missing after read-only reinspection of "+task.spec.id+"; human review required");
+    }
+    await this.finalize(record,current,task,retry,"qc");
+    return true;
+  }
+  /** Release the original lease only against the replacement's committed QC. */
+  private sealReportSource(retry:AgentBinding):boolean{
+    if(!retry.runId.startsWith("recheck-"))return false;
+    const {projectId:p,orchestraWorkspaceId:o,workflowId:w}=retry;
+    const action=this.ledger.preparedTransition(retry)?.action;
+    if(action?.type!=="qc_finalized"||action.runId!==retry.runId||action.taskId!==retry.taskId||
+      !this.workflow.wasApplied(p,o,w,"auto:complete:"+retry.runId))
+      throw Error("Missing committed QC replacement receipt");
+    const original=internalRunId("qc",retry.taskId,action.attempt);
+    const source=this.agents.getRun(p,o,w,original);
+    if(!source||recoveryRunId(original)!==retry.runId||source.taskId!==retry.taskId)
+      throw Error("QC replacement lost its source identity");
+    if(source.phase==="sealed")return false;
+    const evidence=this.ledger.evidence(source);
+    if(source.phase!=="settled"||evidence?.kind!==missingQc||evidence.sessionId!==source.sessionId)
+      throw Error("QC replacement lost its original missing-report evidence");
+    const sealed=this.agents.seal(p,o,source.sessionId!,evidence.ref);
+    this.port.onTransition?.(sealed);
+    return true;
   }
   private recoverInconclusivePause(record:AutopilotRecord,current:WorkflowInstance,
     bindings:readonly AgentBinding[]):boolean{
@@ -659,7 +811,12 @@ export class AutopilotEngine {
   }
   private async finalize(record:AutopilotRecord,current:WorkflowInstance,task:TaskState,
     binding:AgentBinding,kind:JobKind):Promise<void>{
-    this.port.assertCompleted?.(binding);
+    try { this.port.assertCompleted?.(binding); }
+    catch(error){
+      if(record.config.recovery&&!binding.abortRequested&&(kind==="implementation"||kind==="qc"))
+        await this.port.anomaly?.(record,current,"uncertain-run",binding.taskId,binding.runId);
+      throw error;
+    }
     if(kind!=="implementation"&&!this.ledger.report(binding)&&this.port.recoverReport)
       await this.port.recoverReport(binding);
     const report=this.ledger.report(binding);
@@ -670,26 +827,40 @@ export class AutopilotEngine {
       (kind!=="qc"&&report.kind!=="task")))
       throw new Error("Run "+binding.runId+" settled without a valid structured "+kind+" report");
     const p=record.projectId,o=record.orchestraWorkspaceId,w=record.workflowId;
+    const verifyOutcome=async(expected?:string)=>{
+      try { return await this.port.verify(binding,record.config,expected); }
+      catch(error){
+        if(!this.stopping&&record.config.recovery)
+          await this.port.anomaly?.(record,current,"verification-error",binding.taskId,binding.runId);
+        throw error;
+      }
+    };
     const prior=this.ledger.preparedTransition(binding);
     if(prior&&prior.kind!==kind)throw new Error("Prepared Run kind mismatch");
     let prepared=prior;
     if(!prepared){
-    let action:WorkflowAction,details:string;
+    let action:WorkflowAction,details:string,terminal=false;
     if(kind==="implementation"){
-      const verify=await this.port.verify(binding,record.config);
+      const verify=await verifyOutcome();
+      if(!verify.clean&&record.config.recovery)
+        await this.port.anomaly?.(record,current,"dirty-worktree",binding.taskId,binding.runId);
       if(!verify.clean)throw new Error("Uncommitted files in "+binding.runId+"; manual reconciliation required");
+      terminal=verify.testsCompleted===true;
       action={type:"implementation_finished",taskId:task.spec.id,
         headSha:verify.headSha,criteriaRevision:0,testsPassed:verify.testsPassed};
       details="implementation "+verify.headSha+" "+verify.details;
     }else if(kind==="qc"){
       const pending=task.pendingWork!;
-      const verify=await this.port.verify(binding,record.config,pending.headSha);
+      const verify=await verifyOutcome(pending.headSha);
+      if((!verify.clean||verify.headSha!==pending.headSha)&&record.config.recovery)
+        await this.port.anomaly?.(record,current,"snapshot-mismatch",binding.taskId,binding.runId);
       if(!verify.clean||verify.headSha!==pending.headSha)
         throw new Error("QC snapshot changed; no verdict can be finalized");
       const contract=this.ledger.findLaunch(binding)?.contract;
       if(contract&&(report?.kind!=="qc"||report.checks?.length!==contract.count||!report.counterexample))
         throw Error("Incomplete criterion review");
       const modelVerdict=report!.kind==="qc"?report!.verdict:"inconclusive";
+      terminal=verify.testsPassed||verify.testsCompleted===true;
       const verdict=!verify.testsPassed?"fail":modelVerdict;
       action={type:"qc_finalized",taskId:task.spec.id,runId:binding.runId,
         headSha:pending.headSha,criteriaRevision:pending.criteriaRevision,
@@ -710,7 +881,9 @@ export class AutopilotEngine {
       details=kind+" report: "+report!.summary;
     }
     if(this.stopping)return; // Do not persist a new transition during shutdown.
-    prepared=this.ledger.prepareTransition(binding,kind,action,details.slice(0,3500));
+    details=details.slice(0,3500);
+    if(terminal&&record.config.recovery)markFailure(this.ledger,binding,task.attempts,action,details);
+    prepared=this.ledger.prepareTransition(binding,kind,action,details);
     }
     if(prior&&(kind==="implementation"||kind==="qc")){
       // Revalidate HEAD without re-running potentially nondeterministic tests.
@@ -726,6 +899,7 @@ export class AutopilotEngine {
     this.act(record,current,prepared.action,"auto:complete:"+binding.runId);
     // Seal the settled Pi Run only AFTER authoritative workflow/evidence persist.
     const sealed=this.agents.seal(p,o,binding.sessionId!,evidence.ref);
+    this.sealReportSource(sealed);
     if(record.config.quality&&prepared.action.type==="qc_finalized"&&prepared.action.verdict==="inconclusive")
       this.ledger.pauseInconclusiveOnce(record,sealed);
     this.port.onTransition?.(sealed);
