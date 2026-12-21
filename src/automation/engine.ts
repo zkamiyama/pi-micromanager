@@ -1,3 +1,4 @@
+import {canContinueInput} from "../core/clarification.js";
 import {checkedVerdict} from "../core/cascade.js";
 import {criticalOrder,mayDispatch} from "../core/parallel.js";
 /** Durable DAG-to-Pi dispatcher. No unverified model prose advances a Task. */
@@ -38,6 +39,11 @@ export interface Verification {
   testsCompleted?:boolean;
 }
 export interface ExecutorPort {
+  ownerFacts?(bindings:AgentBinding[]):string;
+  waiting?(b:AgentBinding):boolean;
+  queued?(b:AgentBinding):boolean;
+  continueInput?(b:AgentBinding,record:AutopilotRecord,g:WorkflowInstance):Promise<void>;
+  screenInput?(b:AgentBinding,record:AutopilotRecord,g:WorkflowInstance):Promise<void>;
   policyFingerprint?():string;
   launch(job:LaunchJob):Promise<AgentBinding>;
   /** Read-only admission hint; the runtime still atomically reserves capacity. */
@@ -237,19 +243,19 @@ function plannerSlots(workflow:WorkflowInstance,agents:readonly AgentBinding[]):
 }
 /** A running DAG Task reserves its Run before Session creation. QC and Sol
  * planning consume slots directly through bindings, outside those reservations. */
-function workflowCapacity(workflow:WorkflowInstance,agents:readonly AgentBinding[],limit?:number){
+function workflowCapacity(workflow:WorkflowInstance,agents:readonly AgentBinding[],limit?:number,parked=new Set<string>()){
   if(limit===undefined)return {full:false,sessionsFull:false};
-  const occupied=new Set(agents.filter(a=>a.workflowId===workflow.definition.id&&
+  const occupied=new Set(agents.filter(a=>a.workflowId===workflow.definition.id&&!parked.has(a.runId)&&
     !["settled","sealed","failed"].includes(a.phase)).map(a=>a.runId));
   const sessionsFull=occupied.size>=limit;
   for(const task of Object.values(workflow.tasks)){
-    if(task.status==="running")occupied.add(expectedRunId(task));
+    if(task.status==="running"&&!parked.has(expectedRunId(task)))occupied.add(expectedRunId(task));
   }
   return {full:occupied.size>=limit,sessionsFull};
 }
-export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[],config:AutopilotConfig,blocked?:ReadonlySet<string>):
+export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[],config:AutopilotConfig,blocked?:ReadonlySet<string>,parked=new Set<string>()):
   {action:"start";taskId:string}|{action:"launch";taskId:string;runId:string;seat:Seat;kind:JobKind}|undefined {
-  const {full,sessionsFull}=workflowCapacity(workflow,agents,config.maxConcurrentRuns);
+  const {full,sessionsFull}=workflowCapacity(workflow,agents,config.maxConcurrentRuns,parked);
   const parallel=config.convergenceMode==="parallel";
   const ordered=parallel?criticalOrder(workflow):Object.values(workflow.tasks);
   function launchCandidate(){
@@ -582,7 +588,29 @@ export class AutopilotEngine {
     }
     const blocked=waitingForGit?(this.port.blockedTargets?.(record,current)??
       new Set(Object.keys(current.tasks))):undefined;
-    const next=planNext(current,known,record.config,blocked);
+    const parked=new Set(known.filter(b=>this.port.waiting?.(b)).map(b=>b.runId));
+    if(parked.size){
+      const capacity=!workflowCapacity(current,known,record.config.maxConcurrentRuns,parked).sessionsFull;
+      for(const b of known.filter(b=>parked.has(b.runId))){
+        const task=current.tasks[b.taskId];
+        const eligible=!!task&&["running","awaiting_qc"].includes(task.status)&&expectedRunId(task)===b.runId&&
+          !current.amendments.some(a=>a.targetTaskId===b.taskId&&a.status==="activated");
+        const answered=!!this.port.queued?.(b);
+        if(!eligible||!record.enabled||!capacity)continue;
+        const release=this.port.acquire?.();
+        if(this.port.acquire&&!release)break;
+        try{
+          if(canContinueInput(parked.has(b.runId),answered,eligible,record.enabled,capacity)){
+            await this.port.continueInput!(b,record,current);
+            return;
+          }
+          await this.port.screenInput?.(b,record,current);
+          this.ledger.assertCurrent(record);
+          if(this.workflow.get(p,o,workflowId).revision!==current.revision)return;
+        }finally{release?.();}
+      }
+    }
+    const next=planNext(current,known,record.config,blocked,parked);
     if(waitingForGit&&!next){
       if(record.status!=="Awaiting exact Git integration permission")
         this.ledger.setProgress(record,true,"Awaiting exact Git integration permission");
@@ -727,6 +755,8 @@ export class AutopilotEngine {
         prompt:boundedPrompt(buildJobPrompt(current,task,next.kind,sources,
           next.kind==="qc"&&task.spec.systemPurpose==="final-integration"&&
           record.config.runtime==="durable")+hostEvidence+
+          (dialogue?this.port.ownerFacts?.(known.filter(b=>b.phase==="sealed"&&b.taskId===next.taskId&&
+            b.requestId.startsWith("auto:")&&(b.seat==="implementer"||b.seat==="qc")))??"":"")+
           (quality&&contract?"\n"+quality.verifier+"\nProject checks: "+JSON.stringify([record.config.test.file,...record.config.test.args])+protocol(contract,next.kind):
            quality&&next.kind==="diagnosis"?"\n"+quality.architect:"")) ,
         ...(next.kind==="qc"&&task.pendingWork?{headSha:task.pendingWork.headSha}:{}),
@@ -808,7 +838,7 @@ export class AutopilotEngine {
     const occupied=known.some(b=>b.workflowId===workflowId&&b.requestId.startsWith("auto:")&&
       ["running","configured","connected","created","reserved","uncertain"].includes(b.phase));
     if(occupied&&record.config.convergenceMode==="parallel"){
-      const running=known.filter(b=>b.phase==="running").map(b=>b.taskId+" ("+b.seat+")").sort();
+      const running=known.filter(b=>b.phase==="running").map(b=>b.taskId+" ("+(parked.has(b.runId)?"waiting for input":b.seat)+")").sort();
       const status=("Running "+running.join(", ")).slice(0,800);
       if(running.length&&status!==record.status)this.ledger.setProgress(record,true,status);
     }

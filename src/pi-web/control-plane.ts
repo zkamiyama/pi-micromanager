@@ -1,3 +1,4 @@
+import {maySuggestSearch} from "../core/clarification.js";
 import {WorkflowReports,type ReportPort,reportCommand} from "../automation/workflow-reports.js";
 import {productionPolicy} from "../security/policy.js";
 import {requireCleanGit} from "../automation/git.js";
@@ -141,6 +142,7 @@ const plugin:PiWebServerPlugin={
   const quickFlights=new Map<string,Promise<void>>();
   const startFlights=new Map<string,Promise<AutopilotRecord>>();
   const durable=new DurableRunHost({
+    ownerInput:!!(capabilities.reporting&&capabilities.studioPlans),
     dataDirectory:host.dataDirectory,lifetimeSignal:host.lifetimeSignal,agents,ledger,
     canNudge:binding=>automationReady&&supervisor.canNudge(binding),
     onNudge:(binding,n)=>ledger.recovery.reminder(binding,n),
@@ -470,6 +472,19 @@ const plugin:PiWebServerPlugin={
   capabilities.pool?.register(()=>durable.occupied(),host.lifetimeSignal);
   autopilot=new AutopilotEngine(store,agents,ledger,{
     ...executor,
+    async screenInput(b,r,g){
+      const q=durable.waiting(b);
+      if(!q||!r.config.recovery)return;
+      const access=q.category==="access",first=durable.firstQuestion(b);
+      if(access||!first||!durable.claimScreen(b))return;
+      try{
+        const result=await supervisor.assessInput(r,g,b,q);
+        if(!result||durable.waiting(b)?.id!==q.id)return;
+        if(maySuggestSearch(access,first,result.action==="advise"))
+          durable.answer(b,q.id,result.advice,"Supervisor search suggestion only");
+        else durable.advise(b,q.id,result.advice);
+      }catch{/* A stale, invalid or unavailable review leaves the question with its owner. */}
+    },
     ...(capabilities.pool?{acquire:()=>capabilities.pool!.acquire()}:{}),
     reviewing:record=>supervisor.busy(record)||!!plans?.consulting(record),
     consult:(record,workflow,c)=>supervisor.consult(record,workflow,c),
@@ -879,6 +894,15 @@ const plugin:PiWebServerPlugin={
                 revision:typeof input.revision==="number"?input.revision:NaN,
                 generation:typeof input.generation==="number"?input.generation:NaN,
               },async(post,choice)=>{
+                if(choice==="clarify"&&post.inputId&&post.runId){
+                  const b=agents.getRun(p,o,w,post.runId);
+                  if(!b||b.taskId!==post.taskId||store.get(p,o,w).revision!==post.revision||
+                    ledger.get(p,o,w)?.generation!==post.generation||typeof input.answer!=="string")
+                    throw Error("Stale clarification");
+                  durable.answer(b,post.inputId,input.answer);
+                  scheduleAutopilot(p,o,w);
+                  return;
+                }
                 const command=reportCommand(w,post,choice);
                 await dispatch({...ctx,operation:command.operation,input:j(command.input)});
               }));

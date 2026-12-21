@@ -1,0 +1,19 @@
+# 0031. Ask the owner before spending a failed attempt
+
+## Decision
+
+Studio workers check local evidence at the start of work and when a new blocker appears. The implementer or QC reviewer can call `mm_request_input` for missing facts, ambiguous or conflicting requirements and external access. Reversible choices and technical defects stay in the implementation and review loop. This tool is available to automatic Pi Durable implementation and QC runs in a reporting Studio host. It excludes final integration, diagnostic reviews, reinspection and the agy adapter.
+
+The runtime requires a successful repository inspection, a criterion number, a bounded question, the impact and an alternative. It records the observed tool and location. A request freezes further tools. Only a proved idle turn can release capacity. The scheduler leaves the DAG step active and its dependents blocked. Other branches can proceed within the existing role and host limits.
+
+Access questions go directly to Home. With recovery configured, the Supervisor may suggest one further local investigation on the first question. It has no execution tools. A second question in that run goes to Home. There are at most three accepted requests per run. Authentication lookup retries only recognized transient failures twice. Git decisions stay on their existing permission path.
+
+## Answer and recovery
+
+Home shows the impact, local evidence and alternative. The owner can review an earlier reply to an identical question in this workflow. Sharing across projects requires review of the destinations. Each delivery independently checks the current report, revision, generation and run. Partial delivery is possible.
+
+The runtime records the answer before scheduling. On admission it checks the current task, worktree, ancestors, QC snapshot when applicable, policy and capacity. A transaction consumes the answer once, charges an input and restores elapsed waiting time. Pi continues in its existing session. An unproved submission needs reconciliation. Only owner answers from completed and sealed runs can inform later implementation and QC of the same task. Up to three recent answers travel as data. Permissions, acceptance criteria, attempts and request counters remain unchanged.
+
+## Verification limits
+
+Lean checks admission, retry and local investigation predicates. Tests cover storage, scope, restart and scheduling. These checks cannot prove that a search was exhaustive or that an agent correctly identified the missing fact. The public text filter is a precaution. Keep secrets out of questions and answers.

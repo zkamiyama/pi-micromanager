@@ -1,3 +1,4 @@
+import {impact} from "../core/clarification.js";
 import { sidelined } from "../core/future-plan.js";
 import type { QCRecord } from "../core/workflow.js";
 import type { ApprovalRequest } from "./permissions.js";
@@ -11,6 +12,8 @@ type Comparison = Extract<
 >["comparisons"][number];
 
 interface Details {
+  inputId?:string;
+  blockedCount?:number;
   approval?: Pick<
     ApprovalRequest,
     "id" | "action" | "runId" | "target" | "headSha"
@@ -41,6 +44,7 @@ interface Details {
 }
 interface Question extends Details {
   kind:
+    | "clarification"
     | "permission"
     | "complete"
     | "review"
@@ -141,7 +145,16 @@ export function questions(state: ReportSnapshot): Question[] {
       },
     );
   }
-  if (posts.length) return posts;
+  if("inputs" in state)for(const q of state.inputs??[]){
+    const blockedCount=impact(g.tasks,q.taskId);
+    include("clarification",q.taskId,q.question,
+      "Impact: "+q.impact+" · Alternative: "+q.alternative+" · Inspected: "+q.evidence,
+      [option("clarify","Answer this step")],
+      {inputId:q.id,runId:q.runId,blockedCount,status:q.category+" · Criterion "+q.criterion+" · "+blockedCount+" downstream",
+       criteria:[publicText(g.tasks[q.taskId]?.spec.acceptanceCriteria?.[q.criterion-1]??"",350)],
+       ...(q.review?{report:{role:"Supervisor",summary:q.review}}:{})});
+  }
+  if (posts.length) return posts.sort((a,b)=>(b.blockedCount??0)-(a.blockedCount??0));
   if ("results" in state) {
     include(
       "complete",
@@ -282,6 +295,11 @@ export function questions(state: ReportSnapshot): Question[] {
         !sidelined(g, e.taskId) &&
         !["passed", "done", "integrated"].includes(g.tasks[e.taskId]!.status),
     );
+    if(/^Paused safely: (?:Error: )?Pi Durable provider (?:authentication failed|is not authenticated)/.test(auto.status)){
+      include("recovery",undefined,"Pi authentication is unavailable.",
+        "Restore the provider login in model settings, then resume. Never paste credentials into Home.",[resume]);
+      return posts;
+    }
     const human = auto.status.startsWith("Paused by operator");
     const step =
       last?.taskId ??

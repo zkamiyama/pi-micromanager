@@ -115,6 +115,28 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
   }
   return {
     policyFingerprint:()=>createHash("sha256").update(JSON.stringify(host.dataDirectory?productionPolicy(host.dataDirectory)??null:null)).digest("hex"),
+    ownerFacts:bindings=>options.durable?.ownerFacts?.(bindings)??"",
+    waiting:b=>!!options.durable?.waiting?.(b),
+    queued:b=>!!options.durable?.queued?.(b),
+    async continueInput(b,r,g){
+      const {ledger,durable}=options;
+      if(!ledger||!durable)throw Error("Missing input authority");
+      const job=ledger.launchFor(b);
+      const check=()=>{
+        assertActive();ledger.assertCurrent(r);
+        const current=workflows.get(b.projectId,b.orchestraWorkspaceId,b.workflowId);
+        const live=agents.getRun(b.projectId,b.orchestraWorkspaceId,b.workflowId,b.runId);
+        if(current.revision!==g.revision||!live||live.phase!=="running"||live.sessionId!==b.sessionId||
+          live.abortRequested||job.workspaceId!==b.workspaceId||job.taskId!==b.taskId||
+          options.validateRun(current.tasks[b.taskId]!,b.seat)!==b.runId)
+          throw Error("Clarification scope changed");
+      };
+      check();
+      const w=await linkedWorktree(b.projectId,b.workspaceId);
+      if(job.kind==="qc"&&(await snapshot(w.path)).sha!==job.headSha)throw Error("QC snapshot changed while waiting");
+      for(const sha of job.requiredAncestors??[])await gitRead(w.path,["merge-base","--is-ancestor",sha,"HEAD"]);
+      await durable.resumeInput(b,w.path,job.kind,check);
+    },
     canLaunch(job){
       assertActive();
       return options.getRuntime?.(job.projectId,job.orchestraWorkspaceId,job.workflowId)!=="durable"||

@@ -75,6 +75,7 @@ function subjectOf(s, p) {
 }
 function deliver(row, choice, reason = "", clear) {
   const { s, post, body } = row;
+  if(choice.id==="clarify")return clarifySteps(row,[row]);
   const targetRef = { ...target(s), id: post.id, choice: choice.id };
   if (choice.id.startsWith("select/")) {
     if (!reason.trim()) {
@@ -241,6 +242,23 @@ function homeReply(row) {
     prompt.focus();
   };
 }
+function clarifySteps(row, recipients) {
+  const answer=row.input.value.trim();
+  if(!answer) return row.input.focus();
+  const scope=recipients.map(r=>r.s.key+" · "+r.post.taskId+" · "+r.post.title).join("\n");
+  show("Send clarification?",scope+"\n"+row.post.question+"\n"+answer+
+    "\nThis can resume paid work. No permissions will change.",[["Send to "+recipients.length+" step(s)",async()=>{
+      let sent=0;
+      try{
+        for(const r of recipients){
+          if(homeRows.get(r.post.id)!==r)throw Error("Question changed.");
+          await api("home.decide",{...target(r.s),id:r.post.id,choice:"clarify",answer});
+          sent++;
+        }
+      }catch(e){show("Sent to "+sent+" of "+recipients.length+" steps",e.message);}
+      finally{await refresh();}
+    }]]);
+}
 function homeCard(s, post) {
   const host = hubMessage(s.data.home.goal);
   const body = element(host, "article", "", "packet homeQuestion");
@@ -320,6 +338,16 @@ function homeCard(s, post) {
   row.advice = element(body, "div", "", "homeBrief");
   row.advice.setAttribute("aria-live", "polite");
   const buttons = element(body, "div", "", "homeActions");
+  if(post.kind==="clarification"){
+    for(const criterion of post.criteria??[])if(criterion)element(body,"p",criterion);
+    element(body,"small","The answer goes to this step and its subsequent implementation and QC runs. Do not enter credentials. Use model settings for sign-in.");
+    row.input=field(body,"Clarify "+s.key+" · "+post.taskId,"textarea");
+    row.input.maxLength=700;
+    if(post.previousAnswer)action(buttons,"Review previous answer",()=>{row.input.value=post.previousAnswer;row.input.focus();});
+    action(buttons,"Search across projects",()=>findEvidence(post.question.slice(0,120)));
+    row.group=action(buttons,"Answer matching steps",()=>clarifySteps(row,row.matches));
+    row.group.hidden=true;
+  }
   for (const o of post.options)
     action(buttons, o.label, () => deliver(row, o, row.reason?.value));
   action(buttons, "Reply to Home", homeReply(row), true);
@@ -397,6 +425,13 @@ function renderHomeUpdates() {
         }
       }
     }
+  const pending=[...homeRows.values()].filter(r=>r.input&&live.has(r.post.id))
+    .sort((a,b)=>b.post.blockedCount-a.post.blockedCount);
+  for(const row of pending){
+    row.matches=pending.filter(r=>r.post.question===row.post.question);
+    row.group.hidden=row.matches.length<2;
+    row.group.textContent="Review shared answer ("+row.matches.length+" steps)";
+  }
   for (const [batch, group] of batches) {
     const home = group[0].data.home;
     if (group.length !== home.total) continue;

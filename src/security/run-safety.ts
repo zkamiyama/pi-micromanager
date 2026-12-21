@@ -1,4 +1,5 @@
 /** Host-owned run limits and terminal facts. Never a model's own verdict. */
+import {Clarifications} from "./clarification.js";
 import {installUsage,reserveUsage,type UsageScope,type ObserveUsage} from "./model-usage.js";
 import {DatabaseSync} from "node:sqlite";
 import {createHash} from "node:crypto";
@@ -44,6 +45,7 @@ export function validateRunLimits(v:RunLimits):RunLimits{
   return {...v};
 }
 export class RunSafetyLedger {
+  readonly questions:Clarifications;
   private readonly db:DatabaseSync;
   constructor(path:string){
     mkdirSync(dirname(path),{recursive:true,mode:0o700});
@@ -58,6 +60,7 @@ export class RunSafetyLedger {
       CREATE TABLE IF NOT EXISTS safety_inputs(run_key TEXT NOT NULL,request_id TEXT NOT NULL,
         PRIMARY KEY(run_key,request_id));`);
     installUsage(this.db);
+    this.questions=new Clarifications(this.db);
   }
   get(key:string):RunSafetyRecord|undefined{
     const row=this.db.prepare("SELECT key,fingerprint,deadline,requests,tools,outcome,limits_json FROM safety_runs WHERE key=?")
@@ -123,12 +126,13 @@ export class RunSafetyLedger {
     // A crashed tool-free request cannot mutate a checkout or resume. Only its
     // concurrency lease expires. Its claim and all spent requests stay charged.
     const row=this.db.prepare(`SELECT COUNT(*) AS n FROM safety_runs WHERE outcome='uncertain'
-      OR (outcome IS NULL AND (key NOT GLOB 'advice:*' OR deadline>?))`).get(Date.now()) as {n:number};
+      OR (outcome IS NULL AND NOT EXISTS(SELECT 1 FROM owner_questions WHERE run_key=safety_runs.key AND parked IS NOT NULL AND spent=0) AND (key NOT GLOB 'advice:*' OR deadline>?))`).get(Date.now()) as {n:number};
     return row.n;
   }
   assertActive(key:string,now=Date.now()):RunSafetyRecord{
     const r=this.get(key);if(!r)throw new Error("Missing frozen runtime contract");
     if(r.outcome)throw new Error("Run has a terminal runtime outcome: "+r.outcome);
+    if(this.questions.current(key)?.parked)throw Error("Waiting for Home");
     if(now>=r.deadline)throw new Error("Run wall-clock budget exhausted");
     return r;
   }

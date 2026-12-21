@@ -688,3 +688,38 @@ test("Implementation history is isolated by launch scope and model profile",asyn
    assert.doesNotMatch(fresh,/Changed the decoder to accept tabs/);
  }finally{await x.close();}
 });
+
+test("owner question parks a proved turn, releases capacity and resumes the same Pi conversation after restart",async()=>{
+ const x=fixture();
+ try{
+   x.options.ownerInput=true;
+   const request={category:"missing",question:"What is the unit?",impact:"The timeout contract is ambiguous",alternative:"Milliseconds",criterion:1};
+   x.faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("read",{path:"README.md"})],{stopReason:"toolUse"}),
+    fauxAssistantMessage([fauxToolCall("mm_request_input",request)],{stopReason:"toolUse"}),
+    fauxAssistantMessage("Waiting for owner")
+   ]);
+   const b=await x.durable.launch(x.launch);
+   await x.waitFor(()=>x.durable.waiting(b));
+   const q=x.durable.waiting(b);
+   assert.match(q.evidence,/README.md/);
+   assert.equal(x.durable.occupied(),0);
+   assert.equal(x.current().phase,"running");
+   assert.equal(x.reports.length,0);
+   await x.durable.close();
+   x.durable=new DurableRunHost(x.options);
+   assert.equal(await x.durable.reconnect(x.current(),x.project,"qc"),"running");
+   assert.equal(x.durable.waiting(b).id,q.id);
+   assert.throws(()=>x.durable.answer(b,"wrong","seconds"));
+   assert.throws(()=>x.durable.answer(b,q.id,"Bearer private"));
+   x.durable.answer(b,q.id,"seconds");
+   assert.throws(()=>x.durable.answer(b,q.id,"minutes"));
+   let transcript;
+   x.faux.setResponses([ctx=>{transcript=JSON.stringify(ctx.messages);return fauxAssistantMessage("Rechecked");}]);
+   await x.durable.resumeInput(x.current(),x.project,"qc",()=>{});
+   await x.waitFor(()=>x.current().phase==="settled");
+   assert.match(transcript,/seconds/);assert.match(transcript,/What is the unit/);
+   assert.equal(x.current().sessionId,b.sessionId);
+   x.durable.assertProvedCompleted(x.current());
+ }finally{await x.close();}
+});

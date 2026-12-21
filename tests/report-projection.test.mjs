@@ -179,3 +179,17 @@ test("exhaustion requires a scoped owner decision, never extend, accept or unbou
   state.workflow.tasks.writer.attempts=3;
   assert.deepEqual(ids(questions(state)[0]),["rethink"]);
 });
+
+test("Home ranks clarification by downstream impact and cannot offer an approval",()=>{
+ const s=snapshot();
+ s.workflow.tasks.consumer={spec:{id:"consumer",dependsOn:[{taskId:"writer"}]},status:"blocked"};
+ s.inputs=["consumer","writer"].map(taskId=>({taskId,id:"q-"+taskId,question:"How long?",impact:"timeout",criterion:1,category:"missing",alternative:"seconds",evidence:"read README"}));
+ const p=questions(s);
+ assert.equal(p[0].taskId,"writer");
+ assert.equal(p[0].blockedCount,1);
+ assert.deepEqual(ids(p[0]),["clarify"]);
+ assert.match(p[0].advice,/read README/);
+ delete s.inputs;
+ s.auto.status="Paused safely: Error: Pi Durable provider is not authenticated: fixture";
+ assert.match(questions(s)[0].question,/authentication/);
+});

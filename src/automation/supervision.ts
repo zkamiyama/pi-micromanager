@@ -329,6 +329,10 @@ export class Supervision {
       approvals,
       auto,
       diagnoses,
+      inputs:agents.listWorkflow(p,o,w,"active").flatMap(b=>{
+        const q=durable.waiting?.(b);
+        return q&&!durable.queued(b)?[{...q,runId:b.runId,taskId:b.taskId}]:[];
+      }),
       canExtend: !auto.enabled && !agents.hasUnsealedAutomatedRun(p, o, w),
     };
     if (record.enabled || approvals.some((a) => a.state === "pending"))

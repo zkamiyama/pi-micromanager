@@ -96,3 +96,13 @@ test("waiting for Git blocks only the affected child, even when another chain ha
   assert.equal(planNext(w, [], config, new Set(["step-4"])).taskId, "step-3");
   assert.equal(planNext(w, [], config, new Set(["step-3"])), undefined);
 });
+
+test("parked work releases a slot but never dispatches itself or its descendants",()=>{
+ const limited={...config,maxConcurrentRuns:1};
+ const w=applyAction(graph(),{type:"start",taskId:"step-2"},"now");
+ const live=[{workflowId:"fork",runId:"impl-step-2-1",phase:"running",seat:"implementer"}];
+ const parked=new Set(live.map(b=>b.runId));
+ assert.deepEqual(planNext(w,live,limited,undefined,parked),{action:"start",taskId:"step-1"});
+ w.tasks["step-1"].status="passed";
+ assert.equal(planNext(w,live,limited,undefined,parked),undefined);
+});

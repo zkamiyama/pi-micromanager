@@ -272,3 +272,11 @@ test("actual failed QC verdicts trigger cascade and a fresh pass still requires 
   assert.equal(x.task().lastQc.verdict,"fail");
   assert.equal(x.task().status,"needs_human");
 });
+
+test("a first-round pass never calls a cascade advisor",async t=>{
+  const x=fixture(t,{thresholds:{...early,cascade:[model("audit")]}});
+  x.pass=true;
+  await x.tick();await x.tick();await x.settle();await x.tick();await x.settle("pass");
+  assert.equal(x.task().status,"passed");
+  assert.equal(x.calls.length,0);
+});

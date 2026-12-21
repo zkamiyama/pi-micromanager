@@ -736,9 +736,11 @@ export async function workspace(config, notify, planner, record) {
             (hosts.has(t.project) || (base && t.create === true)),
           "Explicit creation required",
         );
-        const profile = projectProfile(config, t.project, {
+        let profile = projectProfile(config, t.project, {
           legacyBatch: retry && !Object.hasOwn(t, "reviewedProfile"),
         });
+        if(retry && t.reviewedProfile && t.reviewedProfile !== profile.quality.version)
+          profile = projectProfile(config,t.project,{previousRouting:true});
         check(
           (!profile.recovery && !Object.hasOwn(t, "reviewedProfile")) ||
             t.reviewedProfile === profile.quality.version,

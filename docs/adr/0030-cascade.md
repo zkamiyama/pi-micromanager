@@ -2,7 +2,7 @@
 
 ## Decision
 
-Enable this only for new Durable workflows with an explicit auditor list. Each configured model can receive task requirements and public evidence and incur charges. The owner selects every model. Legacy recovery and single-episode automatic diagnosis keep their separate policies.
+New Studio workflows with recovery and sufficient attempts default to a single auditor using the configured Supervisor in an isolated session. An explicit list overrides this choice. Set cascade to false to opt out. Previously reviewed batches retain their routing. Each configured model can receive task requirements and public evidence and incur charges. The owner selects every model. Legacy recovery and single-episode automatic diagnosis keep their separate policies.
 
 The host counts consecutive sealed failed attempts on an immutable started task. A failed implementation check and a rejected QC count at most once per attempt. Missing evidence stops consultation. A restart cannot replay a claimed call. Each reviewer can only advise or pause. Host tests and an independent current QC pass remain mandatory.
 

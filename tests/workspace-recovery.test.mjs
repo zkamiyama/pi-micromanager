@@ -391,3 +391,12 @@ test("cascade requires explicit bounded model selections and cannot silently cha
  assert.throws(()=>profile([{model:2}],4));
  assert.throws(()=>profile([{model:2}],8,{}));
 });
+
+test("new eligible profiles default to the configured supervisor in a separate audit session",()=>{
+  const roles={...explicit,supervisor:{model:2,effort:"high"}};
+  const profile=defaults=>projectProfile({models,defaults:{roles,...defaults}},"");
+  assert.deepEqual(profile({}).recovery.cascade,[{...models[2],effort:"high"}]);
+  assert.equal(profile({cascade:false}).recovery.cascade,undefined);
+  assert.equal(profile({attempts:4}).recovery.cascade,undefined);
+  assert.equal(profile({}).maxAttempts,6);
+});

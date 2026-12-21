@@ -199,3 +199,21 @@ test("A pending approval blocks both the reminder queue and supervisor dispatch"
   assert.equal(x.reviews.length,0);
   assert.ok(x.state().enabled);
 });
+
+test("access goes directly to Home and a missing fact permits only a read-only Supervisor recommendation",async t=>{
+  const x=await fixture(t,"advise");
+  const q={id:"q1",category:"access",question:"Provide the dataset?",impact:"Missing fixture",criterion:1,alternative:"Wait",evidence:"read README"};
+  const screen=()=>x.supervisor.assessInput(x.state(),x.graph(),x.current(),q);
+  assert.equal(await screen(),undefined);
+  assert.equal(x.reviews.length,0);
+  q.category="missing";
+  x.review.resolve();
+  assert.equal((await screen()).action,"advise");
+  assert.equal(x.reviews.length,1);
+  assert.match(x.reviews[0].prompt,/read README/);
+  assert.deepEqual(x.reviews[0].model,x.supervisorModel);
+  assert.equal(x.current().phase,"running");
+  x.pending.value=true;
+  await assert.rejects(screen(),/pending operator/);
+  assert.equal(x.reviews.length,1);
+});
