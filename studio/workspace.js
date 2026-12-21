@@ -2086,18 +2086,22 @@ function preview(result, manual = false) {
     });
     const creating = () =>
       !snapshot.projects.some((p) => p.id === name.value.trim());
+    let reviewedProfile, reviewedCreate;
     name.oninput = () => {
       row.firstChild.textContent = creating() ? "New project" : "Project";
       const p = Object.hasOwn(snapshot.profiles, name.value.trim())
         ? snapshot.profiles[name.value.trim()]
         : snapshot.defaultProfile;
+      reviewedProfile = p.version;
+      reviewedCreate = creating();
       meta.textContent = profileText(p);
     };
     name.oninput();
     return () => ({
+      reviewedProfile,
       goal: goal(),
       project: name.value.trim(),
-      create: creating(),
+      create: reviewedCreate,
       steps: steps.map((f) => f()),
     });
   });
@@ -2105,7 +2109,30 @@ function preview(result, manual = false) {
     panel,
     "Start",
     async () => {
+      await refresh();
+      if (!panel.isConnected) return;
       const tasks = routes.map((f) => f());
+      const changed = tasks.filter(
+        (t) =>
+          (Object.hasOwn(snapshot.profiles, t.project)
+            ? snapshot.profiles[t.project]
+            : snapshot.defaultProfile
+          ).version !== t.reviewedProfile ||
+          t.create === snapshot.projects.some((p) => p.id === t.project),
+      );
+      if (changed.length) {
+        for (const name of panel.querySelectorAll(
+          'input[aria-label="Target project"]',
+        ))
+          name.oninput();
+        show(
+          "Review changed settings",
+          "Destination, models or checks changed for " +
+            changed.map((t) => t.project).join(", ") +
+            ". Your edits are intact. Check the updated plan before pressing Start again.",
+        );
+        return;
+      }
       if (
         tasks.some((t) => t.create) &&
         (manual ||

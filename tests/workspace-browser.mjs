@@ -80,6 +80,20 @@ try {
       ).sort(),
       ["luna-alpha", "luna-beta"],
     );
+  if (!live) {
+    const draft = await p.inputValue('[aria-label="Goal"]');
+    for (const index of ["1", "0"]) {
+      await p.click("#piSettings");
+      await p.selectOption("#pi-qc", index);
+      await p.click("#piSave");
+      await p.getByText("Saved for future work.").waitFor();
+      await p.click("#piClose");
+      await button("Start").click();
+      await p.getByText("Review changed settings", { exact: true }).waitFor();
+      await p.keyboard.press("Escape");
+      assert.equal(await p.inputValue('[aria-label="Goal"]'), draft);
+    }
+  }
   console.log("Plan OK");
   if (!live) p.once("dialog", (dialog) => dialog.accept());
   await button("Start").click();

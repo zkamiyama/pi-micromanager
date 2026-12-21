@@ -450,6 +450,11 @@ export async function workspace(config, notify, planner = planWithPi) {
         );
         const profile = projectProfile(config, t.project);
         check(
+          !Object.hasOwn(t, "reviewedProfile") ||
+            t.reviewedProfile === profile.quality.version,
+          "The project profile changed. Review the latest models and checks before starting.",
+        );
+        check(
           !profile.quality.proof || process.env.MM_LEAN_ROOT,
           "Lean proof requires MM_LEAN_ROOT on the host",
         );
