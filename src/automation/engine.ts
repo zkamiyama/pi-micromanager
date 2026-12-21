@@ -56,6 +56,7 @@ export interface ExecutorPort {
     Promise<"acted"|"waiting"|"scheduled"|"checks_pending"|"none">;
   /** Propagate sealed QC code through real dependent Git Worktrees before
    * admitting any Task that might otherwise start on stale source. */
+  blockedTargets?(record:AutopilotRecord,workflow:WorkflowInstance):ReadonlySet<string>;
   converge?(record:AutopilotRecord,workflow:WorkflowInstance):
     Promise<"acted"|"waiting"|"denied"|"none">;
   /** Read-only advice for a single proved rework boundary. The host owns the
@@ -241,25 +242,25 @@ function workflowCapacity(workflow:WorkflowInstance,agents:readonly AgentBinding
   }
   return {full:occupied.size>=limit,sessionsFull};
 }
-export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[],config:AutopilotConfig,waitingForGit=false):
+export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[],config:AutopilotConfig,blocked?:ReadonlySet<string>):
   {action:"start";taskId:string}|{action:"launch";taskId:string;runId:string;seat:Seat;kind:JobKind}|undefined {
   const {full,sessionsFull}=workflowCapacity(workflow,agents,config.maxConcurrentRuns);
   const parallel=config.convergenceMode==="parallel";
   const ordered=parallel?criticalOrder(workflow):Object.values(workflow.tasks);
   function launchCandidate(){
-  for(const task of ordered){
-    const kind=task.status==="awaiting_qc"?"qc":kindOf(task);
-    if(task.status!=="running"&&task.status!=="awaiting_qc")continue;
-    const seat=kind==="qc"?"qc":roles[task.spec.role];
-    const runId=expectedRunId(task);
-    const live=agents.some(a=>a.workflowId===workflow.definition.id&&a.runId===runId);
-    if(!mayDispatch(kind==="qc",task.status==="running",live,full,sessionsFull,
-      reviewerSlots(workflow,agents)>=workflow.definition.maxParallelByRole.reviewer))continue;
-    if(task.spec.kind==="implementation"&&kind==="implementation"&&!implementationWorkspace(task,config))continue;
-    if(task.spec.kind==="implementation"&&kind==="qc"&&!implementationWorkspace(task,config))continue;
-    return {action:"launch" as const,taskId:task.spec.id,runId,seat,kind};
-  }
-  return undefined;
+    for(const task of ordered){
+      const kind=task.status==="awaiting_qc"?"qc":kindOf(task);
+      if(task.status!=="running"&&task.status!=="awaiting_qc")continue;
+      const seat=kind==="qc"?"qc":roles[task.spec.role];
+      const runId=expectedRunId(task);
+      const live=agents.some(a=>a.workflowId===workflow.definition.id&&a.runId===runId);
+      if(!mayDispatch(kind==="qc",task.status==="running",live,full,sessionsFull,
+        reviewerSlots(workflow,agents)>=workflow.definition.maxParallelByRole.reviewer))continue;
+      if(task.spec.kind==="implementation"&&kind==="implementation"&&!implementationWorkspace(task,config))continue;
+      if(task.spec.kind==="implementation"&&kind==="qc"&&!implementationWorkspace(task,config))continue;
+      return {action:"launch" as const,taskId:task.spec.id,runId,seat,kind};
+    }
+    return undefined;
   }
   if(parallel){
     const launch=launchCandidate();
@@ -269,7 +270,7 @@ export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[
     if(full)break;
     if(task.status!=="ready")continue;
     // A QC gate may be open before the approved Git transfer has completed.
-    if(waitingForGit&&task.spec.dependsOn.some(d=>workflow.tasks[d.taskId]?.spec.kind==="implementation"))continue;
+    if(blocked?.has(task.spec.id))continue;
     if(task.spec.kind==="implementation"&&task.attempts>=config.maxAttempts)continue;
     if(!canStartRole(workflow,task)||sidelined(workflow,task.spec.id))continue;
     if(task.spec.role==="reviewer"&&
@@ -515,7 +516,11 @@ export class AutopilotEngine {
       const decision=await this.port.converge(record,current);
       if(this.stopping)return;
       this.ledger.assertCurrent(record);
-      if(decision==="acted")return;
+      if(decision==="acted"){
+        if(record.config.convergenceMode==="parallel"&&record.status==="Awaiting exact Git integration permission")
+          this.ledger.setProgress(record,true,"Processing reviewed Git dependencies");
+        return;
+      }
       if(decision==="denied"){
         this.ledger.setProgress(record,false,
           "Automatic dependent Git integration denied by Workflow policy; manual reconciliation required");
@@ -523,10 +528,9 @@ export class AutopilotEngine {
       }
       if(decision==="waiting"){
         if(record.config.convergenceMode!=="parallel"){
-        if(record.status!=="Awaiting exact Git integration permission")
-          this.ledger.setProgress(record,true,
-            "Awaiting exact Git integration permission");
-        return;
+          if(record.status!=="Awaiting exact Git integration permission")
+            this.ledger.setProgress(record,true,"Awaiting exact Git integration permission");
+          return;
         }
         waitingForGit=true;
       }
@@ -557,7 +561,9 @@ export class AutopilotEngine {
         return;
       }
     }
-    const next=planNext(current,known,record.config,waitingForGit);
+    const blocked=waitingForGit?(this.port.blockedTargets?.(record,current)??
+      new Set(Object.keys(current.tasks))):undefined;
+    const next=planNext(current,known,record.config,blocked);
     if(waitingForGit&&!next){
       if(record.status!=="Awaiting exact Git integration permission")
         this.ledger.setProgress(record,true,"Awaiting exact Git integration permission");
@@ -763,6 +769,11 @@ export class AutopilotEngine {
     // must do (e.g., explicit integration of a QC-passed Task).
     const occupied=known.some(b=>b.workflowId===workflowId&&b.requestId.startsWith("auto:")&&
       ["running","configured","connected","created","reserved","uncertain"].includes(b.phase));
+    if(occupied&&record.config.convergenceMode==="parallel"){
+      const running=known.filter(b=>b.phase==="running").map(b=>b.taskId+" ("+b.seat+")").sort();
+      const status=("Running "+running.join(", ")).slice(0,800);
+      if(running.length&&status!==record.status)this.ledger.setProgress(record,true,status);
+    }
     const pendingSol=current.amendments.some(a=>a.status==="planning");
     if(!occupied&&!pendingSol){
       const needsIntegration=Object.values(current.tasks).filter(t=>t.status==="passed"&&canPropagate(current,t.spec.id))

@@ -117,8 +117,19 @@ export function collect(state, projects, dropped = 0) {
       for (const [sql, fn, limit = 150] of queries) {
         try {
           let count = 0;
+          const query =
+            file === "git-convergence.sqlite" &&
+            db
+              .prepare("PRAGMA table_info(auto_git_convergence)")
+              .all()
+              .some((c) => c.name === "result_sha")
+              ? sql.replace(
+                  "baseline_sha,state",
+                  "baseline_sha,result_sha,state",
+                )
+              : sql;
           for (const row of db
-            .prepare(sql + " LIMIT " + (limit + 1))
+            .prepare(query + " LIMIT " + (limit + 1))
             .iterate()) {
             if (++count > limit || budget <= 0) {
               gaps.add(file + " truncated");
@@ -381,6 +392,7 @@ export function collect(state, projects, dropped = 0) {
             from: id(r.source_task_id),
             source: sha(r.source_sha),
             baseline: sha(r.baseline_sha),
+            result: sha(r.result_sha),
             state: choice(r.state, "reserved completed"),
           }),
       ],
@@ -445,7 +457,9 @@ export function collect(state, projects, dropped = 0) {
         finding("human_gate");
       if (
         w.automation?.enabled === false &&
-        w.tasks.some(t=>["ready","running","awaiting_qc"].includes(t.status)) &&
+        w.tasks.some((t) =>
+          ["ready", "running", "awaiting_qc"].includes(t.status),
+        ) &&
         approvals.some((a) => same(a) && a.state === "approved")
       )
         finding("approved_while_disabled");

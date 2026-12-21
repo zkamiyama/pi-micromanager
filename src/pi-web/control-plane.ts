@@ -477,6 +477,7 @@ const plugin:PiWebServerPlugin={
     exhaustedReport:(r,g,taskId,runId)=>supervisor.anomaly(r,g,"missing-qc",taskId,runId),
     anomaly:(r,g,reason,taskId,runId)=>supervisor.anomaly(r,g,reason,taskId,runId),
     publish:(record,workflow)=>publisher.step(record,workflow),
+    blockedTargets:(record,workflow)=>convergence.blockedTargets(record,workflow),
     converge:(record,workflow)=>convergence.step(record,workflow),
     authorizeImplementation:(record,workflow,taskId,nextAttempt)=>{
       const workspaceId=workflow.tasks[taskId]?.spec.systemPurpose==="final-integration"?

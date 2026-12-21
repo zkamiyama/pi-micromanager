@@ -87,3 +87,12 @@ test("workspace pressure limits overlapping reservations across hosts without ca
   first.abort();
   assert.equal(typeof pool.acquire(), "function");
 });
+
+test("waiting for Git blocks only the affected child, even when another chain has dependencies", () => {
+  const w = graph();
+  w.tasks["step-1"].status = "integrated";
+  w.tasks["step-2"].status = "integrated";
+  w.tasks["step-3"].status = "ready";
+  assert.equal(planNext(w, [], config, new Set(["step-4"])).taskId, "step-3");
+  assert.equal(planNext(w, [], config, new Set(["step-3"])), undefined);
+});

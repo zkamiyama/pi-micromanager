@@ -145,7 +145,7 @@ export function protocol(c: Contract, kind: string): string {
         ? (c.coverageBase?"\nIf only regression coverage is missing, write the new test for the missing behavior and call mm_red. A passing focused test allows ONLY that test to be committed via mm_git_commit. No production edits are permitted in that case.":"")+
           "\nMANDATORY RED BEFORE IMPLEMENTATION. First create ONLY this new test file using " +
           (c.tdd === "node"
-            ? "node:test and node:assert/strict"
+            ? "node:test and node:assert/strict. For a new module NEVER import it at top level. Inside test('behavior', async () => { ... }), first assert.ok(existsSync(new URL('../file.mjs', import.meta.url))) using node:fs, then await import('../file.mjs') and assert the actual behavior. Use the real relative filename"
             : "Python unittest") +
           ". Make a real assertion fail against the original checkout (handle missing initial files with an assertion). Call mm_red with no arguments before editing any other file. Wait for confirmed failure. Keep this test unchanged. Then implement, run the focused test and suite, refactor and commit."
         : "")

@@ -178,7 +178,12 @@ export function redTool(e: Environment, assertActive: () => void) {
       }
       if (!hasFailure(c.tdd, r.exitCode, r.stdout))
         throw Error(
-          "Need a failing assertion. Resolve any errors, skips, TODOs or cancellations and retry. " +
+          "Need a failing assertion. Resolve errors, skips, TODOs or cancellations. Edit only " +
+            c.testFile +
+            " and retry mm_red. " +
+            (c.tdd === "node"
+              ? "Static imports of missing modules crash before tests run. Inside an async test, assert the module exists before dynamically importing it. "
+              : "") +
             output.slice(-800),
         );
       if (hash !== (await fingerprint(e, signal)))

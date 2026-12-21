@@ -1,6 +1,6 @@
 /** QC-evidence-gated propagation of upstream commits into dependent Worktrees.
  * Advance only to a verified source or a clean join of approved inputs.
- * busy workers, unknown Git outcomes and conflicting approvals fail closed. */
+ * Busy workers, unknown Git outcomes and conflicting approvals fail closed. */
 import {mayJoin} from "../core/parallel.js";
 import {createHash,randomUUID} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
@@ -78,6 +78,12 @@ export class AutomaticIntegrator {
       !t.spec.dependsOn.some(d=>{const c=contestFor(g,d.taskId);return c&&!c.winner;})&&
       (s.status==="passed"||(g.changes?.length&&t.attempts===0&&s.lastQc&&
         this.get(r.projectId,r.orchestraWorkspaceId,r.workflowId,s.spec.id,t.spec.id,s.lastQc.runId)?.state!=="completed")));
+  }
+  blockedTargets(r:AutopilotRecord,g:WorkflowInstance):Set<string>{
+    const blocked=new Set<string>();
+    for(const source of Object.values(g.tasks))
+      for(const target of this.targets(r,g,source))blocked.add(target.spec.id);
+    return blocked;
   }
   list(p:string,o:string,workflowId:string):ConvergenceReceipt[]{
     this.opt.workflows.get(p,o,workflowId);
@@ -235,7 +241,7 @@ export class AutomaticIntegrator {
         const checkout=await this.resolveTarget(p,workspaceId);
         const head=checkout.head,branch=checkout.branch;
         const old=this.get(p,o,w,source.spec.id,target.spec.id,qc.runId);
-        if(old&&(old.sourceSha!==qc.headSha||
+        if(old&&(old.fingerprint!==operationKey(old)||old.sourceSha!==qc.headSha||
           old.targetWorkspaceId!==workspaceId||old.branch!==branch))
           throw new Error("Dependent Git branch or QC snapshot changed after convergence reservation");
         if(old?.state==="reserved"){
@@ -282,9 +288,9 @@ export class AutomaticIntegrator {
           // the recorded output of another, still approved incoming edge.
           const tracked=target.spec.dependsOn.some(d=>{
             const previous=workflow.tasks[d.taskId];
-            if(!previous?.lastQc||previous===source||previous.status!=="integrated")return false;
+            if(!previous?.lastQc||previous===source||!["passed","integrated"].includes(previous.status))return false;
             const receipt=this.get(p,o,w,d.taskId,target.spec.id,previous.lastQc.runId);
-            if(!receipt||receipt.state!=="completed"||receipt.branch!==branch||
+            if(!receipt||receipt.fingerprint!==operationKey(receipt)||receipt.state!=="completed"||receipt.branch!==branch||
               receipt.targetWorkspaceId!==workspaceId||receipt.sourceSha!==previous.lastQc.headSha||
               (receipt.resultSha??receipt.sourceSha)!==head)return false;
             this.source(record,workflow,previous);
