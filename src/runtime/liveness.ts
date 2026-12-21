@@ -95,3 +95,17 @@ export class RunLiveness {
         this.providerWait || waiting ? "waiting" : this.reminders ? "nudged" : "observing" };
   }
 }
+
+export interface StallDetail {
+  reminders: number;
+  lastProgressAt: number;
+  reason: "silent" | "uncertain_input";
+}
+
+export function reminderText(qc: boolean, number: number): string {
+  return "Host reminder " + number + " of " + REMINDER_IDS.length + ". " +
+    (qc
+      ? "Complete the independent review and submit mm_qc_report exactly once. Report inconclusive if the required evidence is unavailable."
+      : "Report the current result or blocker and finish your turn when done. Inspect existing work before continuing. Do not replay previous operations.") +
+    " Keep the original scope, acceptance criteria and permissions. This reminder grants no approval.";
+}

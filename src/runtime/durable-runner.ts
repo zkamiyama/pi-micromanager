@@ -14,9 +14,10 @@ import {Type} from "@earendil-works/pi-ai";
 import {ModelRuntime} from "@earendil-works/pi-coding-agent";
 import type {Models} from "@earendil-works/pi-ai/models";
 import type {ModelThinkingLevel} from "@earendil-works/pi-ai";
-import {Harness,createRegistry,defineExtension,defineTool,watchEvents,
+import {InboxDoc,LiveDoc,type SubmissionId,Harness,createRegistry,defineExtension,defineTool,watchEvents,
   type AgentEvent,type AgentEventStream,type Conversation,type ToolExecutionApi,type ToolRegistration} from "@earendil-works/pi-durable";
-import {RunLiveness,REMINDER_IDS,type LivenessSnapshot} from "./liveness.js";
+import {RunLiveness,REMINDER_IDS,CHECK_INTERVAL_MS,silentGeneration,reminderText,
+  type LivenessSnapshot,type StallDetail} from "./liveness.js";
 import {IdleWatch} from "./idle-watch.js";
 import {CodingTools} from "@earendil-works/pi-durable/tools";
 import {NodeExecutionEnv} from "@earendil-works/pi-durable/env/node";
@@ -48,6 +49,8 @@ interface DurableCallbacks {
   dataDirectory:string;agents:AgentRegistry;ledger:AutopilotLedger;
   finalContracts?(binding:AgentBinding):FinalQcContract[];
   canNudge?(binding:AgentBinding):boolean;
+  onNudge?(binding:AgentBinding,reminders:number):void;
+  onStall?(binding:AgentBinding,detail:StallDetail):void;
   models?:Models;
   limits?:RunLimits;
   lifetimeSignal?:AbortSignal;
@@ -57,7 +60,7 @@ interface DurableCallbacks {
   wake(binding:AgentBinding):void;
 }
 type Active={
-  idle:IdleWatch;liveness:RunLiveness;kind:DurableKind;
+  idle:IdleWatch;liveness:RunLiveness;kind:DurableKind;stopWatch?:()=>void;
   harness:Awaited<ReturnType<typeof Harness.open>>;root:Conversation;stream:AgentEventStream;
   progress:ToolProgress;binding:AgentBinding;closed:boolean;verified:boolean;finishing:boolean;seq:number;text:string;
   abortRequested:boolean;completion:Promise<void>|undefined;timer:ReturnType<typeof setTimeout>|undefined;
@@ -421,12 +424,103 @@ export class DurableRunHost {
       text:"Run wall-clock budget exhausted; interruption requested"});
     try{await live.root.abort(BACKGROUND_CONTEXT);}catch{await this.stopRun(current).catch(()=>{});}
   }
+  private watchLiveness(live:Active):void{
+    if(!this.options.canNudge||!(live.kind==="implementation"||live.kind==="qc"))return;
+    let checking=false;
+    const interval=setInterval(()=>{
+      if(checking)return;
+      checking=true;
+      void this.checkLiveness(live).catch(()=>{
+        // Recheck authority at the next observation. An admitted but missing
+        // reminder is caught by the input inventory and cannot be replayed.
+      }).finally(()=>{checking=false;});
+    },CHECK_INTERVAL_MS);
+    interval.unref();
+    live.stopWatch=()=>clearInterval(interval);
+  }
+  private async checkLiveness(live:Active):Promise<void>{
+    const b=live.binding,clock=live.liveness;
+    const status=this.liveness(b);
+    if(!status||status.state==="waiting"){clock.waiting();return;}
+    if(!clock.due())return;
+    const key=sessionHash(b),conversationId=live.root.id;
+    const result=await live.root.commit(async tx=>{
+      // Conversation.submit() can start a new turn if a completion wins the
+      // race. Queue a steer only while still busy, in one public Pi transaction.
+      const run=await tx.doc(LiveDoc,conversationId);
+      const inbox=await tx.doc(InboxDoc,conversationId);
+      const own=new Set<SubmissionId>();
+      const admitted:string[]=[];
+      let uncertain=false;
+      for(const request of REMINDER_IDS){
+        const previous=await tx.submissionByRequest(conversationId,request);
+        if(previous?.type==="input"&&previous.status!=="unanswered"){
+          own.add(previous.id);admitted.push(request);
+        }
+        else if(previous)uncertain=true;
+      }
+      if(!silentGeneration(run,inbox,own)){clock.waiting();return;}
+      const current=this.liveness(b),decision=clock.due();
+      if(!current||!decision||current.state==="waiting")return;
+      const safety=this.safety.assertActive(key);
+      const inputs=this.safety.inputs(key);
+      const tracked=REMINDER_IDS.filter(id=>inputs.includes(id));
+      if(uncertain||own.size!==tracked.length||own.size!==current.reminders||
+        tracked.some((id,i)=>id!==admitted[i]||id!==REMINDER_IDS[i]))
+        return "uncertain_input";
+      if(decision==="escalate")return "silent";
+      const requestId=REMINDER_IDS[current.reminders];
+      if(!requestId||inputs.length>=256||safety.requests+inbox.items.length>=safety.limits.maxModelRequests)
+        return;
+      // A reminder could otherwise turn a successful final response into a
+      // rejected request. The SDK call boundary still enforces the shared cap.
+      const policy=productionPolicy(this.options.dataDirectory)?.limits??this.options.limits;
+      const limit=Math.min(...[safety.limits.maxWorkflowModelRequests??0,
+        policy?.maxWorkflowModelRequests??0].filter(n=>n>0));
+      if(Number.isFinite(limit)){
+        let used=inbox.items.length;
+        for(const member of this.options.agents.listWorkflow(b.projectId,b.orchestraWorkspaceId,b.workflowId)){
+          if(!isDurableSession(member.sessionId))continue;
+          const record=this.safety.get(sessionHash(member));
+          if(!record)return;
+          used+=record.requests;
+        }
+        if(used>=limit)return;
+      }
+      // Reserve before sending. A failed/ambiguous send cannot be retried
+      // blindly or omitted from the proof at settlement.
+      this.safety.trackInput(key,requestId);
+      const {id}=await tx.createSubmission({conversationId,requestId,type:"input",status:"queued"});
+      inbox.items.push({id,mode:"steer",content:reminderText(live.kind==="qc",current.reminders+1)});
+      return "queued";
+    },BACKGROUND_CONTEXT);
+    if(!result||this.closing||live.closed)return;
+    const current=this.current(b);
+    if(!current||current.sessionId!==b.sessionId)return;
+    let text:string;
+    if(result==="queued"){
+      clock.queued();
+      const count=clock.snapshot().reminders;
+      text="Queued recovery reminder "+count+" of "+REMINDER_IDS.length+". Awaiting a response.";
+      try{this.options.onNudge?.(current,count);}catch{/* The Pi submission remains authoritative. */}
+    }else{
+      const status=this.liveness(b);
+      if(!status||status.state==="waiting"||!clock.due())return;
+      const {reminders,lastProgressAt}=status;
+      this.options.onStall?.(current,{reminders,lastProgressAt,reason:result});
+      this.options.ledger.recordQuality(current,"live-stall",result);
+      clock.stop();live.stopWatch?.();
+      text=result==="silent"?"No response after queued reminders. Supervisor review needed.":
+        "Unconfirmed reminder delivery. Reconciliation required before any further input.";
+    }
+    this.options.activity(current,{kind:"error",at:Date.now(),sequence:++live.seq,text});
+  }
   private supervise(live:Active):Promise<void>{
     if(live.completion)return live.completion;
-    live.idle.start();live.liveness.progress();
+    live.idle.start();live.liveness.progress();this.watchLiveness(live);
     live.completion=live.root.waitForIdle(BACKGROUND_CONTEXT).then(async()=>{
       if(live.closed||this.closing)return;
-      live.idle.close();live.finishing=true;
+      live.stopWatch?.();live.idle.close();live.finishing=true;
       const b=live.binding,key=sessionHash(this.reservation(b));
       let current=this.current(b);
       if(!current||["sealed","settled","failed"].includes(current.phase))return;
@@ -455,7 +549,7 @@ export class DurableRunHost {
       }
       this.options.wake(current);
     }).catch(()=>{
-      live.idle.close();
+      live.stopWatch?.();live.idle.close();
       if(live.closed||this.closing)return;
       const current=this.current(live.binding);
       if(current?.sessionId&&!["settled","sealed","failed"].includes(current.phase)){
@@ -608,7 +702,7 @@ export class DurableRunHost {
     if(!binding.sessionId)return;
     const pending=this.stoppingRuns.get(binding.sessionId);if(pending)return pending;
     const live=this.active.get(binding.sessionId);if(!live){if(this.stopFailure)throw this.stopFailure;return;}
-    live.closed=true;live.idle.close();if(live.timer)clearTimeout(live.timer);this.active.delete(binding.sessionId);
+    live.closed=true;live.stopWatch?.();live.idle.close();if(live.timer)clearTimeout(live.timer);this.active.delete(binding.sessionId);
     // A sealed Run remains a live shutdown obligation until close is proven.
     const flight=(async()=>{
       await live.stream.stop().catch(()=>{});
@@ -687,7 +781,7 @@ export class DurableRunHost {
     this.closeFlight=(async()=>{
       await Promise.allSettled([...this.opening.values()]);
       const closing=[...this.active.values()];
-      for(const live of closing){live.closed=true;live.idle.close();if(live.timer)clearTimeout(live.timer);}
+      for(const live of closing){live.closed=true;live.stopWatch?.();live.idle.close();if(live.timer)clearTimeout(live.timer);}
       const results=await Promise.allSettled([
         ...this.stopping,
         ...closing.map(async live=>{
