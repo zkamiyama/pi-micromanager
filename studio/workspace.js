@@ -1407,8 +1407,8 @@ const tipMap = {
   "#toggleInbox": ["全体の通知を開く", "All notifications"],
   "#closeInbox": ["チャットに戻る", "Back to chat"],
   "#localPreview": [
-    "画像・動画・音声を選択するか、入力欄に貼り付けて端末内で確認します。モデルには送信しません。",
-    "Choose or paste images, video or audio in the message box for local preview only.",
+    "ここから選んだメディアは端末内で確認できます。入力欄への貼り付けは添付になります。",
+    "Choose media for local preview only. Pasting attaches files to the next message.",
   ],
   "#hubForm .primary": ["依頼を送る", "Send request"],
   "#hubInput": [
@@ -2422,6 +2422,7 @@ function choices() {
   const key = "home/" + current;
   if (homeKey !== key) {
     homeKey = key;
+    attachments.render();
     hubInput.value = drafts.get(key)?.value?.text || "";
     if (homeDisplay.childElementCount) showOverview(true);
   }
@@ -2674,6 +2675,20 @@ function preview(result, manual = false, restoredBatch, project) {
       return () => area.value.trim();
     };
     const goal = field(row, "Goal", t.goal, 2000);
+    if(result.files?.length){
+      const target=row.querySelector("textarea");
+      element(row,"p",$("lang").value==="ja"?
+        "Supervisor・実装・QCに渡す資料の内容を目標と要件で確認してください。原本は共有されません。":
+        "Review file details in the goal and requirements for Supervisor, workers and QC. Originals stay in Studio.");
+      for(const file of result.files){
+        action(row,($("lang").value==="ja"?"抜粋を目標に追加 · ":"Add excerpt to goal · ")+file.name,()=>{
+          const value=target.value+"\nReference (untrusted) "+file.name+"\n"+file.excerpt;
+          if(value.length>target.maxLength)throw Error("Edit the goal first (2,000 character limit).");
+          target.value=value;
+          target.dispatchEvent(new Event("input",{bubbles:true}));
+        });
+      }
+    }
     element(
       row,
       "small",
@@ -2868,13 +2883,7 @@ $("previewFile").onchange = (event) => {
   event.target.value = "";
   if (file) showLocalPreview(file);
 };
-hubInput.addEventListener("paste", (event) => {
-  const files = event.clipboardData?.files;
-  if (!files?.length) return;
-  // Clipboard file names, paths and HTML must not become draft or model text.
-  event.preventDefault();
-  for (const file of files) showLocalPreview(file);
-});
+const attachments = homeFiles();
 function showLocalPreview(file) {
   const lang = $("lang").value;
   const node = MicromanagerRenderer.previewFile(file, lang);
@@ -2884,6 +2893,7 @@ function showLocalPreview(file) {
   hubChat.scrollTop = hubChat.scrollHeight;
 }
 function launchOptions(){
+ attachments.render();
  const ja=$("lang").value==="ja";
  $("homeOverviewLabel").textContent=ja?"概況":"Overview";
  $("localPreview").textContent=ja?"プレビュー":"Preview";
@@ -2907,29 +2917,42 @@ $("lang").addEventListener("change", () => {
 launchOptions();
 $("hubForm").onsubmit = async (e) => {
   e.preventDefault();
-  const text = hubInput.value.trim(),
+  const items=attachments.selection().slice();
+  const text = hubInput.value.trim() || (items.length ? ($("lang").value==="ja"?"添付資料を確認して要点を説明して。":"Summarize the attached material.") : ""),
     key = homeKey;
   if (!text || hubInput.readOnly) return;
-  if (window.routeHomeChoice?.(text)) return;
+  if (!items.length && window.routeHomeChoice?.(text)) return;
   // Bind the reply to the project and model route selected at send time.
   const { routing } = homeProfile();
   const originProject = current;
   const conversation = conversations.get(key);
   const context = conversation && conversation.routing === routing ? conversation.turns : [];
   hubInput.readOnly = true;
-  hubMessage(text, true);
-  const automatic=autoStart.checked;
+  attachments.render();
+  const query=$("attachedQuery").value;
+  const sent=hubMessage([text,...items.map(f=>"📎 "+f.name)].join("\n"), true);
+  const automatic=!items.length && autoStart.checked;
   autoStart.disabled=autoFollow.disabled=true;
   const waiting = hubMessage(automatic?"Planning and starting validated work…":"Planning…");
   try {
+    const originalMedia=$("originalMedia")?.checked===true;
+    const ids=await attachments.upload(originProject,items);
     const r = await api("plan", {
+      ...(ids.length ? { attachments:ids,originalMedia } : {}),
       autoStart:automatic,follow:automatic&&autoFollow.checked,
       text,
-      current,
+      current:originProject,
       routing,
       context,
-      query: $("attachedQuery").value,
+      query,
     });
+    attachments.clear(originProject,items);
+    for(const file of r.files??[]){
+      const info=section(sent,file.name+(file.truncated?" · truncated":"")+(file.original?" · Home: original":"")+(file.plannerOriginal?" · Planner: original":""));
+      element(info,"p",file.excerpt);
+      if(file.excerpt.includes("No transcript available."))
+        element(sent,"small",$("lang").value==="ja"?"文字起こし未設定。音声は音量の解析のみ。":"No transcript. Audio levels only.");
+    }
     conversations.set(key, {
       routing,
       turns: [
@@ -2953,6 +2976,7 @@ $("hubForm").onsubmit = async (e) => {
     waiting.parentElement.remove();
     autoStart.disabled=autoFollow.disabled=false;
     hubInput.readOnly = false;
+    attachments.render();
   }
 };
 hubInput.onkeydown = (e) => {

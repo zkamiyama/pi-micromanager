@@ -79,7 +79,8 @@ You can also ask Home “Which steps are blocked and how did they do in QC?” H
 
 Home displays Markdown and tables. Select **Show diagram** on a closed Mermaid code block to render it locally.
 
-- **Local files** — Paste an image, video or audio file into the Home message box. If your browser does not provide the file on paste, select **Preview** to choose it. The file stays in your browser. Sending the message does not attach it to the model request.
+- **Attach** — Paste or drop files into Home, or use **Attach**. Review the list before sending. Studio saves originals locally and shares content with the selected Home and Planner providers. Choose **Recent** to reuse or remove files. See [formats and privacy](docs/adr/0032-independent-studio.md#home-attachments).
+- **Preview** — Choose this button for local-only media playback. Files selected with Preview stay in the browser.
 - **Project files** — Home can offer a preview in a reply or update using Markdown such as `![Demo](<artifacts/demo clip.webm>)`. Check the project name before opening it. Studio reads the file from that project's current HEAD when you click. Only committed media under `artifacts/` up to 16 MiB is eligible. See [renderer policy and source tracking](docs/adr/0032-independent-studio.md).
 
 ## Development

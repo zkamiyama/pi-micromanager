@@ -1830,6 +1830,11 @@ SOFTWARE.
     #hub .head b {
       color: #e0e4ef;
     }
+    #fileTray:not(:empty) {max-height:125px;overflow:auto;padding:5px 0;font-size:12px;color:var(--muted)}
+    #fileTray div {display:flex;gap:6px;align-items:center;overflow-wrap:anywhere}
+    #fileTray button {margin-left:auto}
+    #hubForm:has(#fileTray > div) .launchOptions {display:none}
+    #hubForm.dragging {outline:2px solid var(--accent)}
     #homeOverview {color:var(--accent);gap:5px}
     #homeOverview[aria-expanded=true] {background:var(--sel)}
     #homeDisplay {margin:6px 10px}
@@ -2562,6 +2567,7 @@ SOFTWARE.
           <label id="autoFollowOption"><input type="checkbox" id="autoFollow" checked /><span id="autoFollowLabel">Home updates (may incur charges)</span></label>
         </div>
         <button type="button" id="attachedQuery" hidden></button>
+        <div id="fileTray" aria-live="polite"></div>
         <textarea
           id="hubInput"
           rows="3"
@@ -2574,6 +2580,9 @@ SOFTWARE.
           ><b id="hubContext" class="context clip"></b
           ><span class="type">Current project</span><span class="grow"></span
           ><input type="file" id="previewFile" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,audio/*,video/*" hidden />
+          <input type="file" id="filePicker" multiple hidden />
+          <button type="button" id="attachFiles">＋ 添付</button>
+          <button type="button" id="recentFiles">履歴</button>
           <button type="button" id="localPreview"></button>
           <button
             type="button"
@@ -2761,6 +2770,7 @@ SOFTWARE.
   <link rel="stylesheet" href="/home.css" />
   <script src="/home.js"></script>
   <script src="/diagnostics-ui.js"></script>
+  <script src="/attachments-ui.js"></script>
   <script src="/workspace.js"></script>
   <script src="/supervision-ui.js"></script>
   <script src="/home-ui.js"></script>

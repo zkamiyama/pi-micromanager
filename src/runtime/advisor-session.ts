@@ -7,7 +7,13 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import { Harness, createRegistry } from "@earendil-works/pi-durable";
+import {
+  Harness,
+  createRegistry,
+  defineExtension,
+  type ToolRegistration,
+  type UserInput,
+} from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
@@ -21,9 +27,10 @@ export async function advisorTurn(
   models: Models,
   model: ModelProfile,
   requestId: string,
-  prompt: string,
+  prompt: UserInput,
   signal: AbortSignal,
   channel: "supervisor" | "home" = "supervisor",
+  reader?: ToolRegistration,
 ) {
   if (!/^[0-9a-f]{64}$/.test(id)) throw Error("Invalid supervisor identity");
   const root = resolve(
@@ -45,11 +52,18 @@ export async function advisorTurn(
   }
   busy.add(path);
   try {
+    const registry = createRegistry();
+    if (reader && channel !== "home") throw Error("Unexpected reader");
+    if (reader)
+      registry.install(
+        defineExtension({ name: "studio-input", tools: [reader] }),
+      );
+    const tools = reader ? [reader] : [];
     const harness = await Harness.open(
       await openNodeSqliteStorage(path),
       {
         models,
-        registry: createRegistry(),
+        registry,
         settings: {
           compaction: { enabled: true },
           retry: { maxRetries: 0 },
@@ -66,8 +80,8 @@ export async function advisorTurn(
       const root = await harness.root(ctx, {
         agent: {
           model: { provider: model.provider, modelId: model.model },
-          tools: [],
-          modelTools: [],
+          tools,
+          modelTools: tools,
           ...(model.effort
             ? { thinkingLevel: model.effort as ModelThinkingLevel }
             : {}),

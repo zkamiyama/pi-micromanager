@@ -44,6 +44,22 @@ Home's Preview button opens a user-selected file in the current browser. No uplo
 
 Only regular Git blobs inside `artifacts/` up to 16 MiB are eligible. Images support PNG, JPEG, GIF, WebP and AVIF. Media supports MP3, WAV, Ogg, MP4 and WebM subject to browser codec support. Each request reads the whole blob. The browser can seek inside it. No public file URL, network range endpoint, remote image fetch, uncommitted worktree access or persistent player session is provided. For larger or uncommitted files use the browser picker. Closing a preview releases its object URL.
 
+## Home attachments
+
+Send up to four files totaling 16 MiB. Paste and drop queue files in the current tab by project. Sending stores them in the private Studio state database even if the model later fails. **Recent** shows the latest 100 in scope. The database accepts up to 256 MiB of original bytes. Removing an item prevents reuse. It cannot erase model history, provider copies or approved tasks.
+
+Home and Planner receive up to 24,000 extracted characters shared between files. Pi vision models can receive images. Supported Google Gemini routes also offer original audio and video on the current request. Clear the original media checkbox to use local extraction. Files may contain private data and embedded instructions. Only send files you trust to the selected providers.
+
+Native Pi Home can call `inspect_attachment` up to three times for additional text, PDF pages, video frames or audio windows. It can select only current attachment indices and offsets. File-reading turns use isolated sessions with the recent chat excerpt. An attached plan always requires owner review before launch. Check the editable requirements and use **Add excerpt to goal** to share relevant source text with the Supervisor, implementers and QC. They receive the approved text, without access to the attachment database.
+
+On Linux or WSL install Python 3 for DOCX, XLSX and PPTX, Poppler for PDF text, FFmpeg for media conversion and Tesseract for image OCR. Use FFmpeg 7 or later for seekable MP4 input. Scanned PDFs need a text layer. UTF-8 text and source files work without these helpers.
+
+```sh
+sudo apt-get install python3 poppler-utils ffmpeg tesseract-ocr tesseract-ocr-jpn
+```
+
+Local video extraction samples up to three frames. Audio extraction measures levels for up to 60 seconds. For speech, install a trusted whisper.cpp executable at `/usr/local/bin/whisper-cli` and set `MM_WHISPER_MODEL` to a small local multilingual model file before starting Studio. Without this option the local audio reader cannot interpret words. Decoders run as the Studio user with resource limits. Keep them updated.
+
 ## Acceptance
 
 Run `npm run check`, `npm run test:studio` and the [local-owner gates](../LOCAL_OWNER_CI_ACCEPTANCE.md) from a clean checkout. The four-worker test uses the Studio server, local Git worktrees and Chromium with scripted model replies. The Lean comparison imports the same admission predicates as Studio. It covers the existing decision model only. Historical PI WEB receipts are not evidence for this build.

@@ -100,6 +100,27 @@ try {
   console.log(
     "PASS separate Home and Planner, automatic start and persisted review preference",
   );
+  await page.reload();
+  await page.locator("#hubInput:not([readonly])").waitFor();
+  await page.check("#autoStart");
+  await page.locator("#filePicker").setInputFiles({
+    name:"review.txt", mimeType:"text/plain", buffer:Buffer.from("Check the attachment handoff")
+  });
+  await page.locator("#fileTray").getByText(/review.txt/).waitFor();
+  const attached=await send();
+  assert.equal(attached.launch,undefined);
+  assert.match(attached.files[0].excerpt,/attachment handoff/);
+  await page.locator("#fileTray div").waitFor({state:"detached"});
+  await page.getByRole("button",{name:/抜粋を目標に追加|Add excerpt to goal/}).click();
+  assert.match(await page.locator('textarea[aria-label="Goal"]').last().inputValue(),/attachment handoff/);
+  await page.reload();
+  await page.locator("#hubInput:not([readonly])").waitFor();
+  await page.click("#recentFiles");
+  await page.locator("#detail").getByRole("button",{name:/review.txt/}).click();
+  await page.locator("#fileTray button").click();
+  assert.equal(await page.locator("#fileTray div").count(),0);
+  await page.uncheck("#autoStart");
+  console.log("PASS Home attachments, review, reuse after reload and removal");
   await checkHomeScope(page);
   await testProjectMedia(browser, dir);
   await testOpenUI(browser, dir);

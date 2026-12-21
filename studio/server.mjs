@@ -119,6 +119,11 @@ export async function openStudio(config, port = 0) {
     });
   });
   if (multi) {
+    // Only the authenticated upload endpoint accepts file-sized JSON.
+    app.post("/api/files.put", { bodyLimit: 23 * 1024 ** 2 }, async (req,res) => {
+      try { return await engine.execute("files.put",req.body); }
+      catch(error) { return res.code(400).send({error:error.message}); }
+    });
     let previews = 0;
     app.post("/api/project-media", async (req, res) => {
       if (previews >= 2) return res.code(429).send();
@@ -313,6 +318,7 @@ export async function openStudio(config, port = 0) {
     for (const [path, file, mime] of [
       ["/", "workspace.html", "text/html"],
       ["/diagnostics-ui.js", "diagnostics-ui.js", "text/javascript"],
+      ["/attachments-ui.js", "attachments-ui.js", "text/javascript"],
       ["/workspace.js", "workspace.js", "text/javascript"],
       ["/home-ui.js", "home-ui.js", "text/javascript"],
       ["/supervision-ui.js", "supervision-ui.js", "text/javascript"],
