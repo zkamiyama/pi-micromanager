@@ -2128,6 +2128,12 @@ SOFTWARE.
     #inboxList .packet {
       margin: 6px;
     }
+    #inboxList .attention {
+      border-left: 2px solid var(--wait);
+    }
+    #inboxList .attention b {
+      color: var(--wait);
+    }
     #hubChat p {
       overflow-wrap: anywhere;
     }
@@ -2319,7 +2325,9 @@ SOFTWARE.
     </section>
     <section id="inbox">
       <div class="head">
-        <b>Inbox</b><span class="grow"></span
+        <b>Inbox</b>
+        <span id="inboxStats" class="muted" role="status" tabindex="-1"></span>
+        <span class="grow"></span
         ><button id="closeInbox" aria-label="Back to chat">
           <i data-i="messages-square"></i>
         </button>

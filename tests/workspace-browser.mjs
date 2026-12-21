@@ -122,6 +122,10 @@ try {
     live ? 1 : 0,
   );
   assert.deepEqual(errors, []);
+  if (!live) {
+    await checkInbox(p);
+    assert.deepEqual(errors, []);
+  }
   console.log(
     "PASS",
     live ? "GPT-Luna × 2 projects" : "manual",
@@ -132,4 +136,64 @@ try {
   for (const ws of app.websocketServer.clients) ws.terminate();
   await app.close();
   rmSync(dir, { recursive: true, force: true });
+}
+
+async function checkInbox(p) {
+  await p.setViewportSize({ width: 1400, height: 900 });
+  // Reproduce a background worker plus two sibling questions in the same workflow.
+  let second = "needs_human",
+    running = true;
+  await p.route("**/api/overview", async (route) => {
+    const json = await (await route.fetch()).json();
+    const t = json.projects[0].tasks[0];
+    const spec = t.workflow.definition.tasks[0];
+    const tasks = ["Background", "First decision", "Second decision"].map(
+      (title, i) => ({ ...spec, id: "step-" + (i + 1), title }),
+    );
+    t.workflow.definition.tasks = tasks;
+    t.workflow.tasks = Object.fromEntries(
+      tasks.map((spec, i) => [
+        spec.id,
+        { spec, status: [running ? "running" : "done", "held", second][i] },
+      ]),
+    );
+    t.status = "QC budget exhausted for step-3";
+    t.runs = running
+      ? [{ taskId: "step-1", phase: "running", seat: "worker" }]
+      : [];
+    t.history = [];
+    t.approvals = [];
+    await route.fulfill({ json });
+  });
+  await p.reload();
+  const list = p.locator("#inboxList");
+  await list
+    .getByText(/First decision/)
+    .first()
+    .waitFor();
+  assert.equal(await list.locator(".packet").count(), 2);
+  assert.match(await list.innerText(), /Second decision/);
+  assert.equal(await p.innerText("#inboxStats"), "1 running · 2 need you");
+  const open = list
+    .locator(".packet")
+    .filter({ hasText: "Second decision" })
+    .getByRole("button");
+  await open.focus();
+  running = false;
+  await p.getByText("0 running · 2 need you", { exact: true }).waitFor();
+  assert.ok(await open.evaluate((button) => document.activeElement === button));
+  await open.press("Enter");
+  await p.locator("#cell2 .cap:focus").waitFor();
+  await p.click("#home");
+  assert.ok(await open.evaluate((button) => document.activeElement === button));
+  second = "done";
+  await p.getByText("0 running · 1 needs you", { exact: true }).waitFor();
+  assert.equal(await list.locator(".packet").count(), 1);
+  await p.setViewportSize({ width: 390, height: 844 });
+  await list.getByRole("button").click();
+  await p.locator("#cell1 .cap:focus").waitFor();
+  await p.click("#home");
+  await list.getByRole("button").waitFor();
+  await p.click("#closeInbox");
+  await p.locator("#hubInput").waitFor();
 }

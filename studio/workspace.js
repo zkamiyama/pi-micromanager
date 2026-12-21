@@ -1550,7 +1550,8 @@ const hub = $("hub"),
   hubInput = $("hubInput");
 let serial = 100,
   toastTimer,
-  lastAlert = "",
+  lastAlert = new Set(),
+  returnToInbox,
   planForm = null;
 const activeHome = () => document.body.classList.contains("home");
 function showHome(open = true) {
@@ -1562,7 +1563,11 @@ function showHome(open = true) {
     renderInbox();
     document.title = "Workspace · Micromanager";
     hubChat.scrollTop = hubChat.scrollHeight;
-    if (innerWidth > 850) hubInput.focus({ preventScroll: true });
+    if (returnToInbox) {
+      hub.classList.add("incoming");
+      (returnToInbox.isConnected ? returnToInbox : $("inboxStats")).focus();
+      returnToInbox = null;
+    } else if (innerWidth > 850) hubInput.focus({ preventScroll: true });
   } else {
     document.title = active.key + " · " + active.title;
     if (page === 2 && fit) fitGraph();
@@ -1660,7 +1665,7 @@ function approval(el, s, a) {
     .filter(Boolean)
     .join("\n");
   const box = packet(el, s.project + " / " + s.code, info);
-  action(box, "Open DAG", () => openScope(s));
+  action(box, "Open DAG", (b) => inspectInbox(s, a.taskId, b));
   for (const v of ["Approve", "Reject"])
     action(box, v, () =>
       show(v + " · " + s.project, info, [
@@ -1681,6 +1686,7 @@ function approval(el, s, a) {
         ],
       ]),
     );
+  return box;
 }
 function review() {
   const el = $("workspace");
@@ -1695,56 +1701,121 @@ function displayStatus(t) {
     return running.map((r) => r.taskId + " · " + r.seat).join(", ");
   return t.status || "Ready";
 }
+function inspectInbox(s, taskId, button) {
+  if ($("inboxList").contains(button)) returnToInbox = button;
+  openScope(s);
+  const j = specs.findIndex((x) => x.id === taskId);
+  if (j < 0) return;
+  focusNode(j);
+  $("cell" + j)
+    .querySelector(".cap")
+    .focus({ preventScroll: true });
+}
 function renderInbox() {
   if (!snapshot) return;
-  const el = $("inboxList");
-  el.replaceChildren();
-  let count = 0,
-    notifications = [];
-  for (const s of scopes.values()) {
-    for (const a of pending(s.data)) {
-      approval(el, s, a);
-      count++;
-      notifications.push(s.key + a.id);
+  const el = $("inboxList"),
+    next = document.createDocumentFragment(),
+    notifications = new Set(),
+    regular = [];
+  let running = 0;
+  function attention(box, key) {
+    box.dataset.key = key;
+    box.classList.add("attention");
+    notifications.add(key);
+  }
+  const listed = snapshot.projects.flatMap((p) =>
+    p.tasks.map((t) => scopes.get(p.id + "/" + t.workflow.definition.id)),
+  );
+  for (const s of listed) {
+    const before = notifications.size;
+    running += s.data.runs.filter((r) => r.phase === "running").length;
+    for (const a of pending(s.data))
+      attention(
+        approval(next, s, a),
+        JSON.stringify([s.key, "approval", a.id]),
+      );
+    for (const t of Object.values(s.data.workflow.tasks)) {
+      if (!["failed", "held", "needs_human", "rejected"].includes(t.status))
+        continue;
+      const label =
+        t.status === "needs_human"
+          ? "Needs review"
+          : t.status[0].toUpperCase() + t.status.slice(1);
+      const box = packet(
+        next,
+        s.project + " · " + t.spec.id + " · " + label,
+        s.title + "\n" + t.spec.title,
+      );
+      action(box, "Open step", (b) =>
+        inspectInbox(s, t.spec.id, b),
+      ).setAttribute(
+        "aria-label",
+        "Open step " + t.spec.id + " · " + t.spec.title + " · " + s.key,
+      );
+      attention(box, JSON.stringify([s.key, "step", t.spec.id, t.status]));
     }
-    const alert = Object.values(s.data.workflow.tasks).find((t) =>
-      ["failed", "held", "needs_human", "rejected"].includes(t.status),
-    );
+    // A workflow summary can repeat a step or approval already shown above.
+    if (before !== notifications.size) continue;
     if (
-      alert ||
       /paused safely|failed|inconclusive|needs_human|exhausted|rejected|awaiting human|denied|needs integration/i.test(
         s.data.status,
       )
     ) {
-      const label = alert?.status || s.data.status;
-      const b = packet(
-        el,
-        s.project + " · " + label,
-        s.title + "\n" + (alert?.spec.title || ""),
-      );
-      action(b, "Open DAG", () => openScope(s));
-      count++;
-      notifications.push(s.key + label);
-    }
+      const box = packet(next, s.project + " · " + s.data.status, s.title);
+      action(box, "Open DAG", (b) => inspectInbox(s, null, b));
+      attention(box, JSON.stringify([s.key, "status", s.data.status]));
+    } else regular.push(s);
   }
-  for (const s of scopes.values()) {
-    const b = packet(el, s.project + " · " + displayStatus(s.data), s.title);
-    action(b, "Open DAG", () => openScope(s));
+  for (const s of regular) {
+    const box = packet(
+      next,
+      s.project + " · " + displayStatus(s.data),
+      s.title,
+    );
+    box.dataset.key = s.key;
+    action(box, "Open DAG", (b) => inspectInbox(s, null, b));
   }
-  if (!el.children.length) packet(el, "No tasks", "Send a request to start.");
+  if (!next.children.length)
+    packet(next, "No tasks", "Send a request to start.");
+  // Preserve focus and click targets while unrelated workers update.
+  const rows = new Map(Array.from(el.children, (b) => [b.dataset.key, b]));
+  const ordered = Array.from(next.children, (box) => {
+    const prev = rows.get(box.dataset.key);
+    return prev?.isEqualNode(box) ? prev : box;
+  });
+  const focus = document.activeElement,
+    hadFocus = el.contains(focus);
+  const keep = new Set(ordered);
+  for (const row of rows.values()) if (!keep.has(row)) row.remove();
+  ordered.forEach((box, i) => {
+    if (el.children[i] !== box) el.insertBefore(box, el.children[i] || null);
+  });
+  if (hadFocus && document.activeElement !== focus)
+    (focus.isConnected ? focus : $("inboxStats")).focus({
+      preventScroll: true,
+    });
+  const count = notifications.size,
+    summary =
+      running +
+      " running · " +
+      count +
+      (count === 1 ? " needs you" : " need you");
+  if ($("inboxStats").textContent !== summary)
+    $("inboxStats").textContent = summary;
   $("hubStats").textContent =
-    snapshot.projects.length + " projects · " + scopes.size + " tasks";
+    snapshot.projects.length + " projects · " + listed.length + " tasks";
   $("allCount").textContent = count || "";
   $("toggleInbox").innerHTML = icon("bell-dot") + " " + count;
-  const k = notifications.join(" ");
-  if (count && k !== lastAlert && !activeHome()) {
-    const t = $("hubToast");
-    t.textContent = count + " items need attention · Open inbox";
-    t.hidden = false;
+  const toast = $("hubToast");
+  if (!count) toast.hidden = true;
+  if (!activeHome() && [...notifications].some((k) => !lastAlert.has(k))) {
+    toast.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (t.hidden = true), 8000);
+    toastTimer = setTimeout(() => (toast.hidden = true), 8000);
   }
-  lastAlert = k;
+  const notice = summary + " · Open inbox";
+  if (!toast.hidden && toast.textContent !== notice) toast.textContent = notice;
+  lastAlert = notifications;
 }
 function syncGraph(fresh) {
   const t = active.data,
