@@ -1,0 +1,116 @@
+import { internalRunId } from "../core/identifiers.js";
+import type { WorkflowStore } from "../core/store.js";
+import type { TaskState, WorkflowAction } from "../core/workflow.js";
+import type { AgentBinding } from "../runtime/registry.js";
+import type { AutopilotLedger, AutopilotRecord } from "./ledger.js";
+import { digest } from "./quality.js";
+
+export interface CounselFailure {
+  attempt: number;
+  kind: "implementation" | "qc";
+  runId: string;
+  headSha: string;
+  summary: string;
+}
+
+export interface CounselRequest {
+  taskId: string;
+  role: "architect" | "supervisor";
+  failures: CounselFailure[];
+}
+
+export interface CounselResult {
+  action: "advise" | "pause";
+  advice: string;
+}
+
+const failureStage = "rework-failure-v1";
+
+function failureProof(binding: AgentBinding, attempt: number, action: WorkflowAction, details: string) {
+  return digest(JSON.stringify([binding.taskId, binding.sessionId, attempt, action, details]));
+}
+
+/** Mark a definite host outcome before preparing its transition. A marker on
+ * its own cannot count. The prepared action, completion and seal must agree. */
+export function markFailure(
+  ledger: AutopilotLedger, binding: AgentBinding, attempt: number,
+  action: WorkflowAction, details: string,
+): void {
+  if ((action.type === "implementation_finished" && !action.testsPassed) ||
+      (action.type === "qc_finalized" && action.verdict === "fail")) {
+    ledger.recordQuality(binding, failureStage, failureProof(binding, attempt, action, details));
+  }
+}
+
+/** Keep actionable host labels ahead of output fingerprints. Never forward
+ * references to the owner's private raw diagnostics. */
+function failureSummary(ledger: AutopilotLedger, binding: AgentBinding, details: string): string {
+  const report = binding.seat === "qc" ? ledger.report(binding) : undefined;
+  if (report?.kind === "qc" && report.verdict === "fail") {
+    const failed = report.checks?.find(check => check.verdict === "fail");
+    const citation = failed ? failed.file + ":" + failed.line + " " + failed.evidence + " | " : "";
+    return (citation + report.summary).slice(0, 500);
+  }
+  const host = details.split(" privateDiagnostic=", 1)[0]!;
+  const offset = host.lastIndexOf(" redactedFailure=");
+  return "Host checks failed. " + (offset < 0 ? host : host.slice(offset + 1)).slice(0, 480);
+}
+
+/** Count a single final failure per consecutive writer attempt. A replacement
+ * read-only review can have its own Run ID. Its receipt still names the same
+ * writer attempt, snapshot and criteria. Registry timestamps are not ordering. */
+export function failureHistory(
+  record: AutopilotRecord, task: TaskState, known: readonly AgentBinding[],
+  ledger: AutopilotLedger, store: WorkflowStore,
+): CounselFailure[] {
+  if (task.spec.kind !== "implementation") return [];
+  const through = task.attempts - (task.status === "running" ? 1 : 0);
+  const byRun = new Map(known.filter(b =>
+    b.projectId === record.projectId && b.orchestraWorkspaceId === record.orchestraWorkspaceId &&
+    b.workflowId === record.workflowId && b.taskId === task.spec.id && b.phase === "sealed" &&
+    b.sessionId && b.requestId.startsWith("auto:") && !b.abortRequested
+  ).map(b => [b.runId, b]));
+
+  function receipt(b: AgentBinding, kind: CounselFailure["kind"]) {
+    if (b.seat !== (kind === "qc" ? "qc" : "implementer")) return;
+    const evidence = ledger.evidence(b), prepared = ledger.preparedTransition(b);
+    if (!evidence || evidence.kind !== kind || evidence.ref !== b.evidenceRef ||
+        evidence.sessionId !== b.sessionId || prepared?.kind !== kind ||
+        prepared.details !== evidence.text ||
+        !store.wasApplied(b.projectId,b.orchestraWorkspaceId,b.workflowId,"auto:complete:"+b.runId)) return;
+    return prepared;
+  }
+
+  const reviews = new Map<number, AgentBinding | null>();
+  for (const b of byRun.values()) {
+    if (b.seat !== "qc" || !ledger.qualityReceipt(b, failureStage)) continue;
+    const action = ledger.preparedTransition(b)?.action;
+    if (action?.type !== "qc_finalized" || action.runId !== b.runId) continue;
+    reviews.set(action.attempt, reviews.has(action.attempt) ? null : b);
+  }
+
+  const failures: CounselFailure[] = [];
+  for (let attempt = through; attempt > 0; --attempt) {
+    const writer = byRun.get(internalRunId("impl", task.spec.id, attempt));
+    if (!writer) break;
+    const work = receipt(writer, "implementation");
+    const implementation = work?.action;
+    if (implementation?.type !== "implementation_finished" || implementation.taskId !== task.spec.id) break;
+    const review = reviews.get(attempt);
+    if (review === null || implementation.testsPassed !== !!review) break;
+    const binding = review ?? writer;
+    const result = review ? receipt(review, "qc") : work;
+    if (!result || ledger.qualityReceipt(binding, failureStage) !==
+        failureProof(binding, attempt, result.action, result.details)) break;
+    if (review) {
+      const q = result.action;
+      if (q.type !== "qc_finalized" || q.taskId !== task.spec.id || q.verdict !== "fail" ||
+          q.headSha !== implementation.headSha || q.criteriaRevision !== implementation.criteriaRevision) break;
+    }
+    failures.push({
+      attempt, kind: review ? "qc" : "implementation", runId: binding.runId,
+      headSha: implementation.headSha, summary: failureSummary(ledger, binding, result.details),
+    });
+  }
+  return failures.reverse();
+}

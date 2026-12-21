@@ -7,6 +7,7 @@ import { AgentRegistry, type AgentBinding, type Seat } from "../runtime/registry
 import { StaleControlError, AutopilotLedger, type AutopilotConfig, type ModelProfile, type AutopilotRecord } from "./ledger.js";
 
 import {makeContract,protocol,type Contract} from "./quality.js";
+import { markFailure } from "./counsel.js";
 import { finalMergeShas } from "./final-sources.js";
 export type JobKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning";
 export interface LaunchJob {
@@ -674,10 +675,11 @@ export class AutopilotEngine {
     if(prior&&prior.kind!==kind)throw new Error("Prepared Run kind mismatch");
     let prepared=prior;
     if(!prepared){
-    let action:WorkflowAction,details:string;
+    let action:WorkflowAction,details:string,terminal=false;
     if(kind==="implementation"){
       const verify=await this.port.verify(binding,record.config);
       if(!verify.clean)throw new Error("Uncommitted files in "+binding.runId+"; manual reconciliation required");
+      terminal=verify.testsCompleted===true;
       action={type:"implementation_finished",taskId:task.spec.id,
         headSha:verify.headSha,criteriaRevision:0,testsPassed:verify.testsPassed};
       details="implementation "+verify.headSha+" "+verify.details;
@@ -690,6 +692,7 @@ export class AutopilotEngine {
       if(contract&&(report?.kind!=="qc"||report.checks?.length!==contract.count||!report.counterexample))
         throw Error("Incomplete criterion review");
       const modelVerdict=report!.kind==="qc"?report!.verdict:"inconclusive";
+      terminal=verify.testsPassed||verify.testsCompleted===true;
       const verdict=!verify.testsPassed?"fail":modelVerdict;
       action={type:"qc_finalized",taskId:task.spec.id,runId:binding.runId,
         headSha:pending.headSha,criteriaRevision:pending.criteriaRevision,
@@ -710,7 +713,9 @@ export class AutopilotEngine {
       details=kind+" report: "+report!.summary;
     }
     if(this.stopping)return; // Do not persist a new transition during shutdown.
-    prepared=this.ledger.prepareTransition(binding,kind,action,details.slice(0,3500));
+    details=details.slice(0,3500);
+    if(terminal&&record.config.recovery)markFailure(this.ledger,binding,task.attempts,action,details);
+    prepared=this.ledger.prepareTransition(binding,kind,action,details);
     }
     if(prior&&(kind==="implementation"||kind==="qc")){
       // Revalidate HEAD without re-running potentially nondeterministic tests.
