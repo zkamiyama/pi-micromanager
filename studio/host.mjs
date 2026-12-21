@@ -60,7 +60,7 @@ function execute({
   });
 }
 export async function localHost(
-  { project, state, studioPlans, homeFeedback, ...settings },
+  { project, state, studioPlans, reporting, ...settings },
   notify,
 ) {
   const root = realpathSync(project),
@@ -150,7 +150,11 @@ export async function localHost(
   const server = secureControlPlane(
     createControlPlane({
       studioPlans,
-      homeFeedback,
+      reporting: reporting && {
+        ...reporting,
+        projectId: id,
+        workspaceId: main.id,
+      },
       sessions: { id: "pi-sessions" },
       events: { id: "pi-session-events" },
       workspaces: { id: "workspaces" },

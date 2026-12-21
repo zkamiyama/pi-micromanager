@@ -12,7 +12,7 @@ Use the shield on a node or maximized chat to inspect the run. Choose an attempt
 
 ## Answer in Home
 
-When you start a plan, Home follows each assignment under the original request. You can switch projects or reopen Studio. The Home conversation shows the project, workflow and affected step for each question. When the Supervisor pauses, check its findings here. You can also review a commit request, inspect the checks, select a verified alternative or resolve a completed diagnosis.
+When you start a plan, the [Orchestrator records the return route](0023-workflow-reports.md) for each assignment under the original request. You can switch projects or reopen Studio. The Home conversation shows the project, workflow and affected step for each question. When the Supervisor pauses, check its findings here. You can also review a commit request, inspect the checks, select a verified alternative or resolve a completed diagnosis.
 
 1. Read the original goal and the current choices. Use **Reply to Home** on that message for questions about risks or tradeoffs. Asking a question can incur a model charge.
 2. Choose an action or type a short reply such as `approve`, `decline` or `resume`. The main input accepts a decision when only one question has choices. For simultaneous requests, reply on the matching message.

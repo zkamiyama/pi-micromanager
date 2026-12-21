@@ -3,8 +3,7 @@ import { lstatSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { digest } from "../dist/automation/quality.js";
-import { sidelined } from "../dist/core/future-plan.js";
-import { publicText, publicChecks } from "./evidence.mjs";
+import { publicText } from "./evidence.mjs";
 
 const hash = (...parts) => digest(JSON.stringify(parts));
 const requireValue = (ok, message) => {
@@ -31,236 +30,6 @@ function schema(options) {
     },
   };
 }
-const option = (id, label) => ({ id, label });
-const resume = option("resume", "Resume scheduling");
-
-// Project decisions come from authoritative host state. Neither a model nor a
-// client supplies an approval ID, Git SHA, revision, or executable action.
-export function questions({
-  workflow: g,
-  auto,
-  approvals,
-  comparisons,
-  diagnoses = [],
-  canExtend = false,
-  results,
-  unverified,
-}) {
-  if (!auto) return [];
-  const posts = [];
-  const include = (
-    kind,
-    taskId,
-    question,
-    advice,
-    options = [],
-    extra = {},
-  ) => {
-    const t = g.tasks[taskId];
-    posts.push({
-      kind,
-      taskId,
-      title: t?.spec.title,
-      question,
-      advice,
-      options,
-      ...extra,
-    });
-  };
-  for (const a of approvals) {
-    if (
-      a.state !== "pending" ||
-      !["git.commit", "git.integrate"].includes(a.action)
-    )
-      continue;
-    const commit = a.action === "git.commit";
-    const t = g.tasks[a.taskId];
-    const target = commit ? null : JSON.parse(a.target);
-    include(
-      "permission",
-      a.taskId,
-      commit
-        ? "May this worker edit and commit its next attempt?"
-        : "May I fast-forward " + target[0] + " to this reviewed commit?",
-      (commit
-        ? "Check the scope and criteria before allowing a paid attempt."
-        : "Check the reviewed commit and the destination baseline before integrating.") +
-        (auto.enabled
-          ? " Approval allows scheduling to continue."
-          : " Scheduling remains paused."),
-      [
-        option("approved", commit ? "Allow attempt" : "Allow integration"),
-        option("rejected", "Decline"),
-      ],
-      {
-        approval: {
-          id: a.id,
-          action: a.action,
-          runId: a.runId,
-          target: a.target,
-          headSha: a.headSha,
-        },
-        requirements: publicText(t?.spec.description, 1500),
-        criteria: t?.spec.acceptanceCriteria?.map((x) => publicText(x, 350)),
-      },
-    );
-  }
-  if (posts.length) return posts;
-  if (results) {
-    include(
-      "complete",
-      undefined,
-      "All selected steps passed verification and independent QC.",
-      "These are local results. Review the commits before publishing.",
-      [],
-      {
-        results: results.map((r) => ({ ...r, summary: publicText(r.summary) })),
-      },
-    );
-    return posts;
-  }
-  if (unverified) {
-    include(
-      "review",
-      undefined,
-      "I cannot verify completion.",
-      "Check the missing or unsealed evidence before proceeding.",
-    );
-    return posts;
-  }
-  for (const c of comparisons ?? []) {
-    const candidates = c.candidates.map((x) => ({
-      id: x.id,
-      approach: publicText(x.approach, 500),
-      status: x.status,
-      attempts: x.attempts,
-      verified: x.verified,
-      blocked: x.blocked,
-      usage: x.usage,
-      runId: x.qc?.runId,
-      headSha: x.qc?.headSha,
-      summary: publicText(x.summary ?? ""),
-      checks: publicChecks(x.checks).slice(0, 3),
-    }));
-    const eligible = candidates.filter((x) => !x.blocked && x.verified);
-    include(
-      "compare",
-      c.target,
-      "Which implementation should continue?",
-      eligible.length
-        ? "Compare the verified results against your original goal. Only the selected commit can reach the next step."
-        : "No candidate is eligible. Check each finding before continuing.",
-      eligible.map((x) => option("select/" + x.id, "Choose " + x.id)),
-      { candidates },
-    );
-  }
-  if (posts.length) return posts;
-  const live = Object.values(g.tasks).filter((t) => !sidelined(g, t.spec.id));
-  for (const t of live) {
-    if (t.status !== "held" && t.status !== "needs_human") continue;
-    const id = t.spec.id;
-    const a = g.amendments.find(
-      (a) =>
-        a.targetTaskId === id &&
-        a.status === "activated" &&
-        g.tasks[a.synthesisTaskId]?.status === "done",
-    );
-    const report = diagnoses.find((d) => d.amendment === a?.id);
-    const options = [];
-    const rounds = t.qcBudget ?? g.definition.maxQcRounds;
-    if (report && t.lastQc?.verdict === "pass")
-      options.push(option("accept_pass", "Accept verified pass"));
-    if (report && t.qcRounds < rounds && t.attempts < auto.config.maxAttempts)
-      options.push(option("rework", "Request rework"));
-    if (
-      canExtend &&
-      !auto.enabled &&
-      t.qcRounds >= rounds &&
-      rounds < 100 &&
-      t.attempts < auto.config.maxAttempts
-    )
-      options.push(option("extend", "Allow one more QC round"));
-    if (!a && !auto.enabled && t.status === "held") options.push(resume);
-    include(
-      "intervention",
-      id,
-      a && !report
-        ? "I cannot verify the diagnosis. Review the evidence before releasing this step."
-        : a
-          ? "How should the completed diagnosis be resolved?"
-          : t.status === "held"
-            ? "This step is on hold."
-            : "The QC budget is exhausted.",
-      "Review the findings first. Resuming scheduling alone cannot release a held step.",
-      options,
-      {
-        amendment: a?.id,
-        report: report
-          ? {
-              role: "Synthesis",
-              summary: publicText(report.summary, 750),
-              runId: report.runId,
-            }
-          : undefined,
-        rounds,
-        runId: t.lastQc?.runId,
-        verdict: t.lastQc?.verdict,
-        headSha: t.lastQc?.headSha,
-      },
-    );
-  }
-  if (posts.length) return posts;
-  if (!auto.enabled) {
-    const interrupted = auto.status.startsWith(
-      "Paused after interrupted recovery review",
-    );
-    const last = auto.recoveryHistory?.find(
-      (e) =>
-        /supervisor|architect|recovery/i.test(auto.status) &&
-        (["pause", "failed"].includes(e.event) ||
-          (interrupted && ["review", "wait"].includes(e.event))) &&
-        (interrupted ||
-          auto.status.split(/[^a-zA-Z0-9_-]+/).includes(e.taskId)) &&
-        g.tasks[e.taskId] &&
-        !sidelined(g, e.taskId) &&
-        !["passed", "done", "integrated"].includes(g.tasks[e.taskId].status),
-    );
-    const human = auto.status.startsWith("Paused by operator");
-    const step =
-      last?.taskId ??
-      live.find((t) => t.lastQc?.verdict === "inconclusive")?.spec.id;
-    const blocked =
-      /^(Implementation permission denied|Automatic dependent Git integration denied)|exceeded .* attempts|manual reconciliation/i.test(
-        auto.status,
-      );
-    include(
-      human ? "paused" : "recovery",
-      step,
-      human
-        ? "Scheduling is paused. Resume this assignment?"
-        : "The workflow needs your attention.",
-      blocked
-        ? "Address the reported issue before continuing."
-        : "Check the cause before resuming. Eligible steps can incur charges.",
-      blocked ? [] : [resume],
-      {
-        status: publicText(auto.status, 500),
-        report:
-          last && !human
-            ? {
-                role: last.role,
-                event: last.event,
-                summary: publicText(last.summary, 500),
-                runId: last.runId,
-              }
-            : undefined,
-      },
-    );
-    return posts;
-  }
-  return [];
-}
-
 export function homeDesk({
   state,
   roots,
@@ -277,11 +46,11 @@ export function homeDesk({
   const db = new DatabaseSync(file);
   chmodSync(file, 0o600);
   db.exec("PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL");
-  let closing = false;
   db.exec(`CREATE TABLE IF NOT EXISTS routes (
     scope TEXT PRIMARY KEY, project TEXT, root TEXT, workflow TEXT, batch TEXT,
     goal TEXT, request TEXT, planner TEXT, automatic INTEGER, done INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS advice (id TEXT PRIMARY KEY, scope TEXT, response TEXT);
+    CREATE TABLE IF NOT EXISTS report_inbox(scope TEXT PRIMARY KEY,sequence INTEGER NOT NULL,payload TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS answers (id TEXT PRIMARY KEY, scope TEXT, at INTEGER, label TEXT, subject TEXT);
     CREATE INDEX IF NOT EXISTS history ON answers(scope,at);`);
   const origins = new Map(),
@@ -344,6 +113,69 @@ export function homeDesk({
       }
     };
   }
+  const inbox = (scope) =>
+    db
+      .prepare("SELECT sequence,payload FROM report_inbox WHERE scope=?")
+      .get(scope);
+  // Only the host can post a snapshot. A successful callback means that both
+  // the latest questions and their decision receipts are durable in Home.
+  function receiver(project) {
+    return {
+      origin(w) {
+        const scope = key(project, w),
+          route = lookup(scope);
+        return {
+          requestedBy: route?.request ? "home" : "studio",
+          requestId: route?.batch ?? w,
+          conversationId: scope,
+          legacyHistory: history(scope),
+        };
+      },
+      deliver(packet) {
+        const w = packet.workflowId,
+          scope = key(project, w),
+          route = lookup(scope);
+        requireValue(
+          packet.reportTo === "home" &&
+            packet.conversationId === scope &&
+            (!route || packet.requestId === route.batch),
+          "Report destination changed",
+        );
+        const old = inbox(scope),
+          payload = JSON.stringify(packet);
+        if (old && old.sequence >= packet.sequence)
+          return old.sequence === packet.sequence && old.payload === payload;
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          db.prepare("INSERT OR REPLACE INTO report_inbox VALUES(?,?,?)").run(
+            scope,
+            packet.sequence,
+            payload,
+          );
+          for (const item of packet.history) {
+            db.prepare("INSERT OR IGNORE INTO answers VALUES(?,?,?,?,?)").run(
+              item.id,
+              scope,
+              item.at,
+              item.label,
+              item.subject,
+            );
+          }
+          const done = packet.posts.some((m) => m.kind === "complete");
+          db.prepare("UPDATE routes SET done=? WHERE scope=?").run(
+            +done,
+            scope,
+          );
+          db.exec("COMMIT");
+        } catch (e) {
+          db.exec("ROLLBACK");
+          throw e;
+        }
+        notify();
+        return true;
+      },
+    };
+  }
   function present(project, state) {
     const { auto, workflow: g } = state;
     if (!auto) return { posts: [], history: [] };
@@ -353,36 +185,39 @@ export function homeDesk({
     const planner = route
       ? JSON.parse(route.planner)
       : auto.config.models.planner;
-    const messages = questions(state);
-    const done = messages.some((m) => m.kind === "complete");
-    if (route && !!route.done !== done)
-      db.prepare("UPDATE routes SET done=? WHERE scope=?").run(+done, scope);
-    const posts = messages.map((m) => {
-      const id = hash(scope, g.revision, auto.generation, m);
-      const adviceId = hash(scope, m);
-      const b = brief(adviceId);
-      return {
-        ...m,
-        id,
-        revision: g.revision,
-        generation: auto.generation,
-        enabled: auto.enabled,
-        supervisor: !!auto.config.recovery?.supervisor,
-        planner: planner.label ?? planner.provider + "/" + planner.model,
-        automatic:
-          !!route?.automatic &&
-          !b &&
-          !["paused", "review"].includes(m.kind) &&
-          (m.kind !== "permission" || auto.enabled) &&
-          (m.kind !== "intervention" ||
-            !!m.report ||
-            (!auto.enabled && m.options.length > 0)) &&
-          (m.kind !== "recovery" || !!m.report),
-        brief: b?.response ? JSON.parse(b.response) : undefined,
-        unavailable: !!b && !b.response && !inFlight.has(adviceId),
-        adviceId,
-      };
-    });
+    const received = inbox(scope);
+    const report = received && JSON.parse(received.payload);
+    const current =
+      report?.revision === g.revision &&
+      report?.generation === auto.generation &&
+      report.sequence === state.delivered;
+    const posts = (current ? report.posts : []).map(
+      ({ id, revision, generation, ...m }) => {
+        const adviceId = hash(scope, m);
+        const b = brief(adviceId);
+        return {
+          ...m,
+          id,
+          revision,
+          generation,
+          enabled: auto.enabled,
+          supervisor: !!auto.config.recovery?.supervisor,
+          planner: planner.label ?? planner.provider + "/" + planner.model,
+          automatic:
+            !!route?.automatic &&
+            !b &&
+            !["paused", "review"].includes(m.kind) &&
+            (m.kind !== "permission" || auto.enabled) &&
+            (m.kind !== "intervention" ||
+              !!m.report ||
+              (!auto.enabled && m.options.length > 0)) &&
+            (m.kind !== "recovery" || !!m.report),
+          brief: b?.response ? JSON.parse(b.response) : undefined,
+          unavailable: !!b && !b.response && !inFlight.has(adviceId),
+          adviceId,
+        };
+      },
+    );
     return {
       batch: route?.batch,
       total: route
@@ -411,7 +246,7 @@ export function homeDesk({
       host && typeof w === "string" && typeof id === "string",
       "Select a Home question.",
     );
-    const status = await host.request("auto.home.status", { workflowId: w });
+    const status = await host.request("auto.report.inspect", { workflowId: w });
     const home = present(project, status);
     const post = home.posts.find((m) => m.id === id);
     requireValue(post, stale);
@@ -590,50 +425,14 @@ export function homeDesk({
       });
     }
     requireValue(op === "home.decide", "Unsupported Home action.");
-    const expected = {
+    return host.request("auto.report.answer", {
       workflowId,
-      expectedGeneration: post.generation,
-      expectedRevision: post.revision,
-    };
-    if (post.approval) {
-      await host.request("auto.permission.decide", {
-        ...expected,
-        approvalId: post.approval.id,
-        decision: choice.id,
-      });
-    } else if (choice.id === "resume") {
-      await host.request("auto.start", expected);
-    } else {
-      const action =
-        choice.id === "extend"
-          ? {
-              type: "extend_qc_budget",
-              taskId: post.taskId,
-              maxRounds: post.rounds + 1,
-              reason: "Owner approved one additional QC round through Home",
-            }
-          : {
-              type: "resume_after_diagnosis",
-              amendmentId: post.amendment,
-              decision: choice.id,
-            };
-      await host.request("act", {
-        ...expected,
-        commandId: "home-" + id.slice(0, 36),
-        action,
-      });
-    }
-    db.prepare("INSERT OR IGNORE INTO answers VALUES(?,?,?,?,?)").run(
+      conversationId: scope,
       id,
-      scope,
-      Date.now(),
-      choice.id,
-      [post.taskId, post.approval?.runId ?? post.runId, choice.label]
-        .filter(Boolean)
-        .join(" · "),
-    );
-    notify();
-    return { choice: choice.id, recorded: true };
+      choice: choice.id,
+      revision: post.revision,
+      generation: post.generation,
+    });
   }
   return {
     present,
@@ -645,8 +444,7 @@ export function homeDesk({
       const model = JSON.parse(route.planner);
       return { model, available: available(model) };
     },
-    feedback: (project, w) =>
-      closing ? [] : history(key(project, w)).map((x) => x.subject),
+    receiver,
     execute,
     pending: (project) =>
       db
@@ -655,9 +453,10 @@ export function homeDesk({
         )
         .all(project, rootKey(project))
         .map((x) => x.workflow),
-    async close() {
+    async drain() {
       await Promise.allSettled([...inFlight.values()].map((x) => x.flight));
-      closing = true;
+    },
+    close() {
       db.close();
     },
   };

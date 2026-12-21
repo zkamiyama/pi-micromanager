@@ -19,7 +19,7 @@ interface Dependencies {
   dataDirectory:string; signal:AbortSignal;
   durable:Pick<DurableRunHost,"liveness"|"assertProvedCompleted">;
   request?:typeof requestRecoveryAdvice;
-  homeFeedback?:(workflowId:string)=>string[];
+  homeFeedback?:(workflowId:string,projectId:string,workspaceId:string)=>string[];
   delay?:(signal:AbortSignal)=>Promise<void>;
 }
 const scope=(b:AgentBinding|AutopilotRecord)=>
@@ -33,7 +33,7 @@ const humanBarrier=(g:WorkflowInstance,id:string)=>g.amendments.some(a=>
 export class RecoverySupervisor {
   private readonly active=new Set<Promise<void>>();
   private readonly reviewing=new Set<string>();
-  feedback(r:AutopilotRecord) { return this.deps.homeFeedback?.(r.workflowId)??[]; }
+  feedback(r:AutopilotRecord) { return this.deps.homeFeedback?.(r.workflowId,r.projectId,r.orchestraWorkspaceId)??[]; }
   busy(r:AutopilotRecord) { return this.reviewing.has(JSON.stringify(scope(r))); }
   private readonly stop=new AbortController();
   private readonly signal:AbortSignal;

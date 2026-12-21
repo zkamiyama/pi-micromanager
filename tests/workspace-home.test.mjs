@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { workspace } from "../studio/workspace.mjs";
-import { questions } from "../studio/home.mjs";
+import { questions } from "../dist/automation/report-projection.js";
 
 async function setup(t, follow = true) {
   const dir = mkdtempSync(join(tmpdir(), "home-route-"));

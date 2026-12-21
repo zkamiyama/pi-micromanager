@@ -1,17 +1,17 @@
 # Install and run Studio
 
-These steps target [v0.1.0-alpha.1](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.1). Studio runs locally for one owner. It can run without a PI WEB server. For the separate plugin, see [Development](../README.md#development).
+These steps target [v0.1.0-alpha.2](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.2). Studio runs locally for one owner. It can run without a PI WEB server. For the separate plugin, see [Development](../README.md#development).
 
 ## Open the offline demo
 
-Download both [pi-micromanager-0.1.0-alpha.1.zip](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.1/pi-micromanager-0.1.0-alpha.1.zip) and [SHA256SUMS](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.1/SHA256SUMS) into one directory. The built ZIP contains the demo. GitHub's automatic source archives require a build.
+Download both [pi-micromanager-0.1.0-alpha.2.zip](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.2/pi-micromanager-0.1.0-alpha.2.zip) and [SHA256SUMS](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.2/SHA256SUMS) into one directory. The built ZIP contains the demo. GitHub's automatic source archives require a build.
 
 On Linux or WSL, run these commands in the download directory. Continue only if the checksum prints **OK**.
 
 ```sh
 sha256sum -c SHA256SUMS
-unzip pi-micromanager-0.1.0-alpha.1.zip
-cd pi-micromanager-0.1.0-alpha.1
+unzip pi-micromanager-0.1.0-alpha.2.zip
+cd pi-micromanager-0.1.0-alpha.2
 ```
 
 Open `dist/micromanager-demo.html` in a browser. Choose **作業を開始**, **テスト合格**, then **QC 合格**. Inspect the graph in **Workflow** and the event in **Journal**. Everything is simulated. Reloading clears the demo.
@@ -21,7 +21,7 @@ Open `dist/micromanager-demo.html` in a browser. Choose **作業を開始**, **�
 Use Linux or WSL 2 with Node.js 22.19 or later and npm. Under WSL keep the installation and projects in the Linux filesystem under your home directory. If you already extracted the ZIP there, skip the clone.
 
 ```sh
-git clone --branch v0.1.0-alpha.1 https://github.com/zkamiyama/pi-micromanager.git
+git clone --branch v0.1.0-alpha.2 https://github.com/zkamiyama/pi-micromanager.git
 cd pi-micromanager
 ```
 
@@ -40,6 +40,10 @@ Look for **Studio demo**. Open the whole terminal URL, including the fragment af
 Stop the server with **Ctrl+C** before continuing.
 
 ## Start a live workspace
+
+For an upgrade, stop the old server and back up the entire private state directory. Use the same project paths and state directory when you restart. The host imports existing Home routes and up to six recent decisions for each workflow. It rebuilds current questions from its ledgers. Keep the backup if you need to revert.
+
+You can close the browser while the server runs. Reopen the private URL to see current questions and local results in Home. Closing the server stops local scheduling. The server checks saved state on restart. See [report delivery](adr/0023-workflow-reports.md) for the recovery rules.
 
 Live planning sends your request, recent chat context, project IDs and task summaries to the selected model. Planning and execution can incur charges. Agents can modify working files. The walkthrough creates an isolated sample Git repository and disables new project creation.
 

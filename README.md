@@ -2,7 +2,7 @@
 
 Manage Pi agents across Git repositories, follow their work in a live graph and review changes before approving commits.
 
-**[Installation and first task](docs/INSTALL.md)** · [Download the alpha](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.1) · [Troubleshooting](docs/INSTALL.md#stop-restart-and-troubleshoot)
+**[Installation and first task](docs/INSTALL.md)** · [Download the alpha](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.2) · [Troubleshooting](docs/INSTALL.md#stop-restart-and-troubleshoot)
 
 | Goal | Start here |
 | --- | --- |
@@ -126,6 +126,8 @@ The older preview-before-approval Sol workflow remains available. See
 **Still not implemented/verified:** A stable public server-plugin Workspace list/ID API (managed IDs are host-verified against the PI WEB v1.202610.1 Git provider), unattended execution without a previously reviewed project profile and explicit per-goal authorization, independent provider-authenticated multi-Agent E2E, automatic browser screenshot capture and broader artifact types, full Pi JSONL replay, safe Pi Session/Worktree garbage collection, general unattended dependency conflict reconciliation and policy-bypassing protected-branch operations, ADR Git commit/PR publication, Android-specific UI or TTS. Sol now supports both **read-only initial goal-to-DAG proposals** and Task-scoped intervention planning; proposed DAGs still need explicit acceptance and real run configuration. Existing demo transition buttons remain a simulator.
 
 ## Architecture and ADRs
+
+[Report delivery and owner decisions](docs/adr/0023-workflow-reports.md) describes how the Orchestrator routes confirmations and verified results to Home. Keep the local Studio server running while the browser is closed. Report delivery uses no model calls. Opening the workspace can request paid explanations if enabled at launch.
 
 [Autonomy review and regression scenarios](docs/AUTONOMY_REVIEW.md)
 

@@ -330,7 +330,7 @@ export async function workspace(config, notify, planner) {
       {
         project: roots.get(id),
         studioPlans: true,
-        homeFeedback: (workflowId) => home.feedback(id, workflowId),
+        reporting: home.receiver(id),
         state: privateDir(join(state, "host-" + id)),
         models: config.models,
         ...(worker ? { agyWorker: worker } : {}),
@@ -389,11 +389,12 @@ export async function workspace(config, notify, planner) {
           ),
   });
   const close = async () => {
-    await home.close();
+    await home.drain();
     auth.close();
     batches.close();
     drafts.close();
     await Promise.all([...hosts.values()].map((h) => h.close()));
+    home.close();
   };
   try {
     for (const id of roots.keys()) await mount(id);
@@ -459,7 +460,7 @@ export async function workspace(config, notify, planner) {
       }
       for (const workflowId of ids) {
         const scope = { workflowId };
-        const state = await h.request("auto.home.status", scope);
+        const state = await h.request("auto.report.state", scope);
         const { auto, workflow: w } = state;
         const bindings = runs.filter((r) => r.workflowId === scope.workflowId);
         const history = [];

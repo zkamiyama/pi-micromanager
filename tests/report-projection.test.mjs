@@ -1,0 +1,170 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { questions } from "../dist/automation/report-projection.js";
+import {
+  publicText,
+  publicChecks,
+} from "../dist/automation/public-evidence.js";
+import * as studio from "../studio/evidence.mjs";
+
+function snapshot() {
+  return {
+    workflow: {
+      definition: { id: "w", maxQcRounds: 2 },
+      amendments: [],
+      tasks: {
+        writer: {
+          spec: {
+            id: "writer",
+            title: "Reader",
+            description: "Read bytes",
+            acceptanceCriteria: ["Keep order"],
+          },
+          status: "ready",
+          attempts: 1,
+          qcRounds: 1,
+        },
+      },
+    },
+    approvals: [],
+    auto: {
+      enabled: false,
+      status: "Paused by operator",
+      config: { maxAttempts: 3 },
+    },
+  };
+}
+const ids = (post) => post.options.map((o) => o.id);
+
+test("Project only pending local approvals with their exact subjects and no private fields", () => {
+  const state = snapshot();
+  const approval = {
+    id: "gate",
+    workflowId: "w",
+    taskId: "writer",
+    action: "git.commit",
+    state: "pending",
+    runId: "impl-writer-2",
+    target: "linked",
+    headSha: "pre-commit",
+    fingerprint: "NEVER_INCLUDE",
+  };
+  state.approvals = [
+    approval,
+    { ...approval, state: "stale" },
+    { ...approval, action: "git.push" },
+    {
+      ...approval,
+      id: "integration",
+      action: "git.integrate",
+      headSha: "a".repeat(40),
+      target: JSON.stringify(["reader", "linked", "b".repeat(40)]),
+    },
+  ];
+  state.workflow.tasks.writer.spec.title = "Authorization NEVER_INCLUDE";
+  state.workflow.tasks.writer.spec.description =
+    "privateDiagnostic NEVER_INCLUDE";
+  state.workflow.tasks.writer.spec.acceptanceCriteria.push(
+    "token NEVER_INCLUDE",
+  );
+  const before = structuredClone(state);
+  const posts = questions(state);
+  assert.deepEqual(state, before);
+  assert.equal(posts.length, 2);
+  assert.deepEqual(
+    posts.map((p) => p.kind),
+    ["permission", "permission"],
+  );
+  assert.deepEqual(ids(posts[0]), ["approved", "rejected"]);
+  assert.equal(posts[0].approval.target, "linked");
+  assert.deepEqual(posts[0].criteria, ["Keep order", "[withheld]"]);
+  assert.equal(posts[1].approval.headSha, "a".repeat(40));
+  assert.match(posts[1].question, /reader/);
+  assert.doesNotMatch(JSON.stringify(posts), /NEVER_INCLUDE/);
+});
+
+test("Result reports contain only selected evidence fields, and a pause alone is never completion", () => {
+  const state = snapshot();
+  assert.equal(questions(state)[0].kind, "paused");
+  assert.equal(questions({ ...state, unverified: true })[0].kind, "review");
+  const result = {
+    taskId: "writer",
+    runId: "qc-writer-1",
+    headSha: "a".repeat(40),
+    summary: "Reviewed",
+  };
+  const [post] = questions({
+    ...state,
+    results: [{ ...result, raw: "NEVER_INCLUDE" }],
+  });
+  assert.equal(post.kind, "complete");
+  assert.deepEqual(post.results, [result]);
+  assert.deepEqual(ids(post), []);
+});
+
+test("Only unblocked verified candidates can be selected, with bounded public evidence", () => {
+  assert.equal(studio.publicText, publicText);
+  assert.equal(studio.publicChecks, publicChecks);
+  const state = snapshot();
+  const check = {
+    id: 1,
+    verdict: "pass",
+    file: ".env",
+    line: 1,
+    evidence: "safe",
+    private: "NEVER_INCLUDE",
+  };
+  const candidate = {
+    id: "writer",
+    verified: true,
+    status: "passed",
+    approach: "Stream",
+    summary: "ok",
+    checks: Array(5).fill(check),
+  };
+  state.comparisons = [
+    {
+      target: "writer",
+      candidates: [
+        candidate,
+        { ...candidate, id: "alt", blocked: "Checkout changed" },
+        { ...candidate, id: "other", verified: false },
+      ],
+    },
+  ];
+  const [post] = questions(state);
+  assert.deepEqual(ids(post), ["select/writer"]);
+  assert.equal(post.candidates[0].checks.length, 3);
+  assert.equal(post.candidates[0].checks[0].file, "[withheld]");
+  assert.doesNotMatch(JSON.stringify(post), /NEVER_INCLUDE/);
+});
+
+test("Recovery advice is tied to the stopped step and cannot add choices", () => {
+  const state = snapshot();
+  state.workflow.tasks.elsewhere = {
+    spec: { id: "elsewhere", title: "Alternative" },
+    status: "ready",
+  };
+  state.auto.status =
+    "Paused after supervisor review of writer. Check elsewhere for manual reconciliation.";
+  const last = {
+    event: "pause",
+    taskId: "writer",
+    role: "supervisor",
+    summary: "Inspect output",
+    options: [{ id: "approved" }],
+  };
+  state.auto.recoveryHistory = [
+    { ...last, taskId: "elsewhere", summary: "NEVER_INCLUDE" },
+    last,
+  ];
+  const [post] = questions(state);
+  assert.equal(post.report.summary, "Inspect output");
+  assert.deepEqual(ids(post), ["resume"]);
+  assert.doesNotMatch(JSON.stringify(post), /approved|NEVER_INCLUDE/);
+  state.auto.status =
+    "Paused safely: Error: Run x requires manual reconciliation";
+  assert.deepEqual(ids(questions(state)[0]), []);
+  state.auto.enabled = true;
+  assert.deepEqual(questions(state), []);
+});

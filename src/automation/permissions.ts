@@ -220,6 +220,10 @@ export class PermissionLedger {
     return {decision:row.state==="approved"?"allow":
       row.state==="rejected"?"deny":"ask",approval:row};
   }
+  recorded(p:string,o:string,w:string,id:string,decision:string):boolean {
+    return !!this.db.prepare("SELECT 1 FROM workflow_approvals WHERE scope=? AND workflow_id=? AND id=? AND state=?")
+      .get(automationScope(p,o),w,id,decision);
+  }
   decide(p:string,o:string,id:string,decision:"approved"|"rejected",expectedWorkflowId?:string):ApprovalRequest{
     if(!/^[0-9a-f-]{36}$/.test(id))throw new Error("Invalid approval identifier");
     if(decision!=="approved"&&decision!=="rejected")throw new Error("Invalid approval decision");

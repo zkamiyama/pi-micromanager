@@ -1,3 +1,4 @@
+import { mayComplete } from "../core/report-routing.js";
 /** Host admission for Studio's reviewed changes. Never accept workspace IDs,
  * proof flags, model choices or a replacement Workflow from a planner. */
 import { randomUUID } from "node:crypto";
@@ -280,7 +281,7 @@ export class Supervision {
   }
   /** Report from the same ledgers that admit work. A quiet or paused
    * scheduler is never by itself proof of a completed assignment. */
-  async homeStatus(p: string, o: string, w: string) {
+  async reportSnapshot(p: string, o: string, w: string) {
     const { store, ledger, permissions, agents, durable, supervisor } = this.d;
     const workflow = store.get(p, o, w),
       record = ledger.get(p, o, w);
@@ -384,9 +385,12 @@ export class Supervision {
       durable,
     );
     if (
-      !ids.size ||
-      passes.size !== ids.size ||
-      known.some((b) => b.phase !== "sealed")
+      !mayComplete(
+        ids.size,
+        [...ids].filter((id) => passes.has(id)).length,
+        !record.enabled,
+        known.some((b) => b.phase !== "sealed"),
+      )
     )
       return { ...state, unverified: true };
     const results = [...passes].map(([taskId, qc]) => {
