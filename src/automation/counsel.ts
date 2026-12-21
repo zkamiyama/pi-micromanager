@@ -20,6 +20,7 @@ export interface CounselRequest {
 }
 
 export interface CounselResult {
+  source?: "operator-resume";
   action: "advise" | "pause";
   advice: string;
 }
@@ -148,6 +149,7 @@ export function writerAdvice(request: CounselRequest, result?: CounselResult): s
   if (decision.action !== "advise")
     throw Error("Review the paused recovery decision before launching rework");
   const text = decision.advice.replace(/[\u0000-\u001f]/g, " ");
+  if (decision.source === "operator-resume") return "Host recovery notice. " + text;
   return "Recovery advice from " + request.role + " after " + request.failures.length +
     (request.failures.length === 1 ? " verified failure through " : " verified failures through ") +
     request.failures.at(-1)!.runId +

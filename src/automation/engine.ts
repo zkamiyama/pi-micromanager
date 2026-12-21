@@ -9,6 +9,7 @@ import { StaleControlError, AutopilotLedger, type AutopilotConfig, type ModelPro
 import {makeContract,protocol,type Contract} from "./quality.js";
 import { checkedCounsel, counselRequest, markFailure, writerAdvice, type CounselRequest, type CounselResult } from "./counsel.js";
 import {acknowledgeQc,assertDurableReview,assertRecoveryJob,assertReviewIdentity,missingQc,recoveryJob,recoveryRunId} from "./report-recovery.js";
+import type {Anomaly} from "./recovery-plan.js";
 import { finalMergeShas } from "./final-sources.js";
 export type JobKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning";
 export interface LaunchJob {
@@ -39,7 +40,9 @@ export interface ExecutorPort {
   checkSnapshot?(binding:AgentBinding,expectedSha:string):Promise<void>;
   /** Re-read an already settled Pi Session's durable report without replaying a turn. */
   recoverReport?(binding:AgentBinding):Promise<void>;
-  /** A second proven settlement without a verdict needs operator or Supervisor review. */
+  /** A live review occupies a workflow slot until the model returns. */
+  reviewing?(record:AutopilotRecord):boolean;
+  anomaly?(record:AutopilotRecord,workflow:WorkflowInstance,reason:Anomaly,taskId:string,runId?:string):Promise<void>;
   exhaustedReport?(record:AutopilotRecord,workflow:WorkflowInstance,taskId:string,runId:string):Promise<void>;
   /** Host-owned persisted Durable proof, required before using any report. */
   assertCompleted?(binding:AgentBinding):void;
@@ -332,6 +335,7 @@ export class AutopilotEngine {
   private async step(record:AutopilotRecord):Promise<void>{
     if(this.stopping)return;
     const p=record.projectId,o=record.orchestraWorkspaceId,workflowId=record.workflowId;
+    if(this.port.reviewing?.(record))return;
     const current=this.workflow.get(p,o,workflowId);
     const known=this.agents.listWorkflow(p,o,workflowId,"all");
     // A crash after committing a Workflow action but before sealing the Run must
@@ -463,6 +467,8 @@ export class AutopilotEngine {
       if(!binding.requestId.startsWith("auto:"))
         throw new Error("Active Task has a manually owned Run "+binding.runId+
           "; reconcile before enabling automatic execution");
+      if(record.config.recovery&&!binding.abortRequested&&["uncertain","failed"].includes(binding.phase))
+        await this.port.anomaly?.(record,current,"uncertain-run",binding.taskId,binding.runId);
       if(["uncertain","blocked","failed","reserved","created","connected","configured"].includes(binding.phase))
         throw new Error("Run "+binding.runId+" needs reconciliation ("+binding.phase+"); no duplicate Session will start");
     }
@@ -701,6 +707,9 @@ export class AutopilotEngine {
           "QC passed; explicit integration required for "+needsIntegration.join(", ").slice(0,400));
       }else if(!Object.values(current.tasks).some(t=>t.status==="ready"||
         t.status==="running"||t.status==="awaiting_qc")){
+        const stalled=Object.values(current.tasks).find(t=>t.status==="blocked");
+        if(stalled&&record.config.recovery&&!Object.values(current.tasks).some(t=>t.status==="held"))
+          await this.port.anomaly?.(record,current,"blocked-graph",stalled.spec.id);
         this.ledger.setProgress(record,false,
           "Workflow has no admitted work; resolve held/blocked Tasks explicitly");
       }
@@ -780,7 +789,12 @@ export class AutopilotEngine {
   }
   private async finalize(record:AutopilotRecord,current:WorkflowInstance,task:TaskState,
     binding:AgentBinding,kind:JobKind):Promise<void>{
-    this.port.assertCompleted?.(binding);
+    try { this.port.assertCompleted?.(binding); }
+    catch(error){
+      if(record.config.recovery&&!binding.abortRequested&&(kind==="implementation"||kind==="qc"))
+        await this.port.anomaly?.(record,current,"uncertain-run",binding.taskId,binding.runId);
+      throw error;
+    }
     if(kind!=="implementation"&&!this.ledger.report(binding)&&this.port.recoverReport)
       await this.port.recoverReport(binding);
     const report=this.ledger.report(binding);
@@ -791,13 +805,23 @@ export class AutopilotEngine {
       (kind!=="qc"&&report.kind!=="task")))
       throw new Error("Run "+binding.runId+" settled without a valid structured "+kind+" report");
     const p=record.projectId,o=record.orchestraWorkspaceId,w=record.workflowId;
+    const verifyOutcome=async(expected?:string)=>{
+      try { return await this.port.verify(binding,record.config,expected); }
+      catch(error){
+        if(!this.stopping&&record.config.recovery)
+          await this.port.anomaly?.(record,current,"verification-error",binding.taskId,binding.runId);
+        throw error;
+      }
+    };
     const prior=this.ledger.preparedTransition(binding);
     if(prior&&prior.kind!==kind)throw new Error("Prepared Run kind mismatch");
     let prepared=prior;
     if(!prepared){
     let action:WorkflowAction,details:string,terminal=false;
     if(kind==="implementation"){
-      const verify=await this.port.verify(binding,record.config);
+      const verify=await verifyOutcome();
+      if(!verify.clean&&record.config.recovery)
+        await this.port.anomaly?.(record,current,"dirty-worktree",binding.taskId,binding.runId);
       if(!verify.clean)throw new Error("Uncommitted files in "+binding.runId+"; manual reconciliation required");
       terminal=verify.testsCompleted===true;
       action={type:"implementation_finished",taskId:task.spec.id,
@@ -805,7 +829,9 @@ export class AutopilotEngine {
       details="implementation "+verify.headSha+" "+verify.details;
     }else if(kind==="qc"){
       const pending=task.pendingWork!;
-      const verify=await this.port.verify(binding,record.config,pending.headSha);
+      const verify=await verifyOutcome(pending.headSha);
+      if((!verify.clean||verify.headSha!==pending.headSha)&&record.config.recovery)
+        await this.port.anomaly?.(record,current,"snapshot-mismatch",binding.taskId,binding.runId);
       if(!verify.clean||verify.headSha!==pending.headSha)
         throw new Error("QC snapshot changed; no verdict can be finalized");
       const contract=this.ledger.findLaunch(binding)?.contract;

@@ -1152,3 +1152,18 @@ test('finalization keeps its graph slot across pending reviews and command repla
     assert.equal(host.sessions.size, 0);
   } finally { await host.cleanup(); }
 });
+
+test("A stale Studio recovery inspector cannot resume or pause a different control generation",async()=>{
+  const host=fakePluginHost();
+  try{
+    await host.activate();
+    await host.request("create",definition);
+    const initial=await host.request("auto.configure",{workflowId:"wf",config});
+    const stale={workflowId:"wf",expectedGeneration:initial.generation};
+    const paused=await host.request("auto.pause",stale);
+    await assert.rejects(host.request("auto.start",stale),/generation changed/);
+    await assert.rejects(host.request("auto.pause",stale),/generation changed/);
+    assert.equal((await host.request("auto.status",stale)).generation,paused.generation);
+    assert.equal(host.sessions.size,0);
+  }finally{await host.cleanup();}
+});

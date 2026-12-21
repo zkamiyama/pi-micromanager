@@ -4,7 +4,7 @@ import type { AutopilotRecord } from "./ledger.js";
 import type { CounselRequest } from "./counsel.js";
 
 export type Anomaly = "uncertain-run" | "blocked-graph" | "snapshot-mismatch" | "missing-qc"
-  | "silent" | "uncertain_input" | "dirty-worktree" | "interrupted";
+  | "silent" | "uncertain_input" | "dirty-worktree" | "verification-error";
 export type Incident = (CounselRequest & { reason: "rework" }) |
   { role: "supervisor"; reason: Anomaly; taskId: string; runId?: string; reminders?: number };
 

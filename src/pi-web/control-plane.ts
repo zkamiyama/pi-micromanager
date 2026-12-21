@@ -1,4 +1,5 @@
 import {productionPolicy} from "../security/policy.js";
+import {RecoverySupervisor} from "../automation/recovery-supervisor.js";
 import {LocalMaintenance} from "../automation/local-maintenance.js";
 import {LOCAL_IMAGE_MAX_BASE64} from "../automation/local-image.js";
 import {LocalJournal} from "../automation/local-journal.js";
@@ -135,6 +136,9 @@ const plugin:PiWebServerPlugin={
   const startFlights=new Map<string,Promise<AutopilotRecord>>();
   const durable=new DurableRunHost({
     dataDirectory:host.dataDirectory,lifetimeSignal:host.lifetimeSignal,agents,ledger,
+    canNudge:binding=>automationReady&&supervisor.canNudge(binding),
+    onNudge:(binding,n)=>ledger.recovery.reminder(binding,n),
+    onStall:(binding,detail)=>supervisor.stall(binding,detail),
     finalContracts:binding=>{
       const workflow=store.get(binding.projectId,binding.orchestraWorkspaceId,binding.workflowId);
       const final=workflow.tasks[binding.taskId];
@@ -159,6 +163,8 @@ const plugin:PiWebServerPlugin={
     wake:binding=>scheduleAutopilot(binding.projectId,binding.orchestraWorkspaceId,
       binding.workflowId),
   });
+  const supervisor:RecoverySupervisor=new RecoverySupervisor({ledger,store,agents,permissions,durable,
+    dataDirectory:host.dataDirectory,signal:host.lifetimeSignal});
   const localPolicy=productionPolicy(host.dataDirectory)?.localRetention;
   const localJournal:LocalJournal|undefined=localPolicy?new LocalJournal({dataDirectory:host.dataDirectory,workflows:store,agents,ledger,host,
     policy:localPolicy,workspaces:()=>workspaces,
@@ -426,7 +432,11 @@ const plugin:PiWebServerPlugin={
   }
   async function restoreEnabledAutopilots():Promise<void>{
     for(const cfg of ledger.listEnabled()){
-      try{await reconcileWorkflow(cfg);}
+      try{
+        await reconcileWorkflow(cfg);
+        if(cfg.config.recovery&&ledger.recovery.interrupted(cfg))
+          ledger.setProgress(cfg,false,"Paused after interrupted recovery review. Inspect the original incident before resuming.");
+      }
       catch(error){
         ledger.setStatus(cfg.projectId,cfg.orchestraWorkspaceId,cfg.workflowId,false,
           "Paused on restart: "+String(error).slice(0,800));
@@ -447,6 +457,11 @@ const plugin:PiWebServerPlugin={
     });
   autopilot=new AutopilotEngine(store,agents,ledger,{
     ...executor,
+    reviewing:record=>supervisor.busy(record),
+    consult:(record,workflow,c)=>supervisor.consult(record,workflow,c),
+    counselResult:(record,workflow,c)=>supervisor.result(record,workflow,c),
+    exhaustedReport:(r,g,taskId,runId)=>supervisor.anomaly(r,g,"missing-qc",taskId,runId),
+    anomaly:(r,g,reason,taskId,runId)=>supervisor.anomaly(r,g,reason,taskId,runId),
     publish:(record,workflow)=>publisher.step(record,workflow),
     converge:(record,workflow)=>convergence.step(record,workflow),
     authorizeImplementation:(record,workflow,taskId,nextAttempt)=>{
@@ -1111,8 +1126,8 @@ const plugin:PiWebServerPlugin={
           }
           case "auto.status":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
-            store.get(p,o,workflowId);
-            return j(ledger.get(p,o,workflowId)??null);
+            const graph=store.get(p,o,workflowId),record=ledger.get(p,o,workflowId);
+            return j(record?supervisor.status(record,graph):null);
           }
           case "auto.configure":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
@@ -1158,12 +1173,16 @@ const plugin:PiWebServerPlugin={
             return j(agents.get(p,o,binding.sessionId!));
           }
           case "auto.start":{
-            const workflowId=id(object(ctx.input).workflowId);
+            const input=object(ctx.input),workflowId=id(input.workflowId);
+            if(input.expectedGeneration!==undefined&&input.expectedGeneration!==ledger.get(p,o,workflowId)?.generation)
+              throw Error("Autopilot generation changed. Refresh before starting.");
             return j(await startConfiguredAutopilot(p,o,workflowId,ctx.project.path));
           }
           case "auto.pause":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
             store.get(p,o,workflowId);
+            if(input.expectedGeneration!==undefined&&input.expectedGeneration!==ledger.get(p,o,workflowId)?.generation)
+              throw Error("Autopilot generation changed. Refresh before pausing.");
             ledger.setStatus(p,o,workflowId,false,"Paused by operator. Running Pi Sessions are not aborted.");
             const paused=ledger.get(p,o,workflowId)!;
             try{await publisher.cancelScheduled(paused);}catch(error){
@@ -1361,6 +1380,7 @@ const plugin:PiWebServerPlugin={
       // closing the ledger and Workflow/Run DBs. PI WEB has already cancelled
       // our lifetime signal, so hosted Pi operations fail closed if interrupted.
       const drained=autopilot?.stop();
+      await supervisor.close();
       const quickDrain=Promise.allSettled([...quickFlights.values()]);
       if(bootstrap)await bootstrap;
       if(drained)await drained;

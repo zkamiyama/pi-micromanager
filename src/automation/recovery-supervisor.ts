@@ -1,0 +1,183 @@
+import {setTimeout as sleep} from "node:timers/promises";
+import {internalRunId} from "../core/identifiers.js";
+import type {WorkflowStore} from "../core/store.js";
+import type {WorkflowInstance} from "../core/workflow.js";
+import type {AgentBinding,AgentRegistry} from "../runtime/registry.js";
+import type {DurableRunHost} from "../runtime/durable-runner.js";
+import type {StallDetail} from "../runtime/liveness.js";
+import {requestRecoveryAdvice} from "../runtime/recovery-model.js";
+import type {CounselRequest,CounselResult} from "./counsel.js";
+import {AutopilotLedger,StaleControlError,type AutopilotRecord} from "./ledger.js";
+import type {PermissionLedger} from "./permissions.js";
+import {recoveryRunId,recoveryHandoffs} from "./report-recovery.js";
+import {recoveryOutcomes,recoveryProofs} from "./recovery-outcomes.js";
+import {recoveryContext,recoveryPrompt,parseRecoveryPlan,type Incident,type Anomaly} from "./recovery-plan.js";
+
+interface Dependencies {
+  ledger:AutopilotLedger; store:WorkflowStore; agents:AgentRegistry;
+  permissions:Pick<PermissionLedger,"hasPending">;
+  dataDirectory:string; signal:AbortSignal;
+  durable:Pick<DurableRunHost,"liveness"|"assertProvedCompleted">;
+  request?:typeof requestRecoveryAdvice;
+  delay?:(signal:AbortSignal)=>Promise<void>;
+}
+const scope=(b:AgentBinding|AutopilotRecord)=>
+  [b.projectId,b.orchestraWorkspaceId,b.workflowId] as const;
+const rework=(c:CounselRequest):Incident=>({...c,reason:"rework"});
+const humanBarrier=(g:WorkflowInstance,id:string)=>g.amendments.some(a=>
+  a.targetTaskId===id&&a.status!=="cancelled"&&a.status!=="completed");
+
+/** Only the host can submit reminders, pause admission or pass a validated
+ * suggestion to the scheduler. The advisor has no workspace or mutation port. */
+export class RecoverySupervisor {
+  private readonly active=new Set<Promise<void>>();
+  private readonly reviewing=new Set<string>();
+  busy(r:AutopilotRecord) { return this.reviewing.has(JSON.stringify(scope(r))); }
+  private readonly stop=new AbortController();
+  private readonly signal:AbortSignal;
+  constructor(private readonly deps:Dependencies) {
+    this.signal=AbortSignal.any([deps.signal,this.stop.signal]);
+  }
+  async close() {
+    this.stop.abort();
+    await Promise.allSettled([...this.active]);
+  }
+  private assertCurrent(r:AutopilotRecord,g:WorkflowInstance,id:string) {
+    this.signal.throwIfAborted();
+    const {ledger,store,permissions}=this.deps;
+    ledger.assertCurrent(r);
+    if(!r.config.recovery||r.config.runtime!=="durable"||g.definition.id!==r.workflowId||
+      store.get(...scope(r)).revision!==g.revision||!g.tasks[id]||
+      g.tasks[id]?.status==="held"||humanBarrier(g,id)||permissions.hasPending(...scope(r)))
+      throw Error("Recovery requires an unchanged workflow without pending operator decisions");
+  }
+  canNudge(b:AgentBinding):boolean {
+    const {ledger,agents,store}=this.deps;
+    const r=ledger.get(...scope(b));
+    if(!r?.enabled||!r.config.recovery||!b.requestId.startsWith("auto:")||!b.sessionId||
+      b.phase!=="running"||b.abortRequested||ledger.report(b))return false;
+    const g=store.get(...scope(b)),task=g.tasks[b.taskId];
+    const current=agents.getRun(...scope(b),b.runId),job=ledger.findLaunch(b);
+    if(!task||task.spec.kind!=="implementation"||current?.sessionId!==b.sessionId||
+      current.phase!=="running"||current.abortRequested||current.taskId!==b.taskId||
+      !job||job.taskId!==b.taskId||job.workspaceId!==b.workspaceId||job.seat!==b.seat)return false;
+    try { this.assertCurrent(r,g,b.taskId); } catch { return false; }
+    if(job.kind==="implementation"&&b.seat==="implementer")return task.status==="running"&&
+      b.runId===internalRunId("impl",b.taskId,task.attempts);
+    if(job.kind!=="qc"||b.seat!=="qc"||task.status!=="awaiting_qc"||!task.pendingWork||
+      task.pendingWork.headSha!==job.headSha||task.pendingWork.attempt!==task.attempts)return false;
+    const qc=internalRunId("qc",b.taskId,task.attempts);
+    return b.runId===qc||b.runId===recoveryRunId(qc);
+  }
+  private async decide(r:AutopilotRecord,g:WorkflowInstance,i:Incident,live?:()=>boolean) {
+    const {ledger,agents,dataDirectory}=this.deps;
+    const check=()=>{
+      this.assertCurrent(r,g,i.taskId);
+      if(live&&!live())throw new StaleControlError();
+    };
+    check();
+    const policy=r.config.recovery!;
+    const known=agents.listWorkflow(...scope(r),"all");
+    const busy=known.filter(b=>!["sealed","settled","failed"].includes(b.phase));
+    if(busy.length>=(r.config.maxConcurrentRuns??Infinity)||
+      (i.role==="architect"&&busy.filter(b=>b.seat==="architect").length>=g.definition.maxParallelByRole.architect))
+      throw Error("Recovery requires a free workflow role and Run slot");
+    const prompt=recoveryPrompt(recoveryContext(r,g,known,i),i);
+    const key=JSON.stringify(scope(r));
+    if(this.reviewing.has(key))throw Error("Another recovery consultation is active");
+    const incidentId=ledger.recovery.claim(r,g,i);
+    this.reviewing.add(key);
+    try {
+      const text=await (this.deps.request??requestRecoveryAdvice)({
+        scope:r,role:i.role,incidentId,model:i.role==="architect"?r.config.models.architect:policy.supervisor,
+        prompt,signal:this.signal,dataDirectory,agents,assertAdmitted:check,
+      });
+      check();
+      const plan=parseRecoveryPlan(text,i);
+      ledger.recovery.finish(r,i,plan);
+      return plan;
+    } catch {
+      let current=true;
+      try { check(); } catch { current=false; }
+      ledger.recovery.finish(r,i,current?"failed":"stale");
+      if(!current)throw new StaleControlError();
+      throw Error("Recovery review unavailable or invalid. Inspect the task and model configuration.");
+    } finally { this.reviewing.delete(key); }
+  }
+  result(r:AutopilotRecord,g:WorkflowInstance,c:CounselRequest):CounselResult|undefined {
+    const saved=this.deps.ledger.recovery.lookup(r,rework(c));
+    if(!saved)return;
+    if(saved.status==="advise")return {action:"advise",advice:saved.advice};
+    if(saved.status==="pause"&&saved.generation===r.generation)return {action:"pause",advice:saved.advice};
+    // Start after an explicit stop acknowledges the pause. Never label a
+    // rejected, late or missing provider response as advice from that model.
+    if(saved.generation<r.generation&&r.enabled&&g.tasks[c.taskId])
+      return {action:"advise",source:"operator-resume",advice:"The owner resumed after a recovery stop. Reassess the original failed checks."};
+    throw Error("Unresolved recovery receipt. Review the task before explicitly resuming.");
+  }
+  async consult(r:AutopilotRecord,g:WorkflowInstance,c:CounselRequest):Promise<CounselResult> {
+    this.assertCurrent(r,g,c.taskId);
+    const cached=this.result(r,g,c);
+    if(cached)return cached;
+    const plan=await this.decide(r,g,rework(c));
+    if(plan.action==="wait")throw Error("Invalid implementation decision");
+    return {action:plan.action,advice:plan.advice};
+  }
+  async anomaly(r:AutopilotRecord,g:WorkflowInstance,reason:Anomaly,taskId:string,runId?:string) {
+    if(!r.config.recovery||g.tasks[taskId]?.status==="held"||humanBarrier(g,taskId))return;
+    const incident:Incident={role:"supervisor",reason,taskId,...(runId?{runId}:{})};
+    const {ledger}=this.deps;
+    if(ledger.recovery.lookup(r,incident))return;
+    const plan=await this.decide(r,g,incident);
+    ledger.setProgress(r,false,"Paused for supervisor review of "+taskId+". "+plan.advice);
+  }
+  stall(b:AgentBinding,detail:StallDetail) {
+    if(!this.canNudge(b))return;
+    const {ledger,store,durable}=this.deps;
+    const r=ledger.get(...scope(b))!,g=store.get(...scope(b));
+    const i:Incident={role:"supervisor",taskId:b.taskId,runId:b.runId,reason:detail.reason,reminders:detail.reminders};
+    if(ledger.recovery.lookup(r,i))return;
+    const silent=()=>this.canNudge(b)&&durable.liveness(b)?.lastProgressAt===detail.lastProgressAt;
+    const flight=(async()=>{
+      try {
+        const plan=await this.decide(r,g,i,silent);
+        if(plan.action==="wait"){
+          if(this.deps.delay)await this.deps.delay(this.signal);
+          else await sleep(180000,undefined,{signal:this.signal,ref:false});
+          this.signal.throwIfAborted();
+          ledger.assertCurrent(r);
+          const latest=durable.liveness(b);
+          const current=this.deps.agents.getRun(...scope(b),b.runId);
+          if(current?.sessionId===b.sessionId&&current&&["settled","sealed"].includes(current.phase)){
+            durable.assertProvedCompleted(current);
+            ledger.recovery.observation(r,i,true);
+            return;
+          }
+          if(!silent()){
+            if(latest&&latest.lastProgressAt>detail.lastProgressAt)ledger.recovery.observation(r,i,true);
+            return;
+          }
+          ledger.recovery.observation(r,i,false);
+          if(store.get(...scope(r)).revision!==g.revision){
+            ledger.setProgress(r,false,"Paused safely. The workflow changed while "+b.taskId+" remained silent.");
+            return;
+          }
+        }
+        if(silent())ledger.setProgress(r,false,"Paused after supervisor review of "+b.taskId+". "+plan.advice);
+      } catch(error) {
+        if(!this.signal.aborted&&!(error instanceof StaleControlError)&&silent())
+          ledger.setProgress(r,false,"Paused safely. Supervisor unavailable or at capacity for "+b.taskId);
+      }
+    })();
+    this.active.add(flight);
+    void flight.finally(()=>this.active.delete(flight)).catch(()=>{});
+  }
+  status(r:AutopilotRecord,g:WorkflowInstance) {
+    if(!r.config.recovery)return r;
+    const {ledger,agents,store,durable}=this.deps;
+    const known=agents.listWorkflow(...scope(r),"all");
+    const history=[...ledger.recovery.history(r),...recoveryHandoffs(ledger,known,Infinity)].sort((a,b)=>b.at-a.at);
+    return {...r,recoveryHistory:history.slice(0,100),
+      recoveryOutcomes:recoveryOutcomes(history,g,recoveryProofs(r,g,known,ledger,store,history,durable))};
+  }
+}
