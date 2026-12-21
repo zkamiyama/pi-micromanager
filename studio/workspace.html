@@ -2305,6 +2305,29 @@ SOFTWARE.
       max-height: 8em;
       overflow: auto;
     }
+    #memoryDialog {
+      width: min(580px, 96vw);
+      max-height: 92dvh;
+      overflow-wrap: anywhere;
+      background: var(--feed);
+    }
+    #memoryDialog button { min-height: 34px }
+    #memoryDialog p { margin: 6px 0; line-height: 1.5 }
+    #memoryDialog h2 { margin: 14px 0 6px; font-size: 14px }
+    #memoryDialog article { border-top: 1px solid var(--line); padding: 7px 0 }
+    #memoryDialog article .muted { font-size: 12px }
+    #memoryDialog .memoryEdit, #memoryDialog .memoryReview { color: var(--accent) }
+    #memoryDialog .memoryForget { color: var(--err) }
+    #memoryDialog fieldset { border: 0; margin: 0; padding: 0 }
+    #memoryForm { margin-top: 12px; padding: 10px; border-radius: 8px; background: var(--bar) }
+    #memoryForm textarea { margin: 7px 0; background: var(--bg); border: 1px solid #444c5f }
+    #memoryForm input { width: auto; accent-color: var(--accent) }
+    #memoryForm label { cursor: pointer }
+    #memorySave { padding: 0 14px }
+    @media (max-width: 600px) {
+      #memoryDialog button, #memoryForm label { min-height: 42px }
+      #memoryForm textarea { font-size: 16px }
+    }
     #piSetup {
       width: min(600px, 96vw);
       max-height: 94dvh;
@@ -2546,6 +2569,7 @@ SOFTWARE.
         ><span class="grow"></span
         ><button id="findEvidence" aria-label="Search evidence"><i data-i="search"></i></button
         ><button id="manageDag" aria-label="Manage DAG" disabled>Edit DAG</button
+        ><button id="memory" hidden aria-haspopup="dialog"><span id="memoryLabel">Memory</span></button
         ><button id="drafts" disabled aria-haspopup="dialog" aria-label="Drafts">
           Drafts <small id="draftState" role="status"></small></button
         ><button id="revisions" aria-label="Quality history">
@@ -2653,6 +2677,36 @@ SOFTWARE.
     </label>
     <p class="muted">Messages return to their original project or node. Review plans against current settings. Nothing sends or starts automatically.</p>
     <div id="draftList"></div>
+  </dialog>
+  <dialog id="memoryDialog" aria-labelledby="memoryTitle">
+    <div class="flex">
+      <b id="memoryTitle" class="grow"></b>
+      <button id="memoryClose"><i data-i="x"></i></button>
+    </div>
+    <p id="memoryHelp"></p>
+    <p class="muted" id="memoryPrivacy"></p>
+    <div class="actions">
+      <span id="memoryStatus" class="grow" role="status"></span>
+      <button id="memoryReload" class="outline" hidden></button>
+    </div>
+    <fieldset id="memoryPanel" disabled hidden>
+      <form id="memoryForm" autocomplete="off">
+        <div class="flex">
+          <label for="memoryText" id="memoryPrompt" class="grow"></label>
+          <small id="memoryCount"></small>
+        </div>
+        <p id="memorySource" class="muted" hidden></p>
+        <textarea id="memoryText" rows="3" maxlength="360" required spellcheck="false"></textarea>
+        <div class="actions">
+          <label class="flex"><input type="checkbox" id="memoryPinned" /><span id="memoryPinLabel"></span></label>
+          <span class="grow"></span>
+          <button type="button" id="memoryCancel" hidden></button>
+          <button class="primary" id="memorySave"></button>
+        </div>
+      </form>
+      <div id="memorySuggestions"></div>
+      <div id="memoryList"></div>
+    </fieldset>
   </dialog>
   <dialog id="piSetup" aria-labelledby="piTitle">
     <div class="flex">

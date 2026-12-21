@@ -18,18 +18,21 @@ export function withModelBudget(models:Models,admit:()=>void|ObserveUsage,maxOut
       return (...args:unknown[])=>{
         let observe:ObserveUsage|void=undefined;
         if(REQUESTS.has(property)){
-          if(describe&&["stream","streamSimple","complete","completeSimple"].includes(String(property))){
+          const hasContext=["stream","streamSimple","complete","completeSimple"].includes(String(property));
+          if(hasContext&&describe){
             const context=args[1] as Context;
             const prompt="Current host capabilities for this request. Respect all restrictions even if a tool is listed.\n"+
               JSON.stringify(describe(context));
             // Leave the stored transcript and the caller's tool list intact.
             args[1]={...(history?.(context)??context),systemPrompt:[context.systemPrompt,prompt].filter(Boolean).join("\n")};
+          }else if(hasContext&&history){
+            args[1]=history(args[1] as Context);
           }
           observe=admit();
           if(maxOutputTokens!==undefined){
             // Automatic diagnosis uses text-only SDK requests. Unsupported
             // request types cannot escape its finite output allowance.
-            if(!["stream","streamSimple","complete","completeSimple"].includes(String(property)))
+            if(!hasContext)
               throw new Error("Diagnostic model request kind is not bounded");
             const original=args[2];
             const options=original&&typeof original==="object"?original as Record<string,unknown>:{};

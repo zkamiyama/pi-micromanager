@@ -69,6 +69,14 @@ For real local work, follow [Studio setup and verification](docs/adr/0021-standa
 > **Current execution contract (ADR-0016):** host verification defaults to Linux Bubblewrap (`test.execution:"sandbox"`); there is no automatic privileged fallback. Final PR merges use synchronous exact-SHA REST requests rather than new deferred `--auto` reservations. `autoMerge:false` still observes a human merge. See [R01–R23 remediation](docs/AUDIT_REMEDIATION_R01_R23.md) for recovery, limits and migration.
 
 
+## Project memory
+
+Select a project in Studio and open **Memory**. Save a short convention, or review and edit a recent failed QC finding before saving it as a lesson. Use **Edit** to correct a note and **Delete** to stop retrieving it. Studio never promotes a conversation or QC result on its own.
+
+- **Always include** pins up to four notes. Pi Home gets up to six notes in total per request, including relevant word matches. Unpinned notes lose half their ranking weight every 30 days. After 90 days they remain in the list until you edit or delete them, and Home stops retrieving them.
+- Notes survive restarts and model changes for the same project and path. Studio keeps up to 128 notes of 360 characters each in plaintext SQLite under the private state directory. Keep secrets out.
+- Home can quote notes in replies or pass information to a separate Planner. Existing replies, transcripts and downstream work can retain that information after deletion. Check the selected provider before sending a request. [Retrieval, scope and verification](docs/adr/0033-project-memory.md)
+
 ## Home previews
 
 This checkout runs Studio independently. It no longer installs or registers a PI WEB plugin. The [alpha.6 release](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.6) predates this change. The new renderer ships with alpha.7. Keep any old plugin data separate.
