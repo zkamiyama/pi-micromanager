@@ -62,6 +62,23 @@ try {
   const waitSaved = () =>
     p.locator('#drafts[data-state="saved"]').waitFor({ state: "attached" });
   if (!live) {
+    await p.locator("#diagnostics").click();
+    await p.waitForSelector("#diagnosticData:not(:empty)");
+    assert.match(
+      await p.locator("#diagnosticData").textContent(),
+      /environment/,
+    );
+    const download = p.waitForEvent("download");
+    await p.locator("#diagnosticDownload").click();
+    const file = await download;
+    assert.equal(file.suggestedFilename(), "studio-diagnostics.zip");
+    assert.equal(
+      readFileSync(await file.path())
+        .subarray(0, 2)
+        .toString(),
+      "PK",
+    );
+    await p.locator("#diagnosticClose").click();
     await p.fill("#hubInput", "Private by default");
     await p.reload();
     await p.locator('#drafts[data-state="off"]').waitFor();

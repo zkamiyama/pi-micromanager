@@ -1810,7 +1810,7 @@ SOFTWARE.
     body.home main,
     body.home #tabs,
     body.home #task,
-    body.home nav .opts > *:not(#lang):not(.demo),
+    body.home nav .opts > *:not(#lang):not(.demo):not(#diagnostics),
     body.home nav .crumb i:not(:first-of-type) {
       display: none;
     }
@@ -2524,6 +2524,7 @@ SOFTWARE.
       ><button id="pending" aria-label="Approvals"></button
       ><button class="icon" id="panel" aria-label="Activity">
         <i data-i="panel-right"></i></button
+      ><button id="diagnostics" aria-label="Diagnostics" aria-haspopup="dialog" title="Diagnostics · 診断"><i data-i="activity"></i></button
       ><select id="lang" aria-label="Tooltip language">
         <option value="ja">JA</option>
         <option value="en">EN</option>
@@ -2735,6 +2736,16 @@ SOFTWARE.
     </section>
     <p id="piNotice" role="status"></p>
   </dialog>
+  <dialog id="diagnosticDialog" aria-labelledby="diagnosticTitle">
+    <div class="flex"><h2 class="grow" id="diagnosticTitle"></h2><button id="diagnosticClose"></button></div>
+    <p id="diagnosticNote"></p>
+    <p id="diagnosticStatus" role="status"></p>
+    <pre id="diagnosticData" tabindex="0" style="max-height:32vh;overflow:auto;background:#11141d;padding:12px;font-size:12px"></pre>
+    <div class="flex actions"><button id="diagnosticDownload" class="outline"></button><button id="diagnosticAsk" class="primary" disabled></button></div>
+    <p id="diagnosticAnswer" role="status"></p>
+    <button id="diagnosticDraft" hidden></button>
+  </dialog>
+  <script src="/diagnostics-ui.js"></script>
   <script src="/workspace.js"></script>
   <script src="/supervision-ui.js"></script>
   <script src="/home-ui.js"></script>

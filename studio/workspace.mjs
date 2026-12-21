@@ -1,3 +1,4 @@
+import { diagnosticHome } from "./diagnostic-home.mjs";
 import { homeDesk } from "./home.mjs";
 import { digest } from "../dist/automation/quality.js";
 import { searchWorkspace } from "./evidence.mjs";
@@ -256,7 +257,7 @@ function privateDir(path) {
   );
   return path;
 }
-export async function workspace(config, notify, planner) {
+export async function workspace(config, notify, planner, record) {
   const useAgy = config.agyPlanner !== undefined;
   const custom = planner;
   planner ??= useAgy
@@ -342,6 +343,7 @@ export async function workspace(config, notify, planner) {
           : {}),
       },
       notify,
+      (kind, detail) => record?.(kind, { ...detail, project: id }),
     );
     hosts.set(id, host);
   }
@@ -742,5 +744,9 @@ export async function workspace(config, notify, planner) {
     notify();
     return data ?? {};
   }
-  return { execute, close };
+  return {
+    execute, close,
+    diagnosticProjects: () => [...hosts.keys()],
+    diagnostics: diagnosticHome(() => homePlanner(""), consult),
+  };
 }

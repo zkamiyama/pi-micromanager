@@ -62,6 +62,7 @@ function execute({
 export async function localHost(
   { project, state, studioPlans, reporting, ...settings },
   notify,
+  record,
 ) {
   const root = realpathSync(project),
     packageRoot = realpathSync(fileURLToPath(new URL("..", import.meta.url)));
@@ -82,15 +83,48 @@ export async function localHost(
     throw Error("Keep the project, state and Studio installation separate");
   const controller = new AbortController(),
     signal = controller.signal;
+  async function observed(input) {
+    const start = Date.now();
+    const category = basename(input.file) === "git" ? "git" : "process";
+    try {
+      const result = await execute(input);
+      if (result.exitCode || Date.now() - start > 1000)
+        record?.("process.exit", {
+          category,
+          exit: result.exitCode,
+          ms: Date.now() - start,
+        });
+      return result;
+    } catch (error) {
+      record?.("host.error", { category, error, ms: Date.now() - start });
+      throw error;
+    }
+  }
   const host = {
     packageRoot,
     dataDirectory,
     lifetimeSignal: signal,
     settings: { productionSecurity },
-    logger: console,
-    execFile: execute,
+    logger: {
+      info: console.info,
+      warn(message, ...args) {
+        record?.("host.warn", {
+          error: new Error(message),
+          workflowId: args[0]?.workflowId,
+        });
+        console.warn(message, ...args);
+      },
+      error(message, ...args) {
+        record?.("host.error", {
+          error: new Error(message),
+          workflowId: args[0]?.workflowId,
+        });
+        console.error(message, ...args);
+      },
+    },
+    execFile: observed,
   };
-  const safe = { ...host, execFile: guardedHostExecution(execute, policy) };
+  const safe = { ...host, execFile: guardedHostExecution(observed, policy) };
   if (
     realpathSync(
       await gitValue(safe, root, ["rev-parse", "--show-toplevel"]),

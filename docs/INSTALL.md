@@ -150,3 +150,21 @@ Before stopping, check for running tasks and save any drafts. Press **Ctrl+C** a
 | Unsafe host model credential source | Check that your private Pi file is owned by you, has mode 0600, has no links and lives outside all managed paths. Its parent must be private against writes by others. |
 | Bubblewrap reports Operation not permitted | Check namespace support and host policy. Use a compatible Linux environment. Keep sandboxing enabled. |
 | Model unavailable | Check the exact provider and model with Pi as the same OS user. Update the configuration and restart. |
+
+### Collect evidence for a bug
+
+In multi-project Studio, open **Diagnostics** next to the language selector. Choose **Download workspace ZIP** while the issue is recent. This step stays local. Record the approximate time, the last action, what you expected and what you saw. These details help distinguish a broken workflow from an intentional pause.
+
+If Studio cannot start, use the configured `state` directory and a new output filename. This also works for single-project Studio. The collector runs with Node alone, without the Studio build or model credentials.
+
+```sh
+npm run diagnostics -- /absolute/path/to/state /private/path/incident.zip
+```
+
+**Review the archive before sharing.** It covers multiple projects. The CLI also scans retained project directories. Commit hashes, stable hashed identifiers, timing, resource use and workflow structure may reveal sensitive information. Keep the ZIP outside repositories. Never send a state directory, account file or private Studio URL.
+
+Start with `summary.md` and `diagnostics.json`. Check missing sources and dropped events before drawing conclusions. Follow an action from a click to its API request in `timeline.jsonl`. Use the trace for related server events and the workflow, task and run references for database records. The databases are read separately, so repeat the export if a delivery appears to be in flight.
+
+To consult Home, review the smaller excerpt and the named workspace planner in **Diagnostics**. **Send excerpt for diagnosis** may incur model charges. Reopen the dialog if the five-minute preview expires, another preview replaces it or the planner changes. **Draft repair request** fills an empty Home composer. Check the target repository and proposed test before sending. Diagnosis grants no execution or approval rights.
+
+Studio keeps two local log segments of up to 256 KiB each in the private state directory. Browser events are rate-limited and may be lost if the tab closes during an outage. The export samples recent records with row and size limits. It excludes raw exception messages, request bodies, prompts, source code, test output, access keys and model reasoning. A hard crash before startup or a full disk can leave gaps. See [diagnostic boundaries](adr/0024-diagnostics.md).

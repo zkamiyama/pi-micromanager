@@ -1657,10 +1657,14 @@ async function api(op, input = {}, keepalive = false) {
     method: "POST",
     headers: {
       Authorization: "Bearer " + token,
+      ...(window.studioClick ? { "x-studio-action": window.studioClick } : {}),
       "Content-Type": "application/json",
     },
     body: JSON.stringify(input),
     keepalive,
+  }).catch((error) => {
+    window.reportStudioFailure?.(op);
+    throw error;
   });
   if (res.status === 403) throw Error("Reopen the private Studio URL.");
   const data = await res.json();
@@ -2818,6 +2822,7 @@ async function poll() {
 poll();
 setInterval(poll, 3000);
 const socket = new WebSocket("ws://" + location.host + "/events");
+socket.addEventListener("close", () => window.reportStudioFailure?.());
 socket.onopen = () => socket.send(token);
 let debounce;
 socket.onmessage = () => {

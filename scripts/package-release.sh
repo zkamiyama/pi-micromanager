@@ -20,6 +20,7 @@ test -s dist/micromanager-demo.html
 test -s dist/pi-web/server.js
 test -z "$(find "$stage" dist -type l -print -quit)"
 cp -R dist "$stage/$name/"
+git rev-parse HEAD > "$stage/$name/BUILD_COMMIT"
 (cd "$stage" && zip -q -r "$name.zip" "$name" && unzip -tq "$name.zip")
 mv "$stage/$name.zip" "$output/"
 (cd "$output" && sha256sum "$name.zip" > SHA256SUMS && sha256sum -c SHA256SUMS)
