@@ -50,6 +50,14 @@ export function projectProfile(config, project) {
           (effort === undefined ||
             ["minimal", "low", "medium", "high", "xhigh"].includes(effort)),
       );
+      if (config.models[model].provider === "agy") {
+        ok(
+          config.agyWorker &&
+            config.models[model].model === "default" &&
+            (k === "implementer" || k === "qc"),
+        );
+        return [k, { ...config.models[model] }];
+      }
       return [k, { ...config.models[model], ...(effort ? { effort } : {}) }];
     }),
   );

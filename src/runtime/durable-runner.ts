@@ -1,3 +1,5 @@
+import {agyModels} from "./agy-model.js";
+import {validateAgyWorker} from "../security/agy-worker.js";
 import {agentInstructions} from "../automation/quality.js";
 /** Pi Durable one-shot sessions. Runtime success is proved from committed input
  * outcomes, not merely from an idle Harness or a model-authored report. */
@@ -159,11 +161,16 @@ export class DurableRunHost {
     if(!this.modelsPromise)this.modelsPromise=createDurableModels(authFile).catch(error=>{this.modelsPromise=undefined;throw error;});
     return this.modelsPromise;
   }
-  private async validatedModels(model:ModelProfile):Promise<Models>{
+  private async validatedModels(model:ModelProfile,kind:DurableKind):Promise<Models>{
     const levels=new Set(["off","minimal","low","medium","high","xhigh","max"]);
     if(model.effort!==undefined&&!levels.has(model.effort))throw new Error("Unsupported Pi Durable thinking level: "+model.effort);
     const production=productionPolicy(this.options.dataDirectory);
     if(production)assertProductionModel(production,model);
+    if(model.provider==="agy"){
+      if(production?.mode!=="local-owner"||!production.agyWorker||model.model!=="default"||
+        (kind!=="implementation"&&kind!=="qc"))throw Error("Antigravity worker role not admitted");
+      return agyModels(validateAgyWorker(production.agyWorker,[...production.projectRoots,this.options.dataDirectory]));
+    }
     const models=await this.configuredModels();
     if(!models.getModel(model.provider,model.model))throw new Error("Pi Durable model is not in the configured Pi catalog: "+model.provider+"/"+model.model);
     if(!this.options.models){
@@ -213,7 +220,7 @@ export class DurableRunHost {
     const found=this.active.get(sid);if(found&&!found.closed)return found;
     const opening=this.opening.get(sid);if(opening)return opening;
     const future=(async()=>{
-      const models=await this.validatedModels(model);
+      const models=await this.validatedModels(model,kind);
       if(this.closing)throw new Error("Durable host shutting down during open");
       const contract=this.safetyContract(r,canonical,kind,model,Date.parse(binding.createdAt));
       const record=this.safety.reserve(key,contract.fingerprint,contract.limits,Date.parse(binding.createdAt));
@@ -389,7 +396,7 @@ export class DurableRunHost {
     if(this.closing)throw new Error("Durable host shutting down");
     if(this.options.agents.getRun(r.projectId,r.orchestraWorkspaceId,r.workflowId,r.runId))
       throw new Error("Durable Run already reserved; reconcile, never replay blindly");
-    await this.validatedModels(spec.model);
+    await this.validatedModels(spec.model,spec.kind);
     if(this.closing)throw new Error("Durable host shutting down");
     spec.assertAdmitted?.();
     if(!spec.prompt.trim()||spec.prompt.length>16000||!isAbsolute(spec.cwd)||realpathSync(spec.cwd)!==resolve(spec.cwd))

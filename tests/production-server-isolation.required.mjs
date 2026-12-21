@@ -1,3 +1,4 @@
+import "./agy-worker.test.mjs";
 // Isolation tests are intentionally absent from the portable test glob.
  // They execute unconditionally, without skip or fallback, in the required
  // successful-isolation CI job on a host supporting real Linux namespaces.

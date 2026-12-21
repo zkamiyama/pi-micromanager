@@ -1,5 +1,6 @@
 import { projectProfile, normalizeStep } from "./profiles.mjs";
 import { randomUUID } from "node:crypto";
+import { validateAgyWorker } from "../dist/security/agy-worker.js";
 import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
@@ -239,6 +240,10 @@ export async function workspace(config, notify, planner = planWithPi) {
     roots.size || base,
     "Configure at least one project or a creation root",
   );
+  const worker =
+    config.agyWorker === undefined
+      ? undefined
+      : validateAgyWorker(config.agyWorker, paths);
   if (config.modelAuthFile) validateModelAuthFile(config.modelAuthFile, paths);
   async function mount(id) {
     const host = await localHost(
@@ -246,6 +251,7 @@ export async function workspace(config, notify, planner = planWithPi) {
         project: roots.get(id),
         state: privateDir(join(state, "host-" + id)),
         models: config.models,
+        ...(worker ? { agyWorker: worker } : {}),
         publication: [],
         localRetention: { autoReclaimWorktrees: false },
         ...(config.modelAuthFile

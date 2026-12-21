@@ -12,6 +12,24 @@ Manage Pi agents across Git repositories, follow their work in a live graph and 
 | Connect existing repositories | [Workspace configuration](docs/INSTALL.md#use-your-own-repositories) |
 | Use the PI WEB plugin | [Plugin installation](#development) |
 
+## Antigravity CLI workers (experimental)
+
+In a multi-project workspace, authenticate a trusted `agy` interactively first. Set `agyWorker` to its canonical absolute executable path outside Studio, repositories and state. Append `{"provider":"agy","model":"default"}` to the existing `models` array. If this is entry 1 (the second model), the following workspace fragment selects it for implementation and keeps review on the first Pi model. Reverse the indexes for Antigravity QC. Leave planner and architect on Pi.
+
+```json
+{
+  "agyWorker": "/home/owner/.local/bin/agy",
+  "defaults": {
+    "requireDistinctQc": true,
+    "roles": { "implementer": { "model": 1 }, "qc": { "model": 0 } }
+  }
+}
+```
+
+The trusted CLI runs as the local owner outside the sandbox. Each turn starts a separate tool-free agent and sends system instructions, messages, tool definitions and results, potentially including source code, to Antigravity. Its account, default model, retention and billing apply. Pi reasoning settings do not select the CLI model. Numeric SDK rate placeholders do not measure CLI charges. Distinct profiles cannot guarantee different underlying models.
+
+The [CLI](https://antigravity.google/docs/cli/headless/) must emit an initial request-review event with an empty tool list before receiving input. Native tools and unsupported versions fail closed. Pi Durable validates each proposed action, applies the existing sandbox and approval policy, and gives review sessions read-only tools. Test the account on a disposable repository before regular use.
+
 ## Multi-project Studio
 
 On Linux or WSL, install Node.js 22.19+, Git, Bubblewrap and Pi. Run `npm ci` and `npm run build`. Sign in with Pi and adapt [workspace.json](examples/workspace.json) to your own absolute paths. Start with `npm run studio -- /absolute/path/to/workspace.json` and open the private URL printed in the terminal. Keep the fragment secret.
