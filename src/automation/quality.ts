@@ -95,6 +95,10 @@ export function parseQuality(value: unknown): Quality {
   valid(q.version === undefined || q.version === version);
   return { ...data, version };
 }
+export function regressionPath(tdd:Quality["tdd"],w:string,taskId:string,attempt:number){
+  const key = digest(JSON.stringify([w, taskId, attempt])).slice(0, 16);
+  return tdd==="node"?"test/mm-"+key+".test.mjs":tdd==="python"?"test_mm_"+key+".py":"";
+}
 export function makeContract(
   q: Quality,
   w: string,
@@ -102,13 +106,7 @@ export function makeContract(
   attempt: number,
   kind: string,
 ): Contract {
-  const key = digest(JSON.stringify([w, s.id, attempt])).slice(0, 16);
-  const testFile =
-    q.tdd === "node"
-      ? "test/mm-" + key + ".test.mjs"
-      : q.tdd === "python"
-        ? "test_mm_" + key + ".py"
-        : "";
+  const testFile=regressionPath(q.tdd,w,s.id,attempt);
   const count = s.acceptanceCriteria?.length ?? 0;
   valid(count >= 2 && count <= 7);
   const instructions =

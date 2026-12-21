@@ -102,6 +102,13 @@ export function assertProductionConfig(policy:ProductionPolicy,config:unknown,de
   if(config.recovery!==undefined){
     if(!object(config.recovery)||!object(config.recovery.supervisor)||
       config.recovery.supervisor.provider==="agy")throw Error("Invalid recovery supervisor");
+    if(config.recovery.cascade!==undefined){
+      if(!Array.isArray(config.recovery.cascade))throw Error("Invalid cascade");
+      for(const model of config.recovery.cascade){
+        if(!object(model)||model.provider==="agy")throw Error("Invalid cascade advisor");
+        assertProductionModel(policy,{provider:text(model.provider,120),model:text(model.model,160)});
+      }
+    }
     const supervisor=config.recovery.supervisor;
     assertProductionModel(policy,{provider:text(supervisor.provider,120),model:text(supervisor.model,160)});
   }

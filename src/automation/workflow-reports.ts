@@ -407,7 +407,9 @@ export function reportCommand(
     };
   if (choice === "resume") return { operation: "auto.start", input: expected };
   const action =
-    choice === "extend" && post.rounds !== undefined && post.taskId
+    ["continue","reset-qc","reset-all","rethink"].includes(choice) && post.taskId && post.options.some(o=>o.id===choice)
+      ? {type:"resolve_cascade",taskId:post.taskId,decision:choice}
+      : choice === "extend" && post.rounds !== undefined && post.taskId
       ? {
           type: "extend_qc_budget",
           taskId: post.taskId,

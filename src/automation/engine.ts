@@ -1,3 +1,4 @@
+import {checkedVerdict} from "../core/cascade.js";
 import {criticalOrder,mayDispatch} from "../core/parallel.js";
 /** Durable DAG-to-Pi dispatcher. No unverified model prose advances a Task. */
 import { canStartRole, contestFor, sidelined, settledComparison, canPropagate } from "../core/future-plan.js";
@@ -9,7 +10,7 @@ import { AgentRegistry, type AgentBinding, type Seat } from "../runtime/registry
 import { StaleControlError, AutopilotLedger, type AutopilotConfig, type ModelProfile, type AutopilotRecord } from "./ledger.js";
 
 import {digest,makeContract,protocol,type Contract} from "./quality.js";
-import { checkedCounsel, counselRequest, markFailure, writerAdvice, type CounselRequest, type CounselResult } from "./counsel.js";
+import { cascadeContract, checkedCounsel, counselRequest, markFailure, writerAdvice, type CounselRequest, type CounselResult } from "./counsel.js";
 import {acknowledgeQc,assertDurableReview,assertRecoveryJob,assertReviewIdentity,missingQc,recoveryJob,recoveryRunId} from "./report-recovery.js";
 import type {Anomaly} from "./recovery-plan.js";
 import { finalMergeShas } from "./final-sources.js";
@@ -628,7 +629,9 @@ export class AutopilotEngine {
           return;
         }
       }
-      this.act(record,current,{type:"start",taskId:next.taskId},
+      const cascade=current.tasks[next.taskId]!.spec.kind==="implementation"?
+        cascadeContract(record.config):undefined;
+      this.act(record,current,{type:"start",taskId:next.taskId,...(cascade?{cascade}:{})},
         internalCommandId("auto:start:"+workflowId+":"+next.taskId+":"+
           (current.tasks[next.taskId]!.attempts+1)));
       return;
@@ -699,7 +702,9 @@ export class AutopilotEngine {
           native:true,attempt:task.attempts,
           scope:digest(JSON.stringify([current.definition.permissions,this.port.policyFingerprint?.(),
             record.config.quality,record.config.test,requiredAncestors])),
-          ...(repeatedFailure(task,known,this.ledger)?{reset:true}:{})
+          ...((task.cascade ? task.cascade.permit===task.attempts&&
+            (task.cascade.reset==="reset-all"||task.cascade.reset==="reset-qc"&&next.kind==="qc")
+            :repeatedFailure(task,known,this.ledger))?{reset:true}:{})
         }:undefined;
       await this.launch({projectId:p,orchestraWorkspaceId:o,workflowId,
         ...(dialogue?{dialogue,inputs:task.spec.dependsOn.flatMap(d=>{
@@ -776,6 +781,10 @@ export class AutopilotEngine {
     }
     const exhaustedQc=Object.values(current.tasks).find(t=>t.status==="needs_human"&&!contestFor(current,t.spec.id));
     if(exhaustedQc){
+      if(exhaustedQc.cascade&&exhaustedQc.attempts>=exhaustedQc.cascade.limit){
+        this.ledger.setProgress(record,false,"Cascade exhausted for "+exhaustedQc.spec.id+". Owner review required.");
+        return;
+      }
       this.ledger.setProgress(record,false,"QC budget exhausted for "+exhaustedQc.spec.id+
         "; inspect frozen evidence and explicitly extend budget or request diagnosis");
       return;
@@ -944,7 +953,7 @@ export class AutopilotEngine {
         throw Error("Incomplete criterion review");
       const modelVerdict=report!.kind==="qc"?report!.verdict:"inconclusive";
       terminal=verify.testsPassed||verify.testsCompleted===true;
-      const verdict=!verify.testsPassed?"fail":modelVerdict;
+      const verdict=checkedVerdict(verify.testsPassed,modelVerdict);
       action={type:"qc_finalized",taskId:task.spec.id,runId:binding.runId,
         headSha:pending.headSha,criteriaRevision:pending.criteriaRevision,
         attempt:pending.attempt,verdict,

@@ -120,6 +120,11 @@ try {
     await run("mm_git_commit", { message: "coverage only" });
     assert.equal((await verifyQuality(retry, true, signal)).passed, true);
     assert.equal((await verifyQuality(retry, false, signal)).passed, false);
+    writeFileSync(join(root,file),body+"\n");
+    await assert.rejects(verifyQuality(retry,true,signal),/Prior regression/);
+    rmSync(join(root,file));
+    await assert.rejects(verifyQuality(retry,true,signal),/regression/);
+    writeFileSync(join(root,file),body);
     await assert.rejects(
       verifyQuality(
         {

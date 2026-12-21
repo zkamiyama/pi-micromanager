@@ -909,7 +909,7 @@ const plugin:PiWebServerPlugin={
             const running=ledger.get(p,o,workflowId)?.enabled===true;
             const automatedRuns=agents.hasAutomatedRun(p,o,workflowId);
             if((running||automatedRuns)&&
-              !["request_intervention","cancel_amendment","resume_after_diagnosis","extend_qc_budget"].includes(action.type))
+              !["request_intervention","cancel_amendment","resume_after_diagnosis","extend_qc_budget","resolve_cascade"].includes(action.type))
               throw new WorkflowError("autopilot_owns_transition",
                 "Autopilot owns real Task/QC transitions; simulation commands cannot overwrite its history");
             if ((action.type === "request_intervention" || action.type === "arm_diagnosis") &&
@@ -919,7 +919,7 @@ const plugin:PiWebServerPlugin={
                 ? action.agents.length + 1 : 5;
               assertFinalizationCapacity(store.get(p,o,workflowId), incoming);
             }
-            if(action.type==="extend_qc_budget"&&(running||agents.hasUnsealedAutomatedRun(p,o,workflowId)))
+            if((action.type==="extend_qc_budget"||action.type==="resolve_cascade")&&(running||agents.hasUnsealedAutomatedRun(p,o,workflowId)))
               throw new Error("Pause and reconcile unsealed Runs before extending a QC budget");
             if(!Number.isSafeInteger(input.expectedRevision))throw new WorkflowError("invalid_revision","Expected revision required");
             const next=store.act(p,o,workflowId,input.expectedRevision as number,

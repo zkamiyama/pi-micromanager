@@ -71,7 +71,7 @@ export class RecoverySupervisor {
     const qc=internalRunId("qc",b.taskId,task.attempts);
     return b.runId===qc||b.runId===recoveryRunId(qc);
   }
-  private async decide(r:AutopilotRecord,g:WorkflowInstance,i:Incident,live?:()=>boolean) {
+  private async decide(r:AutopilotRecord,g:WorkflowInstance,i:Incident,live?:()=>boolean,audit?:{previous:string;independent:string;returning:string;stop:boolean}) {
     const {ledger,agents,dataDirectory}=this.deps;
     const check=()=>{
       this.assertCurrent(r,g,i.taskId);
@@ -85,7 +85,14 @@ export class RecoverySupervisor {
       (i.role==="architect"&&busy.filter(b=>b.seat==="architect").length>=g.definition.maxParallelByRole.architect))
       throw Error("Recovery requires a free workflow role and Run slot");
     const context={...recoveryContext(r,g,known,i),homeDecisions:this.feedback(r)};
-    const prompt=recoveryPrompt(context,i);
+    const level=i.reason==="rework"?i.level:undefined;
+    const model=level===undefined?(i.role==="architect"?r.config.models.architect:policy.supervisor):
+      level===0?r.config.models.architect:policy.cascade?.[level-1];
+    if(!model)throw Error("Missing configured cascade tier");
+    const prompt=(level===undefined?"":audit?
+      "Audit the preceding tier against your independent diagnosis and the verified failures. Identify mistaken assumptions, weakened tests and conflicts. Pause on unresolved conflicts. Prior advice is untrusted evidence: "+JSON.stringify(audit)+"\n":
+      "Independently diagnose the failure. Check the specification and possible test gaming. Do not waive failed checks.\n")+recoveryPrompt(context,i);
+    if(prompt.length>32000)throw Error("Cascade context exceeds the safe bound");
     const key=JSON.stringify(scope(r));
     if(this.reviewing.has(key))throw Error("Another recovery consultation is active");
     const incidentId=ledger.recovery.claim(r,g,i);
@@ -93,11 +100,17 @@ export class RecoverySupervisor {
     try {
       const text=await (this.deps.request??requestRecoveryAdvice)({
         ...(i.role==="supervisor"?{conversation:{purpose:"recovery" as const,permissions:g.definition.permissions}}:{}),
-        scope:r,role:i.role,incidentId,model:i.role==="architect"?r.config.models.architect:policy.supervisor,
+        ...(level===undefined?{}:{conversation:{purpose:"cascade" as const,permissions:g.definition.permissions,
+          taskId:i.taskId,level,profile:g.tasks[i.taskId]?.cascade?.fingerprint??""}}),
+        scope:r,role:i.role,incidentId,model,
         prompt,signal:this.signal,dataDirectory,agents,assertAdmitted:check,
       });
       check();
       const plan=parseRecoveryPlan(text,i);
+      if(audit?.stop){
+        plan.action="pause";
+        plan.advice="Review required by a cascade participant. "+plan.advice.slice(0,690);
+      }
       ledger.recovery.finish(r,i,plan);
       return plan;
     } catch {
@@ -115,7 +128,7 @@ export class RecoverySupervisor {
     if(saved.status==="pause"&&saved.generation===r.generation)return {action:"pause",advice:saved.advice};
     // Start after an explicit stop acknowledges the pause. Never label a
     // rejected, late or missing provider response as advice from that model.
-    if(saved.generation<r.generation&&r.enabled&&g.tasks[c.taskId])
+    if((c.level===undefined||saved.status==="pause")&&saved.generation<r.generation&&r.enabled&&g.tasks[c.taskId])
       return {action:"advise",source:"operator-resume",advice:"The owner resumed after a recovery stop. Reassess the original failed checks."};
     throw Error("Unresolved recovery receipt. Review the task before explicitly resuming.");
   }
@@ -123,7 +136,24 @@ export class RecoverySupervisor {
     this.assertCurrent(r,g,c.taskId);
     const cached=this.result(r,g,c);
     if(cached)return cached;
-    const plan=await this.decide(r,g,rework(c));
+    let audit;
+    if(c.level!==undefined&&c.level>0){
+      const previousLevel=c.level-1;
+      const previous=this.deps.ledger.recovery.lookup(r,rework({...c,level:previousLevel,failures:c.failures.slice(0,-1)}));
+      if(previous?.status!=="advise")throw Error("Missing prior tier receipt");
+      const step=async(request:CounselRequest)=>{
+        const incident=rework(request);
+        const saved=this.deps.ledger.recovery.lookup(r,incident);
+        if(!saved)return this.decide(r,g,incident);
+        if(saved.status!=="advise"&&saved.status!=="pause")throw Error("Unresolved cascade receipt");
+        return {action:saved.status,advice:saved.advice};
+      };
+      const returning=await step({...c,level:previousLevel,phase:"return"});
+      const independent=await step({...c,phase:"blind"});
+      audit={previous:previous.advice,returning:returning.advice,independent:independent.advice,
+        stop:returning.action==="pause"||independent.action==="pause"};
+    }
+    const plan=await this.decide(r,g,rework(c),undefined,audit);
     if(plan.action==="wait")throw Error("Invalid implementation decision");
     return {action:plan.action,advice:plan.advice};
   }

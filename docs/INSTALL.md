@@ -1,17 +1,17 @@
 # Install and run Studio
 
-These steps target [v0.1.0-alpha.3](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.3). Studio runs locally for one owner. It can run without a PI WEB server. For the separate plugin, see [Development](../README.md#development).
+These steps target [v0.1.0-alpha.4](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.4). Studio runs locally for one owner. It can run without a PI WEB server. For the separate plugin, see [Development](../README.md#development).
 
 ## Open the offline demo
 
-Download both [pi-micromanager-0.1.0-alpha.3.zip](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.3/pi-micromanager-0.1.0-alpha.3.zip) and [SHA256SUMS](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.3/SHA256SUMS) into one directory. The built ZIP contains the demo. GitHub's automatic source archives require a build.
+Download both [pi-micromanager-0.1.0-alpha.4.zip](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.4/pi-micromanager-0.1.0-alpha.4.zip) and [SHA256SUMS](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.4/SHA256SUMS) into one directory. The built ZIP contains the demo. GitHub's automatic source archives require a build.
 
 On Linux or WSL, run these commands in the download directory. Continue only if the checksum prints **OK**.
 
 ```sh
 sha256sum -c SHA256SUMS
-unzip pi-micromanager-0.1.0-alpha.3.zip
-cd pi-micromanager-0.1.0-alpha.3
+unzip pi-micromanager-0.1.0-alpha.4.zip
+cd pi-micromanager-0.1.0-alpha.4
 ```
 
 Open `dist/micromanager-demo.html` in a browser. Choose **作業を開始**, **テスト合格**, then **QC 合格**. Inspect the graph in **Workflow** and the event in **Journal**. Everything is simulated. Reloading clears the demo.
@@ -21,7 +21,7 @@ Open `dist/micromanager-demo.html` in a browser. Choose **作業を開始**, **�
 Use Linux or WSL 2 with Node.js 22.19 or later and npm. Under WSL keep the installation and projects in the Linux filesystem under your home directory. If you already extracted the ZIP there, skip the clone.
 
 ```sh
-git clone --branch v0.1.0-alpha.3 https://github.com/zkamiyama/pi-micromanager.git
+git clone --branch v0.1.0-alpha.4 https://github.com/zkamiyama/pi-micromanager.git
 cd pi-micromanager
 ```
 
@@ -168,3 +168,24 @@ Start with `summary.md` and `diagnostics.json`. Check missing sources and droppe
 To consult Home, review the smaller excerpt and the named Home model in **Diagnostics**. **Send excerpt for diagnosis** may incur model charges. Reopen the dialog if the five-minute preview expires, another preview replaces it or the planner changes. **Draft repair request** fills an empty Home composer. Check the target repository and proposed test before sending. Diagnosis grants no execution or approval rights.
 
 Studio keeps two local log segments of up to 256 KiB each in the private state directory. Browser events are rate-limited and may be lost if the tab closes during an outage. The export samples recent records with row and size limits. It excludes raw exception messages, request bodies, prompts, source code, test output, access keys and model reasoning. A hard crash before startup or a full disk can leave gaps. See [diagnostic boundaries](adr/0024-diagnostics.md).
+
+### Optional cascade review
+
+For new Studio assignments, merge this example into workspace defaults. Replace all indices with entries from your own Pi model list. Choose an Architect distinct from QC and enable the Supervisor. Model selection stays explicit.
+
+```json
+{
+  "defaults": {
+    "roles": {
+      "qc": {"model": 0},
+      "architect": {"model": 1},
+      "supervisor": {"model": 1}
+    },
+    "architectAfter": 3,
+    "cascade": [{"model": 2, "effort": "high"}, {"model": 3}],
+    "attempts": 8
+  }
+}
+```
+
+The Architect advises after three failed attempts. The next two failures trigger independent audits. After six unsuccessful attempts Home asks for a decision. Two attempts remain for individual owner-authorized retries. Choose one to three auditors. With cascade enabled the default lifetime cap is ten. The usual Supervisor failure threshold is replaced by the audit sequence. Stalled handoffs still use the Supervisor. Extra calls and automatic compaction can incur charges. Omit cascade to retain ordinary recovery. See [review rules and limits](adr/0030-cascade.md).

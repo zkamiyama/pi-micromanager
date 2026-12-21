@@ -231,6 +231,7 @@ export async function openStudio(config, port = 0) {
             "resume_after_diagnosis",
             "cancel_amendment",
             "extend_qc_budget",
+            "resolve_cascade",
           ].includes(i.action?.type)
         )
           throw Error("Simulation is disabled");

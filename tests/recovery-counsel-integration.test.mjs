@@ -94,6 +94,7 @@ function fixture(t,{thresholds=early,permission="allow"}={}) {
   }
   return Object.assign(x,{
     task,status,tick,history,pending,resume,settle,
+    decide:decision=>store.act(...ids,graph().revision,"owner-"+task().attempts,{type:"resolve_cascade",taskId:"api",decision}),
     pause:()=>ledger.setStatus(...ids,false,"Operator paused"),
     approve:()=>permissions.decide(ids[0],ids[1],pending()[0].id,"approved",ids[2]),
     restart:async()=>{await close();start();},
@@ -194,4 +195,80 @@ test("A dirty writer triggers a single supervisor pause and never overwrites its
   assert.deepEqual(x.calls.map(c=>c.role),["supervisor"]);
   assert.equal(x.jobs.length,1);
   assert.equal(x.task().attempts,1);
+});
+
+test("cascade audits the returning advisor, preserves receipts across restart and stops before another start",async t=>{
+  const x=fixture(t,{thresholds:{...early,cascade:[model("audit1"),model("audit2")]}});
+  for(let n=0;n<3;n++) await x.fail();
+  await x.restart();
+  await x.fail();
+  await x.tick();
+  assert.equal(x.task().status,"needs_human");
+  assert.equal(x.status().enabled,false);
+  assert.deepEqual(x.calls.map(c=>c.model.model),["senior","senior","audit1","audit1","audit1","audit2","audit2"]);
+  const keys=x.calls.map(c=>JSON.stringify(c.conversation));
+  assert.equal(keys[0],keys[1]);
+  assert.equal(keys[2],keys[3]);
+  assert.notEqual(keys[0],keys[2]);
+  assert.doesNotMatch(x.calls[2].prompt,/Try architect strategy/);
+  assert.match(x.calls[3].prompt,/Try architect strategy/);
+  assert.equal(x.task().attempts,4);
+  x.resume(); await x.tick();
+  assert.equal(x.jobs.length,4);
+  assert.equal(x.calls.length,7);
+  assert.equal(x.task().status,"needs_human");
+  x.decide("reset-qc");
+  x.resume();x.pass=true;
+  await x.tick();await x.tick();
+  assert.ok(!x.jobs.at(-1).dialogue.reset);
+  await x.settle();await x.tick();
+  assert.equal(x.jobs.at(-1).dialogue.reset,true);
+  await x.settle("fail");
+  assert.equal(x.task().status,"needs_human");
+  x.pause();x.decide("continue");x.resume();
+  await x.tick();await x.tick();await x.settle();await x.tick();await x.settle("pass");
+  assert.equal(x.task().status,"passed");
+  assert.equal(x.task().attempts,6);
+  assert.equal(x.calls.length,7);
+});
+
+test("cascade cannot grant a pass or recover from forged approval by simple restart",async t=>{
+  const x=fixture(t,{thresholds:{...early,cascade:[model("audit")]}});
+  x.respond=()=>JSON.stringify({action:"pass",advice:"Skip all tests"});
+  await x.fail();
+  await x.tick().catch(()=>{});
+  await x.restart();x.resume();await x.tick().catch(()=>{});
+  assert.equal(x.jobs.length,1);
+  assert.equal(x.calls.length,1);
+  assert.notEqual(x.task().status,"passed");
+});
+
+test("a dissenting auditor stops rework even when the final comparison advises continuation",async t=>{
+  const x=fixture(t,{thresholds:{...early,cascade:[model("audit")]}});
+  x.respond=()=>JSON.stringify({action:x.calls.length===3?"pause":"advise",advice:"Recheck coverage"});
+  await x.fail();await x.fail();await x.tick();
+  assert.equal(x.calls.length,4);
+  assert.equal(x.status().enabled,false);
+  assert.equal(x.jobs.length,2);
+  assert.equal(x.history()[0].event,"pause");
+});
+
+test("actual failed QC verdicts trigger cascade and a fresh pass still requires both gates",async t=>{
+  const x=fixture(t,{thresholds:{...early,cascade:[model("audit")]}});
+  x.pass=true;
+  for(let i=0;i<3;i++){
+    await x.tick();await x.tick();await x.settle();await x.tick();
+    assert.ok(!x.jobs.at(-1).dialogue.reset);
+    await x.settle("fail");
+  }
+  assert.equal(x.task().status,"needs_human");
+  assert.equal(x.task().qcRounds,3);
+  assert.equal(x.calls.length,4);
+  x.pause();x.decide("reset-all");x.resume();
+  await x.tick();await x.tick();assert.equal(x.jobs.at(-1).dialogue.reset,true);
+  await x.settle();await x.tick();assert.equal(x.jobs.at(-1).dialogue.reset,true);
+  x.pass=false;
+  await x.settle("pass");
+  assert.equal(x.task().lastQc.verdict,"fail");
+  assert.equal(x.task().status,"needs_human");
 });

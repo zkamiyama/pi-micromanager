@@ -60,7 +60,8 @@ export class RecoveryLog {
   claim(r:AutopilotRecord,g:WorkflowInstance,i:Incident):string {
     return this.transaction(()=>{
       const key=scope(r),id=incidentId(r,i),runId=run(i);
-      const fault=digest(JSON.stringify([i.reason,i.taskId,i.role]));
+      const fault=digest(JSON.stringify([i.reason,i.taskId,i.role,
+        ...(i.reason==="rework"&&i.level!==undefined?[i.level]:[])]));
       const progress=digest(JSON.stringify(Object.values(g.tasks)
         .filter(t=>t.lastQc?.verdict==="pass"&&["passed","integrated"].includes(t.status))
         .map(t=>[t.spec.id,t.lastQc?.runId]).sort()));
@@ -75,7 +76,8 @@ export class RecoveryLog {
       this.db.prepare("INSERT INTO recovery_calls VALUES(?,?,?,?,?,?,'pending','')")
         .run(id,key,fault,progress,i.role,r.generation);
       this.add(r,id,{role:i.role,taskId:i.taskId,...(runId?{runId}:{}),at:Date.now(),event:"review",
-        summary:"Read-only review requested for "+i.reason+"."});
+        summary:"Read-only review requested for "+i.reason+
+          (i.reason==="rework"&&i.level!==undefined?" at tier "+i.level+" ("+(i.phase??"decision")+")":"")+"."});
       return id;
     });
   }

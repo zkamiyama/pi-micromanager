@@ -2,7 +2,7 @@
 
 Manage Pi agents across Git repositories, follow their work in a live graph and review changes before approving commits.
 
-**[Installation and first task](docs/INSTALL.md)** · [Download the alpha](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.3) · [Troubleshooting](docs/INSTALL.md#stop-restart-and-troubleshoot)
+**[Installation and first task](docs/INSTALL.md)** · [Download the alpha](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.4) · [Troubleshooting](docs/INSTALL.md#stop-restart-and-troubleshoot)
 
 | Goal | Start here |
 | --- | --- |

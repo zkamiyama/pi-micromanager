@@ -168,3 +168,14 @@ test("Recovery advice is tied to the stopped step and cannot add choices", () =>
   state.auto.enabled = true;
   assert.deepEqual(questions(state), []);
 });
+
+test("exhaustion requires a scoped owner decision, never extend, accept or unbounded resume",()=>{
+  const state=snapshot();
+  state.canExtend=true;
+  Object.assign(state.workflow.tasks.writer,{status:"needs_human",cascade:{limit:1,ceiling:3},qcRounds:1});
+  const [post]=questions(state);
+  assert.deepEqual(ids(post),["continue","reset-qc","reset-all","rethink"]);
+  assert.match(post.question,/cascade/i);
+  state.workflow.tasks.writer.attempts=3;
+  assert.deepEqual(ids(questions(state)[0]),["rethink"]);
+});

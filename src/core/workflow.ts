@@ -1,5 +1,6 @@
 /** Pure, deterministic workflow state machine. No model or filesystem I/O. */
 import {reviseFuture,canPropagate,sidelined,canStartRole,changeContest,type Contest,type PlanAction,type RevisionNote} from "./future-plan.js";
+import {retryAllowed,type Cascade} from "./cascade.js";
 import {internalRunId,diagnosisTaskId,synthesisTaskId} from "./identifiers.js";
 import {validateAutomaticDirective,automaticEpisodeId,diagnosticBudget,type AutomaticDiagnosisDirective,type DiagnosticRunBudget,type DiagnosticModel} from "./automatic-diagnosis.js";
 import {validatePermissions,type WorkflowPermissions} from "./permissions.js";
@@ -47,6 +48,7 @@ export interface TaskState {
   qcRounds: number;
   /** Explicit audited extension; default remains the original Workflow budget. */
   qcBudget?:number;
+  cascade?: Cascade;
   lastQc?: QCRecord;
   pendingWork?: { headSha: string; criteriaRevision: number; attempt: number };
   parentTaskId?: string;
@@ -92,7 +94,8 @@ export interface WorkflowInstance {
 }
 export type WorkflowAction =
   | PlanAction
-  | { type: "start"; taskId: string }
+  | { type: "start"; taskId: string; cascade?:Cascade }
+  | {type:"resolve_cascade"; taskId:string; decision:"continue"|"reset-qc"|"reset-all"|"rethink"}
   | { type: "implementation_finished"; taskId: string; headSha: string; criteriaRevision: number; testsPassed: boolean }
   | { type: "qc_finalized"; taskId: string; runId: string; headSha: string; criteriaRevision: number; attempt: number; verdict: QCResult; automaticDiagnosis?:AutomaticDiagnosisDirective }
   | { type: "arm_diagnosis"; amendmentId: string; targetTaskId: string; afterQcRunId: string; agents: DiagnosticAgent[] }
@@ -314,6 +317,15 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       invariant(!sidelined(instance,t.spec.id)&&t.status === "ready", "not_ready", `${t.spec.id} is not ready`);
       invariant(t.spec.dependsOn.every(d => dependencySatisfied(instance, t, d)), "blocked", "Dependencies not satisfied");
       invariant(canStartRole(instance,t), "capacity", "Role capacity exhausted");
+      if(action.cascade&&!t.cascade){
+        const {limit,ceiling,fingerprint}=action.cascade;
+        invariant(t.attempts===0&&t.spec.kind==="implementation"&&Number.isInteger(limit)&&limit>=3&&
+          Number.isInteger(ceiling)&&limit<=ceiling&&ceiling<=10&&/^[a-f0-9]{64}$/.test(fingerprint),
+          "invalid_cascade","Cascade must be pinned before the first attempt");
+        t.cascade={limit,ceiling,fingerprint};
+      }
+      if(t.cascade)invariant(action.cascade?.fingerprint===t.cascade.fingerprint&&retryAllowed(t.attempts,t.cascade),
+        "cascade_exhausted","Cascade requires the original policy and an unspent attempt");
       t.status = "running"; t.attempts += 1;
       message = `Started ${t.spec.id} attempt ${t.attempts}`;
       break;
@@ -546,6 +558,25 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
         action.headSha.slice(0,12)+"; all Task integration gates completed";
       break;
     }
+    case "resolve_cascade": {
+      const t=taskById(instance,action.taskId), c=t.cascade;
+      invariant(c&&t.status==="needs_human"&&t.attempts>=c.limit&&
+        ["continue","reset-qc","reset-all","rethink"].includes(action.decision),
+        "invalid_cascade","Expected a stopped cascade and an explicit owner choice");
+      if(action.decision==="rethink"){
+        c.rethink=true;
+      }else{
+        invariant(t.attempts<c.ceiling&&t.qcRounds<(t.qcBudget??instance.definition.maxQcRounds),
+          "budget_exhausted","No remaining attempts or QC rounds");
+        delete c.rethink;
+        delete c.reset;
+        if(action.decision!=="continue")c.reset=action.decision;
+        c.permit=t.attempts+1;
+        t.status="ready";
+      }
+      message="Owner cascade decision "+action.decision+" for "+t.spec.id+" after attempt "+t.attempts;
+      break;
+    }
     case "extend_qc_budget": {
       const t=taskById(instance,action.taskId);
       invariant(t.spec.kind==="implementation"&&["needs_human","held"].includes(t.status),
@@ -556,7 +587,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       invariant(typeof action.reason==="string"&&!!action.reason.trim()&&action.reason.length<=1000,
         "invalid_reason","An explicit bounded human reason is required");
       t.qcBudget=action.maxRounds;
-      if(t.status==="needs_human")t.status="ready";
+      if(t.status==="needs_human"&&(!t.cascade||t.attempts<t.cascade.limit))t.status="ready";
       message="Human extended "+t.spec.id+" QC budget to "+action.maxRounds+": "+action.reason.trim();
       break;
     }
@@ -574,6 +605,10 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       const never: never = action;
       throw new WorkflowError("unknown_action", `Unsupported action: ${String(never)}`);
     }
+  }
+  for(const t of Object.values(instance.tasks)){
+    if(t.cascade && t.status==="ready" && !retryAllowed(t.attempts,t.cascade))
+      t.status="needs_human";
   }
   instance.revision += 1;
   instance.updatedAt = at;

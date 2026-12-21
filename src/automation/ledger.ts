@@ -29,7 +29,7 @@ export type AgentRuntime="durable"|"pi-web";
 export interface AutopilotConfig {
   quality?:Quality;
   /** Explicit owner-reviewed Pi advisors. Absent on pre-recovery workflows. */
-  recovery?:{supervisor:ModelProfile;architectAfter?:number;supervisorAfter?:number};
+  recovery?:{supervisor:ModelProfile;architectAfter?:number;supervisorAfter?:number;cascade?:ModelProfile[]};
   /** Newly admitted Workflows use Pi Durable unless native Pi is selected.
    * Legacy persisted records are migrated as pi-web, not silently switched. */
   runtime:AgentRuntime;
@@ -169,7 +169,7 @@ export function parseAutopilotConfig(value:unknown):AutopilotConfig{
     const settings=object(raw.recovery),p=object(settings.supervisor);
     if(runtime!=="durable"||execution!=="sandbox")
       throw Error("Recovery requires sandboxed Durable runs");
-    if(Object.keys(settings).some(k=>!["supervisor","architectAfter","supervisorAfter"].includes(k))||
+    if(Object.keys(settings).some(k=>!["supervisor","architectAfter","supervisorAfter","cascade"].includes(k))||
       Object.keys(p).some(k=>!["provider","model","effort"].includes(k)))
       throw Error("Unknown recovery option");
     const supervisor={provider:str(p.provider,120),model:str(p.model,160),
@@ -181,7 +181,20 @@ export function parseAutopilotConfig(value:unknown):AutopilotConfig{
     const a=settings.architectAfter??3,b=settings.supervisorAfter??5;
     if(typeof a!=="number"||typeof b!=="number"||!Number.isSafeInteger(a)||!Number.isSafeInteger(b)||
       a<1||b<=a||b>9)throw Error("Recovery thresholds must be increasing integers from 1 to 9");
-    recovery={supervisor,...(settings.architectAfter===undefined?{}:{architectAfter:a}),
+    let cascade:ModelProfile[]|undefined;
+    if(settings.cascade!==undefined){
+      const list=settings.cascade;
+      if(!Array.isArray(list)||list.length<1||list.length>3||a+list.length+1>maxAttempts||raw.automaticDiagnosis!==undefined)
+        throw Error("Cascade needs 1-3 explicit auditors, enough attempts and no simultaneous automatic diagnosis");
+      cascade=list.map(value=>{
+        const m=object(value);
+        if(Object.keys(m).some(k=>!["provider","model","effort"].includes(k))||m.provider==="agy"||
+          (m.effort!==undefined&&!["minimal","low","medium","high","xhigh"].includes(String(m.effort))))
+          throw Error("Invalid cascade advisor");
+        return {provider:str(m.provider,120),model:str(m.model,160),...(m.effort===undefined?{}:{effort:str(m.effort,32)})};
+      });
+    }
+    recovery={supervisor,...(cascade?{cascade}:{}),...(settings.architectAfter===undefined?{}:{architectAfter:a}),
       ...(settings.supervisorAfter===undefined?{}:{supervisorAfter:b})};
   }
   const automaticDiagnosis=parseAutomaticDiagnosisPolicy(raw.automaticDiagnosis);

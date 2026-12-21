@@ -75,6 +75,7 @@ export function projectProfile(config, project, { legacyBatch = false } = {}) {
         "proof",
         "attempts",
         "architectAfter",
+        "cascade",
         "supervisorAfter",
         "requireDistinctQc",
       ].includes(k),
@@ -97,9 +98,14 @@ export function projectProfile(config, project, { legacyBatch = false } = {}) {
     legacyBatch && choices.supervisor === undefined
       ? null
       : supervisorChoice(config, choices);
+  if(p.cascade!==undefined)ok(supervisor&&Array.isArray(p.cascade));
   const recovery = supervisor
     ? {
         supervisor: resolve("supervisor", supervisor),
+        ...(p.cascade ? { cascade: p.cascade.map(choice=>{
+          ok(Number.isInteger(choice?.model));
+          return resolve("architect",choice);
+        }) } : {}),
         architectAfter: p.architectAfter ?? 3,
         supervisorAfter: p.supervisorAfter ?? 5,
       }
@@ -126,7 +132,7 @@ export function projectProfile(config, project, { legacyBatch = false } = {}) {
     managedWorktrees: true,
     models,
     test: { ...cmd, execution: "sandbox" },
-    maxAttempts: p.attempts ?? (recovery ? 6 : 3),
+    maxAttempts: p.attempts ?? (p.cascade ? 10 : recovery ? 6 : 3),
     recovery,
   });
   ok(
