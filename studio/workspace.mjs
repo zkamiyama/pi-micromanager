@@ -1,3 +1,4 @@
+import { piCatalog } from "./pi-catalog.mjs";
 import { createPiAuth } from "./pi-auth.mjs";
 import { modelChoices } from "./model-choices.mjs";
 import { projectProfile, normalizeStep } from "./profiles.mjs";
@@ -376,6 +377,7 @@ export async function workspace(config, notify, planner = planWithPi) {
   }
   async function execute(op, i) {
     if (op === "overview") return snapshot();
+    if (op === "pi.catalog") return piCatalog();
     if (op === "pi.auth") return auth.execute(i);
     if (op === "pi.models") return choices.list(i.project);
     if (op === "pi.select") {

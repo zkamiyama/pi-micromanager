@@ -2298,6 +2298,25 @@ SOFTWARE.
       margin: 12px 0;
       line-height: 1.5;
     }
+    #piBrowse {
+      margin: 14px 0 2px;
+      border-top: 1px solid var(--line);
+      padding-top: 12px;
+    }
+    #piBrowse summary {
+      cursor: pointer;
+      color: var(--accent);
+    }
+    #piEntry {
+      width: 100%;
+      color: inherit;
+      font: 12px monospace;
+      background: var(--bar);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 8px;
+      resize: vertical;
+    }
     #piSetup a {
       color: var(--accent);
     }
@@ -2559,6 +2578,30 @@ SOFTWARE.
           </div>
         </form>
       </section>
+      <details id="piBrowse">
+        <summary>Browse installed Pi models</summary>
+        <p class="muted">
+          Offline catalog. Availability depends on your account.
+        </p>
+        <label class="piLine">Provider<select id="piSource"></select></label>
+        <label class="piLine"
+          >Filter<input
+            type="search"
+            id="piFind"
+            placeholder="Model name"
+            autocomplete="off"
+        /></label>
+        <label class="piLine">Model<select id="piCandidate"></select></label>
+        <p id="piHint" role="status"></p>
+        <textarea
+          id="piEntry"
+          rows="3"
+          readonly
+          aria-label="Model entry for workspace.json"
+          hidden
+        ></textarea>
+        <button id="piUse" type="button" hidden>Show account</button>
+      </details>
     </section>
     <p id="piNotice" role="status"></p>
   </dialog>

@@ -139,6 +139,20 @@ try {
     await p.selectOption("#pi-qc", "1");
     await p.click("#piState-qc");
     assert.equal(await p.inputValue("#piProvider"), "opencode-go");
+    await p.click("#piBrowse summary");
+    await p.selectOption("#piSource", "anthropic");
+    await p.fill("#piFind", "CLAUDE");
+    await p.locator("#piEntry").waitFor();
+    const entry = JSON.parse(await p.inputValue("#piEntry"));
+    assert.equal(entry.provider, "anthropic");
+    assert.match(entry.model, /claude/i);
+    assert.equal(
+      await p.locator('#piProvider option[value="anthropic"]').count(),
+      0,
+    );
+    await p.selectOption("#piSource", "opencode-go");
+    await p.selectOption("#piCandidate", "claude-haiku-5-5");
+    await p.click("#piUse");
     const key = "example-fake-key";
     await p.fill("#piApiKey", key);
     await p.click("#piStoreKey");

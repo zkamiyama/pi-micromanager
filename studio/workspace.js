@@ -2624,6 +2624,7 @@ $("revisions").onclick = () => {
     showAccount();
   }
   function showAccount() {
+    browse.hidden = false;
     $("piApiKey").value = "";
     const user = account(provider.value);
     const enabled = accounts?.enabled && user;
@@ -2644,6 +2645,72 @@ $("revisions").onclick = () => {
     $("piOAuth").hidden = !user?.oauth;
     $("piKeyForm").hidden = !user?.apiKey;
   }
+  const browse = $("piBrowse"),
+    source = $("piSource"),
+    find = $("piFind"),
+    candidate = $("piCandidate");
+  let catalog;
+  function describeModel() {
+    const model = candidate.value;
+    const allowed = data?.models.some(
+      (m) => m.provider === source.value && m.model === model,
+    );
+    const entry = $("piEntry");
+    entry.hidden = !model || !!allowed;
+    entry.value = entry.hidden
+      ? ""
+      : JSON.stringify({ provider: source.value, model }, null, 2);
+    $("piUse").hidden = !allowed || !account(source.value);
+    $("piHint").textContent = !model
+      ? "No matching models."
+      : allowed
+        ? "Allowed in this workspace."
+        : "To allow this model, append this entry to models in your private workspace.json and restart Studio. Changing the list resets saved role choices.";
+  }
+  function candidates() {
+    const ids =
+      catalog?.find((row) => row.provider === source.value)?.models || [];
+    const query = find.value.trim().toLowerCase();
+    candidate.replaceChildren(
+      ...ids
+        .filter((id) => id.toLowerCase().includes(query))
+        .map((id) => new Option(id, id)),
+    );
+    candidate.disabled = !candidate.options.length;
+    describeModel();
+  }
+  browse.ontoggle = async () => {
+    if (!browse.open) return;
+    try {
+      $("piHint").textContent = "Loading local catalog…";
+      catalog ??= await api("pi.catalog");
+      source.replaceChildren(
+        ...catalog.map(
+          (row) =>
+            new Option(row.provider + " · " + row.models.length, row.provider),
+        ),
+      );
+      if (catalog.some((row) => row.provider === provider.value))
+        source.value = provider.value;
+      find.value = "";
+      candidates();
+    } catch {
+      $("piHint").textContent = "Local Pi catalog unavailable.";
+    }
+  };
+  source.onchange = () => {
+    find.value = "";
+    candidates();
+  };
+  find.oninput = candidates;
+  candidate.onchange = describeModel;
+  $("piEntry").onfocus = (e) => e.target.select();
+  $("piUse").onclick = () => {
+    provider.value = source.value;
+    showAccount();
+    browse.open = false;
+    provider.focus();
+  };
   function loadAccounts(result) {
     accounts = result;
     const previous = provider.value;
@@ -2736,6 +2803,8 @@ $("revisions").onclick = () => {
       $("piModels").disabled =
       $("piAccounts").disabled =
         true;
+    browse.open = false;
+    browse.hidden = true;
     $("piMethods").hidden = true;
     $("piSignIn").hidden = input.action === "key";
     clearTimeout(nextPoll);
@@ -2784,6 +2853,7 @@ $("revisions").onclick = () => {
     if (!snapshot) return;
     data = null;
     accounts = null;
+    browse.open = false;
     $("piRows").replaceChildren();
     $("piPlannerHint").hidden = !snapshot.homePlanner;
     $("piPlannerHint").textContent =
