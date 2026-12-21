@@ -47,6 +47,7 @@ export interface FinalQcContract {
 interface DurableCallbacks {
   dataDirectory:string;agents:AgentRegistry;ledger:AutopilotLedger;
   finalContracts?(binding:AgentBinding):FinalQcContract[];
+  canNudge?(binding:AgentBinding):boolean;
   models?:Models;
   limits?:RunLimits;
   lifetimeSignal?:AbortSignal;
@@ -56,7 +57,7 @@ interface DurableCallbacks {
   wake(binding:AgentBinding):void;
 }
 type Active={
-  idle:IdleWatch;liveness:RunLiveness;
+  idle:IdleWatch;liveness:RunLiveness;kind:DurableKind;
   harness:Awaited<ReturnType<typeof Harness.open>>;root:Conversation;stream:AgentEventStream;
   progress:ToolProgress;binding:AgentBinding;closed:boolean;verified:boolean;finishing:boolean;seq:number;text:string;
   abortRequested:boolean;completion:Promise<void>|undefined;timer:ReturnType<typeof setTimeout>|undefined;
@@ -149,7 +150,16 @@ export class DurableRunHost {
     if(!live||!live.verified||live.closed||live.finishing||live.abortRequested||this.closing)return;
     const current=this.current(binding);
     if(current?.sessionId!==binding.sessionId||current.phase!=="running"||current.abortRequested)return;
-    return live.liveness.snapshot();
+    return live.liveness.snapshot(!this.allowReminder(live,current));
+  }
+  private allowReminder(live:Active,current:AgentBinding):boolean{
+    if(!current.requestId.startsWith("auto:")||
+      !(live.kind==="implementation"&&current.seat==="implementer"||live.kind==="qc"&&current.seat==="qc"))
+      return false;
+    // The control plane checks workflow generation, approval and hold state.
+    // Once QC has reported, only the normal runtime proof can finish the Run.
+    try{return this.options.canNudge?.(current)===true&&!this.options.ledger.report(current);}
+    catch{return false;}
   }
   hasAdmissionCapacity():boolean{
     this.assertLive();
@@ -376,7 +386,7 @@ export class DurableRunHost {
           instructions:quality?.instructions??agentInstructions(kind,!!production),
         }});
         const stream=await watchEvents(harness,root.id,BACKGROUND_CONTEXT);
-        const live:Active={idle,liveness,harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
+        const live:Active={idle,liveness,kind,harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
           seq:0,text:"",abortRequested:false,completion:undefined,timer:undefined};
         stream.start(async events=>{
           if(live.closed)return;
