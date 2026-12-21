@@ -125,6 +125,7 @@ test("Home routes by original request, project and question, with one paid brief
   assert.equal(tool.name, "home_update");
   assert.match(system, /Markdown table/i);
   assert.match(system, /```mermaid/);
+  assert.match(system, /```openui/);
   assert.match(system, /!\[.+?\]\(<artifacts\/.+?>\)/);
   assert.equal(model.model, "faux-1");
   assert.equal(input.originalRequest, "Check both readers");
@@ -135,7 +136,7 @@ test("Home routes by original request, project and question, with one paid brief
   await x.restart();
   assert.deepEqual(await x.call("home.brief", a), first);
   assert.equal(x.calls.length, 1);
-  const message = "Review first.\n\n| Choice | Effect |\n| --- | --- |\n| Decline | Pause |";
+  const message = "Review first.\n\n| Choice | Effect |\n| --- | --- |\n| Decline | Pause |\n\n```openui\nroot = Home([DAGProgress()])\n```";
   x.setReply(() => ({ message, recommend: "none" }));
   assert.equal((await x.call("home.ask", { ...a, text: "Compare my options" })).message, message);
   assert.equal(x.calls[1].system, system);

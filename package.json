@@ -7,6 +7,9 @@
   "engines": {
     "node": ">=22.19.0"
   },
+  "allowScripts": {
+    "@openuidev/lang-core": false
+  },
   "keywords": [
     "pi-package",
     "multi-agent",

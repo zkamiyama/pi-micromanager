@@ -30,10 +30,12 @@ Run the remaining commands from the directory containing `package.json`.
 ```sh
 node --version
 npm --version
-npm ci
+OPENUI_TELEMETRY_DISABLED=1 npm ci
 npm run build
 npm run studio
 ```
+
+The environment variable disables OpenUI's install telemetry even on older npm versions. The browser uses the local parser without an OpenUI account.
 
 Look for **Studio demo**. Open the whole terminal URL, including the fragment after `#`. Keep it private. This single-project simulation needs no account. To generate the portable HTML from source, run `npm run demo:html` after building.
 
@@ -144,7 +146,7 @@ Before stopping, check for running tasks and save any drafts. Press **Ctrl+C** a
 | Symptom | What to check |
 | --- | --- |
 | Home is missing | Check for **Studio workspace**. Pass the JSON path after `--` and use the plural `projects` field. |
-| A module under dist is missing | Run `npm ci` and `npm run build` in the Studio directory. |
+| A module under dist is missing | Run `OPENUI_TELEMETRY_DISABLED=1 npm ci` and `npm run build` in the Studio directory. |
 | The browser rejects the URL | Copy the entire current URL including the fragment. Avoid sharing it in logs or screenshots. |
 | Private directory error | Use owner-only directories (0700) for state and creation. Avoid symlinks and shared mounts. |
 | Unsafe host model credential source | Check that your private Pi file is owned by you, has mode 0600, has no links and lives outside all managed paths. Its parent must be private against writes by others. |

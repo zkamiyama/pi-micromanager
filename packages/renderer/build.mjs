@@ -1,7 +1,7 @@
 // The React console imports index.js directly. Home uses a classic script.
 // The diagram engine runs only in an opaque, network-isolated document.
 import { build } from "vite";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { styles } from "./index.js";
 
@@ -36,5 +36,8 @@ async function bundle(entry, format) {
 }
 const emit = (file, content) => writeFile(new URL(file, out), content);
 await emit("renderer/home.js", await bundle("home.js", "iife"));
-await emit("renderer/home.css", styles);
+await emit(
+  "renderer/home.css",
+  styles + (await readFile(here + "home-panels.css", "utf8")),
+);
 await emit("renderer/diagram.js", await bundle("diagram.js", "iife"));

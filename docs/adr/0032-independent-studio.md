@@ -24,6 +24,20 @@ npm run renderer:upstream -- ~/src/pi-web
 
 The comparison verifies the tag and source blobs, then lists changes up to upstream/main. A deleted or moved file needs human review. To compare another revision, append its commit ID. Review the license, rendering changes and isolation tests before updating the pin. No upstream script is executed. Builds never fetch the fork.
 
+## Home status panels
+
+Home can choose up to six read-only panels in a single, closed OpenUI Lang block. For example, a reply about failed checks might include the following block after a short explanation.
+
+```openui
+root = Home([DAGProgress(), QCComparison()])
+```
+
+Studio uses the [OpenUI Lang Core](https://github.com/thesysdev/openui) parser and a local DOM renderer. The catalog also includes `ProjectOverview()`, `AgentActivity()`, `CostSummary()` and `ArtifactGallery(["artifacts/demo.webm"])`. The gallery accepts up to eight distinct media paths. Other arguments, actions, expressions, incomplete blocks and unknown components stay visible as code. Raw worker reports cannot create panels. **Home → Overview** uses the same renderer without sending a model request.
+
+- **Scope.** Project overview compares mounted projects. Details use the project selected when the owner sent the question. A workflow update or follow-up limits status and cost data to the original project and workflow. Media paths are project-relative.
+- **Status.** The time above the panels is the last Studio snapshot used for the view. **Refresh status** reads a new snapshot. Each project includes the latest 100 workflows plus pending Home workflows and up to 200 runs, prioritizing active runs. Retired steps and losing candidates are excluded. Implementation progress counts current QC passes on selected or uncontested steps after holds clear. This does not certify integration. Blocked counts include held steps and steps needing human input.
+- **Costs.** **Load usage** queries recorded execution calls over the entire selected scope. Studio groups by provider and model. It excludes Home and Planner calls and leaves incomplete totals blank with a dash. Estimates can differ from the provider's invoice. Refresh costs separately with **Reload usage**.
+
 ## Media and trust
 
 Home's Preview button opens a user-selected file in the current browser. No upload or model attachment is made. For an agent result, use Markdown such as `![Demo](artifacts/demo.webm)`. The owner clicks a separate button showing the originating project and path. Studio reads the current HEAD of that mounted project and shows the actual commit next to the preview. This can differ from the source of an older report. A preview confers no QC authority.

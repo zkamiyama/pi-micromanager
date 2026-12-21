@@ -7,6 +7,8 @@ permissions:
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+env:
+  OPENUI_TELEMETRY_DISABLED: '1'
 jobs:
   build-and-test:
     runs-on: ubuntu-latest

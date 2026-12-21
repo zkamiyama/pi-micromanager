@@ -15,7 +15,9 @@ export function withHomePresentation(instructions) {
   return (
     instructions +
     "\nIn the owner-facing message, state the takeaway in words. When a visual helps or is requested, use a compact Markdown table for comparisons or a closed ```mermaid code block for flows and dependencies. Otherwise use prose." +
-    "\nFor relevant images, video or audio confirmed in the current project's HEAD under artifacts/ (up to 16 MiB), offer a preview using the exact path, e.g. ![Demo](<artifacts/demo.webm>). Never invent paths. Local clipboard and file previews are invisible to you."
+    "\nFor relevant images, video or audio confirmed in the current project's HEAD under artifacts/ (up to 16 MiB), offer a preview using the exact path, e.g. ![Demo](<artifacts/demo.webm>). Never invent paths. Local clipboard and file previews are invisible to you." +
+    "\nFor workspace status questions, include a compact read-only view in message after a short answer. Keep the JSON format. Pick only relevant panels in one openui fence, e.g.\n```openui\nroot = Home([ProjectOverview(), DAGProgress()])\n```" +
+    '\nProjectOverview() compares projects. DAGProgress(), QCComparison(), AgentActivity() and CostSummary() show the current project, limited to the original DAG in a report. For multiple confirmed media use ArtifactGallery(["artifacts/a.png","artifacts/b.wav"]). Studio supplies all values. Never guess missing facts, repeat the table, add actions or start work to display a view.'
   );
 }
 const adviceInstructions = withHomePresentation(

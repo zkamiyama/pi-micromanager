@@ -1,5 +1,6 @@
 import { searchProject } from "./evidence.mjs";
 import { qualityHistory } from "./quality-history.mjs";
+import { executionUsage } from "./usage-summary.mjs";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
@@ -213,6 +214,9 @@ export async function localHost(
       },
       async metrics() {
         return qualityHistory(dataDirectory, id, main.id);
+      },
+      usage(workflowId) {
+        return executionUsage(dataDirectory, id, main.id, workflowId);
       },
       async inspect(workflowId, taskId) {
         const workflow = await request("get", workflowId);

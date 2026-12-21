@@ -32,7 +32,7 @@ The [CLI](https://antigravity.google/docs/cli/headless/) must emit an initial re
 
 ## Multi-project Studio
 
-On Linux or WSL, install Node.js 22.19+, Git, Bubblewrap and Pi. Run `npm ci` and `npm run build`. Sign in with Pi and adapt [workspace.json](examples/workspace.json) to your own absolute paths. Start with `npm run studio -- /absolute/path/to/workspace.json` and open the private URL printed in the terminal. Keep the fragment secret.
+On Linux or WSL, install Node.js 22.19+, Git, Bubblewrap and Pi. Run `OPENUI_TELEMETRY_DISABLED=1 npm ci` and `npm run build`. Sign in with Pi and adapt [workspace.json](examples/workspace.json) to your own absolute paths. Start with `npm run studio -- /absolute/path/to/workspace.json` and open the private URL printed in the terminal. Keep the fragment secret.
 
 - Open the model name in Home to choose **Role models** or **Pi accounts**. Only entries from the owner's `models` list appear. Choose defaults or a specific project. Saving a project pins its role choices for future tasks. Existing workflows retain their profiles. Editing the model list, initial defaults or project profiles resets saved choices at the next start.
 - **Home** answers questions, delegates work and explains results. **Planner** builds new DAGs. Home defaults to **Same as Planner** and creates DAGs in its own persistent Pi session. Home history is saved locally even when draft saving is off. With separate models, work requests and attached evidence go to both providers and may incur two charges. [Routing and approval details](docs/adr/0029-home-planner.md).
@@ -55,7 +55,7 @@ On Linux or WSL, install Node.js 22.19+, Git, Bubblewrap and Pi. Run `npm ci` an
 Try the Japanese UI on Linux or WSL with Node.js 22.19+ and npm. No model credentials are needed for the demo.
 
 ```sh
-npm ci
+OPENUI_TELEMETRY_DISABLED=1 npm ci
 npm run build
 npm run studio
 ```
@@ -73,6 +73,10 @@ For real local work, follow [Studio setup and verification](docs/adr/0021-standa
 
 This checkout runs Studio independently. It no longer installs or registers a PI WEB plugin. The [alpha.6 release](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.6) predates this change. Use this source checkout for the new renderer. Keep any old plugin data separate.
 
+Select **Home → Overview** to check projects without calling a model. Use the tabs for DAG progress, current QC results, running agents and estimated costs. Select **Refresh status** to update the snapshot. Select **Load usage** for recorded execution costs. Home and Planner calls are excluded.
+
+You can also ask Home “Which steps are blocked and how did they do in QC?” Home can choose [OpenUI panels](docs/adr/0032-independent-studio.md#home-status-panels) for the answer. Studio fills them with local records. Three or more panels share one set of tabs.
+
 Home displays Markdown and tables. Select **Show diagram** on a closed Mermaid code block to render it locally.
 
 - **Local files** — Paste an image, video or audio file into the Home message box. If your browser does not provide the file on paste, select **Preview** to choose it. The file stays in your browser. Sending the message does not attach it to the model request.
@@ -80,7 +84,7 @@ Home displays Markdown and tables. Select **Show diagram** on a closed Mermaid c
 
 ## Development
 
-Run `npm ci` and `npm run check` from the root. For browser tests install Chromium with `npx --no-install playwright install --with-deps --only-shell chromium` and run `npm run test:studio`. The [Studio verification guide](docs/adr/0021-standalone-studio.md) covers Lean and the portable demo. Run `npm run test:e2e:quartet` on a host supporting Bubblewrap to exercise four concurrent workers, intervention, independent QC and restart using simulated responses.
+Run `OPENUI_TELEMETRY_DISABLED=1 npm ci` and `npm run check` from the root. For browser tests install Chromium with `npx --no-install playwright install --with-deps --only-shell chromium` and run `npm run test:studio`. The [Studio verification guide](docs/adr/0021-standalone-studio.md) covers Lean and the portable demo. Run `npm run test:e2e:quartet` on a host supporting Bubblewrap to exercise four concurrent workers, intervention, independent QC and restart using simulated responses.
 
 For historical plugin features, maintenance instructions and host-specific limits see the [archived guide](https://github.com/zkamiyama/pi-micromanager/blob/v0.1.0-alpha.6/README.md). Older ADRs describe decisions at the time they were written. [ADR 0032](docs/adr/0032-independent-studio.md) supersedes the plugin entry point.
 

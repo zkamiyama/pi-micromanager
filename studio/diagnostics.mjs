@@ -40,7 +40,7 @@ export function privateState(path) {
     throw Error("Expected private state directory");
 }
 const ops =
-  "overview snapshot launch launch.retry plan inspect metrics pi.auth pi.select pi.models pi.catalog drafts.list drafts.settings drafts.put evidence.search home.ask home.brief home.change home.preview home.decide dag.info dag.preview dag.home dag.supervisor dag.apply act create diff agents.history agents.command auto.permission.decide auto.start auto.pause auto.configure auto.quick.configure auto.quick.start auto.quick.cancel diagnostics.preview diagnostics.ask diagnostics.zip";
+  "overview snapshot launch launch.retry plan inspect metrics pi.auth pi.select pi.models pi.catalog drafts.list drafts.settings drafts.put evidence.search home.ask home.brief home.usage home.change home.preview home.decide dag.info dag.preview dag.home dag.supervisor dag.apply act create diff agents.history agents.command auto.permission.decide auto.start auto.pause auto.configure auto.quick.configure auto.quick.start auto.quick.cancel diagnostics.preview diagnostics.ask diagnostics.zip";
 const types =
   "start stop crash startup.error socket.open socket.close api.begin api.end api.error browser.error browser.rejection browser.click browser.disconnect browser.network host.warn host.error process.exit sample";
 const files =

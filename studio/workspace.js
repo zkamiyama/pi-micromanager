@@ -1393,6 +1393,7 @@ overlay.onclose = () => {
 };
 
 const tipMap = {
+  "#homeOverview": ["案件の概況を開閉（モデル呼び出しなし）", "Toggle project overview without a model call"],
   "#home": ["全プロジェクトのチャットと通知", "Workspace chat and inbox"],
   "#editDag, #manageDag": [
     "未着手の手順を変更、並行案を比較・採用",
@@ -1658,12 +1659,30 @@ function artifactControl(project, path, lang) {
   };
   return container;
 }
-function richMessage(text, project) {
+function rendererHost(project, workflowId) {
   const lang = $("lang").value;
-  return MicromanagerRenderer.renderMessage(text, {
-    diagrams: true, lang,
+  return {
+    diagrams: true, lang, project, workflowId,
+    snapshot: () => ({ projects: snapshot.projects, at: snapshotAt }),
+    refresh,
+    usage: () => api("home.usage", {project, workflowId}),
     mediaControl: project ? path => artifactControl(project, path, lang) : undefined,
-  });
+  };
+}
+function richMessage(text, project) {
+  // Raw worker reports keep the existing markdown and media controls.
+  return MicromanagerRenderer.renderMessage(text, rendererHost(project));
+}
+function homeMessage(text, project, workflowId) {
+  return MicromanagerRenderer.renderHomeMessage(text, rendererHost(project, workflowId));
+}
+function appendToChat(row) {
+  hubChat.append(row);
+  hubChat.scrollTop = hubChat.scrollHeight;
+  // Leave the takeaway and view selector visible for tall status replies.
+  if (row.offsetHeight > hubChat.clientHeight && row.querySelector(".mm-board")) {
+    hubChat.scrollTop += row.getBoundingClientRect().top - hubChat.getBoundingClientRect().top;
+  }
 }
 function hubMessage(text, user = false, rich = false, project) {
   const row = document.createElement("div");
@@ -1679,10 +1698,9 @@ function hubMessage(text, user = false, rich = false, project) {
     "</b><time>" +
     new Date().toLocaleTimeString("en-GB") +
     "</time></div><p></p></div>";
-  if (rich) row.querySelector("p").replaceWith(richMessage(text, project));
+  if (rich) row.querySelector("p").replaceWith(homeMessage(text, project));
   else row.querySelector("p").textContent = text;
-  hubChat.append(row);
-  hubChat.scrollTop = hubChat.scrollHeight;
+  appendToChat(row);
   return row.lastElementChild;
 }
 
@@ -1693,6 +1711,7 @@ const scopes = new Map(),
   conversations = new Map(),
   pending = (t) => t.approvals.filter((a) => a.state === "pending");
 let snapshot,
+  snapshotAt,
   initial,
   specs,
   current = "",
@@ -2384,6 +2403,15 @@ $("draftDays").onchange = async (e) => {
 };
 
 const homeProfile = () => snapshot.profiles[current] ?? snapshot.defaultProfile;
+const overviewToggle = $("homeOverview"), homeDisplay = $("homeDisplay");
+function showOverview(show) {
+  overviewToggle.setAttribute("aria-expanded", String(show));
+  homeDisplay.replaceChildren();
+  if (!show) return;
+  homeDisplay.append(MicromanagerRenderer.renderOverview(rendererHost(current)));
+  appendToChat(homeDisplay);
+}
+overviewToggle.onclick = () => showOverview(!homeDisplay.childElementCount);
 function showHomeModel() {
   const { home, models } = homeProfile();
   $("model").textContent =
@@ -2395,6 +2423,7 @@ function choices() {
   if (homeKey !== key) {
     homeKey = key;
     hubInput.value = drafts.get(key)?.value?.text || "";
+    if (homeDisplay.childElementCount) showOverview(true);
   }
   $("project").replaceChildren(
     ...snapshot.projects.map((p) => new Option(p.id, p.id)),
@@ -2450,8 +2479,10 @@ function readOverview() {
 }
 function applyOverview(data) {
   const key = JSON.stringify(data);
+  snapshotAt = Date.now();
   if (key === previous) return;
   snapshot = data;
+  overviewToggle.disabled = false;
   current = current || data.projects[0]?.id || "";
   for (const p of data.projects)
     for (const t of p.tasks) {
@@ -2854,6 +2885,7 @@ function showLocalPreview(file) {
 }
 function launchOptions(){
  const ja=$("lang").value==="ja";
+ $("homeOverviewLabel").textContent=ja?"概況":"Overview";
  $("localPreview").textContent=ja?"プレビュー":"Preview";
  $("localPreview").title=ja?"画像・音声・動画を端末内で表示（送信なし）":"Preview local images, audio or video without uploading";
  $("autoLabel").textContent=ja?"新規DAGを自動承認して開始":"Approve and start new DAGs automatically";
@@ -2869,6 +2901,9 @@ for(const toggle of [autoStart,autoFollow]){
  };
 }
 $("lang").addEventListener("change",launchOptions);
+$("lang").addEventListener("change", () => {
+  if (homeDisplay.childElementCount) showOverview(true);
+});
 launchOptions();
 $("hubForm").onsubmit = async (e) => {
   e.preventDefault();

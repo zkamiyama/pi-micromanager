@@ -1,0 +1,225 @@
+.mm-board {
+  container-type: inline-size;
+  max-width: 720px;
+  min-width: 0;
+  margin-block: 8px;
+  padding: 0 12px;
+  border: 1px solid #393f56;
+  border-radius: 10px;
+  color: var(--ink);
+  background: #171b26;
+  font:
+    13px/1.45 system-ui,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.mm-board .mm-top,
+.mm-board .mm-heading,
+.mm-board .mm-paging,
+.mm-board .mm-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mm-board .mm-top,
+.mm-board .mm-paging,
+.mm-board .mm-heading span,
+.mm-board .mm-note,
+.mm-board small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.mm-board .mm-top {
+  justify-content: space-between;
+  padding-top: 8px;
+}
+.mm-board .mm-heading {
+  margin-bottom: 8px;
+}
+.mm-board .mm-heading strong {
+  font-size: 14px;
+}
+.mm-board .mm-paging {
+  justify-content: flex-end;
+  padding-top: 6px;
+}
+.mm-board .mm-switch {
+  gap: 3px;
+  padding: 7px 0;
+  border-bottom: 1px solid #35394c;
+}
+.mm-board section {
+  padding: 10px 0;
+}
+.mm-board section + section {
+  border-top: 1px solid #35394c;
+}
+.mm-board section[hidden] {
+  display: none;
+}
+#hub .mm-board button {
+  margin: 0;
+  min-height: 30px;
+  height: auto;
+  padding: 4px 9px;
+  white-space: normal;
+  border: 1px solid #40455b;
+  border-radius: 6px;
+  background: #22273a;
+  color: #d8d6fa;
+  font: inherit;
+}
+#hub .mm-board .mm-switch button {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+#hub .mm-board .mm-switch button[aria-pressed="true"],
+#hub .mm-board button:hover:not(:disabled) {
+  background: #353052;
+  color: #e2dcff;
+  border-color: #70679a;
+}
+.mm-board .mm-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: #222637;
+  border-radius: 7px;
+  margin-block: 6px;
+}
+.mm-board .mm-strip > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 6px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: #bfc6dc;
+}
+.mm-board .mm-strip strong {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.15;
+}
+.mm-board .mm-running {
+  color: var(--run);
+}
+.mm-board .mm-pending,
+.mm-board .mm-inconclusive {
+  color: var(--wait);
+}
+.mm-board .mm-pass {
+  color: var(--ok);
+}
+.mm-board .mm-fail {
+  color: var(--err);
+}
+.mm-board .mm-verdict {
+  white-space: nowrap;
+}
+.mm-board .mm-grid {
+  max-width: 100%;
+  overflow: auto;
+}
+.mm-board .mm-grid table {
+  width: 100%;
+  border-collapse: collapse;
+  font: inherit;
+}
+.mm-board .mm-grid :is(td, th) {
+  padding: 7px 6px;
+  border: 0;
+  border-bottom: 1px solid #30364a;
+  text-align: right;
+  white-space: nowrap;
+  background: none;
+  max-width: none;
+}
+.mm-board .mm-grid th {
+  color: #abb5ce;
+  font-weight: 500;
+  font-size: 12px;
+}
+.mm-board .mm-grid :is(td, th):first-child {
+  text-align: left;
+  padding-left: 0;
+  white-space: normal;
+}
+.mm-board .mm-grid :is(td, th):last-child {
+  padding-right: 0;
+}
+.mm-board .mm-grid tr:last-child td {
+  border-bottom: none;
+}
+.mm-board .mm-grid tr:hover td {
+  background: #202536;
+}
+.mm-board .mm-name {
+  min-width: 6em;
+  max-width: 22em;
+}
+.mm-board small {
+  display: block;
+  margin-top: 2px;
+}
+.mm-board .mm-ratio {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.mm-board progress {
+  width: 64px;
+  height: 6px;
+  accent-color: var(--ok);
+}
+.mm-board .mm-note:not(:empty) {
+  padding-block: 6px;
+}
+.mm-board .mm-gallery {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+}
+.mm-board .mm-gallery > div {
+  min-width: 0;
+}
+.mm-board .mm-gallery button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+@container (max-width:450px) {
+  .mm-board .mm-grid :is(td, th) {
+    padding: 7px 4px;
+    font-size: 12px;
+  }
+  .mm-board .mm-grid .mm-name {
+    min-width: 4em;
+  }
+  .mm-board .mm-ratio {
+    flex-direction: column;
+    gap: 3px;
+  }
+  .mm-board progress {
+    width: 36px;
+  }
+  .mm-board .mm-strip > div {
+    padding: 7px 5px;
+    flex-direction: column;
+  }
+  .mm-board .mm-strip span {
+    font-size: 11px;
+  }
+}
+@media (max-width: 600px) {
+  #hub .mm-board button {
+    min-height: 44px;
+    padding-inline: 7px;
+  }
+  .mm-board {
+    padding-inline: 8px;
+  }
+}

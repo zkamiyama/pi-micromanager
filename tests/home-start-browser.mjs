@@ -1,4 +1,5 @@
 import { testProjectMedia } from "./renderer-project-browser.mjs";
+import { testOpenUI } from "./openui-browser.mjs";
 import { testMedia } from "./renderer-media.mjs";
 import { testMarkdown } from "./renderer-markdown.mjs";
 import assert from "node:assert/strict";
@@ -101,6 +102,7 @@ try {
   );
   await checkHomeScope(page);
   await testProjectMedia(browser, dir);
+  await testOpenUI(browser, dir);
 } finally {
   ModelRuntime.create = original;
   await browser?.close();

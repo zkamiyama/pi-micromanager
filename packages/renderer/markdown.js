@@ -19,14 +19,14 @@ renderer.image = ({ text, href }) =>
 renderer.checkbox = ({ checked }) => (checked ? "[x] " : "[ ] ");
 
 const native = new marked.Renderer();
-renderer.code = (token) =>
-  native.code({
+const blockLanguages = new Set(["mermaid", "openui"]);
+renderer.code = (token) => {
+  const lang = token.lang?.trim().toLowerCase();
+  return native.code({
     ...token,
-    lang:
-      token.lang?.trim().toLowerCase() === "mermaid" && isClosedFence(token)
-        ? "mermaid"
-        : "",
+    lang: blockLanguages.has(lang) && isClosedFence(token) ? lang : "",
   });
+};
 
 function isClosedFence(token) {
   const lines = token.raw.trimEnd().split("\n");
@@ -137,7 +137,7 @@ function secureWorkspaceMarkdownLink(element) {
 }
 
 function isAllowedAttributeValue(tag, name, value) {
-  if (tag === "code") return value === "language-mermaid";
+  if (tag === "code") return value === "language-mermaid" || value === "language-openui";
   if (tag === "a" && name === "href") return isAllowedLink(value);
   if (tag === "ol" && name === "start") return /^-?\d+$/.test(value);
   if ((tag === "td" || tag === "th") && name === "align")

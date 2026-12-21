@@ -595,6 +595,21 @@ export async function workspace(config, notify, planner, record) {
     };
   }
   async function execute(op, i) {
+    if (op === "home.usage") {
+      const host = hosts.get(i?.project);
+      check(
+        host && Object.keys(i).every((k) => k === "project" || k === "workflowId"),
+        "Invalid usage scope",
+      );
+      if (Object.hasOwn(i, "workflowId")) {
+        check(
+          typeof i.workflowId === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(i.workflowId),
+          "Invalid workflow",
+        );
+        await host.request("get", i.workflowId);
+      }
+      return { rows: host.usage(i.workflowId) };
+    }
     if (op.startsWith("home.")) return home.execute(op, i);
     if (op === "evidence.search") return searchWorkspace(hosts, i);
     if (op.startsWith("dag.")) return controls(op, i);
