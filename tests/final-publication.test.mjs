@@ -92,7 +92,7 @@ function fixture(override={}){
        if(command==="pr list")return output(JSON.stringify(pr?[pr]:[]));
        if(command==="pr create"){
          creates++;pr={number:7,url:"https://github.com/acme/final-project/pull/7",
-           headRefName:"feature/final",baseRefName:"main",headRefOid:FINAL,
+           headRefName:"feature/final",baseRefName:"main",headRefOid:FINAL,isCrossRepository:false,
            isDraft:true,state:"OPEN",autoMergeRequest:null};
          return output(pr.url);
        }
@@ -149,6 +149,14 @@ function fixture(override={}){
    setMergePending(v){mergePending=v;},
    loseMerge(){loseMerge=true;},
    reopen(){publisher.close();publisher=new PublicationManager(options);},
+   async overlap(){
+     const other=new PublicationManager(options);
+     try{
+       const results=await Promise.allSettled([publisher,other].map(service=>
+         service.step(ledger.get("p","o","all-done"),workflows.get("p","o","all-done"))));
+       for(const result of results)if(result.status==="rejected")throw result.reason;
+     }finally{other.close();}
+   },
    tick(){return publisher.step(ledger.get("p","o","all-done"),
       workflows.get("p","o","all-done"));},
    close(){publisher.close();approvals.close();ledger.close();
@@ -316,4 +324,67 @@ test('R07: Pause explicitly cancels and verifies a legacy owned auto-merge reque
   assert.equal(x.pr.autoMergeRequest,null);assert.equal(x.mergeCount,0);assert.ok(x.commands.some(c=>c.includes('--disable-auto')));
   assert.equal(x.ledger.get('p','o','all-done').enabled,false);
  }finally{x.close();}
+});
+
+for(const [label,steps,counter] of [
+  ["Git push",0,"pushes"],
+  ["Draft PR creation",1,"creates"],
+  ["exact-SHA merge",3,"mergeCount"],
+]){
+  test("Overlapping publication checks dispatch one "+label+" across two ledger connections",async()=>{
+    const x=fixture();
+    try{
+      for(let i=0;i<steps;i++)await x.tick();
+      await x.overlap();
+      assert.equal(x[counter],1);
+      x.reopen();
+      await x.tick();
+      assert.equal(x[counter],1,"A restart observes the original operation");
+    }finally{x.close();}
+  });
+}
+
+test("Only one publisher can claim the retry after a definite merge refusal",async()=>{
+  const x=fixture();
+  try{
+    await x.tick();await x.tick();await x.tick();
+    x.setMergePending(true);
+    assert.equal(await x.tick(),"checks_pending");
+    x.reopen();
+    x.setMergePending(false);
+    await x.overlap();
+    assert.equal(x.mergeCount,2,"initial refusal and one retry");
+    assert.equal(x.publisher.hasIncomplete("p","o","all-done"),false);
+    assert.equal(await x.tick(),"acted");
+    assert.equal(x.workflows.get("p","o","all-done").tasks.api.status,"integrated");
+  }finally{x.close();}
+});
+
+test("A different PR with the same source and base cannot prove a lost merge",async()=>{
+  const x=fixture();
+  try{
+    await x.tick();await x.tick();await x.tick();x.loseMerge();
+    await assert.rejects(x.tick(),/Lost GitHub merge response/);
+    x.reopen();
+    Object.assign(x.pr,{number:8,url:"https://github.com/acme/final-project/pull/8"});
+    await assert.rejects(x.tick(),/GitHub PR identity/);
+    assert.equal(x.workflows.get("p","o","all-done").tasks.api.status,"passed");
+    assert.equal(x.mergeCount,1);
+    assert.equal(x.publisher.hasIncomplete("p","o","all-done"),true);
+  }finally{x.close();}
+});
+
+test("A replacement PR cannot receive a Ready request or legacy cancellation",async()=>{
+  const x=fixture();
+  try{
+    await x.tick();await x.tick();x.reopen();
+    Object.assign(x.pr,{number:8,url:"https://github.com/acme/final-project/pull/8"});
+    await assert.rejects(x.tick(),/GitHub PR identity/);
+    assert.equal(x.readyCount,0);
+    x.publisher.reserve("p","o","all-done","mm-final-integration","github.pr.merge",
+      "qc-mm-final-integration-1",FINAL,"feature/final","acme/final-project origin main");
+    x.pr.autoMergeRequest={enabledAt:new Date().toISOString()};
+    await assert.rejects(x.publisher.cancelScheduled(x.ledger.get("p","o","all-done")),/GitHub PR identity/);
+    assert.ok(!x.commands.some(c=>c.includes("--disable-auto")));
+  }finally{x.close();}
 });

@@ -7,6 +7,7 @@ import { WorkflowStore } from "../dist/core/store.js";
 import { AgentRegistry } from "../dist/runtime/registry.js";
 import { AutopilotLedger, parseAutopilotConfig } from "../dist/automation/ledger.js";
 import { AutopilotEngine, planNext, buildJobPrompt } from "../dist/automation/engine.js";
+import { assertFinalMergeSources } from "../dist/automation/host-port.js";
 
 const sha="a".repeat(40);
 const definition={id:"wf",title:"Implement API",maxQcRounds:3,
@@ -256,6 +257,16 @@ test("Sol typed planning → parallel independent diagnoses → synthesis never 
     assert.equal(x.wf().tasks.api.status,"held");
     assert.equal(x.status().enabled,false);
     assert.match(x.status().status,/Awaiting human resume/);
+    const held=x.wf();
+    assert.equal(held.amendments[0].afterQcRunId,"qc-api-1");
+    x.store.act("project","orchestra","wf",held.revision,"approved-rework",
+      {type:"resume_after_diagnosis",amendmentId:"human-hold",decision:"rework"});
+    x.ledger.setStatus("project","orchestra","wf",true,"Approved retry");
+    await x.tick();await x.tick();
+    const retry=x.launches.find(j=>j.runId==="impl-api-2");
+    assert.match(retry.prompt,/Use the compatibility adapter/);
+    assert.doesNotMatch(retry.prompt,/Root cause: contract typo/);
+    assert.equal(x.ledger.launchFor(x.run(retry.runId)).prompt,retry.prompt);
   }finally{x.close();}
 });
 test("Unconfigured Sol plan models fail closed without creating diagnosis Tasks",async()=>{
@@ -564,6 +575,48 @@ test('#92 final integration freezes merger allowlist separately from pre-existin
  }finally{x.close();}
 });
 
+test('final integration after diagnosis merges only the approved implementation', async () => {
+  const x = setup(definition, {
+    ...config, finalization: { workspaceId: 'linked-wt-final', autoMerge: false },
+    publication: { remote: 'origin', baseBranch: 'test-base', draft: true },
+  });
+  const act = command => x.store.act('project', 'orchestra', 'wf', x.wf().revision, command.type, command);
+  try {
+    act({ type: 'arm_diagnosis', amendmentId: 'review', targetTaskId: 'api', afterQcRunId: 'next',
+      agents: [{ id: 'risk', title: 'Check risk', role: 'architect', model: 'test-provider/test-model' }] });
+    await finishFirstQc(x, 'pass');
+    for (const runId of ['task-diag-review-risk-1', 'task-synthesis-review-1']) {
+      for (let i = 0; i < 5 && !x.run(runId); i++) await x.tick();
+      x.ledger.recordReport(x.settled(runId), { kind: 'task', runId, summary: 'Review complete', at: Date.now() });
+      await x.tick();
+    }
+    await x.tick();
+    assert.equal(x.wf().tasks.api.status, 'held');
+    assert.equal(x.wf().tasks['mm-final-integration'], undefined);
+    act({ type: 'resume_after_diagnosis', amendmentId: 'review', decision: 'accept_pass' });
+    x.ledger.setStatus('project', 'orchestra', 'wf', true, 'Resumed');
+    for (let i = 0; i < 4 && !x.run('impl-mm-final-integration-1'); i++) await x.tick();
+    const job = x.launches.find(j => j.taskId === 'mm-final-integration');
+    assert.ok(job, x.status().status);
+    assert.deepEqual(job.allowedMergeShas, [sha]);
+    assert.match(job.prompt, /Dependencies: 1 source contract /);
+    assert.doesNotThrow(() => assertFinalMergeSources(job, x.wf()));
+
+    for (const id of ['diag-review-risk', 'synthesis-review']) {
+      const changed = x.wf();
+      changed.tasks[id].status = 'running';
+      assert.throws(() => assertFinalMergeSources(job, changed));
+      delete changed.tasks[id];
+      assert.throws(() => assertFinalMergeSources(job, changed));
+    }
+    const malformed = x.wf();
+    const edges = malformed.tasks[job.taskId].spec.dependsOn;
+    edges.find(d => d.taskId === 'diag-review-risk').gate = 'qc_passed';
+    assert.throws(() => assertFinalMergeSources(job, malformed));
+    assert.throws(() => assertFinalMergeSources({ ...job, allowedMergeShas: [sha, sha] }, x.wf()));
+  } finally { x.close(); }
+});
+
 const autoPolicy={afterFailures:1,maxModelRequests:12,maxToolCalls:30,maxDurationMs:60000,maxOutputTokens:1024};
 const autoSettings={...config,runtime:'durable',automaticDiagnosis:autoPolicy};
 async function finishFirstQc(x,verdict='fail'){
@@ -596,6 +649,19 @@ test('ADR19 actual engine atomically starts finite readonly diagnosis on explici
   x.ledger.setStatus('project','orchestra','wf',true,'Approved retry');await x.tick();await x.tick();
   assert.equal(x.launches.filter(j=>j.kind==='implementation').length,2);
   assert.equal(x.wf().tasks.api.automaticDiagnosisId,episode.id);
+  const retry=x.launches.find(j=>j.runId==='impl-api-2');
+  assert.match(retry.prompt,/Propose manual corrections only/);
+  assert.match(retry.prompt,/qc-api-1/);
+  assert.ok(retry.prompt.length<=16000);
+  assert.doesNotMatch(retry.prompt,/Independent frozen evidence/);
+  x.settled('impl-api-2');await x.tick();await x.tick();
+  const review=x.launches.find(j=>j.runId==='qc-api-2');
+  assert.doesNotMatch(review.prompt,/Propose manual corrections only/);
+  const second=x.settled(review.runId);
+  x.ledger.recordReport(second,{kind:'qc',runId:second.runId,verdict:'fail',summary:'A different finding',at:Date.now()});
+  await x.tick();await x.tick();await x.tick();
+  const later=x.launches.find(j=>j.runId==='impl-api-3');
+  assert.doesNotMatch(later.prompt,/Propose manual corrections only/);
  }finally{x.close();}
 });
 test('ADR19 host test failure and inconclusive model report cannot auto-escalate as an explicit model fail',async()=>{
@@ -720,3 +786,48 @@ test("An inconclusive profile review pauses automation before another attempt",a
     assert.equal(x.launches.length,2);
   }finally{x.close();}
 });
+
+for(const alreadySealed of [false,true]){
+  test("Inconclusive QC survives a restart "+(alreadySealed?"after":"before")+" sealing and permits one explicit resume",async()=>{
+    const {projectProfile}=await import("../studio/profiles.mjs");
+    const q=projectProfile({models:[{provider:"faux",model:"faux-1"}]},"sample");
+    const wf=structuredClone(definition);
+    wf.tasks[0].acceptanceCriteria=["A","B"];
+    const x=setup(wf,{...config,...q});
+    try{
+      await x.tick();await x.tick();x.settled("impl-api-1");await x.tick();await x.tick();
+      const b=x.settled("qc-api-1");
+      x.ledger.recordReport(b,{kind:"qc",runId:b.runId,verdict:"inconclusive",at:Date.now(),
+        summary:"Cannot verify",counterexample:"Empty input",checks:[1,2].map(id=>({
+          id,verdict:"inconclusive",file:"a.js",line:1,evidence:"Dependency unavailable"}))});
+      const action={type:"qc_finalized",taskId:"api",runId:b.runId,
+        headSha:sha,criteriaRevision:0,attempt:1,verdict:"inconclusive"};
+      const prepared=x.ledger.prepareTransition(b,"qc",action,"QC inconclusive");
+      const evidence=x.ledger.sealEvidence(b,"qc",prepared.details);
+      x.store.act("project","orchestra","wf",x.wf().revision,"auto:complete:"+b.runId,action);
+      if(alreadySealed)x.registry.seal("project","orchestra",b.sessionId,evidence.ref);
+      // Lose the process here, before the separate pause write.
+      const reopened=new AutopilotLedger(join(x.dir,"auto.sqlite"));
+      const launched=[];
+      const restarted=new AutopilotEngine(x.store,x.registry,reopened,{
+        async launch(job){launched.push(job.runId);},
+        async verify(){assert.fail("Do not repeat the committed verification");}
+      });
+      try{
+        const before=x.status();
+        await restarted.tick(before);
+        await restarted.tick(before);
+        assert.equal(x.run(b.runId).evidenceRef,evidence.ref);
+        assert.equal(x.status().enabled,false);
+        assert.equal(x.status().generation,before.generation+1);
+        assert.match(x.status().status,/Inconclusive QC/);
+        assert.equal(x.wf().tasks.api.attempts,1);
+        assert.deepEqual(launched,[]);
+        x.ledger.setStatus("project","orchestra","wf",true,"Explicit resume");
+        await restarted.tick(x.status());await restarted.tick(x.status());
+        assert.equal(x.status().enabled,true);
+        assert.deepEqual(launched,["impl-api-2"]);
+      }finally{await restarted.stop();reopened.close();}
+    }finally{x.close();}
+  });
+}

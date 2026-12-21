@@ -51,10 +51,21 @@ function publicRepo(url:string):string{
   return match[1]+"/"+name;
 }
 interface PrResult {number:number;url:string;headRefName:string;
-  baseRefName:string;isDraft:boolean;state:string;headRefOid:string}
-interface FinalPrState {
-  number:number;url:string;headRefOid:string;baseRefName:string;
-  isDraft:boolean;state:string;autoMergeRequest:unknown;
+  baseRefName:string;isDraft:boolean;state:string;headRefOid:string;body?:string}
+interface FinalPrState extends PrResult {autoMergeRequest:unknown}
+function operationMarker(id:string):string{
+  return "<!-- pi-micromanager:github.pr.create:"+id+" -->";
+}
+function prNumber(value:unknown,repo:string):number{
+  const url=typeof value==="string"&&value.length<=500&&
+    value.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/([1-9][0-9]*)$/);
+  if(!url||url[1]!.toLowerCase()!==repo.toLowerCase()||!Number.isSafeInteger(Number(url[2])))
+    throw new Error("GitHub PR identity does not match the repository URL");
+  return Number(url[2]);
+}
+function assertPrIdentity(row:Record<string,unknown>,repo:string,branch:string):void{
+  if(row.number!==prNumber(row.url,repo)||row.headRefName!==branch||row.isCrossRepository!==false)
+    throw new Error("GitHub PR identity does not match the source branch or number");
 }
 /** A PR-linked Actions run is trustworthy only with an exact head SHA,
  * repository and PR number. Empty, incomplete, foreign or skipped checks
@@ -119,17 +130,19 @@ export class PublicationManager {
       " WHERE scope=? AND workflow_id=? AND task_id=? AND action=? AND qc_run_id=?")
       .get(automationScope(p,o),w,taskId,action,runId) as OperationRow|undefined;
   }
+  /** A matching receipt proves an operation exists. Only the caller whose
+   * INSERT won the unique key can dispatch its first external write. */
   private reserve(p:string,o:string,w:string,taskId:string,action:PublicationAction,
-    runId:string,sha:string,branch:string,destination:string):OperationRow{
+    runId:string,sha:string,branch:string,destination:string):OperationRow & {inserted:boolean}{
     const mark=fingerprint(action,runId,sha,branch,destination);
     const existing=this.existing(p,o,w,taskId,action,runId);
     if(existing){
       if(existing.fingerprint!==mark)
         throw new Error("Publication target changed after operation reservation; manual reconciliation required");
-      return existing;
+      return {...existing,inserted:false};
     }
     const id=randomUUID(),at=new Date().toISOString();
-    this.db.prepare(`INSERT INTO publication_operations
+    const claim=this.db.prepare(`INSERT INTO publication_operations
       (id,scope,workflow_id,task_id,action,qc_run_id,sha,branch,destination,
       fingerprint,state,result,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,'reserved','',?,?)
@@ -138,13 +151,14 @@ export class PublicationManager {
     const row=this.existing(p,o,w,taskId,action,runId);
     if(!row||row.fingerprint!==mark)
       throw new Error("Conflicting publication reservation");
-    return row;
+    return {...row,inserted:claim.changes===1};
   }
   private complete(row:OperationRow,result:string):void{
     if(result.length>500)throw new Error("Publication result exceeds 500 characters");
     this.db.prepare("UPDATE publication_operations SET state='completed',result=?,updated_at=?"+
-      " WHERE id=? AND state IN ('reserved','scheduled','waiting')")
-      .run(result,new Date().toISOString(),row.id);
+      " WHERE id=? AND state IN ('reserved','scheduled','waiting')"+
+      " AND (action!='github.pr.create' OR result='' OR result=?)")
+      .run(result,new Date().toISOString(),row.id,result);
   }
   private assertAdmitted(record:AutopilotRecord):void{
     this.options.host.lifetimeSignal.throwIfAborted();
@@ -180,10 +194,10 @@ export class PublicationManager {
       throw new Error("Invalid remote Git branch identity");
     return parts[0];
   }
-  private async pullRequests(path:string,repo:string,branch:string):Promise<PrResult[]>{
+  private async pullRequests(path:string,repo:string,branch:string,recover=false):Promise<PrResult[]>{
     const response=await this.gh(path,["pr","list","--repo",repo,
       "--state","all","--head",branch,"--json",
-      "number,url,headRefName,baseRefName,isDraft,state,headRefOid","--limit","20"]);
+      "number,url,headRefName,baseRefName,isDraft,state,headRefOid,isCrossRepository"+(recover?",body":""),"--limit","20"]);
     const parsed:unknown=JSON.parse(response);
     if(!Array.isArray(parsed))throw new Error("Unexpected GitHub PR list");
     if(parsed.length>20)throw new Error("Ambiguous remote Pull Requests");
@@ -191,23 +205,25 @@ export class PublicationManager {
       if(!v||typeof v!=="object"||Array.isArray(v))
         throw new Error("Malformed GitHub PR result");
       const pr=v as Record<string,unknown>;
-      if(!Number.isSafeInteger(pr.number)||typeof pr.url!=="string"||
-        typeof pr.headRefName!=="string"||typeof pr.baseRefName!=="string"||
+      assertPrIdentity(pr,repo,branch);
+      if(typeof pr.baseRefName!=="string"||
         typeof pr.isDraft!=="boolean"||typeof pr.state!=="string"||
         typeof pr.headRefOid!=="string")
         throw new Error("Untrusted GitHub PR result");
       return pr as unknown as PrResult;
-    }).filter(pr=>pr.headRefName===branch);
+    });
   }
-  private async finalPrState(path:string,repo:string,number:number):Promise<FinalPrState>{
-    const raw=await this.gh(path,["pr","view",String(number),"--repo",repo,
-      "--json","number,url,headRefOid,baseRefName,isDraft,state,autoMergeRequest"]);
+  private async finalPrState(path:string,repo:string,expected:PrResult):Promise<FinalPrState>{
+    const raw=await this.gh(path,["pr","view",String(expected.number),"--repo",repo,
+      "--json","number,url,headRefName,headRefOid,baseRefName,isDraft,state,isCrossRepository,autoMergeRequest"]);
     const p:unknown=JSON.parse(raw);
     if(!p||typeof p!=="object"||Array.isArray(p))throw new Error("Invalid GitHub PR state");
     const row=p as Record<string,unknown>;
-    if(row.number!==number||typeof row.url!=="string"||
-      typeof row.headRefOid!=="string"||typeof row.baseRefName!=="string"||
-      typeof row.isDraft!=="boolean"||typeof row.state!=="string"||
+    assertPrIdentity(row,repo,expected.headRefName);
+    if(row.number!==expected.number||row.url!==expected.url||
+      row.headRefOid!==expected.headRefOid||row.baseRefName!==expected.baseRefName)
+      throw new Error("Final GitHub PR identity changed");
+    if(typeof row.isDraft!=="boolean"||typeof row.state!=="string"||
       !Object.hasOwn(row,"autoMergeRequest"))
       throw new Error("Incomplete GitHub PR merge state");
     return row as unknown as FinalPrState;
@@ -280,7 +296,7 @@ export class PublicationManager {
   }
   private async completeFinalPR(record:AutopilotRecord,taskId:string,
     qcRunId:string,sha:string,path:string,branch:string,repo:string,
-    destination:string,target:PublicationTarget):Promise<"acted"|"waiting"|"scheduled"|"checks_pending"|"none">{
+    destination:string,target:PublicationTarget,createdUrl:string):Promise<"acted"|"waiting"|"scheduled"|"checks_pending"|"none">{
     const p=record.projectId,o=record.orchestraWorkspaceId,w=record.workflowId;
     const pub=record.config.publication!;
 
@@ -289,11 +305,9 @@ export class PublicationManager {
       prs[0]?.baseRefName!==pub.baseBranch||
       !["OPEN","MERGED"].includes(prs[0]!.state))
       throw new Error("Final PR branch/base/head changed or is missing");
+    if(prs[0]!.url!==createdUrl)throw new Error("Final GitHub PR identity differs from creation receipt");
     const number=prs[0]!.number;
-    const inspected=await this.finalPrState(path,repo,number);
-    if(inspected.headRefOid!==sha||inspected.baseRefName!==pub.baseBranch||
-      inspected.url!==prs[0]!.url)
-      throw new Error("Final GitHub PR identity changed");
+    const inspected=await this.finalPrState(path,repo,prs[0]!);
     const ready=this.existing(p,o,w,taskId,"github.pr.ready",qcRunId);
     const merge=this.existing(p,o,w,taskId,"github.pr.merge",qcRunId);
     if(inspected.state==="MERGED"){
@@ -333,6 +347,7 @@ export class PublicationManager {
       // No ready-to-review transition is allowed until merge policy consent.
       const receipt=this.reserve(p,o,w,taskId,"github.pr.ready",
         qcRunId,sha,branch,destination);
+      if(!receipt.inserted)return "acted";
       this.assertAdmitted(record);
       if(this.options.agents.hasUnsealedWorkspace(p,
         record.config.finalization!.workspaceId)||
@@ -341,8 +356,8 @@ export class PublicationManager {
         throw new Error("Final PR source changed before Ready transition");
       this.assertAdmitted(record);
       await this.gh(path,["pr","ready",String(number),"--repo",repo]);
-      const after=await this.finalPrState(path,repo,number);
-      if(after.isDraft||after.headRefOid!==sha||after.baseRefName!==pub.baseBranch)
+      const after=await this.finalPrState(path,repo,inspected);
+      if(after.isDraft)
         throw new Error("GitHub did not prove matching PR is ready");
       this.complete(receipt,after.url);
       return "acted";
@@ -374,8 +389,14 @@ export class PublicationManager {
     // Synchronous REST merge pins the exact SHA and never creates a future
     // auto-merge/merge-queue authorization. Repository protection still applies.
     this.assertAdmitted(record);
-    this.db.prepare("UPDATE publication_operations SET state='reserved',updated_at=? WHERE id=? AND state='waiting'")
-      .run(new Date().toISOString(),receipt.id);
+    if(!receipt.inserted){
+      // Only a previously observed definite refusal permits a retry. A
+      // competing tick may have claimed it while we awaited the CI checks.
+      if(merge?.state!=="waiting"||receipt.state!=="waiting")return "acted";
+      const claim=this.db.prepare("UPDATE publication_operations SET state='reserved',updated_at=? WHERE id=? AND state='waiting'")
+        .run(new Date().toISOString(),receipt.id);
+      if(claim.changes!==1)return "acted";
+    }
     const result=await this.options.host.execFile({
       file:"gh",args:["api","--method","PUT","repos/"+repo+"/pulls/"+number+"/merge",
         "--include","-f","sha="+sha,"-f","merge_method=merge"],
@@ -388,7 +409,7 @@ export class PublicationManager {
     if(status==="405"){
       // A definite refusal has made no merge. Keep polling the same immutable
       // subject after required checks/reviews, not an irreversible reservation.
-      this.db.prepare("UPDATE publication_operations SET state='waiting',result=?,updated_at=? WHERE id=?")
+      this.db.prepare("UPDATE publication_operations SET state='waiting',result=?,updated_at=? WHERE id=? AND state='reserved'")
         .run(inspected.url,new Date().toISOString(),receipt.id);
       return "checks_pending";
     }
@@ -398,9 +419,7 @@ export class PublicationManager {
     const response:unknown=JSON.parse(body);
     if(!response||typeof response!=="object"||(response as {merged?:unknown}).merged!==true)
       throw new Error("GitHub did not confirm an exact-SHA synchronous merge");
-    const after=await this.finalPrState(path,repo,number);
-    if(after.headRefOid!==sha||after.baseRefName!==pub.baseBranch)
-      throw new Error("Final PR moved during automatic merge");
+    const after=await this.finalPrState(path,repo,inspected);
     if(after.state==="MERGED"){
       this.complete(receipt,after.url);
       return "acted";
@@ -425,11 +444,17 @@ export class PublicationManager {
       if(!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo))throw new Error("Invalid saved merge repository");
       const prs=await this.pullRequests(authority.workspace.path,repo,row.branch);
       if(prs.length!==1)throw new Error("Cannot identify exact owned legacy merge PR");
-      const pr=await this.finalPrState(authority.workspace.path,repo,prs[0]!.number);
+      const creation=this.existing(p,o,w,row.taskId,"github.pr.create",row.qcRunId);
+      const listed=prs[0]!;
+      if(creation?.state!=="completed"||creation.result!==listed.url||
+        creation.destination!==row.destination||creation.sha!==row.sha||creation.branch!==row.branch||
+        listed.headRefOid!==row.sha||listed.baseRefName!==row.destination.split(" ")[2])
+        throw new Error("Legacy GitHub PR identity differs from creation receipt");
+      const pr=await this.finalPrState(authority.workspace.path,repo,listed);
       if(pr.state==="MERGED")continue; // observation/normal finalization will seal it later
       if(pr.autoMergeRequest!==null){
         await this.gh(authority.workspace.path,["pr","merge",String(pr.number),"--repo",repo,"--disable-auto"]);
-        const after=await this.finalPrState(authority.workspace.path,repo,pr.number);
+        const after=await this.finalPrState(authority.workspace.path,repo,pr);
         if(after.autoMergeRequest!==null)throw new Error("Legacy GitHub auto-merge cancellation was not confirmed");
         this.db.prepare("UPDATE publication_operations SET state='waiting',result=?,updated_at=? WHERE id=?")
           .run(pr.url,new Date().toISOString(),row.id);
@@ -535,7 +560,7 @@ export class PublicationManager {
         if(donePush)
           throw new Error("Reserved Git push is uncertain; remote does not contain expected QC SHA");
         const receipt=this.reserve(p,o,w,task.spec.id,"git.push",qc.runId,sha,branch,dest);
-        if(receipt.state==="reserved"){
+        if(receipt.inserted){
           this.assertAdmitted(record);
           if(this.options.agents.hasUnsealedWorkspace(p,workspaceId)||
             await requireCleanGit(this.options.host,target.path)!==sha)
@@ -559,16 +584,16 @@ export class PublicationManager {
       if(previous?.state==="completed"){
         if(task.spec.systemPurpose==="final-integration"&&record.config.finalization)
           return this.completeFinalPR(record,task.spec.id,qc.runId,sha,
-            target.path,branch,repo,dest,publicationTarget);
+            target.path,branch,repo,dest,publicationTarget,previous.result);
         continue;
       }
       const approval=this.options.permissions.ensure(p,o,w,task.spec.id,
         "github.pr.create",qc.runId,qc.headSha,pub,publicationTarget);
       if(approval.decision==="deny")continue;
       if(approval.decision==="ask")return "waiting";
-      // An existing identical Draft PR is proof even if the previous gh call
-      // returned uncertain. A missing PR after reservation needs a human.
-      const prList=await this.pullRequests(target.path,repo,branch);
+      // A lost response needs the original operation marker. Do not fetch PR
+      // descriptions on ordinary polls or retain them in the ledger.
+      const prList=await this.pullRequests(target.path,repo,branch,!!previous);
       const match=prList.find(pr=>pr.state==="OPEN"&&pr.baseRefName===pub.baseBranch&&
         pr.headRefOid===sha);
       if(prList.length&&(!match||prList.length!==1))
@@ -576,12 +601,21 @@ export class PublicationManager {
       if(match){
         const receipt=this.reserve(p,o,w,task.spec.id,"github.pr.create",
           qc.runId,sha,branch,dest);
+        if(!receipt.inserted){
+          if(!previous)return "acted"; // The next tick can fetch the marker.
+          if(receipt.result&&receipt.result!==match.url)
+            throw new Error("GitHub PR identity differs from the acknowledged creation URL");
+          if(!match.isDraft||typeof match.body!=="string"||
+            !match.body.split(/\r?\n/).includes(operationMarker(receipt.id)))
+            throw new Error("Cannot confirm the original Draft PR operation marker. Inspect GitHub before retry.");
+        }
         this.complete(receipt,match.url);
         return "acted";
       }
       const receipt=this.reserve(p,o,w,task.spec.id,"github.pr.create",
         qc.runId,sha,branch,dest);
       if(previous)throw new Error("Reserved PR creation is uncertain; inspect GitHub before retry");
+      if(!receipt.inserted)return "acted";
       this.assertAdmitted(record);
       if(this.options.agents.hasUnsealedWorkspace(p,workspaceId)||
         await requireCleanGit(this.options.host,target.path)!==sha||
@@ -590,15 +624,20 @@ export class PublicationManager {
       const title=(task.spec.title||task.spec.id).slice(0,180);
       const body="Autonomous Draft PR for Workflow "+w+", Task "+task.spec.id+
         ".\nQC Run "+qc.runId+" PASS at "+sha+".\nEvidence: "+evidence.ref+
-        ".\nHuman review and merge policy remain authoritative.";
+        ".\nHuman review and merge policy remain authoritative.\n\n"+operationMarker(receipt.id);
       this.assertAdmitted(record);
-      await this.gh(target.path,["pr","create","--repo",repo,
+      const createdUrl=await this.gh(target.path,["pr","create","--repo",repo,
         "--head",branch,"--base",pub.baseBranch,"--draft",
         "--title",title,"--body",body]);
+      // Pin the acknowledged URL before another network read. An interrupted
+      // list leaves this receipt reserved. Only an exact match can complete it.
+      prNumber(createdUrl,repo);
+      this.db.prepare("UPDATE publication_operations SET result=?,updated_at=? WHERE id=? AND state='reserved' AND result=''")
+        .run(createdUrl,new Date().toISOString(),receipt.id);
       const checked=await this.pullRequests(target.path,repo,branch);
       const created=checked.find(pr=>pr.state==="OPEN"&&pr.baseRefName===pub.baseBranch&&
-        pr.headRefOid===sha&&pr.isDraft);
-      if(!created)throw new Error("GitHub did not confirm matching Draft PR after creation");
+        pr.headRefOid===sha&&pr.isDraft&&pr.url===createdUrl);
+      if(!created||checked.length!==1)throw new Error("GitHub did not confirm matching Draft PR after creation");
       this.complete(receipt,created.url);
       return "acted";
     }

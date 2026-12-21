@@ -50,6 +50,14 @@ admission** prevents new Task/Run dispatch; it does not abort running Pi turns.
 
 ## Automatic transition admission
 
+When configured, `maxConcurrentRuns` limits the whole Workflow. Each running
+DAG Task reserves one slot before its Session launches. Its binding counts
+against that same slot. Independent QC and intervention planning each use
+a separate slot. A pending human intervention keeps its hold while the
+planner waits for capacity. After restart, existing reservations can launch
+as active Sessions finish, even if the saved reservations exceed the limit.
+Role and host limits still apply independently.
+
 For an implementation attempt:
 
 1. Engine atomically claims the next ready Task and admits a fresh Run.

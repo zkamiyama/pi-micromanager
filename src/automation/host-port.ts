@@ -18,6 +18,7 @@ import type { PiSessionBridge } from "../runtime/session-bridge.js";
 import {isDurableSession,type DurableRunHost} from "../runtime/durable-runner.js";
 import type { AgentRuntime } from "./ledger.js";
 import type { ExecutorPort, LaunchJob } from "./engine.js";
+import { finalMergeShas } from "./final-sources.js";
 
 // Prevent Git environment inherited from a Pi/PI WEB host from redirecting
 // commands to an unrelated repository, index, or object store.
@@ -49,14 +50,8 @@ export function assertFinalMergeSources(job:LaunchJob,current:WorkflowInstance):
     if(job.allowedMergeShas?.length)throw new Error("Only final integration may receive merge authority");
     return;
   }
-  const expected=task.spec.dependsOn.map(dep=>{
-    const source=current.tasks[dep.taskId];
-    if(source?.spec.kind!=="implementation"||source.lastQc?.verdict!=="pass"||
-      !["passed","integrated"].includes(source.status))
-      throw new Error("Final integration source no longer has accepted QC evidence");
-    return source.lastQc.headSha;
-  });
-  if(!expected.length||JSON.stringify(expected)!==JSON.stringify(job.allowedMergeShas))
+  const expected=finalMergeShas(current,task);
+  if(JSON.stringify(expected)!==JSON.stringify(job.allowedMergeShas))
     throw new Error("Final integration broker authority differs from frozen QC sources");
 }
 /** No reduced-budget diagnostic can be relabeled as a normal unlimited Run. */

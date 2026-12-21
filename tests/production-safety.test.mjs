@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync,existsSync,symlinkSync,linkSync,chmodSync} from 'node:fs';
-import {join} from 'node:path';
+import {join,posix} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
+import {runInNewContext} from 'node:vm';
 import {createServer,connect} from 'node:net';
 import {createHash} from 'node:crypto';
 import {RunSafetyLedger,DEFAULT_LIMITS,classifyInputOutcomes} from '../dist/security/run-safety.js';
@@ -109,6 +110,25 @@ test('S05: source symlinks, hardlinks and file quotas are rejected before any sa
  linkSync(external,join(source,'alias'));assert.throws(()=>inspectSandboxWorkspace(source,1e6),/hardlink/);rmSync(join(source,'alias'));
  writeFileSync(join(source,'large'),'12345');assert.throws(()=>inspectSandboxWorkspace(source,1),/byte budget/);
  }finally{rmSync(root,{recursive:true,force:true});}
+});
+test('File service edits preserve literal replacement text and require a unique match',()=>{
+ // Exercise the embedded program with in-memory I/O, independently of namespace availability.
+ let source='before\nold\nafter\n';
+ const content="$$ $& $` $' $1\n終";
+ const edit=oldText=>{
+  const request=JSON.stringify({op:'edit',path:'source.txt',oldText,content});
+  const fs={
+   existsSync:()=>true,lstatSync:()=>({isSymbolicLink:()=>false}),mkdirSync:()=>{},
+   readFileSync:file=>file===0?request:source,
+   writeFileSync:(file,text)=>{assert.equal(file,'/workspace/source.txt');source=text;},
+  };
+  runInNewContext(FILE_SERVICE,{Buffer,require:name=>name==='node:fs'?fs:posix,process:{stdout:{write(){}}}});
+ };
+ edit('old');
+ const expected='before\n'+content+'\nafter\n';
+ assert.equal(source,expected);
+ for(const oldText of ['missing','$'])assert.throws(()=>edit(oldText),/Exactly one matching edit required/);
+ assert.equal(source,expected);
 });
 test('Production isolation success: host file, environment and Git metadata are absent',async t=>{
  if(!await sandboxAvailable(t))return;const x=repository(),secret=join(x.root,'host-private');writeFileSync(secret,'synthetic');

@@ -1,5 +1,11 @@
+import { piCatalog } from "./pi-catalog.mjs";
+import { createPiAuth } from "./pi-auth.mjs";
+import { modelChoices } from "./model-choices.mjs";
+import { agyPlanner } from "./agy.mjs";
 import { projectProfile, normalizeStep } from "./profiles.mjs";
+import { batchStore } from "./batches.mjs";
 import { randomUUID } from "node:crypto";
+import { validateAgyWorker } from "../dist/security/agy-worker.js";
 import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
@@ -11,10 +17,14 @@ import {
   statSync,
 } from "node:fs";
 import { join, resolve, isAbsolute } from "node:path";
+import { beginPlannerUsage } from "./planner-usage.mjs";
 import { fileURLToPath } from "node:url";
 import { localHost } from "./host.mjs";
+import { parseProductionLimits } from "../dist/security/policy.js";
 import { validateModelAuthFile } from "../dist/security/auth-source.js";
-import { parseDefinition } from "../dist/core/workflow.js";
+import { newWorkflow, parseDefinition } from "../dist/core/workflow.js";
+import { validateExecutionPlan } from "../dist/automation/admission.js";
+import { linearizeImplementationDag } from "../dist/automation/dag-linearization.js";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 const valid = (id) =>
   typeof id === "string" &&
@@ -82,6 +92,38 @@ export function definition(goal, steps, id) {
     }),
   });
 }
+const workspaceSettings = {
+  runtime: "durable",
+  workspaces: {},
+  managedWorktrees: true,
+  convergenceMode: "linearized",
+  maxConcurrentRuns: 2,
+  maxManagedWorktrees: 32,
+};
+function preflight(def, profile) {
+  validateExecutionPlan(newWorkflow(def, new Date().toISOString()), {
+    ...workspaceSettings,
+    ...profile,
+  });
+}
+function previewSteps(goal, steps, profile) {
+  const def = definition(goal, steps, "validate");
+  try {
+    preflight(def, profile);
+    return steps.map(normalizeStep);
+  } catch (error) {
+    if (error.code !== "unsupported_fan_in") throw error;
+  }
+  // Only a proposal can gain dependencies. The owner reviews the resulting
+  // step numbers, and launch checks the submitted edges without rewriting them.
+  const chain = linearizeImplementationDag(def);
+  preflight(chain, profile);
+  const numbers = new Map(chain.tasks.map((task, i) => [task.id, i + 1]));
+  return steps.map((step, i) => ({
+    ...normalizeStep(step),
+    after: chain.tasks[i].dependsOn.map((d) => numbers.get(d.taskId)),
+  }));
+}
 // Only a structured response format. There is no execution handler.
 const fields = (properties) => ({
   type: "object",
@@ -126,6 +168,7 @@ export async function planWithPi(config, payload) {
   const selected = runtime.getModel(provider, model);
   check(selected, "Planner model unavailable");
   const systemPrompt = profile.quality.planner;
+  const usage = beginPlannerUsage(privateDir(config.state), provider, model);
   let reply;
   try {
     reply = await runtime.completeSimple(
@@ -151,6 +194,16 @@ export async function planWithPi(config, payload) {
     throw Error(
       "Pi planner request failed. Check model login and connectivity.",
     );
+  } finally {
+    try {
+      // Even malformed plans consume tokens. Keep the admission as unknown
+      // if a usage update fails after the provider already replied.
+      if (reply) usage.record(reply);
+    } catch {
+      // A reporting failure must never trigger a second model request.
+    } finally {
+      usage.close();
+    }
   }
   if (reply.stopReason === "toolUse") {
     const calls = reply.content.filter((c) => c.type === "toolCall");
@@ -192,7 +245,16 @@ function privateDir(path) {
   );
   return path;
 }
-export async function workspace(config, notify, planner = planWithPi) {
+export async function workspace(config, notify, planner) {
+  const useAgy = config.agyPlanner !== undefined;
+  planner ??= useAgy
+    ? agyPlanner(
+        config.agyPlanner,
+        proposal.parameters,
+        projectProfile(config, "").quality.planner,
+      )
+    : planWithPi;
+  const limits = parseProductionLimits(config.limits);
   const state = privateDir(config.state),
     base = config.newProjectRoot ? privateDir(config.newProjectRoot) : null;
   projectProfile(config, "");
@@ -239,13 +301,26 @@ export async function workspace(config, notify, planner = planWithPi) {
     roots.size || base,
     "Configure at least one project or a creation root",
   );
+  const worker =
+    config.agyWorker === undefined
+      ? undefined
+      : validateAgyWorker(config.agyWorker, paths);
   if (config.modelAuthFile) validateModelAuthFile(config.modelAuthFile, paths);
+  const choices = modelChoices(
+    config,
+    state,
+    (id) => roots.has(id) || Object.hasOwn(config.profiles ?? {}, id),
+  );
+  config = choices.config;
+  const auth = createPiAuth(config, paths);
   async function mount(id) {
     const host = await localHost(
       {
         project: roots.get(id),
         state: privateDir(join(state, "host-" + id)),
         models: config.models,
+        ...(worker ? { agyWorker: worker } : {}),
+        limits,
         publication: [],
         localRetention: { autoReclaimWorktrees: false },
         ...(config.modelAuthFile
@@ -256,7 +331,10 @@ export async function workspace(config, notify, planner = planWithPi) {
     );
     hosts.set(id, host);
   }
+  const batches = batchStore(state);
   const close = async () => {
+    auth.close();
+    batches.close();
     await Promise.all([...hosts.values()].map((h) => h.close()));
   };
   try {
@@ -356,7 +434,9 @@ export async function workspace(config, notify, planner = planWithPi) {
     };
     return {
       projects,
+      batches: busy ? [] : batches.list(),
       model: preview("").models.planner,
+      ...(useAgy ? { homePlanner: "Antigravity (agy)" } : {}),
       canCreate: !!base,
       defaultProfile: preview(""),
       profiles: Object.fromEntries(
@@ -366,6 +446,16 @@ export async function workspace(config, notify, planner = planWithPi) {
   }
   async function execute(op, i) {
     if (op === "overview") return snapshot();
+    if (op === "pi.catalog") return piCatalog();
+    if (op === "pi.auth") return auth.execute(i);
+    if (op === "pi.models") return choices.list(i.project);
+    if (op === "pi.select") {
+      check(!busy, "Wait until the launch has finished");
+      const result = choices.save(i);
+      config = choices.config;
+      notify();
+      return result;
+    }
     if (op === "metrics") {
       const rows = [];
       for (const [project, h] of hosts)
@@ -406,15 +496,25 @@ export async function workspace(config, notify, planner = planWithPi) {
             "Unknown project. Review project names.",
           );
           const goal = clean(t.goal, 2000);
-          definition(goal, t.steps, "validate");
           return {
             project: t.project,
             goal,
-            steps: t.steps.map(normalizeStep),
+            steps: previewSteps(
+              goal,
+              t.steps,
+              projectProfile(config, t.project),
+            ),
             create: !hosts.has(t.project),
           };
         }),
       };
+    }
+    if (op === "launch.retry") {
+      check(valid(i.batch), "Missing batch ID");
+      return execute("launch", {
+        batch: i.batch,
+        tasks: batches.retry(i.batch),
+      });
     }
     if (op === "launch") {
       check(!busy, "A launch is in progress");
@@ -431,38 +531,69 @@ export async function workspace(config, notify, planner = planWithPi) {
         );
         const profile = projectProfile(config, t.project);
         check(
+          !Object.hasOwn(t, "reviewedProfile") ||
+            t.reviewedProfile === profile.quality.version,
+          "The project profile changed. Review the latest models and checks before starting.",
+        );
+        check(
           !profile.quality.proof || process.env.MM_LEAN_ROOT,
           "Lean proof requires MM_LEAN_ROOT on the host",
         );
-        return {
-          project: t.project,
-          profile,
-          def: definition(
-            clean(t.goal, 2000),
-            t.steps,
-            "wk-" + i.batch + "-" + k,
-          ),
-        };
+        const def = definition(
+          clean(t.goal, 2000),
+          t.steps,
+          "wk-" + i.batch + "-" + k,
+        );
+        preflight(def, profile);
+        return { project: t.project, profile, def };
       });
       busy = true;
       try {
+        const receipt = batches.admit(
+          i.batch,
+          i.tasks,
+          plans,
+          (project) => roots.get(project) ?? join(base, project),
+        );
         const results = [];
-        for (const { project, def, profile } of plans) {
+        for (const [index, { project, def, profile }] of plans.entries()) {
           const scope = { workflowId: def.id };
           try {
-            if (!hosts.has(project)) await create(project);
+            // A confirmed entry is read-only even if its project state has
+            // disappeared. A changed profile cannot authorize unfinished work.
+            const changed = receipt.changed(index);
+            const readOnly = receipt.configured(index) || changed;
+            const blocked = changed
+              ? "The approved profile changed. Review the project before retrying."
+              : "Configured workflow unavailable. Inspect the project state.";
+            if (!hosts.has(project)) {
+              check(!readOnly, blocked);
+              await create(project);
+            }
             const h = hosts.get(project);
-            await h.request("create", def);
+            if (!readOnly) await h.request("create", def);
+            const saved = await h.request("auto.status", scope);
+            if (saved) {
+              receipt.confirm(index);
+              results.push({
+                project,
+                ...scope,
+                started: false,
+                existing: true,
+                enabled: saved.enabled,
+                status: saved.status,
+                error:
+                  "Workflow already configured. Open the DAG to review its status.",
+              });
+              continue;
+            }
+            check(!readOnly, blocked);
             const config = {
-              runtime: "durable",
-              workspaces: {},
-              managedWorktrees: true,
-              convergenceMode: "linearized",
-              maxConcurrentRuns: 2,
-              maxManagedWorktrees: 32,
+              ...workspaceSettings,
               ...profile,
             };
             await h.request("auto.configure", { ...scope, config });
+            receipt.confirm(index);
             await h.request("auto.start", scope);
             results.push({ project, ...scope, started: true });
           } catch (e) {

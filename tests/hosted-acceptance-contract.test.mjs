@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
-import {parseHostedArguments,shouldRemoveHostedFixture,verifyHostedDiagnosis} from '../scripts/hosted-acceptance.mjs';
+import {parseHostedArguments,requestHostedIntervention,shouldRemoveHostedFixture,verifyHostedDiagnosis} from '../scripts/hosted-acceptance.mjs';
 import {publicationServerWrapper,manualPublicationConfig,TRIAL_REPOSITORY} from '../scripts/hosted-publication-trial.mjs';
 
 test('#92 hosted runner requires explicit real-account and exact-source publication authority',()=>{
@@ -74,4 +74,36 @@ test('ADR19 hosted evidence requires two sealed distinct diagnoses with identica
  assert.throws(()=>verifyHostedDiagnosis(workflow,runs,[jobs[0],{...jobs[1],headSha:'b'.repeat(40)}],model),/mismatch/);
  assert.throws(()=>verifyHostedDiagnosis({...workflow,amendments:[{...workflow.amendments[0],agents:[{}]}]},runs,jobs,model),/unproved/);
  assert.throws(()=>verifyHostedDiagnosis({...workflow,tasks:{...workflow.tasks,alpha:{...workflow.tasks.alpha,status:'ready'}}},runs,jobs,model),/unproved/);
+});
+
+test('Hosted QC intervention refreshes only a stale revision on the same pending work',async()=>{
+ const commands=[],model={provider:'faux',model:'faux-1'};
+ const get=()=>({revision:5+commands.length,tasks:{alpha:{status:'awaiting_qc',
+  pendingWork:{attempt:1,headSha:'a'.repeat(40),criteriaRevision:1}}}});
+ const call=async(op,body)=>{
+  if(op==='get')return get();
+  commands.push(body);
+  if(commands.length===1)throw Error('Server plugin micromanager operation act failed: Expected revision 5, current revision 6');
+  return {revision:7};
+ };
+ assert.deepEqual(await requestHostedIntervention(call,'qc-alpha-1',model),{revision:7});
+ assert.equal(commands.length,2);
+ assert.equal(commands[0].expectedRevision,5);
+ assert.deepEqual(commands[1],{...commands[0],expectedRevision:6});
+});
+
+test('Hosted intervention fails on target change, transport errors and repeated conflicts',async()=>{
+ for(const scenario of ['head','attempt','settled','transport','contended']){
+  let sends=0;
+  const call=async op=>{
+   if(op==='get')return {revision:5+sends,tasks:{alpha:{
+    status:sends&&scenario==='settled'?'held':'awaiting_qc',
+    pendingWork:{attempt:sends&&scenario==='attempt'?2:1,headSha:sends&&scenario==='head'?'b':'a',criteriaRevision:1}}}};
+   sends++;
+   if(scenario==='transport')throw Error('lost response');
+   throw Error('Expected revision '+(4+sends)+', current revision '+(5+sends));
+  };
+  await assert.rejects(requestHostedIntervention(call,'qc-alpha-1',{provider:'faux',model:'faux-1'}));
+  assert.equal(sends,scenario==='contended'?4:1,scenario);
+ }
 });

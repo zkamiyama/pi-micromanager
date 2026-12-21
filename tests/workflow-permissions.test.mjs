@@ -149,3 +149,44 @@ test("Git commit ask is admitted before the modifying Pi Run, bound to Task atte
       /Commit approval no longer matches/);
   }finally{x.close();}
 });
+
+test("A new revision retires unanswered commit requests without transferring consent",()=>{
+  const permissions={actions:{"git.commit":"ask"}};
+  const x=fixture(permissions);
+  try{
+    const scope=["p","o","revision-test"];
+    let wf=x.workflows.create("p","o",{...workflow,id:scope[2],permissions,
+      tasks:[...workflow.tasks,{...workflow.tasks[0],id:"other"}]});
+    x.ledger.save(...scope,{...config,workspaces:{code:"worker",other:"second"}});
+    const requests=()=>x.permission.list(...scope);
+    const pending=()=>x.permission.hasPending(...scope);
+    const decide=(request,decision)=>x.permission.decide("p","o",request.id,decision,scope[2]);
+    const first=x.permission.ensureCommit(...scope,"code",1,"worker").approval;
+    decide(first,"approved");
+    const act=(action)=>wf=x.workflows.act(...scope,wf.revision,action.type,action);
+    act({type:"start",taskId:"code"});
+    act({type:"implementation_finished",taskId:"code",headSha:HEAD,
+      criteriaRevision:0,testsPassed:true});
+    const ask=()=>x.permission.ensureCommit(...scope,"other",1,"second");
+    const old=ask().approval;
+    assert.equal(pending(),true);
+
+    act({type:"qc_finalized",taskId:"code",runId:"qc-code-1",headSha:HEAD,
+      criteriaRevision:0,attempt:1,verdict:"pass"});
+    x.reopen();
+    assert.equal(requests().find(a=>a.id===old.id).state,"stale");
+    assert.equal(requests().find(a=>a.id===first.id).state,"approved");
+    assert.equal(pending(),false);
+    for(const decision of ["approved","rejected"])
+      assert.throws(()=>decide(old,decision),/no longer matches/);
+
+    const next=ask();
+    assert.equal(next.decision,"ask");
+    assert.notEqual(next.approval.id,old.id);
+    assert.deepEqual(requests().filter(a=>a.state==="pending").map(a=>a.id),[next.approval.id]);
+    assert.equal(pending(),true);
+    decide(next.approval,"rejected");
+    assert.equal(ask().decision,"deny");
+    assert.equal(pending(),false);
+  }finally{x.close();}
+});

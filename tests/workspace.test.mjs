@@ -88,3 +88,64 @@ test("Cross-project plan, launch, approval isolation and restart", async (t) => 
     ["rejected", "pending"],
   );
 });
+
+test("Replaying a launch after restart preserves the operator pause and saved profile", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "multi-replay-"));
+  const modelAuthFile = join(dir, "auth.json");
+  writeFileSync(modelAuthFile, "{}", { mode: 0o600 });
+  const cfg = {
+    modelAuthFile,
+    projects: {},
+    state: join(dir, "state"),
+    newProjectRoot: join(dir, "projects"),
+    models: [{ provider: "faux", model: "faux-1" }],
+  };
+  const batch = {
+    batch: "one",
+    tasks: [
+      {
+        project: "alpha",
+        create: true,
+        goal: "Make a fixture",
+        steps: [
+          {
+            title: "Create fixture",
+            requirements: "Add fixture",
+            constraints: "No network",
+            nonGoals: "No publish",
+            criteria: ["Fixture exists", "Contents are stable"],
+          },
+        ],
+      },
+    ],
+  };
+  let w = await workspace(cfg, () => {});
+  t.after(async () => {
+    await w.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const current = async () =>
+    (await w.execute("overview")).projects[0].tasks[0];
+  const {
+    results: [first],
+  } = await w.execute("launch", batch);
+  assert.equal(first.started, true, first.error);
+  const scope = { project: first.project, workflowId: first.workflowId };
+  await w.execute("auto.pause", scope);
+  const paused = await current();
+  assert.equal(paused.enabled, false);
+  await w.close();
+  w = await workspace({ ...cfg, defaults: { tdd: "off" } }, () => {});
+  const {
+    results: [retry],
+  } = await w.execute("launch", batch);
+  assert.equal(retry.started, false);
+  assert.match(retry.error, /already configured/);
+  const saved = await current();
+  assert.equal(saved.enabled, false);
+  assert.equal(saved.status, paused.status);
+  assert.equal(saved.version, paused.version);
+  assert.equal(saved.tdd, "node");
+  await w.execute("auto.start", scope);
+  assert.equal((await current()).enabled, true);
+});

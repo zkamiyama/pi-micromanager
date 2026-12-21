@@ -220,3 +220,50 @@ test("Intervention QC budget exhaustion refuses automatic rework but permits exp
   }
  }
 });
+
+const requestReview = (targetTaskId, interventionId) => ({
+  type: 'request_intervention', targetTaskId, interventionId,
+  afterQcRunId: 'next', instruction: 'Check the proposed change',
+});
+
+test('parallel plans reserve graph capacity until cancelled, narrowed or installed', () => {
+  const input = def();
+  input.tasks = [...roots, ...Array.from({ length: 501 }, (_, i) => ({ ...roots[2], id: 'extra-' + i }))];
+  let w = newWorkflow(input, at);
+  const second = requestReview('unrelated', 'second');
+  w = doAction(w, requestReview('root', 'first'));
+  // Eight free slots cannot cover two plans with four investigators and a synthesis each.
+  denied(() => doAction(w, second), 'diagnosis_capacity');
+  assert.equal(w.amendments.length, 1);
+  const cancelled = doAction(w, { type: 'cancel_amendment', amendmentId: 'first' });
+  assert.equal(doAction(cancelled, second).amendments.at(-1).status, 'planning');
+
+  // The first plan now needs three slots. The second can use all five remaining slots.
+  w = doAction(w, plan('first'));
+  w = doAction(w, second);
+  const full = plan('second');
+  full.agents.push(...full.agents.map(a => ({ ...a, id: a.id + '-extra' })));
+  w = doAction(w, full);
+  for (const taskId of ['unrelated', 'root']) {
+    w = doAction(w, { type: 'start', taskId });
+    w = doAction(w, finish(taskId, 'abcd'));
+    w = doAction(w, qc(taskId, 'abcd', 'fail'));
+    assert.equal(w.tasks[taskId].status, 'held');
+  }
+  assert.equal(w.definition.tasks.length, 512);
+  assert.equal(w.tasks['diag-first-risk'].status, 'ready');
+  assert.equal(w.tasks['diag-second-risk-extra'].status, 'ready');
+});
+
+test('an armed investigation owns its composed task ID before either QC finishes', () => {
+  const first = plan('fix');
+  first.agents[0].id = 'api-risk';
+  let w = doAction(newWorkflow(def(), at), requestReview('root', 'fix'));
+  w = doAction(w, first);
+  w = doAction(w, requestReview('unrelated', 'fix-api'));
+  // Both plans would create diag-fix-api-risk.
+  denied(() => doAction(w, plan('fix-api')), 'invalid_id');
+  assert.equal(w.amendments[1].status, 'planning');
+  const cancelled = doAction(w, { type: 'cancel_amendment', amendmentId: 'fix' });
+  assert.equal(doAction(cancelled, plan('fix-api')).amendments[1].status, 'armed');
+});

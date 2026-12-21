@@ -120,7 +120,9 @@ if(q.op==='read'){
  if(q.op==='edit'){
   if(typeof q.oldText!=='string'||!q.oldText)throw Error('Exact oldText required');
   const old=fs.readFileSync(file,'utf8');if(old.length>1048576)throw Error('File too large');
-  if(old.split(q.oldText).length!==2)throw Error('Exactly one matching edit required');content=old.replace(q.oldText,q.content);
+  if(old.split(q.oldText).length!==2)throw Error('Exactly one matching edit required');
+  // A callback inserts content literally, including dollar signs in source code.
+  content=old.replace(q.oldText,()=>q.content);
  }
  fs.mkdirSync(p.dirname(file),{recursive:true});fs.writeFileSync(file,content,{flag:'w'});out({written:Buffer.byteLength(content)});
 }else throw Error('Unsupported file operation');

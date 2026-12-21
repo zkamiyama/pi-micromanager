@@ -50,6 +50,14 @@ export function projectProfile(config, project) {
           (effort === undefined ||
             ["minimal", "low", "medium", "high", "xhigh"].includes(effort)),
       );
+      if (config.models[model].provider === "agy") {
+        ok(
+          config.agyWorker &&
+            config.models[model].model === "default" &&
+            (k === "implementer" || k === "qc"),
+        );
+        return [k, { ...config.models[model] }];
+      }
       return [k, { ...config.models[model], ...(effort ? { effort } : {}) }];
     }),
   );
@@ -83,7 +91,7 @@ export function projectProfile(config, project) {
   );
   const quality = parseQuality({
     ...bodies,
-    profile: digest(JSON.stringify({ protocol: 2, models, test, maxAttempts })),
+    profile: digest(JSON.stringify({ protocol: 3, models, test, maxAttempts })),
     tdd: p.tdd ?? "node",
     proof: p.proof,
   });

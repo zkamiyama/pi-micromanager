@@ -41,7 +41,7 @@ export interface AutopilotConfig {
   /** Configured publication target enables YOLO push + Draft PR creation.
    * Legacy saved configurations without this field never acquire new network effects. */
   publication?:PublicationConfig;
-  /** Workflow-local admission budget; running and QC sessions share it. */
+  /** Workflow-local concurrency limit shared by DAG Tasks, QC and intervention planners. */
   maxConcurrentRuns?:number;
   /** Cap opt-in managed Worktree creation before any Git mutation. */
   maxManagedWorktrees?:number;
@@ -279,8 +279,9 @@ export class AutopilotLedger {
     });
   }
   list():AutopilotRecord[]{
+    // Saves can share a millisecond. Prefer later inserts at the page boundary.
     const rows=this.db.prepare(`SELECT scope,workflow_id,config_json,enabled,status,updated_at,generation
-      FROM autopilots ORDER BY updated_at DESC LIMIT 200`).all() as
+      FROM autopilots ORDER BY updated_at DESC, rowid DESC LIMIT 200`).all() as
       {scope:string;workflow_id:string;config_json:string;enabled:number;status:string;updated_at:string;generation:number}[];
     return rows.map(row=>{
       const [projectId,orchestraWorkspaceId]=JSON.parse(row.scope) as [string,string];
@@ -335,6 +336,26 @@ export class AutopilotLedger {
     this.db.prepare("INSERT INTO quality_receipts VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING")
       .run(automationScope(b.projectId,b.orchestraWorkspaceId),b.workflowId,b.runId,stage,receipt);
     if(this.qualityReceipt(b,stage)!==receipt)throw Error("Quality checkpoint already frozen");
+  }
+  /** A restart must observe both the pause and its receipt, or neither.
+   * An explicit Start after a committed pause must not pause the same Run again. */
+  pauseInconclusiveOnce(record:AutopilotRecord,binding:AgentBinding):boolean{
+    if(binding.projectId!==record.projectId||binding.orchestraWorkspaceId!==record.orchestraWorkspaceId||
+      binding.workflowId!==record.workflowId||binding.seat!=="qc"||binding.phase!=="sealed")
+      throw new Error("Expected sealed QC in the current Workflow");
+    const stage="inconclusive-pause";
+    if(this.qualityReceipt(binding,stage))return false;
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      if(!this.setProgress(record,false,"Inconclusive QC for "+binding.taskId+"; inspect evidence before resuming"))
+        throw new StaleControlError();
+      this.recordQuality(binding,stage,String(record.generation));
+      this.db.exec("COMMIT");
+      return true;
+    }catch(error){
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
   recordLaunch(job:LaunchJob):void {
     const {controlGeneration:_,...frozen}=job;

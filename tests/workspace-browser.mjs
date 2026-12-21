@@ -1,11 +1,13 @@
 import { chromium } from "playwright";
 import { openStudio } from "../studio/server.mjs";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import assert from "node:assert/strict";
 const live = process.argv.includes("--use-luna");
 const dir = mkdtempSync(join(tmpdir(), "workspace-browser-"));
+const fixtureAuth = join(dir, "auth.json");
+if (!live) writeFileSync(fixtureAuth, "{}", { mode: 0o600 });
 const app = await openStudio({
   projects: {},
   state: join(dir, "state"),
@@ -15,7 +17,14 @@ const app = await openStudio({
         modelAuthFile: join(homedir(), ".pi/agent/auth.json"),
         models: [{ provider: "openai", model: "gpt-6-luna" }],
       }
-    : { models: [{ provider: "faux", model: "faux-1" }] }),
+    : {
+        modelAuthFile: fixtureAuth,
+        models: [
+          { provider: "faux", model: "faux-1" },
+          { provider: "opencode-go", model: "claude-haiku-5-5" },
+          { provider: "openai-codex", model: "gpt-5.3-codex-spark" },
+        ],
+      }),
 });
 let browser;
 try {
@@ -71,9 +80,42 @@ try {
       ).sort(),
       ["luna-alpha", "luna-beta"],
     );
+  if (!live) {
+    const draft = await p.inputValue('[aria-label="Goal"]');
+    for (const index of ["1", "0"]) {
+      await p.click("#piSettings");
+      await p.selectOption("#pi-qc", index);
+      await p.click("#piSave");
+      await p.getByText("Saved for future work.").waitFor();
+      await p.click("#piClose");
+      await button("Start").click();
+      await p.getByText("Review changed settings", { exact: true }).waitFor();
+      await p.keyboard.press("Escape");
+      assert.equal(await p.inputValue('[aria-label="Goal"]'), draft);
+    }
+  }
   console.log("Plan OK");
-  if (!live) p.once("dialog", (dialog) => dialog.accept());
+  if (!live) {
+    // A temporary path collision prevents project creation. The approved
+    // request must survive a page reload without starting on its own.
+    mkdirSync(join(dir, "projects", "alpha"));
+    p.once("dialog", (dialog) => dialog.accept());
+  }
   await button("Start").click();
+  if (!live) {
+    await button("Retry remaining").waitFor();
+    rmdirSync(join(dir, "projects", "alpha"));
+    await p.reload();
+    await button("Retry remaining").waitFor();
+    assert.equal(await button("Reject").count(), 0);
+    p.once("dialog", (dialog) => dialog.accept());
+    await button("Retry remaining").click();
+    await p
+      .locator("#hubChat")
+      .getByText(/alpha · wk-.+ · Started/)
+      .waitFor();
+    assert.equal(await button("Retry remaining").count(), 0);
+  }
   await p
     .locator("#inboxList")
     .getByText("Reject", { exact: true })
@@ -111,6 +153,41 @@ try {
   await p.click("#home");
   await p.click("#revisions");
   await p.locator("#auditBody").getByText("History", { exact: true }).waitFor();
+  if (!live) {
+    await p.route(
+      "**/api/metrics",
+      (route) =>
+        route.fulfill({
+          json: {
+            rows: [
+              { project: "alpha", version: null, attempts: 2, reviews: 1 },
+              {
+                project: "alpha",
+                version: "a".repeat(64),
+                attempts: 205,
+                green: 201,
+                missingTests: 1,
+                reviews: 4,
+                passed: 3,
+                missingReviews: 0,
+                inconclusive: 1,
+              },
+            ],
+          },
+        }),
+      { times: 1 },
+    );
+    await p.click("#auditRefresh");
+    const body = p.locator("#auditBody");
+    await body.getByText("208 / 209 sealed outcomes matched").waitFor();
+    assert.match(await body.textContent(), /Profile unavailable/);
+    assert.match(
+      await body.textContent(),
+      /201 \/ 205 confirmed passes · 1 unknown/,
+    );
+    assert.match(await body.textContent(), /75%\s+·\s+3 \/ 4/);
+    assert.doesNotMatch(await body.textContent(), /98%/);
+  }
   await p.click("#auditClose");
   await button("Reject").click();
   await p.click("#actions button");
@@ -121,7 +198,72 @@ try {
       ).length === n,
     live ? 1 : 0,
   );
+  if (!live) {
+    // No new runs after the model change. Stop before OAuth opens a provider.
+    await p.setViewportSize({ width: 390, height: 844 });
+    await p.click("#piSettings");
+    await p.locator("#pi-qc").waitFor();
+    assert.equal(await p.inputValue("#piScope"), "alpha");
+    await p.selectOption("#pi-qc", "1");
+    await p.click("#piState-qc");
+    assert.equal(await p.inputValue("#piProvider"), "opencode-go");
+    await p.click("#piBrowse summary");
+    await p.selectOption("#piSource", "anthropic");
+    await p.fill("#piFind", "CLAUDE");
+    await p.locator("#piEntry").waitFor();
+    const entry = JSON.parse(await p.inputValue("#piEntry"));
+    assert.equal(entry.provider, "anthropic");
+    assert.match(entry.model, /claude/i);
+    assert.equal(
+      await p.locator('#piProvider option[value="anthropic"]').count(),
+      0,
+    );
+    await p.selectOption("#piSource", "opencode-go");
+    await p.selectOption("#piCandidate", "claude-haiku-5-5");
+    await p.click("#piUse");
+    const key = "example-fake-key";
+    await p.fill("#piApiKey", key);
+    await p.click("#piStoreKey");
+    await p.getByText("Credential saved for opencode-go.").waitFor();
+    assert.equal(await p.inputValue("#piApiKey"), "");
+    assert.equal(JSON.parse(readFileSync(fixtureAuth))["opencode-go"].key, key);
+    assert(!(await p.content()).includes(key));
+    await p.selectOption("#piProvider", "openai-codex");
+    await p.click("#piOAuth");
+    await p.locator("select#piAnswer").waitFor();
+    await p.click("#piCancel");
+    await p.locator("#piSignIn").waitFor({ state: "hidden" });
+    await p.click("#piModels");
+    assert.equal(await p.inputValue("#pi-qc"), "1");
+    await p.click("#piSave");
+    await p.getByText("Saved for future work.").waitFor();
+    await p.selectOption("#piScope", "");
+    await p.waitForFunction(
+      () => document.getElementById("pi-qc").value === "0",
+    );
+    await p.selectOption("#piScope", "alpha");
+    await p.waitForFunction(
+      () => document.getElementById("pi-qc").value === "1",
+    );
+    await p.getByText("Pinned for this project", { exact: false }).waitFor();
+    p.once("dialog", (dialog) => dialog.dismiss());
+    await p.click("#piReset");
+    assert.equal(await p.inputValue("#pi-qc"), "1");
+    p.once("dialog", (dialog) => dialog.accept());
+    await p.click("#piReset");
+    await p.getByText("Inherits workspace defaults.").waitFor();
+    assert.equal(await p.inputValue("#pi-qc"), "0");
+    assert(await p.locator("#piReset").isHidden());
+    await p.click("#piClose");
+    console.log(
+      "PASS scoped model selection, temporary Pi key and OAuth cancel",
+    );
+  }
   assert.deepEqual(errors, []);
+  if (!live) {
+    await checkInbox(p);
+    assert.deepEqual(errors, []);
+  }
   console.log(
     "PASS",
     live ? "GPT-Luna × 2 projects" : "manual",
@@ -132,4 +274,64 @@ try {
   for (const ws of app.websocketServer.clients) ws.terminate();
   await app.close();
   rmSync(dir, { recursive: true, force: true });
+}
+
+async function checkInbox(p) {
+  await p.setViewportSize({ width: 1400, height: 900 });
+  // Reproduce a background worker plus two sibling questions in the same workflow.
+  let second = "needs_human",
+    running = true;
+  await p.route("**/api/overview", async (route) => {
+    const json = await (await route.fetch()).json();
+    const t = json.projects[0].tasks[0];
+    const spec = t.workflow.definition.tasks[0];
+    const tasks = ["Background", "First decision", "Second decision"].map(
+      (title, i) => ({ ...spec, id: "step-" + (i + 1), title }),
+    );
+    t.workflow.definition.tasks = tasks;
+    t.workflow.tasks = Object.fromEntries(
+      tasks.map((spec, i) => [
+        spec.id,
+        { spec, status: [running ? "running" : "done", "held", second][i] },
+      ]),
+    );
+    t.status = "QC budget exhausted for step-3";
+    t.runs = running
+      ? [{ taskId: "step-1", phase: "running", seat: "worker" }]
+      : [];
+    t.history = [];
+    t.approvals = [];
+    await route.fulfill({ json });
+  });
+  await p.reload();
+  const list = p.locator("#inboxList");
+  await list
+    .getByText(/First decision/)
+    .first()
+    .waitFor();
+  assert.equal(await list.locator(".packet").count(), 2);
+  assert.match(await list.innerText(), /Second decision/);
+  assert.equal(await p.innerText("#inboxStats"), "1 running · 2 need you");
+  const open = list
+    .locator(".packet")
+    .filter({ hasText: "Second decision" })
+    .getByRole("button");
+  await open.focus();
+  running = false;
+  await p.getByText("0 running · 2 need you", { exact: true }).waitFor();
+  assert.ok(await open.evaluate((button) => document.activeElement === button));
+  await open.press("Enter");
+  await p.locator("#cell2 .cap:focus").waitFor();
+  await p.click("#home");
+  assert.ok(await open.evaluate((button) => document.activeElement === button));
+  second = "done";
+  await p.getByText("0 running · 1 needs you", { exact: true }).waitFor();
+  assert.equal(await list.locator(".packet").count(), 1);
+  await p.setViewportSize({ width: 390, height: 844 });
+  await list.getByRole("button").click();
+  await p.locator("#cell1 .cap:focus").waitFor();
+  await p.click("#home");
+  await list.getByRole("button").waitFor();
+  await p.click("#closeInbox");
+  await p.locator("#hubInput").waitFor();
 }

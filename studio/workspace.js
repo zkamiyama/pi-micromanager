@@ -1100,6 +1100,7 @@ document.addEventListener("keydown", (e) => {
   if (
     e.key === "Escape" &&
     !$("audit").open &&
+    !$("piSetup").open &&
     !dlg.open &&
     !overlay.open &&
     page === 2
@@ -1392,6 +1393,10 @@ const tipMap = {
   "#focusLatest,#focusMore": ["最新のメッセージへ移動", "Jump to latest"],
   ".fullButton": ["ノードを最大化", "Maximize node"],
 
+  "#piSettings": [
+    "役割別モデルとPi認証を設定",
+    "Choose models and sign in to Pi providers",
+  ],
   "#project": ["プロジェクトを切り替え", "Switch project"],
   "#task": ["監視するタスクを選択", "Select a task to monitor"],
   "#pick": ["担当エージェントを選択", "Select agent"],
@@ -1495,7 +1500,8 @@ function hint(e) {
     if (!el.isConnected || drag) return;
     const r = el.getBoundingClientRect(),
       ja = $("lang").value === "ja";
-    if ($("audit").open) $("audit").append(tip);
+    if ($("piSetup").open) $("piSetup").append(tip);
+    else if ($("audit").open) $("audit").append(tip);
     else if (overlay.open) overlay.append(tip);
     else if (dlg.open) dlg.append(tip);
     else document.body.append(tip);
@@ -1550,7 +1556,8 @@ const hub = $("hub"),
   hubInput = $("hubInput");
 let serial = 100,
   toastTimer,
-  lastAlert = "",
+  lastAlert = new Set(),
+  returnToInbox,
   planForm = null;
 const activeHome = () => document.body.classList.contains("home");
 function showHome(open = true) {
@@ -1562,7 +1569,11 @@ function showHome(open = true) {
     renderInbox();
     document.title = "Workspace · Micromanager";
     hubChat.scrollTop = hubChat.scrollHeight;
-    if (innerWidth > 850) hubInput.focus({ preventScroll: true });
+    if (returnToInbox) {
+      hub.classList.add("incoming");
+      (returnToInbox.isConnected ? returnToInbox : $("inboxStats")).focus();
+      returnToInbox = null;
+    } else if (innerWidth > 850) hubInput.focus({ preventScroll: true });
   } else {
     document.title = active.key + " · " + active.title;
     if (page === 2 && fit) fitGraph();
@@ -1660,7 +1671,7 @@ function approval(el, s, a) {
     .filter(Boolean)
     .join("\n");
   const box = packet(el, s.project + " / " + s.code, info);
-  action(box, "Open DAG", () => openScope(s));
+  action(box, "Open DAG", (b) => inspectInbox(s, a.taskId, b));
   for (const v of ["Approve", "Reject"])
     action(box, v, () =>
       show(v + " · " + s.project, info, [
@@ -1681,6 +1692,7 @@ function approval(el, s, a) {
         ],
       ]),
     );
+  return box;
 }
 function review() {
   const el = $("workspace");
@@ -1695,56 +1707,147 @@ function displayStatus(t) {
     return running.map((r) => r.taskId + " · " + r.seat).join(", ");
   return t.status || "Ready";
 }
+function inspectInbox(s, taskId, button) {
+  if ($("inboxList").contains(button)) returnToInbox = button;
+  openScope(s);
+  const j = specs.findIndex((x) => x.id === taskId);
+  if (j < 0) return;
+  focusNode(j);
+  $("cell" + j)
+    .querySelector(".cap")
+    .focus({ preventScroll: true });
+}
 function renderInbox() {
   if (!snapshot) return;
-  const el = $("inboxList");
-  el.replaceChildren();
-  let count = 0,
-    notifications = [];
-  for (const s of scopes.values()) {
-    for (const a of pending(s.data)) {
-      approval(el, s, a);
-      count++;
-      notifications.push(s.key + a.id);
+  const el = $("inboxList"),
+    next = document.createDocumentFragment(),
+    notifications = new Set(),
+    regular = [];
+  let running = 0;
+  function attention(box, key) {
+    box.dataset.key = key;
+    box.classList.add("attention");
+    notifications.add(key);
+  }
+  for (const batch of snapshot.batches) {
+    const items = batch.items
+      .map(({ project, workflowId, title }) => {
+        const entry = scopes.get(project + "/" + workflowId);
+        return (
+          project +
+          " · " +
+          title +
+          "\n" +
+          (entry?.data.status || "Launch unconfirmed")
+        );
+      })
+      .join("\n");
+    const row = packet(next, "Incomplete batch · " + batch.id, items);
+    action(row, "Retry remaining", async () => {
+      if (
+        confirm(
+          items +
+            "\n\nStart unconfigured tasks from this approved batch? Existing workflows will stay unchanged.",
+        )
+      ) {
+        await submitBatch({ batch: batch.id });
+      }
+    });
+    attention(row, "batch/" + batch.id);
+  }
+  const listed = snapshot.projects.flatMap((p) =>
+    p.tasks.map((t) => scopes.get(p.id + "/" + t.workflow.definition.id)),
+  );
+  for (const s of listed) {
+    const before = notifications.size;
+    running += s.data.runs.filter((r) => r.phase === "running").length;
+    for (const a of pending(s.data))
+      attention(
+        approval(next, s, a),
+        JSON.stringify([s.key, "approval", a.id]),
+      );
+    for (const t of Object.values(s.data.workflow.tasks)) {
+      if (!["failed", "held", "needs_human", "rejected"].includes(t.status))
+        continue;
+      const label =
+        t.status === "needs_human"
+          ? "Needs review"
+          : t.status[0].toUpperCase() + t.status.slice(1);
+      const box = packet(
+        next,
+        s.project + " · " + t.spec.id + " · " + label,
+        s.title + "\n" + t.spec.title,
+      );
+      action(box, "Open step", (b) =>
+        inspectInbox(s, t.spec.id, b),
+      ).setAttribute(
+        "aria-label",
+        "Open step " + t.spec.id + " · " + t.spec.title + " · " + s.key,
+      );
+      attention(box, JSON.stringify([s.key, "step", t.spec.id, t.status]));
     }
-    const alert = Object.values(s.data.workflow.tasks).find((t) =>
-      ["failed", "held", "needs_human", "rejected"].includes(t.status),
-    );
+    // A workflow summary can repeat a step or approval already shown above.
+    if (before !== notifications.size) continue;
     if (
-      alert ||
       /paused safely|failed|inconclusive|needs_human|exhausted|rejected|awaiting human|denied|needs integration/i.test(
         s.data.status,
       )
     ) {
-      const label = alert?.status || s.data.status;
-      const b = packet(
-        el,
-        s.project + " · " + label,
-        s.title + "\n" + (alert?.spec.title || ""),
-      );
-      action(b, "Open DAG", () => openScope(s));
-      count++;
-      notifications.push(s.key + label);
-    }
+      const box = packet(next, s.project + " · " + s.data.status, s.title);
+      action(box, "Open DAG", (b) => inspectInbox(s, null, b));
+      attention(box, JSON.stringify([s.key, "status", s.data.status]));
+    } else regular.push(s);
   }
-  for (const s of scopes.values()) {
-    const b = packet(el, s.project + " · " + displayStatus(s.data), s.title);
-    action(b, "Open DAG", () => openScope(s));
+  for (const s of regular) {
+    const box = packet(
+      next,
+      s.project + " · " + displayStatus(s.data),
+      s.title,
+    );
+    box.dataset.key = s.key;
+    action(box, "Open DAG", (b) => inspectInbox(s, null, b));
   }
-  if (!el.children.length) packet(el, "No tasks", "Send a request to start.");
+  if (!next.children.length)
+    packet(next, "No tasks", "Send a request to start.");
+  // Preserve focus and click targets while unrelated workers update.
+  const rows = new Map(Array.from(el.children, (b) => [b.dataset.key, b]));
+  const ordered = Array.from(next.children, (box) => {
+    const prev = rows.get(box.dataset.key);
+    return prev?.isEqualNode(box) ? prev : box;
+  });
+  const focus = document.activeElement,
+    hadFocus = el.contains(focus);
+  const keep = new Set(ordered);
+  for (const row of rows.values()) if (!keep.has(row)) row.remove();
+  ordered.forEach((box, i) => {
+    if (el.children[i] !== box) el.insertBefore(box, el.children[i] || null);
+  });
+  if (hadFocus && document.activeElement !== focus)
+    (focus.isConnected ? focus : $("inboxStats")).focus({
+      preventScroll: true,
+    });
+  const count = notifications.size,
+    summary =
+      running +
+      " running · " +
+      count +
+      (count === 1 ? " needs you" : " need you");
+  if ($("inboxStats").textContent !== summary)
+    $("inboxStats").textContent = summary;
   $("hubStats").textContent =
-    snapshot.projects.length + " projects · " + scopes.size + " tasks";
+    snapshot.projects.length + " projects · " + listed.length + " tasks";
   $("allCount").textContent = count || "";
   $("toggleInbox").innerHTML = icon("bell-dot") + " " + count;
-  const k = notifications.join(" ");
-  if (count && k !== lastAlert && !activeHome()) {
-    const t = $("hubToast");
-    t.textContent = count + " items need attention · Open inbox";
-    t.hidden = false;
+  const toast = $("hubToast");
+  if (!count) toast.hidden = true;
+  if (!activeHome() && [...notifications].some((k) => !lastAlert.has(k))) {
+    toast.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (t.hidden = true), 8000);
+    toastTimer = setTimeout(() => (toast.hidden = true), 8000);
   }
-  lastAlert = k;
+  const notice = summary + " · Open inbox";
+  if (!toast.hidden && toast.textContent !== notice) toast.textContent = notice;
+  lastAlert = notifications;
 }
 function syncGraph(fresh) {
   const t = active.data,
@@ -2017,6 +2120,33 @@ document.addEventListener("click", (e) => {
             : Number(m[2]),
     );
 });
+async function submitBatch(input, panel) {
+  let response;
+  try {
+    response = await api(input.tasks ? "launch" : "launch.retry", input);
+  } catch (error) {
+    show(
+      "Check launch status",
+      error.message +
+        "\nCheck the inbox before retrying. Some projects may have started.",
+    );
+    return;
+  }
+  panel?.remove();
+  await refresh();
+  for (const r of response.results) {
+    const label = r.started
+      ? "Started"
+      : r.existing
+        ? "Existing · " + r.status
+        : r.error;
+    const row = hubMessage(r.project + " · " + r.workflowId + " · " + label);
+    const s = scopes.get(r.project + "/" + r.workflowId);
+    if (s) action(row, "Open DAG", () => openScope(s));
+  }
+  hubChat.scrollTop = hubChat.scrollHeight;
+}
+
 function preview(result, manual = false) {
   const box = hubMessage(result.message);
   if (!result.tasks.length) return;
@@ -2080,18 +2210,22 @@ function preview(result, manual = false) {
     });
     const creating = () =>
       !snapshot.projects.some((p) => p.id === name.value.trim());
+    let reviewedProfile, reviewedCreate;
     name.oninput = () => {
       row.firstChild.textContent = creating() ? "New project" : "Project";
       const p = Object.hasOwn(snapshot.profiles, name.value.trim())
         ? snapshot.profiles[name.value.trim()]
         : snapshot.defaultProfile;
+      reviewedProfile = p.version;
+      reviewedCreate = creating();
       meta.textContent = profileText(p);
     };
     name.oninput();
     return () => ({
+      reviewedProfile,
       goal: goal(),
       project: name.value.trim(),
-      create: creating(),
+      create: reviewedCreate,
       steps: steps.map((f) => f()),
     });
   });
@@ -2099,7 +2233,30 @@ function preview(result, manual = false) {
     panel,
     "Start",
     async () => {
+      await refresh();
+      if (!panel.isConnected) return;
       const tasks = routes.map((f) => f());
+      const changed = tasks.filter(
+        (t) =>
+          (Object.hasOwn(snapshot.profiles, t.project)
+            ? snapshot.profiles[t.project]
+            : snapshot.defaultProfile
+          ).version !== t.reviewedProfile ||
+          t.create === snapshot.projects.some((p) => p.id === t.project),
+      );
+      if (changed.length) {
+        for (const name of panel.querySelectorAll(
+          'input[aria-label="Target project"]',
+        ))
+          name.oninput();
+        show(
+          "Review changed settings",
+          "Destination, models or checks changed for " +
+            changed.map((t) => t.project).join(", ") +
+            ". Your edits are intact. Check the updated plan before pressing Start again.",
+        );
+        return;
+      }
       if (
         tasks.some((t) => t.create) &&
         (manual ||
@@ -2113,17 +2270,7 @@ function preview(result, manual = false) {
         )
       )
         return;
-      const { results } = await api("launch", { batch, tasks });
-      panel.remove();
-      await refresh();
-      for (const r of results) {
-        const row = hubMessage(
-          r.project + " · " + (r.started ? "Started" : r.error),
-        );
-        const s = scopes.get(r.project + "/" + r.workflowId);
-        if (s) action(row, "Open DAG", () => openScope(s));
-      }
-      hubChat.scrollTop = hubChat.scrollHeight;
+      await submitBatch({ batch, tasks }, panel);
     },
     true,
   );
@@ -2225,9 +2372,9 @@ hubMessage(
 async function poll() {
   try {
     await refresh();
-    $("model").textContent = (
-      snapshot.profiles[current]?.models.planner || snapshot.model
-    ).model;
+    $("model").textContent =
+      snapshot.homePlanner ||
+      (snapshot.profiles[current]?.models.planner || snapshot.model).model;
   } catch (e) {
     $("model").textContent = e.message;
   }
@@ -2461,22 +2608,513 @@ $("revisions").onclick = () => {
       element(
         body,
         "p",
-        "Sealed runs among the 200 most recent per project. A revision includes role instructions, models and verification settings.",
+        "All sealed implementation and QC attempts by project and profile. Each retry counts separately. QC includes inconclusive reviews. Rates are hidden when outcomes are missing.",
       );
       if (!rows.length)
-        fact(body, "History", "No sealed runs with versioned profiles yet.");
+        fact(body, "History", "No sealed implementation or QC attempts yet.");
       for (const r of rows) {
         const group = section(
           body,
-          r.project + " · " + r.version.slice(0, 12),
+          r.project +
+            " · " +
+            (r.version?.slice(0, 12) ?? "Profile unavailable"),
           true,
         );
-        const ratio = (n, d) =>
-          d ? Math.round((100 * n) / d) + "%  ·  " + n + " / " + d : "—";
-        fact(group, "Tests", ratio(r.green, r.attempts));
-        fact(group, "QC pass", ratio(r.passed, r.reviews));
-        fact(group, "Uncertain", r.inconclusive);
+        if (!r.version) {
+          fact(
+            group,
+            "Excluded",
+            r.attempts +
+              " writer runs · " +
+              r.reviews +
+              " reviewer runs without a matching profile",
+            "fail",
+          );
+          continue;
+        }
+        const total = r.attempts + r.reviews;
+        const missing = r.missingTests + r.missingReviews;
+        fact(
+          group,
+          "Evidence",
+          total - missing + " / " + total + " sealed outcomes matched",
+          missing ? "fail" : "",
+        );
+        const rate = (passed, count, unknown) => {
+          if (!count) return "—";
+          const fraction = passed + " / " + count;
+          return unknown
+            ? fraction + " confirmed passes · " + unknown + " unknown"
+            : Math.round((100 * passed) / count) + "%  ·  " + fraction;
+        };
+        fact(group, "Tests", rate(r.green, r.attempts, r.missingTests));
+        fact(group, "QC pass", rate(r.passed, r.reviews, r.missingReviews));
+        fact(group, "Inconclusive", r.inconclusive);
       }
     },
   );
 };
+
+// Keep secrets and pending authorization separate from task history and drafts.
+{
+  const panel = $("piSetup"),
+    scope = $("piScope"),
+    provider = $("piProvider");
+  const labels = {
+    planner: "Planner",
+    architect: "Architect",
+    implementer: "Implementer",
+    qc: "Quality check",
+  };
+  const auth = (input) => api("pi.auth", input);
+  let data,
+    project,
+    accounts,
+    version = 0,
+    pendingId,
+    nextPoll;
+  const account = (id) => accounts?.providers.find((x) => x.provider === id);
+  function notice(message = "", kind = "muted") {
+    $("piNotice").className = kind;
+    $("piNotice").textContent = message;
+  }
+  function changes() {
+    return Object.fromEntries(
+      Object.keys(labels).map((role) => [role, Number($("pi-" + role).value)]),
+    );
+  }
+  function dirty() {
+    return (
+      data &&
+      Object.entries(changes()).some(
+        ([role, index]) => data.roles[role] !== index,
+      )
+    );
+  }
+  function discard() {
+    return !dirty() || confirm("Discard unsaved model choices?");
+  }
+  function roleState(role) {
+    const choice = $("pi-" + role),
+      status = $("piState-" + role);
+    const model = data.models[choice.value];
+    const user = account(model.provider);
+    const agy = model.provider === "agy";
+    status.textContent = agy
+      ? "agy CLI"
+      : user?.stored === "oauth"
+        ? "OAuth"
+        : user?.stored === "api_key"
+          ? "Key saved"
+          : user?.apiKey || user?.oauth
+            ? "Connect"
+            : "External";
+    status.className = user?.stored ? "ok" : "purple";
+    status.disabled = agy || !user;
+    status.setAttribute(
+      "aria-label",
+      labels[role] + " · " + model.provider + " · " + status.textContent,
+    );
+    status.onclick = () => tab(true, model.provider);
+    $("piSave").disabled = !dirty();
+  }
+  function renderRoles() {
+    const projectNames = data.projectRoles.map((role) => labels[role]);
+    let source = "Using the owner's workspace configuration.";
+    if (project) {
+      source = projectNames.length
+        ? "Project configuration sets " +
+          projectNames.join(", ") +
+          "." +
+          (projectNames.length < Object.keys(labels).length
+            ? " Other roles inherit workspace defaults."
+            : "")
+        : "Inherits workspace defaults.";
+    }
+    $("piOrigin").hidden = false;
+    $("piRoleSource").textContent = !data.overridden
+      ? source
+      : project
+        ? "Pinned for this project. All four roles stay fixed when defaults change."
+        : "Saved workspace defaults apply to roles that inherit them.";
+    $("piReset").hidden = !data.overridden;
+    $("piReset").onclick = () => {
+      const target = project || "workspace defaults";
+      if (
+        confirm(
+          "Reset all four model choices for " +
+            target +
+            "? " +
+            source +
+            (dirty() ? " Unsaved changes will be discarded." : ""),
+        )
+      )
+        void models(true, true);
+    };
+    $("piRows").replaceChildren();
+    for (const [role, name] of Object.entries(labels)) {
+      const row = document.createElement("div"),
+        label = document.createElement("label"),
+        select = document.createElement("select"),
+        status = document.createElement("button");
+      row.className = "piLine";
+      status.id = "piState-" + role;
+      select.id = label.htmlFor = "pi-" + role;
+      label.textContent = name;
+      data.models.forEach((m, index) => {
+        if (m.provider === "agy" && !["implementer", "qc"].includes(role))
+          return;
+        select.add(new Option(modelLabel(m), index));
+      });
+      select.value = data.roles[role];
+      select.onchange = () => {
+        notice(
+          project && dirty() && !data.overridden
+            ? "Saving pins every role for this project."
+            : "",
+        );
+        roleState(role);
+      };
+      row.append(label, select, status);
+      $("piRows").append(row);
+    }
+    Object.keys(labels).forEach(roleState);
+  }
+  async function models(save = false, reset = false) {
+    const id = ++version;
+    if (!data) $("piOrigin").hidden = true;
+    $("piAssignments").disabled = $("piAccounts").disabled = true;
+    notice(save ? "Saving…" : "Loading…");
+    try {
+      const target = scope.value;
+      if (!accounts) {
+        const result = await auth({ action: "list" }).catch(() => null);
+        if (id !== version) return;
+        loadAccounts(result);
+      }
+      const result = save
+        ? await api("pi.select", {
+            project: target,
+            roles: reset ? null : changes(),
+            revision: data.revision,
+          })
+        : await api("pi.models", { project: target });
+      if (id !== version) return;
+      project = target;
+      data = result;
+      renderRoles();
+      notice(
+        reset ? "Reset for future work." : save ? "Saved for future work." : "",
+        "ok",
+      );
+      if (save)
+        void refresh().catch(() =>
+          notice("Saved. Refresh Home to see the changes."),
+        );
+    } catch (e) {
+      if (id !== version) return;
+      if (data) scope.value = project;
+      notice(e.message, "err");
+    } finally {
+      if (id === version) {
+        $("piAssignments").disabled = !data;
+        $("piAccounts").disabled = false;
+      }
+    }
+  }
+  function tab(signIn, selectProvider) {
+    $("piModels").setAttribute("aria-pressed", !signIn);
+    $("piAccounts").setAttribute("aria-pressed", signIn);
+    $("piConnections").hidden = !signIn;
+    $("piAssignments").hidden = signIn;
+    notice();
+    if (selectProvider) provider.value = selectProvider;
+    showAccount();
+  }
+  function showAccount() {
+    browse.hidden = false;
+    $("piApiKey").value = "";
+    const user = account(provider.value);
+    const enabled = accounts?.enabled && user;
+    $("piStored").textContent = !accounts
+      ? "Account status unavailable."
+      : !accounts.enabled
+        ? "Set modelAuthFile in the workspace configuration to manage Pi credentials."
+        : !user
+          ? "No Pi providers in this workspace."
+          : !user.apiKey && !user.oauth
+            ? "Configure this provider outside Studio."
+            : (user.stored
+                ? (user.stored === "oauth" ? "OAuth login" : "API key") +
+                  " saved."
+                : "No credential saved in the Pi file.") +
+              " This setting applies across projects. Access and billing depend on your provider.";
+    $("piMethods").hidden = !enabled || (!user.apiKey && !user.oauth);
+    $("piOAuth").hidden = !user?.oauth;
+    $("piKeyForm").hidden = !user?.apiKey;
+  }
+  const browse = $("piBrowse"),
+    source = $("piSource"),
+    find = $("piFind"),
+    candidate = $("piCandidate");
+  let catalog;
+  function describeModel() {
+    const model = candidate.value;
+    const allowed = data?.models.some(
+      (m) => m.provider === source.value && m.model === model,
+    );
+    const entry = $("piEntry");
+    entry.hidden = !model || !!allowed;
+    entry.value = entry.hidden
+      ? ""
+      : JSON.stringify({ provider: source.value, model }, null, 2);
+    $("piUse").hidden = !allowed || !account(source.value);
+    $("piHint").textContent = !model
+      ? "No matching models."
+      : allowed
+        ? "Allowed in this workspace."
+        : "To allow this model, append this entry to models in your private workspace.json and restart Studio. Changing the list resets saved role choices.";
+  }
+  function candidates() {
+    const ids =
+      catalog?.find((row) => row.provider === source.value)?.models || [];
+    const query = find.value.trim().toLowerCase();
+    candidate.replaceChildren(
+      ...ids
+        .filter((id) => id.toLowerCase().includes(query))
+        .map((id) => new Option(id, id)),
+    );
+    candidate.disabled = !candidate.options.length;
+    describeModel();
+  }
+  browse.ontoggle = async () => {
+    if (!browse.open) return;
+    try {
+      $("piHint").textContent = "Loading local catalog…";
+      catalog ??= await api("pi.catalog");
+      source.replaceChildren(
+        ...catalog.map(
+          (row) =>
+            new Option(row.provider + " · " + row.models.length, row.provider),
+        ),
+      );
+      if (catalog.some((row) => row.provider === provider.value))
+        source.value = provider.value;
+      find.value = "";
+      candidates();
+    } catch {
+      $("piHint").textContent = "Local Pi catalog unavailable.";
+    }
+  };
+  source.onchange = () => {
+    find.value = "";
+    candidates();
+  };
+  find.oninput = candidates;
+  candidate.onchange = describeModel;
+  $("piEntry").onfocus = (e) => e.target.select();
+  $("piUse").onclick = () => {
+    provider.value = source.value;
+    showAccount();
+    browse.open = false;
+    provider.focus();
+  };
+  function loadAccounts(result) {
+    accounts = result;
+    const previous = provider.value;
+    provider.replaceChildren(
+      ...(accounts?.providers || []).map(
+        (x) => new Option(x.provider, x.provider),
+      ),
+    );
+    if (account(previous)) provider.value = previous;
+    showAccount();
+    if (data) Object.keys(labels).forEach(roleState);
+  }
+  function clearSignIn() {
+    clearTimeout(nextPoll);
+    $("piApiKey").value = "";
+    $("piPrompt").replaceChildren();
+    $("piCode").textContent = $("piLink").textContent = "";
+    $("piLink").removeAttribute("href");
+    $("piLink").hidden = $("piCode").hidden = $("piSignIn").hidden = true;
+    provider.disabled =
+      $("piModels").disabled =
+      $("piAccounts").disabled =
+        false;
+    pendingId = null;
+  }
+  const cancel = (id) => auth({ action: "cancel", id }).catch(() => {});
+  function stop() {
+    version++;
+    if (pendingId) void cancel(pendingId);
+    clearSignIn();
+    showAccount();
+  }
+  function promptFor(result) {
+    if (result.url) {
+      const url = new URL(result.url);
+      if (url.protocol !== "https:" || url.username || url.password)
+        throw Error();
+      $("piLink").href = url.href;
+      $("piLink").textContent = "Open " + url.host + " to sign in ↗";
+      $("piLink").hidden = false;
+    }
+    if (result.code) {
+      $("piCode").textContent = result.code;
+      $("piCode").hidden = false;
+    }
+    const prompt = result.prompt;
+    $("piContinue").hidden = !prompt;
+    if (!prompt) {
+      $("piPrompt").replaceChildren();
+      return;
+    }
+    // A browser callback can finish while the owner is entering a fallback code.
+    if (
+      $("piAnswer")?.dataset.kind === "manual_code" &&
+      prompt.type === "manual_code"
+    )
+      return;
+    const select = prompt.type === "select";
+    const field = document.createElement(select ? "select" : "input");
+    if (select)
+      field.append(...prompt.options.map((x) => new Option(x.label, x.id)));
+    else {
+      field.type = prompt.type === "text" ? "text" : "password";
+      field.autocomplete = "off";
+      field.spellcheck = false;
+    }
+    field.id = "piAnswer";
+    field.dataset.kind = prompt.type;
+    field.required = prompt.type !== "text";
+    $("piPrompt").replaceChildren(prompt.message, field);
+    field.focus();
+  }
+  async function authorize(input) {
+    if (input.action === "start" || input.action === "key") {
+      input.provider = provider.value;
+      if (account(input.provider)?.stored) {
+        if (
+          !confirm(
+            "Replace saved credentials for " +
+              input.provider +
+              " across projects?",
+          )
+        )
+          return;
+        input.replace = true;
+      }
+    }
+    const id = ++version;
+    provider.disabled =
+      $("piModels").disabled =
+      $("piAccounts").disabled =
+        true;
+    browse.open = false;
+    browse.hidden = true;
+    $("piMethods").hidden = true;
+    $("piSignIn").hidden = input.action === "key";
+    clearTimeout(nextPoll);
+    if (input.action !== "poll") {
+      $("piPrompt").replaceChildren();
+      $("piContinue").hidden = true;
+    }
+    notice(input.action === "key" ? "Saving key…" : "Waiting for sign-in…");
+    try {
+      const result = await auth(input);
+      if (id !== version) {
+        if (result.state === "pending" && result.id !== pendingId)
+          void cancel(result.id);
+        return;
+      }
+      if (result.state === "pending") {
+        pendingId = result.id;
+        promptFor(result);
+        if (!result.prompt || result.prompt.type === "manual_code")
+          nextPoll = setTimeout(
+            () => authorize({ action: "poll", id: pendingId }),
+            1200,
+          );
+        return;
+      }
+      const list = await auth({ action: "list" });
+      if (id !== version) return;
+      clearSignIn();
+      loadAccounts(list);
+      notice(
+        result.state === "saved"
+          ? "Credential saved for " + provider.value + "."
+          : "Sign-in cancelled.",
+        "ok",
+      );
+    } catch {
+      if (id !== version) return;
+      stop();
+      notice(
+        "Could not complete sign-in. Check the Pi account settings and retry.",
+        "err",
+      );
+    }
+  }
+  $("piSettings").onclick = async () => {
+    if (!snapshot) return;
+    data = null;
+    accounts = null;
+    browse.open = false;
+    $("piRows").replaceChildren();
+    $("piPlannerHint").hidden = !snapshot.homePlanner;
+    $("piPlannerHint").textContent =
+      "Home previews use " + snapshot.homePlanner + ".";
+    scope.replaceChildren(
+      new Option("Workspace defaults", ""),
+      ...snapshot.projects.map((p) => new Option(p.id, p.id)),
+    );
+    scope.value = current;
+    tab(false);
+    panel.showModal();
+    await models();
+  };
+  scope.onchange = () => {
+    if (discard()) void models();
+    else scope.value = project;
+  };
+  $("piSave").onclick = () => models(true);
+  $("piAccounts").onclick = () => tab(true);
+  $("piModels").onclick = () => tab(false);
+  provider.onchange = () => {
+    notice();
+    showAccount();
+  };
+  $("piOAuth").onclick = () => authorize({ action: "start" });
+  $("piKeyForm").onsubmit = (e) => {
+    e.preventDefault();
+    const key = $("piApiKey").value;
+    $("piApiKey").value = "";
+    void authorize({ action: "key", key });
+  };
+  $("piResponse").onsubmit = (e) => {
+    e.preventDefault();
+    if ($("piAnswer"))
+      void authorize({
+        action: "answer",
+        id: pendingId,
+        value: $("piAnswer").value,
+      });
+  };
+  $("piCancel").onclick = () => {
+    stop();
+    notice("Sign-in cancelled.");
+  };
+  $("piClose").onclick = () => {
+    if (discard()) panel.close();
+  };
+  panel.oncancel = (e) => {
+    if (!discard()) e.preventDefault();
+  };
+  panel.onclose = () => {
+    stop();
+    hideTip();
+    document.body.append(tip);
+  };
+}
