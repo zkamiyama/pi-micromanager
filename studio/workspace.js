@@ -1766,7 +1766,40 @@ function renderInbox() {
         approval(next, s, a),
         JSON.stringify([s.key, "approval", a.id]),
       );
+    const latest = new Map();
+    for (const entry of s.data.recoveryHistory ?? []) {
+      const prev = latest.get(entry.taskId);
+      // The event log supplies the most recent receipt first on time ties.
+      if (!prev || entry.at > prev.at) latest.set(entry.taskId, entry);
+    }
+    const interrupted =
+      s.data.enabled === false &&
+      s.data.status?.startsWith("Paused after interrupted recovery review");
     for (const t of Object.values(s.data.workflow.tasks)) {
+      const last = latest.get(t.spec.id);
+      const unfinished =
+        interrupted && ["review", "wait"].includes(last?.event);
+      if (
+        s.data.enabled === false &&
+        (unfinished || ["failed", "pause"].includes(last?.event)) &&
+        !["passed", "done", "integrated"].includes(t.status)
+      ) {
+        const box = packet(
+          next,
+          s.project +
+            " · " +
+            t.spec.id +
+            (unfinished ? " · Recovery interrupted" : " · Recovery paused"),
+          t.spec.title + "\n" + last.summary.slice(0, 220),
+        );
+        action(box, "Review recovery", (b) => {
+          inspectInbox(s, t.spec.id, b);
+          const j = specs.findIndex((item) => item.id === t.spec.id);
+          if (j >= 0) return inspect(j);
+        });
+        attention(box, JSON.stringify([s.key, "recovery", t.spec.id, last.at]));
+        continue;
+      }
       if (!["failed", "held", "needs_human", "rejected"].includes(t.status))
         continue;
       const label =
@@ -1789,6 +1822,7 @@ function renderInbox() {
     // A workflow summary can repeat a step or approval already shown above.
     if (before !== notifications.size) continue;
     if (
+      interrupted ||
       /paused safely|failed|inconclusive|needs_human|exhausted|rejected|awaiting human|denied|needs integration/i.test(
         s.data.status,
       )
@@ -2417,12 +2451,41 @@ function modelLabel(m) {
     ? m.provider + "/" + m.model + (m.effort ? " · " + m.effort : "")
     : "—";
 }
+const failures = (n) => n + (n === 1 ? " failure" : " failures");
+function recoveryLimit(attempts, supervisorAfter) {
+  return (
+    "Up to " +
+    attempts +
+    (attempts === 1 ? " attempt" : " attempts") +
+    " per step. Extra calls may incur charges." +
+    (attempts <= supervisorAfter
+      ? " The limit can prevent a retry after advice."
+      : "")
+  );
+}
+function recoveryText(p) {
+  if (!p.recovery) return "";
+  const { architectAfter = 3, supervisorAfter = 5, supervisor } = p.recovery;
+  return (
+    "Architect after " +
+    failures(architectAfter) +
+    " · " +
+    modelLabel(p.models.architect) +
+    "\nDAG Supervisor after " +
+    failures(supervisorAfter) +
+    " or a stalled handoff · " +
+    modelLabel(supervisor) +
+    "\n" +
+    recoveryLimit(p.maxAttempts, supervisorAfter)
+  );
+}
 function profileText(p) {
   return (
     "Dev " +
     modelLabel(p.models.implementer) +
     "    QC " +
     modelLabel(p.models.qc) +
+    (p.recovery ? "\n" + recoveryText(p) : "") +
     "\nTDD " +
     p.tdd +
     "  ·  " +
@@ -2460,6 +2523,117 @@ async function readAudit(title, load, display) {
     if (auditEpoch === epoch) body.textContent = e.message;
   }
 }
+function recoveryPanel(s, j, spec, v) {
+  const history = v.recoveryHistory ?? [];
+  if (!history.length && !v.recovery) return;
+  const panel = section(
+    body,
+    "Recovery · " + history.length + " recent events",
+    history.length > 0,
+  );
+  if (v.recovery) fact(panel, "Policy", recoveryText(v));
+  const outcomes = v.recoveryOutcomes;
+  if (outcomes?.intervened) {
+    const group = section(panel, "Workflow outcomes after intervention");
+    fact(
+      group,
+      "Steps",
+      [
+        outcomes.intervened + " with intervention",
+        outcomes.verifiedPassed + " later passed verified QC",
+        outcomes.held + " held",
+        outcomes.needsHuman + " need review",
+        outcomes.pending + " pending",
+        outcomes.unknown + " unknown",
+      ].join(" · "),
+    );
+    fact(
+      group,
+      "Handoffs",
+      [
+        outcomes.qcAcknowledged + " with QC acknowledgment",
+        outcomes.reportRecovered + " with a recovered report",
+      ].join(" · "),
+    );
+    element(
+      group,
+      "p",
+      "Each step counts once per measure. A later pass does not establish what caused it.",
+      "muted",
+    );
+  }
+  const controls = element(panel, "div", "", "recovery");
+  if (typeof v.enabled === "boolean" && Number.isSafeInteger(v.generation)) {
+    const verb = v.enabled ? "Pause scheduling" : "Resume scheduling";
+    const warning = v.enabled
+      ? "Running agents will continue."
+      : "Eligible steps may use paid models. Held steps stay on hold.";
+    action(controls, verb, async () => {
+      if (!confirm(verb + " for " + s.key + "? " + warning)) return;
+      const current = await api("inspect", { ...target(s), taskId: spec.id });
+      if (!controls.isConnected || !audit.open || active !== s) return;
+      if (
+        current.generation !== v.generation ||
+        current.enabled !== v.enabled
+      ) {
+        controls.replaceChildren();
+        element(
+          controls,
+          "span",
+          "Scheduling changed. Refresh before intervening.",
+          "err",
+        );
+        return;
+      }
+      await api(v.enabled ? "auto.pause" : "auto.start", {
+        ...target(s),
+        expectedGeneration: v.generation,
+      });
+      await refresh();
+      if (controls.isConnected && audit.open && active === s) await inspect(j);
+    });
+  }
+  if (v.runs.some((r) => r.phase === "running")) {
+    action(controls, "Open live chat", () => {
+      if (active !== s || specs[j]?.id !== spec.id) return;
+      audit.close();
+      full(j);
+      $("focusInput")?.focus();
+    });
+  }
+  const roles = {
+    host: "Host",
+    architect: "Architect",
+    supervisor: "DAG Supervisor",
+  };
+  const labels = {
+    nudge: "Reminder",
+    review: "Review",
+    advise: "Advice",
+    pause: "Paused",
+    failed: "Failed",
+    stale: "Discarded",
+    wait: "Observation window",
+    progress: "Activity resumed",
+    recovered: "Report recovered",
+    qc_ack: "QC accepted handoff",
+    recheck: "Recheck",
+  };
+  for (const e of history) {
+    // Report delivery and acknowledgments carry no verdict.
+    const state = ["pause", "failed"].includes(e.event) ? "fail" : "";
+    fact(
+      panel,
+      roles[e.role] ?? e.role,
+      [new Date(e.at).toLocaleString(), labels[e.event] ?? e.event, e.runId]
+        .filter(Boolean)
+        .join(" · ") +
+        "\n" +
+        e.summary,
+      state,
+    );
+  }
+}
 function inspect(j) {
   const s = active,
     spec = specs[j];
@@ -2492,6 +2666,7 @@ function inspect(j) {
               modelLabel(v.models.qc),
           );
         if (v.version) fact(body, "Profile", profileText(v).split("\n").at(-1));
+        recoveryPanel(s, j, spec, v);
         if (r?.action?.headSha || r?.sha)
           fact(body, "Commit", r.action?.headSha || r.sha);
         const criteria = section(
@@ -2662,9 +2837,10 @@ $("revisions").onclick = () => {
     provider = $("piProvider");
   const labels = {
     planner: "Planner",
-    architect: "Architect",
     implementer: "Implementer",
     qc: "Quality check",
+    architect: "Architect",
+    supervisor: "DAG Supervisor",
   };
   const auth = (input) => api("pi.auth", input);
   let data,
@@ -2680,7 +2856,10 @@ $("revisions").onclick = () => {
   }
   function changes() {
     return Object.fromEntries(
-      Object.keys(labels).map((role) => [role, Number($("pi-" + role).value)]),
+      Object.keys(labels).map((role) => {
+        const value = $("pi-" + role).value;
+        return [role, value === "off" ? null : Number(value)];
+      }),
     );
   }
   function dirty() {
@@ -2698,25 +2877,52 @@ $("revisions").onclick = () => {
     const choice = $("pi-" + role),
       status = $("piState-" + role);
     const model = data.models[choice.value];
-    const user = account(model.provider);
-    const agy = model.provider === "agy";
-    status.textContent = agy
-      ? "agy CLI"
-      : user?.stored === "oauth"
-        ? "OAuth"
-        : user?.stored === "api_key"
-          ? "Key saved"
-          : user?.apiKey || user?.oauth
-            ? "Connect"
-            : "External";
+    const user = account(model?.provider);
+    const agy = model?.provider === "agy";
+    status.textContent = !model
+      ? "Off"
+      : agy
+        ? "agy CLI"
+        : user?.stored === "oauth"
+          ? "OAuth"
+          : user?.stored === "api_key"
+            ? "Key saved"
+            : user?.apiKey || user?.oauth
+              ? "Connect"
+              : "External";
     status.className = user?.stored ? "ok" : "purple";
     status.disabled = agy || !user;
     status.setAttribute(
       "aria-label",
-      labels[role] + " · " + model.provider + " · " + status.textContent,
+      labels[role] +
+        (model ? " · " + model.provider : "") +
+        " · " +
+        status.textContent,
     );
-    status.onclick = () => tab(true, model.provider);
-    $("piSave").disabled = !dirty();
+    status.onclick = user ? () => tab(true, model.provider) : null;
+    const picked = changes();
+    const qc = data.models[picked.qc],
+      architect = data.models[picked.architect];
+    const enabled = picked.supervisor !== null;
+    const conflict =
+      enabled &&
+      qc.provider === architect.provider &&
+      qc.model === architect.model;
+    const hint = $("piRecovery");
+    hint.hidden = false;
+    hint.className = conflict ? "err" : "muted";
+    const limit = data.attempts ?? 6;
+    hint.textContent = conflict
+      ? "Choose an Architect different from QC or turn off the DAG Supervisor."
+      : enabled
+        ? recoveryLimit(limit, data.supervisorAfter) +
+          " Choose a stronger Architect than QC for advice after " +
+          failures(data.architectAfter) +
+          ". The DAG Supervisor reviews the workflow after " +
+          failures(data.supervisorAfter) +
+          " or a stalled handoff."
+        : "Automatic advice is off. Choose an Architect stronger than QC and a DAG Supervisor to enable it. You can use the same model for both.";
+    $("piSave").disabled = conflict || !dirty();
   }
   function renderRoles() {
     const projectNames = data.projectRoles.map((role) => labels[role]);
@@ -2735,14 +2941,14 @@ $("revisions").onclick = () => {
     $("piRoleSource").textContent = !data.overridden
       ? source
       : project
-        ? "Pinned for this project. All four roles stay fixed when defaults change."
+        ? "Pinned for this project. Role choices stay fixed when defaults change."
         : "Saved workspace defaults apply to roles that inherit them.";
     $("piReset").hidden = !data.overridden;
     $("piReset").onclick = () => {
       const target = project || "workspace defaults";
       if (
         confirm(
-          "Reset all four model choices for " +
+          "Reset all model choices for " +
             target +
             "? " +
             source +
@@ -2752,6 +2958,7 @@ $("revisions").onclick = () => {
         void models(true, true);
     };
     $("piRows").replaceChildren();
+    let suggest = data.suggestSupervisor;
     for (const [role, name] of Object.entries(labels)) {
       const row = document.createElement("div"),
         label = document.createElement("label"),
@@ -2761,13 +2968,22 @@ $("revisions").onclick = () => {
       status.id = "piState-" + role;
       select.id = label.htmlFor = "pi-" + role;
       label.textContent = name;
+      if (role === "supervisor") select.add(new Option("Off", "off"));
+      if (role === "architect" || role === "supervisor")
+        select.setAttribute("aria-describedby", "piRecovery");
       data.models.forEach((m, index) => {
         if (m.provider === "agy" && !["implementer", "qc"].includes(role))
           return;
         select.add(new Option(modelLabel(m), index));
       });
-      select.value = data.roles[role];
+      select.value = data.roles[role] ?? "off";
       select.onchange = () => {
+        if (role === "supervisor") suggest = false;
+        if (role === "architect" && suggest) {
+          $("pi-supervisor").value =
+            select.value === $("pi-qc").value ? "off" : select.value;
+          roleState("supervisor");
+        }
         notice(
           project && dirty() && !data.overridden
             ? "Saving pins every role for this project."
@@ -3063,6 +3279,7 @@ $("revisions").onclick = () => {
     accounts = null;
     browse.open = false;
     $("piRows").replaceChildren();
+    $("piRecovery").hidden = true;
     $("piPlannerHint").hidden = !snapshot.homePlanner;
     $("piPlannerHint").textContent =
       "Home previews use " + snapshot.homePlanner + ".";

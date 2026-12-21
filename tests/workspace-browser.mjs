@@ -1,6 +1,13 @@
 import { chromium } from "playwright";
 import { openStudio } from "../studio/server.mjs";
-import { mkdirSync, mkdtempSync, rmdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmdirSync,
+  rmSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import assert from "node:assert/strict";
@@ -84,6 +91,12 @@ try {
     const draft = await p.inputValue('[aria-label="Goal"]');
     for (const index of ["1", "0"]) {
       await p.click("#piSettings");
+      if (index === "1") {
+        await p.selectOption("#pi-architect", "1");
+        assert.equal(await p.inputValue("#pi-supervisor"), "1");
+        await p.selectOption("#pi-architect", "0");
+        assert.equal(await p.inputValue("#pi-supervisor"), "off");
+      }
       await p.selectOption("#pi-qc", index);
       await p.click("#piSave");
       await p.getByText("Saved for future work.").waitFor();
@@ -93,6 +106,26 @@ try {
       await p.keyboard.press("Escape");
       assert.equal(await p.inputValue('[aria-label="Goal"]'), draft);
     }
+    await p.click("#piSettings");
+    await p.locator("#pi-supervisor").waitFor();
+    assert.equal(await p.inputValue("#pi-supervisor"), "off");
+    await p.selectOption("#pi-supervisor", "1");
+    assert.ok(await p.isDisabled("#piSave"));
+    await p.selectOption("#pi-supervisor", "off");
+    await p.selectOption("#pi-architect", "1");
+    await p.selectOption("#pi-supervisor", "2");
+    assert.match(await p.innerText("#piRecovery"), /6 attempts/);
+    assert.match(await p.innerText("#piRecovery"), /charges/);
+    await p.click("#piSave");
+    await p.getByText("Saved for future work.").waitFor();
+    await p.click("#piClose");
+    await button("Start").click();
+    await p.getByText("Review changed settings", { exact: true }).waitFor();
+    await p.keyboard.press("Escape");
+    const preview = await p.innerText(".packet .policy");
+    assert.match(preview, /Architect.*opencode-go/);
+    assert.match(preview, /DAG Supervisor.*openai-codex/);
+    assert.match(preview, /charges/);
   }
   console.log("Plan OK");
   if (!live) {
@@ -204,7 +237,10 @@ try {
     await p.click("#piSettings");
     await p.locator("#pi-qc").waitFor();
     assert.equal(await p.inputValue("#piScope"), "alpha");
+    assert.equal(await p.inputValue("#pi-supervisor"), "2");
     await p.selectOption("#pi-qc", "1");
+    assert.ok(await p.isDisabled("#piSave"));
+    await p.selectOption("#pi-architect", "2");
     await p.click("#piState-qc");
     assert.equal(await p.inputValue("#piProvider"), "opencode-go");
     await p.click("#piBrowse summary");
@@ -261,6 +297,7 @@ try {
   }
   assert.deepEqual(errors, []);
   if (!live) {
+    await checkRecovery(p);
     await checkInbox(p);
     assert.deepEqual(errors, []);
   }
@@ -334,4 +371,130 @@ async function checkInbox(p) {
   await list.getByRole("button").waitFor();
   await p.click("#closeInbox");
   await p.locator("#hubInput").waitFor();
+}
+
+async function checkRecovery(p) {
+  // Reproduce paused recovery with untrusted model text. Intercept scheduling
+  // so even a broken test cannot dispatch paid work.
+  const events = [
+    {
+      taskId: "step-1",
+      at: 1000,
+      role: "architect",
+      event: "advise",
+      summary: "Inspect the fixture <img src=x>",
+    },
+    {
+      taskId: "step-1",
+      at: 2000,
+      role: "supervisor",
+      event: "pause",
+      summary: "Waiting for owner review",
+      runId: "sample-run",
+    },
+  ];
+  let resumes = 0,
+    epoch = 3,
+    workflowId;
+  const overview = async (route) => {
+    const json = await (await route.fetch()).json();
+    const t = json.projects[0].tasks[0];
+    workflowId = t.workflow.definition.id;
+    t.workflow.tasks["step-1"].status = "ready";
+    t.enabled = false;
+    t.status = "Stopped";
+    // The event log lists newer rows first. A decision can share the
+    // millisecond of the request it supersedes.
+    t.recoveryHistory = [
+      events[1],
+      { ...events[1], event: "review", summary: "Review requested" },
+    ];
+    if (resumes) {
+      t.status =
+        "Paused after interrupted recovery review. Inspect the original incident before resuming.";
+      t.recoveryHistory = [
+        { ...events[1], event: "wait", summary: "Observe the worker" },
+      ];
+    }
+    await route.fulfill({ json });
+  };
+  const inspect = async (route) => {
+    const json = await (await route.fetch()).json();
+    json.recoveryHistory = [
+      ...events.toReversed(),
+      { ...events[0], event: "progress", summary: "The worker replied" },
+      { ...events[0], event: "wait", summary: "Observe the worker" },
+      {
+        ...events[0],
+        event: "recovered",
+        summary: "Read-only recheck returned fail",
+      },
+    ];
+    json.recoveryOutcomes = {
+      intervened: 3,
+      verifiedPassed: 1,
+      pending: 0,
+      held: 0,
+      needsHuman: 1,
+      unknown: 1,
+      qcAcknowledged: 2,
+      reportRecovered: 1,
+    };
+    json.enabled = false;
+    json.generation = epoch;
+    await route.fulfill({ json });
+  };
+  const restart = async (route) => {
+    assert.deepEqual(route.request().postDataJSON(), {
+      project: "alpha",
+      workflowId,
+      expectedGeneration: epoch,
+    });
+    resumes++;
+    await route.fulfill({ json: {} });
+  };
+  await p.route("**/api/overview", overview);
+  await p.route("**/api/inspect", inspect);
+  await p.route("**/api/auto.start", restart);
+  await p.setViewportSize({ width: 1400, height: 900 });
+  await p.reload();
+  await p.getByRole("button", { name: "Review recovery" }).click();
+  const panel = p.locator("#auditBody");
+  await panel.getByText(/Waiting for owner review/).waitFor();
+  assert.match(await panel.innerText(), /sample-run/);
+  assert.match(await panel.innerText(), /Inspect the fixture <img src=x>/);
+  assert.equal(await panel.locator("img").count(), 0);
+  assert.match(await panel.innerText(), /Report recovered/);
+  assert.match(await panel.innerText(), /Activity resumed/);
+  assert.match(await panel.innerText(), /Observation window/);
+  assert.equal(await panel.locator(".pass").count(), 0);
+  await panel.getByText("Workflow outcomes after intervention").click();
+  assert.match(await panel.innerText(), /1 later passed verified QC/);
+  assert.match(await panel.innerText(), /1 unknown/);
+  await p.setViewportSize({ width: 390, height: 844 });
+  const resume = panel.getByRole("button", { name: "Resume scheduling" });
+  epoch++;
+  p.once("dialog", (dialog) => dialog.accept());
+  await resume.click();
+  await panel.getByText(/changed/i).waitFor();
+  assert.equal(resumes, 0);
+  await p.click("#auditRefresh");
+  p.once("dialog", (dialog) => dialog.accept());
+  const res = p.waitForResponse((r) => r.url().endsWith("/api/auto.start"));
+  await resume.click();
+  await res;
+  assert.equal(resumes, 1);
+  await p.click("#auditClose");
+  await p.setViewportSize({ width: 1400, height: 900 });
+  await p.reload();
+  await p
+    .locator("#inboxList")
+    .getByText(/Recovery interrupted/)
+    .waitFor();
+  await p.getByRole("button", { name: "Review recovery" }).waitFor();
+  assert.equal(await p.innerText("#inboxStats"), "0 running · 1 needs you");
+  assert.equal(resumes, 1);
+  await p.unroute("**/api/overview", overview);
+  await p.unroute("**/api/inspect", inspect);
+  await p.unroute("**/api/auto.start", restart);
 }

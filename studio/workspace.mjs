@@ -40,7 +40,7 @@ const clean = (s, n) => {
   );
   return s.trim();
 };
-export function definition(goal, steps, id) {
+export function definition(goal, steps, id, profile) {
   check(
     Array.isArray(steps) && steps.length > 0 && steps.length <= 8,
     "Expected 1–8 steps",
@@ -48,7 +48,7 @@ export function definition(goal, steps, id) {
   return parseDefinition({
     id,
     title: goal.slice(0, 100),
-    maxQcRounds: 3,
+    maxQcRounds: profile?.recovery ? profile.maxAttempts : 3,
     maxParallelByRole: {
       planner: 1,
       architect: 1,
@@ -107,7 +107,7 @@ function preflight(def, profile) {
   });
 }
 function previewSteps(goal, steps, profile) {
-  const def = definition(goal, steps, "validate");
+  const def = definition(goal, steps, "validate", profile);
   try {
     preflight(def, profile);
     return steps.map(normalizeStep);
@@ -415,6 +415,7 @@ export async function workspace(config, notify, planner) {
           tdd: auto?.config?.quality?.tdd,
           enabled: auto?.enabled,
           status: auto?.status,
+          recoveryHistory: auto?.recoveryHistory ?? [],
           approvals: perms.approvals,
           runs: bindings,
           history: history.sort((a, b) => a.id - b.id),
@@ -430,6 +431,8 @@ export async function workspace(config, notify, planner) {
         proof: q.quality.proof,
         models: q.models,
         test: q.test,
+        recovery: q.recovery,
+        maxAttempts: q.maxAttempts,
       };
     };
     return {
@@ -509,14 +512,15 @@ export async function workspace(config, notify, planner) {
         }),
       };
     }
-    if (op === "launch.retry") {
+    const retry = op === "launch.retry";
+    if (retry) {
       check(valid(i.batch), "Missing batch ID");
-      return execute("launch", {
+      i = {
         batch: i.batch,
         tasks: batches.retry(i.batch),
-      });
+      };
     }
-    if (op === "launch") {
+    if (op === "launch" || retry) {
       check(!busy, "A launch is in progress");
       check(
         Array.isArray(i.tasks) && i.tasks.length && i.tasks.length <= 6,
@@ -529,9 +533,11 @@ export async function workspace(config, notify, planner) {
             (hosts.has(t.project) || (base && t.create === true)),
           "Explicit creation required",
         );
-        const profile = projectProfile(config, t.project);
+        const profile = projectProfile(config, t.project, {
+          legacyBatch: retry && !Object.hasOwn(t, "reviewedProfile"),
+        });
         check(
-          !Object.hasOwn(t, "reviewedProfile") ||
+          (!profile.recovery && !Object.hasOwn(t, "reviewedProfile")) ||
             t.reviewedProfile === profile.quality.version,
           "The project profile changed. Review the latest models and checks before starting.",
         );
@@ -543,6 +549,7 @@ export async function workspace(config, notify, planner) {
           clean(t.goal, 2000),
           t.steps,
           "wk-" + i.batch + "-" + k,
+          profile,
         );
         preflight(def, profile);
         return { project: t.project, profile, def };

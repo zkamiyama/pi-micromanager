@@ -185,6 +185,7 @@ export async function localHost({ project, state, ...settings }, notify) {
       async inspect(workflowId, taskId) {
         const workflow = await request("get", workflowId);
         if (!Object.hasOwn(workflow.tasks, taskId)) throw Error("Unknown task");
+        const status = await request("auto.status", { workflowId });
         const runs = (await request("agents.list", { view: "all" })).filter(
           (r) => r.workflowId === workflowId && r.taskId === taskId,
         );
@@ -192,10 +193,18 @@ export async function localHost({ project, state, ...settings }, notify) {
           join(dataDirectory, "autopilot.sqlite"),
         );
         try {
-          const record = ledger.get(id, main.id, workflowId);
-          const cfg = record?.config;
+          const cfg = status?.config;
           return {
             models: cfg?.models,
+            recovery: cfg?.recovery,
+            maxAttempts: cfg?.maxAttempts,
+            enabled: status?.enabled,
+            generation: status?.generation,
+            recoveryOutcomes: status?.recoveryOutcomes?.tasks,
+            recoveryHistory: (status?.recoveryHistory ?? [])
+              .filter((e) => e.taskId === taskId)
+              .sort((a, b) => b.at - a.at)
+              .slice(0, 40),
             test: cfg?.test,
             version: cfg?.quality?.version,
             tdd: cfg?.quality?.tdd,

@@ -14,7 +14,24 @@ const bodies = Object.fromEntries(
 function ok(v) {
   if (!v) throw Error("Invalid workspace quality profile");
 }
-export function projectProfile(config, project) {
+// Never infer model capability or enable paid advice merely because QC changed.
+// A deliberately selected Architect can double as Supervisor on new workflows.
+export function supervisorChoice(config, choices) {
+  const architect = config.models[choices.architect?.model],
+    qc = config.models[choices.qc?.model ?? 0],
+    eligible =
+      architect &&
+      qc &&
+      (architect.provider !== qc.provider || architect.model !== qc.model);
+  if (choices.supervisor === null) return null;
+  if (choices.supervisor === undefined)
+    return eligible ? choices.architect : null;
+  if (!eligible)
+    throw Error("Choose an Architect different from QC to enable recovery.");
+  ok(Number.isInteger(choices.supervisor?.model));
+  return choices.supervisor;
+}
+export function projectProfile(config, project, { legacyBatch = false } = {}) {
   const settings = Object.hasOwn(config.profiles ?? {}, project)
     ? config.profiles[project]
     : {};
@@ -27,40 +44,55 @@ export function projectProfile(config, project) {
         "roles",
         "proof",
         "attempts",
+        "architectAfter",
+        "supervisorAfter",
         "requireDistinctQc",
       ].includes(k),
     ),
   );
   const choices = { ...config.defaults?.roles, ...settings.roles };
-  ok(Object.keys(choices).every((k) => roles.includes(k)));
-  const models = Object.fromEntries(
-    roles.map((k) => {
-      const choice = choices[k] ?? {};
-      ok(
-        typeof choice === "object" &&
-          !Array.isArray(choice) &&
-          Object.keys(choice).every((name) =>
-            ["model", "effort"].includes(name),
-          ),
-      );
-      const { model = 0, effort } = choice;
-      ok(
-        Number.isInteger(model) &&
-          config.models[model] &&
-          (effort === undefined ||
-            ["minimal", "low", "medium", "high", "xhigh"].includes(effort)),
-      );
-      if (config.models[model].provider === "agy") {
-        ok(
-          config.agyWorker &&
-            config.models[model].model === "default" &&
-            (k === "implementer" || k === "qc"),
-        );
-        return [k, { ...config.models[model] }];
-      }
-      return [k, { ...config.models[model], ...(effort ? { effort } : {}) }];
-    }),
+  ok(
+    Object.keys(choices).every((k) => roles.includes(k) || k === "supervisor"),
   );
+  function resolve(k, choice) {
+    ok(
+      typeof choice === "object" &&
+        !Array.isArray(choice) &&
+        Object.keys(choice).every((name) => ["model", "effort"].includes(name)),
+    );
+    const { model = 0, effort } = choice;
+    ok(
+      Number.isInteger(model) &&
+        config.models[model] &&
+        (effort === undefined ||
+          ["minimal", "low", "medium", "high", "xhigh"].includes(effort)),
+    );
+    if (config.models[model].provider === "agy") {
+      ok(
+        config.agyWorker &&
+          config.models[model].model === "default" &&
+          (k === "implementer" || k === "qc"),
+      );
+      return { ...config.models[model] };
+    }
+    return { ...config.models[model], ...(effort ? { effort } : {}) };
+  }
+  const models = Object.fromEntries(
+    roles.map((k) => [k, resolve(k, choices[k] ?? {})]),
+  );
+  // A legacy retry can have an explicit diagnostic Architect without ever
+  // authorizing a Supervisor. The batch still checks its original profile hash.
+  const supervisor =
+    legacyBatch && choices.supervisor === undefined
+      ? null
+      : supervisorChoice(config, choices);
+  const recovery = supervisor
+    ? {
+        supervisor: resolve("supervisor", supervisor),
+        architectAfter: p.architectAfter ?? 3,
+        supervisorAfter: p.supervisorAfter ?? 5,
+      }
+    : undefined;
   ok(
     p.requireDistinctQc === undefined ||
       typeof p.requireDistinctQc === "boolean",
@@ -83,7 +115,8 @@ export function projectProfile(config, project) {
     managedWorktrees: true,
     models,
     test: { ...cmd, execution: "sandbox" },
-    maxAttempts: p.attempts ?? 3,
+    maxAttempts: p.attempts ?? (recovery ? 6 : 3),
+    recovery,
   });
   ok(
     JSON.stringify(test).length <= 900 &&
@@ -91,11 +124,19 @@ export function projectProfile(config, project) {
   );
   const quality = parseQuality({
     ...bodies,
-    profile: digest(JSON.stringify({ protocol: 3, models, test, maxAttempts })),
+    profile: digest(
+      JSON.stringify({ protocol: 3, models, test, maxAttempts, recovery }),
+    ),
     tdd: p.tdd ?? "node",
     proof: p.proof,
   });
-  return { models, test, maxAttempts, quality };
+  return {
+    models,
+    test,
+    maxAttempts,
+    quality,
+    ...(recovery ? { recovery } : {}),
+  };
 }
 export function normalizeStep(step) {
   const text = (s, max = 350) => {

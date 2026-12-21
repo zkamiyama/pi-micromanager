@@ -49,7 +49,8 @@ Adapt [the starter profile](../../examples/workspace.json). The following fields
       "planner": {"model": 0, "effort": "low"},
       "implementer": {"model": 0, "effort": "medium"},
       "qc": {"model": 1, "effort": "high"},
-      "architect": {"model": 0}
+      "architect": {"model": 0},
+      "supervisor": null
     },
     "requireDistinctQc": true,
     "attempts": 3,
@@ -68,7 +69,17 @@ Adapt [the starter profile](../../examples/workspace.json). The following fields
 }
 ```
 
-Project keys match the exact local project ID, including planned new projects. The planner uses the current selection or defaults when there is no selection. A project can replace a role entry or the entire test command. A custom command and its dependencies must exist in the read-only sandbox. Choose an effort the provider supports. The default uses the first model for all roles. Requiring distinct QC checks provider and model IDs, which cannot establish that two services have independent training or behavior.
+Project keys match the exact local project ID, including planned new projects. The planner uses the current selection or defaults when there is no selection. A project can replace a role entry or the entire test command. A custom command and its dependencies must exist in the read-only sandbox. Choose an effort the provider supports. The default uses the first model for the four original roles and leaves the Supervisor off. Requiring distinct QC checks provider and model IDs, which cannot establish that two services have independent training or behavior.
+
+## Recovery advice
+
+In Home, open **Role models**. Choose an Architect you consider stronger than QC. Studio checks that the provider and model pair differs from QC. It cannot rank models. When you first select a distinct Architect, Studio suggests that model for the DAG Supervisor. You can pick another Pi model or choose **Off**. Saved four-role preferences from older versions keep advice off.
+
+In the owner configuration, set `roles.architect` to an explicit model index different from QC. If you omit `roles.supervisor`, the Architect also serves as Supervisor. Use `"supervisor": {"model": 2}` to select the third allowed model or `"supervisor": null` to disable advice. Both roles require Pi. A new workflow with advice enabled requires a reviewed profile. Check the models and attempt limit before starting. An additional model call can send task details and failure evidence to the provider and incur charges.
+
+After three consecutive verified failures, Studio can ask the Architect for guidance before another attempt. After five, the DAG Supervisor can review the problem. The Supervisor can also review a stalled handoff. To change the failure thresholds, set `architectAfter` and `supervisorAfter` in `defaults` or a project profile. Use increasing integers from 1 to 9. New workflows with advice default to six attempts and six QC rounds per step. An explicit `attempts` value sets both limits for these workflows. Leave room for a retry after each threshold. Existing workflows keep their approved limits.
+
+Open **Review recovery** in the inbox for a paused step, or open the shield in its DAG node. The inspector shows the saved policy and up to 40 recent events for that step. Workflow outcomes count steps with interventions across the DAG. A later verified QC pass cannot establish whether an intervention helped. Pausing prevents new admissions while active sessions continue. Resuming requires confirmation in the inspector and leaves held steps in place. Use **Open live chat** to steer a running session.
 
 ## Runtime invariants
 
