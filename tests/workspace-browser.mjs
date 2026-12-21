@@ -1,11 +1,13 @@
 import { chromium } from "playwright";
 import { openStudio } from "../studio/server.mjs";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import assert from "node:assert/strict";
 const live = process.argv.includes("--use-luna");
 const dir = mkdtempSync(join(tmpdir(), "workspace-browser-"));
+const fixtureAuth = join(dir, "auth.json");
+if (!live) writeFileSync(fixtureAuth, "{}", { mode: 0o600 });
 const app = await openStudio({
   projects: {},
   state: join(dir, "state"),
@@ -15,7 +17,14 @@ const app = await openStudio({
         modelAuthFile: join(homedir(), ".pi/agent/auth.json"),
         models: [{ provider: "openai", model: "gpt-6-luna" }],
       }
-    : { models: [{ provider: "faux", model: "faux-1" }] }),
+    : {
+        modelAuthFile: fixtureAuth,
+        models: [
+          { provider: "faux", model: "faux-1" },
+          { provider: "opencode-go", model: "claude-haiku-5-5" },
+          { provider: "openai-codex", model: "gpt-5.3-codex-spark" },
+        ],
+      }),
 });
 let browser;
 try {
@@ -121,6 +130,44 @@ try {
       ).length === n,
     live ? 1 : 0,
   );
+  if (!live) {
+    // No new runs after the model change. Stop before OAuth opens a provider.
+    await p.setViewportSize({ width: 390, height: 844 });
+    await p.click("#piSettings");
+    await p.locator("#pi-qc").waitFor();
+    assert.equal(await p.inputValue("#piScope"), "alpha");
+    await p.selectOption("#pi-qc", "1");
+    await p.click("#piState-qc");
+    assert.equal(await p.inputValue("#piProvider"), "opencode-go");
+    const key = "example-fake-key";
+    await p.fill("#piApiKey", key);
+    await p.click("#piStoreKey");
+    await p.getByText("Credential saved for opencode-go.").waitFor();
+    assert.equal(await p.inputValue("#piApiKey"), "");
+    assert.equal(JSON.parse(readFileSync(fixtureAuth))["opencode-go"].key, key);
+    assert(!(await p.content()).includes(key));
+    await p.selectOption("#piProvider", "openai-codex");
+    await p.click("#piOAuth");
+    await p.locator("select#piAnswer").waitFor();
+    await p.click("#piCancel");
+    await p.locator("#piSignIn").waitFor({ state: "hidden" });
+    await p.click("#piModels");
+    assert.equal(await p.inputValue("#pi-qc"), "1");
+    await p.click("#piSave");
+    await p.getByText("Saved for future work.").waitFor();
+    await p.selectOption("#piScope", "");
+    await p.waitForFunction(
+      () => document.getElementById("pi-qc").value === "0",
+    );
+    await p.selectOption("#piScope", "alpha");
+    await p.waitForFunction(
+      () => document.getElementById("pi-qc").value === "1",
+    );
+    await p.click("#piClose");
+    console.log(
+      "PASS scoped model selection, temporary Pi key and OAuth cancel",
+    );
+  }
   assert.deepEqual(errors, []);
   console.log(
     "PASS",
