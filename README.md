@@ -2,7 +2,7 @@
 
 Manage Pi agents across Git repositories, follow their work in a live graph and review changes before approving commits.
 
-**[Installation and first task](docs/INSTALL.md)** · [Download the alpha](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.2) · [Troubleshooting](docs/INSTALL.md#stop-restart-and-troubleshoot)
+**[Installation and first task](docs/INSTALL.md)** · [Download the alpha](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.3) · [Troubleshooting](docs/INSTALL.md#stop-restart-and-troubleshoot)
 
 | Goal | Start here |
 | --- | --- |
@@ -35,7 +35,7 @@ The [CLI](https://antigravity.google/docs/cli/headless/) must emit an initial re
 On Linux or WSL, install Node.js 22.19+, Git, Bubblewrap and Pi. Run `npm ci` and `npm run build`. Sign in with Pi and adapt [workspace.json](examples/workspace.json) to your own absolute paths. Start with `npm run studio -- /absolute/path/to/workspace.json` and open the private URL printed in the terminal. Keep the fragment secret.
 
 - Open the model name in Home to choose **Role models** or **Pi accounts**. Only entries from the owner's `models` list appear. Choose defaults or a specific project. Saving a project pins its role choices for future tasks. Existing workflows retain their profiles. Editing the model list, initial defaults or project profiles resets saved choices at the next start.
-- **Home** answers questions, delegates work and explains results. **Planner** builds new DAGs. Home defaults to **Same as Planner**. With separate models, work requests and attached evidence go to both providers and may incur two charges. [Routing and approval details](docs/adr/0029-home-planner.md).
+- **Home** answers questions, delegates work and explains results. **Planner** builds new DAGs. Home defaults to **Same as Planner** and creates DAGs in its own persistent Pi session. Home history is saved locally even when draft saving is off. With separate models, work requests and attached evidence go to both providers and may incur two charges. [Routing and approval details](docs/adr/0029-home-planner.md).
 - For [recovery advice](docs/adr/0022-workspace-quality.md#recovery-advice), select an Architect you trust for harder problems than QC and confirm the DAG Supervisor. Both require Pi models. Check the two models and retry limit before sending work. Extra calls can incur charges. In the DAG, open a step's shield to inspect its recovery history or pause scheduling.
 - For sign-in, set `modelAuthFile` to an existing, private Pi credential file outside the project, state and Studio directories. Use a separate owner-only file containing `{}` for a fresh account. A saved credential indicates storage only. Check your provider's third-party billing before starting work. Replacing a credential can affect active work using the same file. Use Pi directly for providers with multi-field setup.
 - The house opens the workspace chat and inbox. Select a project and send a request. **Approve and start new DAGs automatically** is on by default. Turn it off before sending to review the destinations and dependencies first. **Manual** prepares a single task without calling the planner.

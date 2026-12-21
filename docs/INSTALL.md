@@ -1,17 +1,17 @@
 # Install and run Studio
 
-These steps target [v0.1.0-alpha.2](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.2). Studio runs locally for one owner. It can run without a PI WEB server. For the separate plugin, see [Development](../README.md#development).
+These steps target [v0.1.0-alpha.3](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.3). Studio runs locally for one owner. It can run without a PI WEB server. For the separate plugin, see [Development](../README.md#development).
 
 ## Open the offline demo
 
-Download both [pi-micromanager-0.1.0-alpha.2.zip](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.2/pi-micromanager-0.1.0-alpha.2.zip) and [SHA256SUMS](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.2/SHA256SUMS) into one directory. The built ZIP contains the demo. GitHub's automatic source archives require a build.
+Download both [pi-micromanager-0.1.0-alpha.3.zip](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.3/pi-micromanager-0.1.0-alpha.3.zip) and [SHA256SUMS](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.3/SHA256SUMS) into one directory. The built ZIP contains the demo. GitHub's automatic source archives require a build.
 
 On Linux or WSL, run these commands in the download directory. Continue only if the checksum prints **OK**.
 
 ```sh
 sha256sum -c SHA256SUMS
-unzip pi-micromanager-0.1.0-alpha.2.zip
-cd pi-micromanager-0.1.0-alpha.2
+unzip pi-micromanager-0.1.0-alpha.3.zip
+cd pi-micromanager-0.1.0-alpha.3
 ```
 
 Open `dist/micromanager-demo.html` in a browser. Choose **作業を開始**, **テスト合格**, then **QC 合格**. Inspect the graph in **Workflow** and the event in **Journal**. Everything is simulated. Reloading clears the demo.
@@ -21,7 +21,7 @@ Open `dist/micromanager-demo.html` in a browser. Choose **作業を開始**, **�
 Use Linux or WSL 2 with Node.js 22.19 or later and npm. Under WSL keep the installation and projects in the Linux filesystem under your home directory. If you already extracted the ZIP there, skip the clone.
 
 ```sh
-git clone --branch v0.1.0-alpha.2 https://github.com/zkamiyama/pi-micromanager.git
+git clone --branch v0.1.0-alpha.3 https://github.com/zkamiyama/pi-micromanager.git
 cd pi-micromanager
 ```
 
