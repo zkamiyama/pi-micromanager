@@ -176,6 +176,7 @@ try {
     mkdirSync(join(dir, "projects", "alpha"));
     p.once("dialog", (dialog) => dialog.accept());
   }
+  if (live) await p.uncheck(".homeFollow input");
   await button("Start").click();
   if (!live) {
     await button("Retry remaining").waitFor();
@@ -278,8 +279,51 @@ try {
     assert.doesNotMatch(await body.textContent(), /98%/);
   }
   await p.click("#auditClose");
-  await button("Reject").click();
+  if (live) await button("Reject").click();
+  else {
+    const card = p.locator('#hubChat [data-kind="permission"]');
+    await card.waitFor();
+    assert.equal(await card.locator("img").count(), 0);
+    await p.fill("#hubInput", "承認");
+    await p.press("#hubInput", "Enter");
+    await p
+      .locator("#actions button")
+      .filter({ hasText: "Allow attempt" })
+      .waitFor({ timeout: 5000 });
+    await p.keyboard.press("Escape");
+    await p.fill("#hubInput", "");
+    await p.setViewportSize({ width: 390, height: 844 });
+    await card.getByRole("button", { name: "Reply to Home" }).click();
+    const reply = card.getByRole("textbox");
+    await p.route(
+      "**/api/home.ask",
+      (route) =>
+        route.fulfill({
+          json: { message: "Review <img src=x>", recommend: "rejected" },
+        }),
+      { times: 1 },
+    );
+    await reply.fill("What are the risks?");
+    await reply.press("Enter");
+    await card.getByText("Home recommends · Decline").waitFor();
+    assert.equal(await card.locator("img").count(), 0);
+    await reply.fill("却下");
+    await reply.press("Enter");
+    await p.locator("#actions button").waitFor();
+    assert.equal(
+      await p
+        .locator("#inboxList button")
+        .filter({ hasText: "Reject" })
+        .count(),
+      1,
+    );
+  }
   await p.click("#actions button");
+  if (!live)
+    await p
+      .locator("#hubChat .homeReceipt")
+      .filter({ hasText: "Decline" })
+      .waitFor();
   await p.waitForFunction(
     (n) =>
       Array.from(document.querySelectorAll("#inboxList button")).filter(
@@ -361,6 +405,7 @@ try {
   }
   assert.deepEqual(errors, []);
   if (!live) {
+    await checkHomeRouting(p);
     await checkSupervision(p);
     await checkRecovery(p);
     await checkInbox(p);
@@ -736,4 +781,88 @@ async function checkSupervision(p) {
   console.log(
     "PASS local evidence search, Home edit, DAG comparison, phone review and stale selection",
   );
+}
+
+async function checkHomeRouting(p) {
+  let complete = 0,
+    decisions = 0;
+  const overview = async (route) => {
+    const json = await (await route.fetch()).json();
+    const project = json.projects[0];
+    const base = project.tasks[0];
+    project.tasks = [0, 1].map((index) => {
+      const t = structuredClone(base);
+      t.workflow.definition.id = "wk-route-" + index;
+      const common = {
+        id: "request" + index,
+        planner: "fixture",
+        advice: "Local summary",
+      };
+      const post =
+        index < complete
+          ? {
+              ...common,
+              id: "done" + index,
+              kind: "complete",
+              question: "Verified " + index,
+              results: [],
+              options: [],
+            }
+          : {
+              ...common,
+              kind: "recovery",
+              question: "Continue " + index + "?",
+              report: { role: "supervisor", summary: "Inspect the fixture." },
+              options: [{ id: "resume", label: "Resume scheduling" }],
+            };
+      t.home = {
+        batch: "fixture",
+        total: 2,
+        goal: "Goal " + index,
+        request: "Check both",
+        history: [],
+        posts: [post],
+      };
+      return t;
+    });
+    await route.fulfill({ json });
+  };
+  const trap = async (route) => {
+    decisions++;
+    await route.fulfill({ status: 409, json: { error: "Unexpected request" } });
+  };
+  await p.route("**/api/overview", overview);
+  await p.route("**/api/plan", trap);
+  await p.route("**/api/home.decide", trap);
+  await p.reload();
+  await p.locator("#hubChat").getByText("Continue 1?").waitFor();
+  await p.fill("#hubInput", "再開");
+  await p.press("#hubInput", "Enter");
+  await p
+    .locator("#title")
+    .filter({ hasText: "Choose a request" })
+    .waitFor({ timeout: 5000 });
+  await p.keyboard.press("Escape");
+  await p
+    .locator('[data-workflow="alpha/wk-route-1"]')
+    .getByRole("button", { name: "Resume scheduling" })
+    .click();
+  await p.locator("#actions button").waitFor();
+  assert.match(await p.textContent("#detail"), /Goal 1/);
+  await p.keyboard.press("Escape");
+  assert.equal(decisions, 0);
+  const summary = p.locator("#hubChat").getByText(/All 2 assignments passed/);
+  complete = 1;
+  await p.reload();
+  await p.locator("#hubChat").getByText("Verified 0").waitFor();
+  assert.equal(await summary.count(), 0);
+  complete = 2;
+  await p.reload();
+  await summary.waitFor();
+  assert.equal(await summary.count(), 1);
+  await p.unroute("**/api/overview", overview);
+  await p.unroute("**/api/plan", trap);
+  await p.unroute("**/api/home.decide", trap);
+  await p.reload();
+  console.log("PASS Home question routing and combined completion");
 }

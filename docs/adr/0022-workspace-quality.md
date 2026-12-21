@@ -10,6 +10,23 @@ If a step joins independent branches, Git cannot guarantee a fast-forward from b
 
 Use the shield on a node or maximized chat to inspect the run. Choose an attempt to see the role instructions, initial input, selected model, context, criteria, citations and host evidence. The view excludes private reasoning and credentials. The initial input does not include later steering or an SDK's internal formatting. Use refresh for an open inspector.
 
+## Answer in Home
+
+When you start a plan, Home follows each assignment under the original request. You can switch projects or reopen Studio. The Home conversation shows the project, workflow and affected step for each question. When the Supervisor pauses, check its findings here. You can also review a commit request, inspect the checks, select a verified alternative or resolve a completed diagnosis.
+
+1. Read the original goal and the current choices. Use **Reply to Home** on that message for questions about risks or tradeoffs. Asking a question can incur a model charge.
+2. Choose an action or type a short reply such as `approve`, `decline` or `resume`. The main input accepts a decision when only one question has choices. For simultaneous requests, reply on the matching message.
+3. Confirm the operation and its target. Home can recommend an option. Only you can authorize it. Changes to the workflow or scheduling invalidate old confirmations. Choosing a winner also requires a reason and review of the exact DAG change.
+4. Check the receipt in Home. The scheduler uses the confirmed decision and the next Supervisor consultation receives recent decisions for that workflow. An enabled workflow can continue. If scheduling was paused, choose **Resume scheduling** when ready. Resuming preserves outstanding holds and permissions.
+
+Home reports the selected steps and their reviewed commits only after the host can verify the sealed implementation, tests and independent QC for each one. A multi-project request also gets a combined result once all its assignments have verified results. Local completion leaves Git integration and publication separate.
+
+### Provider calls and local records
+
+For a new model-generated plan, **Let Home** starts checked. While Studio is open, Home can send the filtered request excerpt, approved goal, recent decisions and selected evidence to the original planning provider for an explanation or recommendation. Each update may incur a charge. Clear the checkbox before **Start** to receive local updates only. Manual plans, restored drafts and older workflows also start with local updates only. If the original provider is unavailable, the local choices still work. Studio does not substitute another model or automatically retry a lost briefing.
+
+The private workspace database `home.sqlite` keeps the assignment mapping, approved goal, filtered request excerpt, planner identity, automatic summaries and decision receipts. These records belong to started assignments and survive clearing drafts. Keep secrets out of requests. Follow-up questions and replies are transient. The browser reopens the current questions, latest six decisions per assignment and verified results from local state.
+
 ## Change future steps
 
 In multi-project Studio, choose **Edit DAG** from Home or the graph. Select the workflow and check the reason beside each locked step. For example, to split `parse` into `decode` and `validate`, remove `parse`, add the two new IDs, and redirect consumers to `validate` in the same edit. Give `decode` the original prerequisites and make `validate` depend on `decode`. Keep Git history linear at joins. The editor rejects independent fan-in so the reviewed dependencies remain exact.
@@ -52,7 +69,7 @@ Once Studio has saved the profile, repeating the same launch for that project an
 
 ## Recover an incomplete launch
 
-If Start stops partway through a batch, reopen Home with the same workspace configuration. The inbox lists the ten most recent incomplete batches. Check each destination and current workflow status. **Retry remaining** asks for confirmation and can create projects and start paid work. It reuses the approved task order and workflow IDs. It cannot restart a configured workflow, including one paused by the operator. Use the DAG to decide whether to start a configured workflow.
+If Start stops partway through a batch, reopen Home with the same workspace configuration. The inbox lists the ten most recent incomplete batches. Check each destination and current workflow status. **Retry remaining** asks for confirmation and can create projects and start paid work. It reuses the approved task order and workflow IDs. It cannot restart a configured workflow, including one paused by the operator. Review the configured workflow in Home before resuming it.
 
 Studio records the approved task fields in the private workspace database `batches.sqlite` before creating the first project. Keep this database with the project state. Once all projects have saved their workflow profiles, Studio clears the pending task text and retains the batch ID, request digest, profile versions and confirmation flags. A changed destination, order or workflow definition requires a new batch ID. An unfinished task cannot start under a different profile. If a crash left a directory outside the project registry, inspect it manually. Studio never adopts or overwrites it on retry.
 

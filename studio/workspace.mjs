@@ -1,3 +1,5 @@
+import { homeDesk } from "./home.mjs";
+import { digest } from "../dist/automation/quality.js";
 import { searchWorkspace } from "./evidence.mjs";
 import { evidenceFor, planControls } from "./supervision.mjs";
 import { piCatalog } from "./pi-catalog.mjs";
@@ -328,6 +330,7 @@ export async function workspace(config, notify, planner) {
       {
         project: roots.get(id),
         studioPlans: true,
+        homeFeedback: (workflowId) => home.feedback(id, workflowId),
         state: privateDir(join(state, "host-" + id)),
         models: config.models,
         ...(worker ? { agyWorker: worker } : {}),
@@ -344,7 +347,49 @@ export async function workspace(config, notify, planner) {
   }
   const batches = batchStore(state);
   const drafts = draftStore(config, (id) => roots.has(id));
+  const homePlanner = (project) =>
+    useAgy && !custom
+      ? { label: "Antigravity (agy)", agy: digest(config.agyPlanner) }
+      : projectProfile(config, project).models.planner;
+  const consult = (payload, tool, instructions, frozen) => {
+    if (frozen?.agy)
+      return agyPlanner(
+        config.agyPlanner,
+        tool.parameters,
+        instructions,
+      )(config, payload);
+    return useAgy && !custom
+      ? planWithPi(config, payload, tool, instructions, frozen)
+      : planner(config, payload, tool, instructions, frozen);
+  };
+  const controls = planControls(
+    hosts,
+    (payload, tool, instructions, frozen, original) =>
+      consult(
+        payload,
+        tool,
+        instructions,
+        !original && useAgy && !custom ? homePlanner(payload.current) : frozen,
+      ),
+    notify,
+    (project, w) => home.planner(project, w),
+  );
+  const home = homeDesk({
+    state,
+    roots,
+    hosts,
+    consult,
+    notify,
+    controls,
+    available: (m) =>
+      m.agy
+        ? useAgy && digest(config.agyPlanner) === m.agy
+        : config.models.some(
+            (x) => x.provider === m.provider && x.model === m.model,
+          ),
+  });
   const close = async () => {
+    await home.close();
     auth.close();
     batches.close();
     drafts.close();
@@ -400,12 +445,22 @@ export async function workspace(config, notify, planner) {
       const workflows = await h.request("list", null),
         runs = await h.request("agents.list", { view: "all" });
       const tasks = [];
-      for (const w of workflows) {
-        const scope = { workflowId: w.definition.id };
-        const [auto, perms] = await Promise.all([
-          h.request("auto.status", scope),
-          h.request("auto.permissions", scope),
-        ]);
+      const ids = new Set(workflows.map((w) => w.definition.id));
+      for (const workflowId of home.pending(id)) {
+        if (!ids.has(workflowId)) {
+          // A partially launched batch may not have reached this project yet.
+          try {
+            await h.request("get", workflowId);
+            ids.add(workflowId);
+          } catch (e) {
+            if (e.code !== "not_found") throw e;
+          }
+        }
+      }
+      for (const workflowId of ids) {
+        const scope = { workflowId };
+        const state = await h.request("auto.home.status", scope);
+        const { auto, workflow: w } = state;
         const bindings = runs.filter((r) => r.workflowId === scope.workflowId);
         const history = [];
         for (const run of bindings.filter((r) => r.sessionId).slice(0, 40)) {
@@ -429,7 +484,8 @@ export async function workspace(config, notify, planner) {
           enabled: auto?.enabled,
           status: auto?.status,
           recoveryHistory: auto?.recoveryHistory ?? [],
-          approvals: perms.approvals,
+          approvals: state.approvals,
+          home: home.present(id, state),
           runs: bindings,
           history: history.sort((a, b) => a.id - b.id),
         });
@@ -460,20 +516,8 @@ export async function workspace(config, notify, planner) {
       ),
     };
   }
-  const controls = planControls(
-    hosts,
-    (payload, tool, instructions, frozen) => {
-      if (useAgy && !custom)
-        return agyPlanner(
-          config.agyPlanner,
-          tool.parameters,
-          instructions,
-        )(config, payload);
-      return planner(config, payload, tool, instructions, frozen);
-    },
-    notify,
-  );
   async function execute(op, i) {
+    if (op.startsWith("home.")) return home.execute(op, i);
     if (op === "evidence.search") return searchWorkspace(hosts, i);
     if (op.startsWith("dag.")) return controls(op, i);
     if (op === "overview") return snapshot();
@@ -508,6 +552,7 @@ export async function workspace(config, notify, planner) {
           pending: t.approvals.filter((a) => a.state === "pending").length,
         })),
       }));
+      const contact = homePlanner(i.current || "");
       const result = await planner(config, {
         request: text,
         capabilities: {
@@ -536,6 +581,12 @@ export async function workspace(config, notify, planner) {
       );
       return {
         message: clean(result.message, 3000),
+        ...(result.tasks.length
+          ? {
+              origin: home.origin(text, contact),
+              contact: contact.label ?? contact.provider + "/" + contact.model,
+            }
+          : {}),
         tasks: result.tasks.map((t) => {
           check(
             valid(t.project) && (hosts.has(t.project) || base),
@@ -599,12 +650,10 @@ export async function workspace(config, notify, planner) {
       });
       busy = true;
       try {
-        const receipt = batches.admit(
-          i.batch,
-          i.tasks,
-          plans,
-          (project) => roots.get(project) ?? join(base, project),
-        );
+        const rootFor = (project) => roots.get(project) ?? join(base, project);
+        const register = home.prepare(i.batch, plans, i, rootFor);
+        const receipt = batches.admit(i.batch, i.tasks, plans, rootFor);
+        register();
         const results = [];
         for (const [index, { project, def, profile }] of plans.entries()) {
           const scope = { workflowId: def.id };

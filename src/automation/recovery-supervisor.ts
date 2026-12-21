@@ -19,6 +19,7 @@ interface Dependencies {
   dataDirectory:string; signal:AbortSignal;
   durable:Pick<DurableRunHost,"liveness"|"assertProvedCompleted">;
   request?:typeof requestRecoveryAdvice;
+  homeFeedback?:(workflowId:string)=>string[];
   delay?:(signal:AbortSignal)=>Promise<void>;
 }
 const scope=(b:AgentBinding|AutopilotRecord)=>
@@ -32,6 +33,7 @@ const humanBarrier=(g:WorkflowInstance,id:string)=>g.amendments.some(a=>
 export class RecoverySupervisor {
   private readonly active=new Set<Promise<void>>();
   private readonly reviewing=new Set<string>();
+  feedback(r:AutopilotRecord) { return this.deps.homeFeedback?.(r.workflowId)??[]; }
   busy(r:AutopilotRecord) { return this.reviewing.has(JSON.stringify(scope(r))); }
   private readonly stop=new AbortController();
   private readonly signal:AbortSignal;
@@ -82,7 +84,8 @@ export class RecoverySupervisor {
     if(busy.length>=(r.config.maxConcurrentRuns??Infinity)||
       (i.role==="architect"&&busy.filter(b=>b.seat==="architect").length>=g.definition.maxParallelByRole.architect))
       throw Error("Recovery requires a free workflow role and Run slot");
-    const prompt=recoveryPrompt(recoveryContext(r,g,known,i),i);
+    const context={...recoveryContext(r,g,known,i),homeDecisions:this.feedback(r)};
+    const prompt=recoveryPrompt(context,i);
     const key=JSON.stringify(scope(r));
     if(this.reviewing.has(key))throw Error("Another recovery consultation is active");
     const incidentId=ledger.recovery.claim(r,g,i);

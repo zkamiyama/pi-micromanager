@@ -63,6 +63,7 @@ async function fixture(t, action, maxConcurrentRuns = 2) {
   });
   const supervisor = new RecoverySupervisor({
     dataDirectory, store, agents, ledger, durable, permissions:{hasPending:()=>pending.value}, signal:new AbortController().signal,
+    homeFeedback:workflowId=>workflowId==="w"?["api · Resume scheduling"]:[],
     async request(req) {
       req.assertAdmitted();
       reviews.push(req);
@@ -108,6 +109,7 @@ test("Two undelivered reminders trigger one read-only supervisor review and paus
   assert.equal(x.reviews[0].role,"supervisor");
   assert.deepEqual(x.reviews[0].model,x.supervisorModel);
   const context=JSON.parse(x.reviews[0].prompt.split("\n").at(-1));
+  assert.deepEqual(context.homeDecisions,["api · Resume scheduling"]);
   assert.equal(context.reminders,2);
   assert.equal(context.runId,x.current().runId);
   x.review.resolve();

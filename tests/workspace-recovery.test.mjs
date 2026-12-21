@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -308,6 +309,12 @@ test("Studio preserves recovery evidence and rejects stale restarts through the 
       // A stopped private host lets the test seed recovery receipts without
       // starting a model or requiring an isolated worker.
       const [record] = ledger.list();
+      // A Supervisor consultation requires a workflow free of pending permissions.
+      const permissions = new DatabaseSync(
+        join(cfg.state, "host-alpha", "workflow-permissions.sqlite"),
+      );
+      permissions.exec("DELETE FROM workflow_approvals");
+      permissions.close();
       const incident = {
         role: "supervisor",
         taskId: "step-1",
@@ -332,6 +339,13 @@ test("Studio preserves recovery evidence and rejects stale restarts through the 
         action: "pause",
         advice: "Check the fixture.",
       });
+      ledger.setStatus(
+        record.projectId,
+        record.orchestraWorkspaceId,
+        record.workflowId,
+        false,
+        "Paused after supervisor review of step-1. Check the fixture.",
+      );
     } finally {
       ledger.close();
     }
@@ -353,6 +367,14 @@ test("Studio preserves recovery evidence and rejects stale restarts through the 
       actual.recoveryHistory.every((e) => e.taskId === "step-1"),
       true,
     );
+    const [post] = overview.projects[0].tasks[0].home.posts;
+    assert.equal(post.kind, "recovery");
+    assert.equal(post.report.role, "supervisor");
+    assert.match(post.report.summary, /Check the fixture/);
+    await w.execute("home.decide", { ...scope, id: post.id, choice: "resume" });
+    assert.equal((await audit()).enabled, true);
+    const info = await w.execute("dag.info", scope);
+    assert.match(info.homeDecisions.at(-1), /step-1.*Resume scheduling/);
   } finally {
     await w?.close();
     rmSync(root, { recursive: true, force: true });

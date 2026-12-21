@@ -503,3 +503,40 @@ test("Evidence reaches a planner only on request and stays limited to the public
   assert.equal(seen[1].evidence[0].runId, "qc-8");
   assert.doesNotMatch(JSON.stringify(seen), /SECRET|NEVER_INCLUDE/);
 });
+
+test("Home returns a winner for review and reports only sealed selected results", async (t) => {
+  const x = await settled(t);
+  const home = async () =>
+    (await x.call("overview")).projects.find((p) => p.id === "alpha").tasks[0]
+      .home;
+  await x.apply(await x.preview({ ...split, add: [] }));
+  const [post] = (await home()).posts;
+  assert.equal(post.kind, "compare");
+  assert.doesNotMatch(JSON.stringify(post), /NEVER_INCLUDE|never-return-this/);
+  const selection = {
+    id: post.id,
+    choice: "select/" + pick.winner,
+    reason: pick.reason,
+  };
+  await assert.rejects(x.call("home.decide", selection), /Review/);
+  const review = await x.call("home.preview", selection);
+  assert.equal((await home()).posts[0].id, post.id);
+  await x.apply(review);
+  await x.offline(() => {});
+  const [report] = (await home()).posts;
+  assert.equal(report.kind, "complete");
+  assert.deepEqual(
+    report.results.map((x) => x.taskId),
+    [pick.winner],
+  );
+  assert.doesNotMatch(
+    JSON.stringify(report),
+    /NEVER_INCLUDE|never-return-this/,
+  );
+  await x.offline(() => {
+    const db = new DatabaseSync(join(x.data, "autopilot.sqlite"));
+    db.exec("DELETE FROM autopilot_evidence WHERE run_id='qc-step-1-alt-2-1'");
+    db.close();
+  });
+  assert.equal((await home()).posts[0].kind, "review");
+});

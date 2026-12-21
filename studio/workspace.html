@@ -2134,6 +2134,22 @@ SOFTWARE.
     #inboxList .attention b {
       color: var(--wait);
     }
+    #hubChat .homeQuestion {white-space:normal;margin:7px 0;border-left:3px solid var(--accent);line-height:1.45}
+    #hubChat .homeQuestion[data-kind="complete"] {border-left-color:var(--ok)}
+    #hubChat .homeQuestion p,#hubChat .homeQuestion pre {white-space:pre-wrap;font:inherit;overflow-wrap:anywhere}
+    #hubChat .homeQuestion .scope {font:12px/1.6 monospace;color:var(--muted)}
+    #hubChat .homeQuestion button {height:auto;white-space:normal;text-align:left}
+    #hubChat .homeBrief {margin:9px 0;background:#23243a;border-radius:6px;padding:6px 10px}
+    #hubChat .homeBrief:empty {display:none}
+    #hubChat .homeFollow {display:flex;align-items:start;gap:8px;line-height:1.5;font-size:12px;max-width:720px;margin:8px}
+    #hubChat .homeFollow input {width:auto;flex:none;margin:3px 0;accent-color:var(--accent)}
+    #hubChat .homeQuestion .reply {margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
+    #hubChat .homeQuestion .reply textarea {margin:6px 0}
+    #hubChat .homeActions {display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:10px}
+    #hubChat .homeActions button {margin:0;min-height:36px}
+    @media (max-width:600px) {
+      #hubChat .homeActions button {min-height:44px}
+    }
     #hubChat p {
       overflow-wrap: anywhere;
     }
@@ -2721,4 +2737,5 @@ SOFTWARE.
   </dialog>
   <script src="/workspace.js"></script>
   <script src="/supervision-ui.js"></script>
+  <script src="/home-ui.js"></script>
 </html>

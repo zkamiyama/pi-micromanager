@@ -1626,7 +1626,7 @@ function hubMessage(text, user = false) {
         icon("house", 16) +
         "</span>") +
     '<div><div class="flex"><b>' +
-    (user ? "You" : "Workspace") +
+    (user ? "You" : "Home") +
     "</b><time>" +
     new Date().toLocaleTimeString("en-GB") +
     "</time></div><p></p></div>";
@@ -2382,6 +2382,7 @@ async function refresh() {
         }
       $("model").textContent = data.model.model;
       choices();
+      window.renderHomeUpdates?.();
       renderInbox();
       if (active) syncGraph(false);
       previous = key;
@@ -2620,6 +2621,18 @@ function preview(result, manual = false, restoredBatch) {
         }),
       });
   };
+  let follow;
+  if (result.origin) {
+    const label = element(panel, "label", "", "homeFollow");
+    follow = element(label, "input", "");
+    follow.type = "checkbox";
+    follow.checked = true;
+    label.append(
+      "Let Home (" +
+        result.contact +
+        ") explain decisions and report results in this chat. Studio keeps a filtered request excerpt and goal. Updates share these and selected evidence with this provider and may incur charges.",
+    );
+  }
   panel.oninput = savePlan;
   if (!restoredBatch) savePlan();
   action(
@@ -2665,7 +2678,10 @@ function preview(result, manual = false, restoredBatch) {
         return;
       panel.inert = true;
       try {
-        await submitBatch({ batch, tasks }, panel);
+        await submitBatch(
+          { batch, tasks, origin: result.origin, follow: follow?.checked },
+          panel,
+        );
       } finally {
         panel.inert = false;
       }
@@ -2715,6 +2731,7 @@ $("hubForm").onsubmit = async (e) => {
   const text = hubInput.value.trim(),
     key = homeKey;
   if (!text || hubInput.readOnly) return;
+  if (window.routeHomeChoice?.(text)) return;
   hubInput.readOnly = true;
   hubMessage(text, true);
   const waiting = hubMessage("Planning…");
@@ -3055,7 +3072,7 @@ function inspect(j, runId, s = active, spec = specs[j]) {
               modelLabel(v.models.qc),
           );
         if (v.version) fact(body, "Profile", profileText(v).split("\n").at(-1));
-        if (!runId) recoveryPanel(s, j, spec, v);
+        if (!runId && j >= 0) recoveryPanel(s, j, spec, v);
         if (r?.action?.headSha || r?.sha)
           fact(body, "Commit", r.action?.headSha || r.sha);
         const criteria = section(

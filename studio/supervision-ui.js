@@ -161,111 +161,20 @@ function manageDag(s) {
           controls.inert = false;
         }
         if (!panel.isConnected || !audit.open) return;
+        if (op === "dag.home" || op === "dag.supervisor") {
+          audit.close();
+          showHome();
+          homeProposal(s, result);
+          return;
+        }
         controls.hidden = true;
         select.disabled = true;
         const view = element(panel, "div", "");
-        const { change, contest, ticket } = result;
-        element(view, "h3", "Review changes · " + change.source);
-        element(view, "p", change.reason);
-        if (contest) {
-          if (contest.winner) {
-            const w = contest.winner;
-            fact(
-              view,
-              "Adopt",
-              w.id + " · " + w.runId + "\n" + w.headSha,
-              "pass",
-            );
-            element(
-              view,
-              "p",
-              "Only the selected commit can reach dependent steps. Git integration retains its own approval.",
-            );
-          } else {
-            element(
-              view,
-              "p",
-              "Each approach uses a separate worktree with the same requirements and independent QC. Two writers can run at once. Extra calls may incur charges.",
-              "notice",
-            );
-            for (const c of contest.candidates) fact(view, c.id, c.approach);
-          }
-        }
-        for (const old of change.before.filter(
-          (x) => !change.after.some((y) => y.id === x.id),
-        )) {
-          const card = element(view, "article", "", "removed");
-          element(card, "b", "Remove · " + old.id + " · " + old.title);
-          element(card, "p", old.description);
-        }
-        for (const spec of change.after) {
-          const old = change.before.find((x) => x.id === spec.id);
-          const deps = (t) =>
-            t.dependsOn.map((d) => d.taskId + " (" + d.gate + ")").join(", ") ||
-            "none";
-          const card = element(view, "article", "", "edited");
-          element(
-            card,
-            "b",
-            (old ? "Keep" : "Add") + " · " + spec.id + " · " + spec.title,
-          );
-          element(
-            card,
-            "p",
-            "Depends on · " +
-              (old && deps(old) !== deps(spec) ? deps(old) + " → " : "") +
-              deps(spec),
-          );
-          if (!old) {
-            element(card, "pre", spec.description);
-            for (const c of spec.acceptanceCriteria)
-              element(card, "div", "• " + c);
-          }
-        }
-        const bar = element(view, "div", "", "reviewBar");
-        element(
-          bar,
-          "p",
-          info.enabled
-            ? "Scheduling will continue under the current profile. Check new approval requests."
-            : "Scheduling will remain paused. Resume in the DAG when ready.",
-        );
-        action(bar, "Back to edit", () => {
+        renderChange(view, result, s, () => {
           view.remove();
           controls.hidden = false;
           select.disabled = false;
         });
-        action(
-          bar,
-          "Apply changes",
-          async () => {
-            const result = await api("dag.apply", { ...target(s), ticket });
-            await refresh();
-            if (!view.isConnected) return;
-            view.replaceChildren();
-            fact(
-              view,
-              "Saved",
-              "Revision " +
-                result.revision +
-                " · " +
-                (result.enabled ? "Scheduling on" : "Scheduling paused"),
-              "pass",
-            );
-            if (result.warning) element(view, "p", result.warning, "notice");
-            action(
-              view,
-              "Open DAG",
-              () => {
-                audit.close();
-                openScope(s);
-              },
-              true,
-            );
-            action(view, "Review DAG", () => manageDag(s));
-          },
-          true,
-        );
         audit.scrollTop = 0;
       };
       const manual = (change) => preview("dag.preview", { change });
@@ -384,7 +293,9 @@ function manageDag(s) {
           ask,
           "p",
           "Home · " +
-            (snapshot.homePlanner || modelLabel(info.planner)) +
+            (info.homePlanner ||
+              snapshot.homePlanner ||
+              modelLabel(info.planner)) +
             "   /   Supervisor · " +
             (info.supervisor
               ? modelLabel(info.supervisor)
@@ -516,6 +427,104 @@ function manualEditor(box, editable, preview) {
           change.rewire.push({ id: t.id, after: ids(after) });
       }
       return preview(change);
+    },
+    true,
+  );
+}
+
+function renderChange(view, result, s, back) {
+  const { change, contest, ticket } = result;
+  element(view, "h3", "Review changes · " + change.source);
+  element(view, "p", change.reason);
+  if (contest) {
+    if (contest.winner) {
+      const w = contest.winner;
+      fact(view, "Adopt", w.id + " · " + w.runId + "\n" + w.headSha, "pass");
+      element(
+        view,
+        "p",
+        "Only the selected commit can reach dependent steps. Git integration retains its own approval.",
+      );
+    } else {
+      element(
+        view,
+        "p",
+        "Each approach uses a separate worktree with the same requirements and independent QC. Two writers can run at once. Extra calls may incur charges.",
+        "notice",
+      );
+      for (const c of contest.candidates) fact(view, c.id, c.approach);
+    }
+  }
+  for (const old of change.before.filter(
+    (x) => !change.after.some((y) => y.id === x.id),
+  )) {
+    const card = element(view, "article", "", "removed");
+    element(card, "b", "Remove · " + old.id + " · " + old.title);
+    element(card, "p", old.description);
+  }
+  for (const spec of change.after) {
+    const old = change.before.find((x) => x.id === spec.id);
+    const deps = (t) =>
+      t.dependsOn.map((d) => d.taskId + " (" + d.gate + ")").join(", ") ||
+      "none";
+    const card = element(view, "article", "", "edited");
+    element(
+      card,
+      "b",
+      (old ? "Keep" : "Add") + " · " + spec.id + " · " + spec.title,
+    );
+    element(
+      card,
+      "p",
+      "Depends on · " +
+        (old && deps(old) !== deps(spec) ? deps(old) + " → " : "") +
+        deps(spec),
+    );
+    if (!old) {
+      element(card, "pre", spec.description);
+      for (const c of spec.acceptanceCriteria) element(card, "div", "• " + c);
+    }
+  }
+  const bar = element(view, "div", "", "reviewBar");
+  element(
+    bar,
+    "p",
+    result.enabled
+      ? "Scheduling will continue under the current profile. Check new approval requests."
+      : "Scheduling will remain paused. You can resume from Home.",
+  );
+  action(bar, back ? "Back to edit" : "Discard preview", () => {
+    if (back) back();
+    else view.closest(".msg").remove();
+  });
+  action(
+    bar,
+    "Apply changes",
+    async () => {
+      const saved = await api("dag.apply", { ...target(s), ticket });
+      await refresh();
+      if (!view.isConnected) return;
+      view.replaceChildren();
+      fact(
+        view,
+        "Saved",
+        "Revision " +
+          saved.revision +
+          " · " +
+          (saved.enabled ? "Scheduling on" : "Scheduling paused"),
+        "pass",
+      );
+      if (saved.warning) element(view, "p", saved.warning, "notice");
+      action(
+        view,
+        "Open DAG",
+        () => {
+          audit.close();
+          openScope(s);
+        },
+        true,
+      );
+      action(view, "Review DAG", () => manageDag(s));
     },
     true,
   );

@@ -1,12 +1,14 @@
 /** Host admission for Studio's reviewed changes. Never accept workspace IDs,
  * proof flags, model choices or a replacement Workflow from a planner. */
 import { randomUUID } from "node:crypto";
+import { internalRunId } from "../core/identifiers.js";
 import { applyAction, type WorkflowInstance } from "../core/workflow.js";
 import {
   editable,
   contestFor,
   planBarrier,
   settledComparison,
+  sidelined,
   type PlanAction,
 } from "../core/future-plan.js";
 import type { WorkflowStore } from "../core/store.js";
@@ -215,6 +217,7 @@ export class Supervision {
       tasks,
       comparisons,
       changes: g.changes ?? [],
+      homeDecisions: this.d.supervisor.feedback(r),
       barrier: planBarrier(g),
       retired: g.retiredTaskIds ?? [],
       planner: r.config.models.planner,
@@ -274,6 +277,128 @@ export class Supervision {
   }
   consulting(r: AutopilotRecord) {
     return this.consultations.has(JSON.stringify(scope(r)));
+  }
+  /** Report from the same ledgers that admit work. A quiet or paused
+   * scheduler is never by itself proof of a completed assignment. */
+  async homeStatus(p: string, o: string, w: string) {
+    const { store, ledger, permissions, agents, durable, supervisor } = this.d;
+    const workflow = store.get(p, o, w),
+      record = ledger.get(p, o, w);
+    const approvals = permissions.list(p, o, w, true);
+    if (!record) return { workflow, approvals };
+    const auto = supervisor.status(record, workflow);
+    const diagnoses = [];
+    for (const amendment of workflow.amendments) {
+      const id = amendment.synthesisTaskId;
+      if (amendment.status !== "activated" || !id) continue;
+      const task = workflow.tasks[id];
+      if (
+        task?.status !== "done" ||
+        task.parentTaskId !== amendment.targetTaskId
+      )
+        continue;
+      const runId = internalRunId("task", id, task.attempts);
+      const binding = agents.getRun(p, o, w, runId);
+      if (
+        binding?.taskId !== id ||
+        binding.phase !== "sealed" ||
+        !binding.requestId.startsWith("auto:") ||
+        binding.seat !== "planner"
+      )
+        continue;
+      const evidence = ledger.evidence(binding),
+        report = ledger.report(binding);
+      if (
+        evidence?.kind === "synthesis" &&
+        evidence.ref === binding.evidenceRef &&
+        evidence.sessionId === binding.sessionId &&
+        report?.kind === "task" &&
+        ledger.preparedTransition(binding)?.details === evidence.text &&
+        store.wasApplied(p, o, w, "auto:complete:" + runId)
+      )
+        diagnoses.push({
+          amendment: amendment.id,
+          runId,
+          summary: report.summary,
+        });
+    }
+    const state = {
+      workflow,
+      approvals,
+      auto,
+      diagnoses,
+      canExtend: !auto.enabled && !agents.hasUnsealedAutomatedRun(p, o, w),
+    };
+    if (record.enabled || approvals.some((a) => a.state === "pending"))
+      return state;
+    const pending = workflow.contests?.some(
+      (c) => !c.winner && settledComparison(workflow, c),
+    );
+    if (pending && !planBarrier(workflow)) {
+      const comparisons = await this.comparisons(record, workflow);
+      if (
+        ledger.get(p, o, w)?.generation !== record.generation ||
+        store.get(p, o, w).revision !== workflow.revision
+      )
+        return state;
+      return {
+        ...state,
+        comparisons: comparisons.filter(
+          (c) =>
+            !c.winner &&
+            c.candidates.every(
+              (x) =>
+                x.status === "passed" ||
+                x.status === "needs_human" ||
+                x.status === "attempts exhausted",
+            ),
+        ),
+      };
+    }
+    const active = Object.values(workflow.tasks).filter(
+      (t) => !sidelined(workflow, t.spec.id),
+    );
+    if (
+      planBarrier(workflow) ||
+      workflow.contests?.some((c) => !c.winner) ||
+      !active.every((t) =>
+        t.spec.kind === "implementation"
+          ? ["integrated", "passed"].includes(t.status)
+          : t.status === "done",
+      )
+    )
+      return state;
+    const known = agents.listWorkflow(p, o, w, "all");
+    const ids = new Set(
+      active
+        .filter((t) => t.spec.kind === "implementation")
+        .map((t) => t.spec.id),
+    );
+    const passes = verifiedPasses(
+      record,
+      workflow,
+      known,
+      ledger,
+      store,
+      ids,
+      durable,
+    );
+    if (
+      !ids.size ||
+      passes.size !== ids.size ||
+      known.some((b) => b.phase !== "sealed")
+    )
+      return { ...state, unverified: true };
+    const results = [...passes].map(([taskId, qc]) => {
+      const binding = known.find((b) => b.runId === qc.runId)!;
+      return {
+        taskId,
+        runId: qc.runId,
+        headSha: qc.headSha,
+        summary: ledger.report(binding)?.summary,
+      };
+    });
+    return { ...state, results };
   }
   async execute(
     op: string,

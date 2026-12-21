@@ -91,11 +91,20 @@ export class PermissionLedger {
       if(approvalState(row as unknown as ApprovalRow,revision)==="pending")return true;
     return false;
   }
-  list(p:string,o:string,workflowId:string):ApprovalRequest[]{
+  list(p:string,o:string,workflowId:string,includePending=false):ApprovalRequest[]{
     const {revision}=this.workflows.get(p,o,workflowId);
     const rows=this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals"+
-      " WHERE scope=? AND workflow_id=? ORDER BY created_at DESC LIMIT 100")
+      " WHERE scope=? AND workflow_id=? ORDER BY created_at DESC,rowid DESC LIMIT 100")
       .all(automationScope(p,o),workflowId) as unknown as ApprovalRow[];
+    if(includePending&&rows.length===100){
+      const seen=new Set(rows.map(a=>a.id));
+      const pending=this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals"+
+        " WHERE scope=? AND workflow_id=? AND state='pending'").iterate(automationScope(p,o),workflowId);
+      for(const a of pending){
+        const row=a as unknown as ApprovalRow;
+        if(!seen.has(row.id)&&approvalState(row,revision)==="pending")rows.push(row);
+      }
+    }
     return rows.map(row=>({...row,state:approvalState(row,revision)}));
   }
   /** The commit permission is admitted before a fresh implementation attempt,

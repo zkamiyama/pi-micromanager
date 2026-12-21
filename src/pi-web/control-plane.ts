@@ -74,6 +74,7 @@ type Fanout={scope:string;send:(payload:JsonValue)=>void};
 /** Only the PI WEB entry point loads SDK capability descriptors at runtime. */
 export function createControlPlane(capabilities:{
   studioPlans?:true;
+  homeFeedback?:(workflowId:string)=>string[];
   sessions:typeof PI_WEB_HOST_PI_SESSIONS_CAPABILITY;
   events:typeof PI_WEB_HOST_PI_SESSION_EVENTS_CAPABILITY;
   workspaces:typeof PI_WEB_HOST_WORKSPACES_CAPABILITY;
@@ -167,6 +168,7 @@ const plugin:PiWebServerPlugin={
       binding.workflowId),
   });
   const supervisor:RecoverySupervisor=new RecoverySupervisor({ledger,store,agents,permissions,durable,
+    ...(capabilities.homeFeedback?{homeFeedback:capabilities.homeFeedback}:{}),
     dataDirectory:host.dataDirectory,signal:host.lifetimeSignal});
   const localPolicy=productionPolicy(host.dataDirectory)?.localRetention;
   const localJournal:LocalJournal|undefined=localPolicy?new LocalJournal({dataDirectory:host.dataDirectory,workflows:store,agents,ledger,host,
@@ -842,6 +844,10 @@ const plugin:PiWebServerPlugin={
           case "list":return j(store.list(p,o));
           case "get":return j(store.get(p,o,id(ctx.input)));
           case "create":return j(store.create(p,o,ctx.input));
+          case "auto.home.status":{
+            if(!plans)throw Error("Workspace Studio only");
+            return j(await plans.homeStatus(p,o,id(object(ctx.input).workflowId)));
+          }
           case "auto.plan.info":
           case "auto.plan.preview":
           case "auto.plan.suggest":
@@ -852,6 +858,8 @@ const plugin:PiWebServerPlugin={
           }
           case "act":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
+            if(input.expectedGeneration!==undefined&&input.expectedGeneration!==ledger.get(p,o,workflowId)?.generation)
+              throw Error("Scheduling changed. Review the latest Home question.");
             const action=object(input.action) as unknown as WorkflowAction;
             if(["revise_future","compare_future","adopt_future"].includes(action.type))
               throw Error("Use the reviewed Studio plan operation");
@@ -1017,6 +1025,10 @@ const plugin:PiWebServerPlugin={
             const input=object(ctx.input),approvalId=id(input.approvalId);
             if(input.decision!=="approved"&&input.decision!=="rejected")
               throw new Error("Approval decision must be approved or rejected");
+            if(input.expectedGeneration!==undefined&&
+              (ledger.get(p,o,id(input.workflowId))?.generation!==input.expectedGeneration||
+               store.get(p,o,id(input.workflowId)).revision!==input.expectedRevision))
+              throw Error("Workflow changed. Review the latest Home question.");
             const approved=permissions.decide(p,o,approvalId,input.decision,id(input.workflowId));
             scheduleAutopilot(p,o,approved.workflowId);
             return j(approved);
@@ -1204,6 +1216,8 @@ const plugin:PiWebServerPlugin={
             const input=object(ctx.input),workflowId=id(input.workflowId);
             if(input.expectedGeneration!==undefined&&input.expectedGeneration!==ledger.get(p,o,workflowId)?.generation)
               throw Error("Autopilot generation changed. Refresh before starting.");
+            if(input.expectedRevision!==undefined&&store.get(p,o,workflowId).revision!==input.expectedRevision)
+              throw Error("Workflow changed. Review the latest Home question.");
             return j(await startConfiguredAutopilot(p,o,workflowId,ctx.project.path));
           }
           case "auto.pause":{

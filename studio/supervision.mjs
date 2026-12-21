@@ -198,6 +198,10 @@ function context(info, request, evidence, capabilities) {
     request,
     capabilities,
     title: publicText(title),
+    homeDecisions: info.homeDecisions,
+    adopted: comparisons
+      .filter((c) => c.winner)
+      .map((c) => ({ target: c.target, winner: c.winner.id })),
     revision,
     retired,
     remaining,
@@ -244,7 +248,7 @@ function context(info, request, evidence, capabilities) {
 
 // The browser confirms a specific short-lived preview. It cannot supply the
 // final action, impersonate a Supervisor or redirect it to another project.
-export function planControls(hosts, home, notify) {
+export function planControls(hosts, home, notify, contact = () => undefined) {
   const tickets = new Map();
   return async (op, input) => {
     const { project, workflowId, revision, generation } = input;
@@ -274,7 +278,16 @@ export function planControls(hosts, home, notify) {
       return entry.flight;
     }
     const info = await host.request("auto.plan.info", { workflowId });
-    if (op === "dag.info") return info;
+    const original = contact(project, workflowId);
+    if (op === "dag.info")
+      return original
+        ? {
+            ...info,
+            homePlanner:
+              original.model.label ??
+              original.model.provider + "/" + original.model.model,
+          }
+        : info;
     requireValue(
       info.revision === revision && info.generation === generation,
       "Plan or scheduling changed. Refresh first.",
@@ -310,11 +323,16 @@ export function planControls(hosts, home, notify) {
         ].join("\n");
         reply = await host.request("auto.plan.suggest", { ...scope, prompt });
       } else {
+        requireValue(
+          !original || original.available,
+          "Original Home planner unavailable",
+        );
         reply = await home(
           { ...data, current: project },
           tool,
           instructions,
-          info.planner,
+          original?.model ?? info.planner,
+          !!original,
         );
       }
       exact(reply, tool.parameters);
