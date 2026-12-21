@@ -361,6 +361,7 @@ try {
   }
   assert.deepEqual(errors, []);
   if (!live) {
+    await checkSupervision(p);
     await checkRecovery(p);
     await checkInbox(p);
     assert.deepEqual(errors, []);
@@ -448,6 +449,7 @@ async function checkInbox(p) {
     const tasks = ["Background", "First decision", "Second decision"].map(
       (title, i) => ({ ...spec, id: "step-" + (i + 1), title }),
     );
+    delete t.workflow.contests;
     t.workflow.definition.tasks = tasks;
     t.workflow.tasks = Object.fromEntries(
       tasks.map((spec, i) => [
@@ -620,4 +622,118 @@ async function checkRecovery(p) {
   await p.unroute("**/api/overview", overview);
   await p.unroute("**/api/inspect", inspect);
   await p.unroute("**/api/auto.start", restart);
+}
+
+async function checkSupervision(p) {
+  const pane = p.locator("#auditBody");
+  const fill = (name, value) =>
+    pane.getByLabel(name, { exact: true }).fill(value);
+  const click = (name) =>
+    pane.getByRole("button", { name, exact: true }).click();
+  const apply = async () => {
+    await pane.getByText("Review changes · home").waitFor();
+    await click("Apply changes");
+    await pane.getByText("Saved", { exact: true }).waitFor();
+    await click("Open DAG");
+  };
+  await p.click("#findEvidence");
+  await fill("Search terms", "missing-result");
+  await click("Search");
+  await pane.getByText("No matching sealed evidence").waitFor();
+  await p.click("#auditClose");
+  await p.click("#manageDag");
+  await pane.getByText("Edit steps manually").click();
+  await click("Add step");
+  await fill("New ID", "verify");
+  await fill("Title", "Check the output");
+  await fill("After IDs", "step-1");
+  await fill("Requirements", "Check both results.");
+  await fill("Constraints", "Offline only.");
+  await fill("Out of scope", "No network.");
+  await fill("Criteria · 2–6 lines", "Result matches\nDetect mismatches");
+  await fill("Reason for change", "Check output after building");
+  await click("Preview edits");
+  await apply();
+  await p.locator("#cell1").waitFor();
+  await p.click("#editDag");
+  await pane.getByText("Start parallel alternatives").click();
+  await pane.getByLabel("Unstarted step").selectOption("verify");
+  await fill("Approaches · one per line", "Direct check\nTable-driven check");
+  await fill("Comparison reason", "Compare verification strategies");
+  await click("Preview alternatives");
+  await pane.getByText("Table-driven check").waitFor();
+  await apply();
+  await p.locator("#cell2").waitFor();
+  await p.click("#editDag");
+  await pane.getByText("Alternatives · verify").waitFor();
+  await p.setViewportSize({ width: 390, height: 844 });
+  assert.ok(
+    await p
+      .locator("#audit")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  );
+  await p.click("#auditClose");
+  await p.setViewportSize({ width: 1400, height: 900 });
+  // Present a settled fixture and check the exact request. The real server
+  // still rejects selection without the required sealed receipts.
+  await p.route(
+    "**/api/dag.info",
+    async (route) => {
+      const json = await (await route.fetch()).json();
+      const group = json.comparisons[0];
+      Object.assign(group.candidates[1], {
+        status: "passed",
+        attempts: 1,
+        blocked: null,
+        verified: true,
+        qc: {
+          verdict: "pass",
+          runId: "qc-verify-alt-2-1",
+          headSha: "b".repeat(40),
+        },
+        checks: [
+          {
+            file: "test.mjs",
+            line: 7,
+            verdict: "pass",
+            evidence: "Rejects a mismatch <img src=x>",
+          },
+        ],
+        usage: { requests: 4, estimatedUsd: 0.125 },
+      });
+      await route.fulfill({ json });
+    },
+    { times: 1 },
+  );
+  await p.click("#editDag");
+  await pane.getByText(/Rejects a mismatch/).waitFor();
+  assert.equal(await pane.locator("img").count(), 0);
+  assert.equal(
+    await pane
+      .getByRole("button", { name: "Select verify", exact: true })
+      .count(),
+    0,
+  );
+  await pane.getByText(/4 model requests .*0.1250/).waitFor();
+  await fill("Selection reason", "Verified mismatch handling");
+  const response = p.waitForResponse("**/api/dag.preview");
+  await click("Select verify-alt-2");
+  const refused = await response;
+  assert.equal(refused.status(), 400);
+  assert.deepEqual(refused.request().postDataJSON().change, {
+    kind: "adopt",
+    winner: "verify-alt-2",
+    target: "verify",
+    reason: "Verified mismatch handling",
+  });
+  await p
+    .locator("#detail")
+    .filter({ hasText: /Wait for all reviews/ })
+    .waitFor();
+  await p.keyboard.press("Escape");
+  await p.click("#auditClose");
+  await p.click("#home");
+  console.log(
+    "PASS local evidence search, Home edit, DAG comparison, phone review and stale selection",
+  );
 }

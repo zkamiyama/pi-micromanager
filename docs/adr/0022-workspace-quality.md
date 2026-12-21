@@ -10,6 +10,30 @@ If a step joins independent branches, Git cannot guarantee a fast-forward from b
 
 Use the shield on a node or maximized chat to inspect the run. Choose an attempt to see the role instructions, initial input, selected model, context, criteria, citations and host evidence. The view excludes private reasoning and credentials. The initial input does not include later steering or an SDK's internal formatting. Use refresh for an open inspector.
 
+## Change future steps
+
+In multi-project Studio, choose **Edit DAG** from Home or the graph. Select the workflow and check the reason beside each locked step. For example, to split `parse` into `decode` and `validate`, remove `parse`, add the two new IDs, and redirect consumers to `validate` in the same edit. Give `decode` the original prerequisites and make `validate` depend on `decode`. Keep Git history linear at joins. The editor rejects independent fan-in so the reviewed dependencies remain exact.
+
+The owner can edit manually or ask Home or the configured Supervisor for a proposal. A request may send the current plan, requirements and selected evidence to that provider and incur charges. The owner reviews a preview tied to one project, workflow, graph revision and scheduling generation. It expires after ten minutes or a Studio restart. Applying the same preview twice shares one operation. If work advances, refresh and review again. A failed restart after a saved change leaves scheduling paused.
+
+Only unstarted implementation steps can change. A pending intervention, a held task or final integration blocks edits. The host also checks reservations, active work, the Git branch and clean baseline, pending integration requests and prior integration receipts before saving. Removing a step retires its ID and keeps any worktree. The 32-worktree limit includes those retained worktrees. The graph records the latest 20 changes with their reasons and before/after specifications. New edges from previously integrated steps still require verified Git ancestry.
+
+### Compare implementations
+
+Select one editable step and describe two or three approaches, one per line. Each candidate has its own branch, worktree, attempts and independent QC. They share the starting commit, requirements, criteria, models and test policy. Only the writer sees its assigned approach. Approving the comparison lets two sibling writers run concurrently within Studio's two-run limit. Other steps retain their usual role limits. Each attempt can incur charges and still requires commit permission.
+
+Dependent work waits for a decision. After the reviews settle or the attempt limits are reached, the inbox opens a side-by-side comparison. It includes findings, citations, attempt and model request counts, and an estimated cost for writer and QC calls when all prices are available. A failed candidate can never win. The host requires sealed writer and QC runs, matching durable outcomes, successful verification, a current QC pass and a clean checkout at the reviewed commit. If no candidate qualifies, inspect the failed attempts.
+
+Review the selected run, commit and reason before applying. Studio redirects dependencies to that exact winner, preserves other results for inspection and excludes them from scheduling and integration. Git still checks the source and destination before an approved fast-forward. Comparisons are limited to managed local workflows without publication or final integration.
+
+### Search across projects
+
+**Search evidence** runs a literal search over sealed QC findings and failed host checks in mounted projects. Open an attempt to inspect it locally. The search returns up to 30 matches. **Attach search to Home** or the optional search field in a change request sends up to six matching summaries and citations to the provider. These are untrusted references. The search excludes transcripts, prompts and raw private diagnostics, and filters fields with sensitive markers. Check project confidentiality before sharing any findings. This operation gives workers and QC no access to another repository.
+
+### Explain current permissions
+
+For each Durable model call, the host reads the active SDK tool list and the same runtime gates used to enforce the reproduction test, report and QC requirements. It supplies the available operations, restrictions and reasons with the request. This live information stays separate from the stored initial prompt. Home and Supervisor receive the actions allowed by the current proposal or recovery rules. Only the host can apply changes, admit work and enforce approvals. No operation selects another model.
+
 ## Quality history
 
 Open **Quality history** on Home to compare attempts within a project and saved profile version. Tests count all sealed implementation attempts. QC counts all sealed reviews including inconclusive verdicts. Each retry counts once. Unsealed sessions and diagnostic work are outside these counts. **Profile unavailable** shows writer and reviewer runs without a matching version separately, including legacy runs.

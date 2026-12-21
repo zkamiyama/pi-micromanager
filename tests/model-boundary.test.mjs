@@ -40,3 +40,24 @@ test('ADR19 diagnostic output cap preserves smaller requests and cancellation wi
  assert.throws(()=>models.generateImages(),/not bounded/);
  assert.throws(()=>withModelBudget(runtime,()=>{},Infinity),/output bound/);
 });
+import {capabilities} from "../dist/runtime/capabilities.js";
+import {restrictedTest} from "../dist/runtime/production-tools.js";
+test("Permissions follow the executor's RED receipt across requests without modifying the frozen prompt",()=>{
+ let red=false;
+ const env={contract:{testFile:"test/regression.js"},ledger:{qualityReceipt:()=>red?"receipt":undefined}};
+ const tools=["read","write","edit","bash","mm_red","mm_git_commit"].map(name=>({name}));
+ const ctx={tools,messages:[],systemPrompt:"owner instructions"};
+ const models=withModelBudget({complete(_m,c){return JSON.parse(c.systemPrompt.split("\n").at(-1));}},()=>{},undefined,
+   c=>capabilities(c,{kind:"implementation",isolated:true,submitted:false,writeTestOnly:restrictedTest(env)}));
+ const first=models.complete({},ctx);
+ assert.match(first.limited.write,/test\/regression.js/);
+ assert.match(first.limited.bash,/Read only/);
+ assert.ok(first.unavailable.mm_git_commit);
+ assert.equal(first.available.includes("mm_git_commit"),false);
+ red=true;
+ const second=models.complete({},ctx);
+ assert.equal(second.limited.write,undefined);
+ assert.ok(second.available.includes("mm_git_commit"));
+ assert.equal(ctx.systemPrompt,"owner instructions");
+ assert.deepEqual(ctx.messages,[]);
+});

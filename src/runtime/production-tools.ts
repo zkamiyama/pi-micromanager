@@ -11,6 +11,9 @@ import {REPOSITORY_SEARCH_SERVICE} from "../security/repository-search-service.j
 // Match the Durable read tool's byte limit. Its output is serialized JSON,
 // so source text size alone cannot tell us which lines the model will see.
 const READ_BYTES=50*1024;
+export function restrictedTest(quality?:Environment):string {
+  return quality?.contract.testFile&&!quality.ledger.qualityReceipt(quality.binding,"red")?quality.contract.testFile:"";
+}
 export function productionTools(cwd:string,writable:boolean,allowedMergeShas:readonly string[],
   limits:SandboxLimits,assertActive:()=>void,quality?:Environment,observe?:(path:string,start:number,end:number)=>void):ToolRegistration[]{
   const path=Type.String({minLength:1,maxLength:1024});
@@ -20,7 +23,7 @@ export function productionTools(cwd:string,writable:boolean,allowedMergeShas:rea
     if(!isAbsolute(name))return name;
     if(!isWithin(cwd,name))throw new Error("Path outside bound Workspace");return relative(cwd,name)||".";
   };
-  const locked=()=>Boolean(quality?.contract.testFile&&!quality.ledger.qualityReceipt(quality.binding,"red"));
+  const locked=()=>!!restrictedTest(quality);
   const file=async(op:string,args:{path:string;[key:string]:unknown},signal?:AbortSignal)=>{
     assertActive();
     const path=normalized(args.path);

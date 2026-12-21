@@ -65,6 +65,17 @@ export class RunSafetyLedger {
     if(!row)return;
     const {limits_json,...rest}=row;return {...rest,limits:validateRunLimits(JSON.parse(limits_json))};
   }
+  /** A missing Run or price must never turn a partial estimate into a total. */
+  usage(keys:readonly string[]){
+    const row=this.db.prepare(`WITH chosen AS (SELECT DISTINCT value FROM json_each(?))
+      SELECT count(*) AS found, coalesce(sum(requests),0) AS requests,
+      (SELECT count(usd) FROM model_usage WHERE run_key IN chosen) AS priced,
+      (SELECT sum(usd) FROM model_usage WHERE run_key IN chosen) AS usd
+      FROM safety_runs WHERE key IN chosen`).get(JSON.stringify(keys)) as
+      {found:number;requests:number;priced:number;usd:number|null};
+    if(row.found!==keys.length)return {requests:null,estimatedUsd:null};
+    return {requests:row.requests,estimatedUsd:row.priced===row.requests?row.usd:null};
+  }
   retirement(key:string):{evidenceRef:string;artifactId:string;state:string}|undefined{
     return this.db.prepare("SELECT evidenceRef,artifactId,state FROM retired_runs WHERE key=?").get(key) as {evidenceRef:string;artifactId:string;state:string}|undefined;
   }

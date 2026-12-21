@@ -41,6 +41,7 @@ export function recoveryContext(record: AutopilotRecord, graph: WorkflowInstance
     nodes.push(node);
   }
   return {
+    capabilities:incidentCapabilities(incident),
     revision:graph.revision, reason:incident.reason, taskId:incident.taskId, title:target.spec.title,
     requirements:target.spec.description?.slice(0,2000),
     criteria:target.spec.acceptanceCriteria?.map(c => c.slice(0,240)),
@@ -58,6 +59,18 @@ function permitted(incident:Incident) {
   if (incident.reason === "rework") return ["advise","pause"];
   if (incident.reason === "silent") return ["wait","pause"];
   return ["pause"];
+}
+
+function incidentCapabilities(incident:Incident) {
+  const allowed=permitted(incident);
+  const unavailable:Record<string,string>={
+    execute:"This consultation has no tools",approve:"Owner only",
+    "edit DAG / adopt":"Use the separately reviewed Studio proposal path",
+    "change models or retry limits":"Frozen workflow policy",
+  };
+  for(const action of ["advise","pause","wait"])if(!allowed.includes(action))
+    unavailable[action]=action==="wait"?"Only a silent worker may be observed":"Only a verified rework decision may advise a writer";
+  return {allowed,unavailable};
 }
 
 export function recoveryPrompt(context:ReturnType<typeof recoveryContext>, incident:Incident) {

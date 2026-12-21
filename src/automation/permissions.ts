@@ -1,5 +1,6 @@
 /** Durable, exact-subject approvals for autonomous publication.
  * These records authorize one QC commit+destination, never arbitrary shell access. */
+import {canPropagate} from "../core/future-plan.js";
 import {internalRunId} from "../core/identifiers.js";
 import {randomUUID,createHash} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
@@ -75,6 +76,11 @@ export class PermissionLedger {
         UNIQUE(scope,workflow_id,task_id,action,fingerprint));`);
   }
   close():void{this.db.close();}
+  hasPendingTarget(p:string,o:string,w:string,taskId:string):boolean {
+    return !!this.db.prepare("SELECT 1 FROM workflow_approvals WHERE scope=? AND workflow_id=? "+
+      "AND action='git.integrate' AND state='pending' AND json_extract(target,'$[0]')=? LIMIT 1")
+      .get(automationScope(p,o),w,taskId);
+  }
   /** Retention must not miss an older approval outside the public 100-row page. */
   hasPending(p:string,o:string,workflowId:string):boolean{
     const {revision}=this.workflows.get(p,o,workflowId);
@@ -135,7 +141,7 @@ export class PermissionLedger {
     const workflow=this.workflows.get(p,o,workflowId);
     const parent=workflow.tasks[sourceTaskId],child=workflow.tasks[targetTaskId];
     const configured=this.settings.get(p,o,workflowId)?.config.workspaces[targetTaskId];
-    if(!parent||parent.spec.kind!=="implementation"||
+    if(!canPropagate(workflow,sourceTaskId)||!parent||parent.spec.kind!=="implementation"||
       !["passed","integrated"].includes(parent.status)||
       parent.lastQc?.verdict!=="pass"||
       parent.lastQc.runId!==runId||parent.lastQc.headSha!==sourceSha||
@@ -234,7 +240,7 @@ export class PermissionLedger {
         throw new Error("Invalid stored integration target");
       const [targetTaskId,targetWorkspaceId,targetHead]=target as string[];
       const child=workflow.tasks[targetTaskId!];
-      if(!task||task.spec.kind!=="implementation"||
+      if(!canPropagate(workflow,row.taskId)||!task||task.spec.kind!=="implementation"||
         !["passed","integrated"].includes(task.status)||
         task.lastQc?.verdict!=="pass"||
         task.lastQc.runId!==row.runId||task.lastQc.headSha!==row.headSha||

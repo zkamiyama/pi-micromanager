@@ -30,7 +30,8 @@ import {readonlyDiscoveryTools} from "./repository-discovery.js";
 import {productionPolicy,assertProductionModel} from "../security/policy.js";
 import {validateModelAuthFile} from "../security/auth-source.js";
 import {verifyQuality} from "./quality-checks.js";
-import {productionTools} from "./production-tools.js";
+import {capabilities} from "./capabilities.js";
+import {productionTools,restrictedTest} from "./production-tools.js";
 import {sandboxExec,type SandboxLimits} from "../security/sandbox.js";
 import {reportTools} from "./durable-reports.js";
 import {withModelBudget} from "../security/model-boundary.js";
@@ -164,6 +165,9 @@ export class DurableRunHost {
     try{return this.options.canNudge?.(current)===true&&!this.options.ledger.report(current);}
     catch{return false;}
   }
+  usage(bindings:readonly AgentBinding[]){
+    return this.safety.usage(bindings.map(b=>sessionHash(b)));
+  }
   hasAdmissionCapacity():boolean{
     this.assertLive();
     return this.safety.hasCapacity(productionPolicy(this.options.dataDirectory)?.limits??this.options.limits??DEFAULT_LIMITS);
@@ -276,13 +280,15 @@ export class DurableRunHost {
       const review=quality&&kind==="qc"?{count:quality.count,read:(file:string,line:number)=>
         !!ranges.get(file)?.some(([a,b])=>line>=a&&line<=b)}:undefined;
       const discovery=production?[]:readonlyDiscoveryTools(canonical);
+      const passBlocked=()=>contracts&&seen.size!==contracts.length?
+        "Read every frozen source contract before PASS":quality?.testFile&&
+        (!ranges.has(quality.testFile)||![...ranges.keys()].some(k=>k!==quality.testFile))?
+        "Use read on the regression test and the actual source before PASS":"";
       const reports=reportTools(kind,binding.runId,report=>{
         this.safety.assertActive(key);
         const b=this.current(binding);
         if(!b?.sessionId||b.sessionId!==sid)throw new Error("Durable report not authorized by exact Run reservation");
-        if(report.kind==="qc"&&report.verdict==="pass"&&quality?.testFile&&
-           (!ranges.has(quality.testFile)||![...ranges.keys()].some(k=>k!==quality.testFile)))
-           throw Error("Use read on the regression test and the actual source before PASS");
+        if(report.kind==="qc"&&report.verdict==="pass"&&passBlocked())throw Error(passBlocked());
         this.options.report(b,report);
       },Date.parse(binding.createdAt),contracts?()=>seen.size===contracts.length:undefined,review);
       const provided=kind==="qc"?reports.qc:kind==="planning"?reports.plan:kind==="workflow_plan"?reports.proposal:reports.task;
@@ -291,8 +297,9 @@ export class DurableRunHost {
       if(production&&kind==="implementation"&&binding.taskId==="mm-final-integration"&&
         (!allowedMerges.length||allowedMerges.length>64||allowedMerges.some(sha=>!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha))))
         throw new Error("Final integration lacks a frozen broker merge allowlist; legacy Run needs reconciliation");
+      const environment=production&&quality?{root:canonical,contract:quality,binding,ledger,limits:production}:undefined;
       const coding=(production?productionTools(canonical,kind==="implementation",allowedMerges,
-        production,()=>this.safety.assertActive(key),quality?{root:canonical,contract:quality,binding,ledger,limits:production}:undefined,review?observe:undefined):CodingTools.tools??[]).map(tool=>{
+        production,()=>this.safety.assertActive(key),environment,review?observe:undefined):CodingTools.tools??[]).map(tool=>{
         if(tool.name==="read")return {...tool,replay:"safe" as const};
         if(tool.name!=="bash")return tool;
         return {...tool,async execute(args:never,api:never,context:never){
@@ -369,7 +376,10 @@ export class DurableRunHost {
           const observe=this.safety.consume(key,"model",Date.now(),workflowBudget);
           progress.nextRequest();liveness.progress();
           return observe;
-        },contract.maxOutputTokens),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
+        },contract.maxOutputTokens,context=>capabilities(context,{
+          kind,isolated:!!production,writeTestOnly:kind==="implementation"?restrictedTest(environment):"",
+          submitted:!!ledger.report(contractBinding),passBlocked:kind==="qc"?passBlocked():"",
+        })),registry,settings:{toolExecution:"sequential",compaction:{enabled:false},
           stream:{maxRetries:0,timeoutMs:120_000},retry:{maxRetries:2},
           progress:{partialIntervalMs:100,outputIntervalMs:100}},
         env:({cwd})=>{

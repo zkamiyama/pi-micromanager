@@ -132,9 +132,9 @@ const names = [],
   ];
 const agent = (i) =>
     '<span class="avatar" style="--a:#' +
-    colors[i].split(" ")[0] +
+    colors[i % colors.length].split(" ")[0] +
     ";--b:#" +
-    colors[i].split(" ")[1] +
+    colors[i % colors.length].split(" ")[1] +
     '">' +
     names[i][0] +
     "</span>",
@@ -207,9 +207,9 @@ function detail(j) {
   highlight();
   show(
     id(j) + "　" + jobs[j],
-    names[j % 8] +
+    names[j] +
       "　" +
-      roles[j % 8] +
+      roles[j] +
       "　" +
       labels[state(j)] +
       "　" +
@@ -231,7 +231,7 @@ function rows() {
     jobs
       .map((job, j) => {
         if (!slots.some(([k]) => k === j)) return "";
-        const a = j % 8,
+        const a = j,
           s = state(j);
         return actor !== -1 && a !== actor
           ? ""
@@ -266,7 +266,7 @@ function feed(keep = false) {
     hold = keep && el.scrollHeight - el.clientHeight - old > 2;
   $("events").innerHTML =
     events
-      .map(([j, s, g, t, d, a = j % 8, at], i) =>
+      .map(([j, s, g, t, d, a = j, at], i) =>
         (actor !== -1 && actor !== a) ||
         ($("filter").selectedIndex && s < 2 && !events[i][7])
           ? ""
@@ -301,7 +301,7 @@ function feed(keep = false) {
   highlight();
 }
 function eventDetail(i) {
-  let [j, s, g, t, d, a = j % 8, at] = events[i];
+  let [j, s, g, t, d, a = j, at] = events[i];
   show(
     t,
     at +
@@ -352,7 +352,7 @@ function miniLine(j, m) {
     m.at.slice(3) +
     "</time><span>" +
     (m.tool ? '<span class="tool">' + icon(m.tool, 12) + "</span>" : "") +
-    (m.who !== j % 8
+    (m.who !== j
       ? "<strong>" + (m.who < 0 ? "You" : names[m.who]) + "</strong>"
       : "") +
     esc(m.text) +
@@ -411,9 +411,13 @@ let tx = 0,
   prior = null;
 const W = 294,
   H = 222;
+function positionKey() {
+  const rev = active.data.workflow.changes?.at(-1)?.revision;
+  return "node-pos:" + active.key + (rev ? "/" + rev : "");
+}
 function persist() {
   try {
-    localStorage.setItem("node-pos:" + active.key, JSON.stringify(coords));
+    localStorage.setItem(positionKey(), JSON.stringify(coords));
   } catch {}
 }
 const at = (j) => {
@@ -428,7 +432,7 @@ function content(j, m) {
   return j === big ? message(m) : miniLine(j, m);
 }
 function node(j) {
-  const a = j % 8,
+  const a = j,
     s = state(j),
     [x, y] = at(j);
   return (
@@ -553,6 +557,11 @@ function graph() {
     drawn.map(node).join("") +
     "</div></div>";
   const g = $("graph");
+  const manage = action(g.previousElementSibling, "Edit DAG", () =>
+    manageDag(active),
+  );
+  manage.id = "editDag";
+  $("motion").after(manage);
   for (const j of drawn) {
     const box = $("cell" + j),
       mini = $("mini" + j),
@@ -869,7 +878,7 @@ function mark() {
     '<button class="focus" data-action="focusNode(selected)">' +
     id(selected) +
     " " +
-    names[selected % 8] +
+    names[selected] +
     "</button>" +
     neighbors(selected);
   for (const j of drawn) {
@@ -1009,7 +1018,7 @@ function go(n, j = selected) {
   main.classList.toggle("live", n === 2);
   main.classList.remove("talking");
 
-  if (forced && actor !== -1 && actor !== j % 8) actor = -1;
+  if (forced && actor !== -1 && actor !== j) actor = -1;
   $("pick").value = String(actor);
   if (n === 4 && innerWidth >= 960) {
     expanded = true;
@@ -1017,7 +1026,7 @@ function go(n, j = selected) {
   }
   selected = j;
   page = n;
-  if ((n === 0 || n === 1) && actor >= 0 && j % 8 !== actor) {
+  if ((n === 0 || n === 1) && actor >= 0 && j !== actor) {
     actor = -1;
     $("pick").selectedIndex = 0;
   }
@@ -1042,7 +1051,7 @@ function go(n, j = selected) {
 }
 $("pick").onchange = () => {
   actor = Number($("pick").value);
-  const j = actor < 0 ? selected : slots.find(([j]) => j % 8 === actor)[0];
+  const j = actor < 0 ? selected : slots.find(([j]) => j === actor)[0];
   if (page === 2) {
     if (actor >= 0) focusNode(j);
     else fitGraph();
@@ -1202,7 +1211,7 @@ function full(j) {
   hideTip();
   if (!overlay.open) focusReturn = $("cell" + j).querySelector(".cap");
   focusJob = j;
-  const a = j % 8;
+  const a = j;
   const opening = !overlay.open;
   overlay.innerHTML =
     '<div id="focusBar">' +
@@ -1244,7 +1253,7 @@ function full(j) {
     " Send</button></div></form></section>";
   $("focusPick").replaceChildren(
     ...drawn.map(
-      (k) => new Option(id(k) + " · " + names[k % 8] + " / " + jobs[k], k),
+      (k) => new Option(id(k) + " · " + names[k] + " / " + jobs[k], k),
     ),
   );
   $("focusPick").value = String(j);
@@ -1384,6 +1393,14 @@ overlay.onclose = () => {
 
 const tipMap = {
   "#home": ["全プロジェクトのチャットと通知", "Workspace chat and inbox"],
+  "#editDag, #manageDag": [
+    "未着手の手順を変更、並行案を比較・採用",
+    "Edit future steps or compare and adopt alternatives",
+  ],
+  "#findEvidence": [
+    "全案件で過去の失敗と QC の根拠を検索",
+    "Search sealed evidence across projects",
+  ],
   "#backDAG": ["現在のタスクへ戻る", "Return to current task"],
   "#toggleInbox": ["全体の通知を開く", "All notifications"],
   "#closeInbox": ["チャットに戻る", "Back to chat"],
@@ -1787,6 +1804,27 @@ function renderInbox() {
         approval(next, s, a),
         JSON.stringify([s.key, "approval", a.id]),
       );
+    for (const contest of s.data.workflow.contests ?? []) {
+      if (
+        contest.winner ||
+        !contest.candidates.every((x) => {
+          const t = s.data.workflow.tasks[x.id];
+          return (
+            t &&
+            (["passed", "needs_human"].includes(t.status) ||
+              (t.status === "ready" && t.attempts >= contest.attemptLimit))
+          );
+        })
+      )
+        continue;
+      const box = packet(
+        next,
+        s.project + " · Review alternatives",
+        s.title + " · " + contest.target,
+      );
+      action(box, "Compare results", () => manageDag(s), true);
+      attention(box, JSON.stringify([s.key, "compare", contest.target]));
+    }
     const latest = new Map();
     for (const entry of s.data.recoveryHistory ?? []) {
       const prev = latest.get(entry.taskId);
@@ -1797,6 +1835,15 @@ function renderInbox() {
       s.data.enabled === false &&
       s.data.status?.startsWith("Paused after interrupted recovery review");
     for (const t of Object.values(s.data.workflow.tasks)) {
+      if (
+        s.data.workflow.contests?.some(
+          (c) =>
+            c.winner &&
+            c.winner.id !== t.spec.id &&
+            c.candidates.some((x) => x.id === t.spec.id),
+        )
+      )
+        continue;
       const last = latest.get(t.spec.id);
       const unfinished =
         interrupted && ["review", "wait"].includes(last?.event);
@@ -1907,11 +1954,44 @@ function renderInbox() {
 function syncGraph(fresh) {
   const t = active.data,
     w = t.workflow;
+  const revision = w.changes?.at(-1)?.revision ?? 0;
+  if (
+    !fresh &&
+    (active.layoutRevision !== revision ||
+      JSON.stringify(specs) !== JSON.stringify(w.definition.tasks))
+  ) {
+    // An index can now refer to a different step. Never move chat or a
+    // pending input to the new occupant. Drafts are keyed by stable IDs.
+    if (overlay.open) overlay.close();
+    drawn = [];
+    big = -1;
+    actor = -1;
+    anchors = [];
+    modes = [];
+    unseen = [];
+    fresh = true;
+  }
+  active.layoutRevision = revision;
   specs = w.definition.tasks;
-  jobs = specs.map((x) => x.title);
+  jobs = specs.map((x) => {
+    const c = w.contests?.find((c) => c.candidates.some((a) => a.id === x.id));
+    if (!c) return x.title;
+    const outcome = c.winner
+      ? c.winner.id === x.id
+        ? "Selected"
+        : "Archived"
+      : x.id;
+    return outcome + " · " + x.title;
+  });
   const index = (id) => specs.findIndex((x) => x.id === id);
   const level = [],
     levels = {};
+  // A newly appended prerequisite can precede an earlier task.
+  const depth = (j) =>
+    (level[j] ??= Math.max(
+      0,
+      ...specs[j].dependsOn.map((d) => 1 + depth(index(d.taskId))),
+    ));
   edges = [];
   slots = [];
   initial = {};
@@ -1926,7 +2006,7 @@ function syncGraph(fresh) {
     roles[j] = x.role.replace(/[^a-zA-Z]/g, "");
     const deps = (x.dependsOn || []).map((a) => index(a.taskId));
     for (const a of deps) edges.push([a, j]);
-    const col = (level[j] = Math.max(0, ...deps.map((a) => level[a] + 1))),
+    const col = depth(j),
       row = levels[col] || 0;
     levels[col] = row + 1;
     slots.push([j, col, row]);
@@ -1971,7 +2051,7 @@ function syncGraph(fresh) {
   if (fresh) {
     coords = structuredClone(initial);
     try {
-      const c = JSON.parse(localStorage.getItem("node-pos:" + active.key));
+      const c = JSON.parse(localStorage.getItem(positionKey()));
       for (const [j] of slots)
         if (
           c?.[j]?.length === 2 &&
@@ -2188,7 +2268,10 @@ function renderDrafts() {
       await editDraft(key, null, true);
       if (d.error) d.value = prior;
       else {
-        if (key === homeKey) hubInput.value = "";
+        if (key === homeKey) {
+          hubInput.value = "";
+          clearEvidence();
+        }
         if (plan) {
           planPanels.get(key)?.remove();
           planPanels.delete(key);
@@ -2252,6 +2335,7 @@ function choices() {
   );
   $("task").disabled = !list.length;
   $("backDAG").disabled = !list.length;
+  $("manageDag").disabled = !scopes.size;
   if (active?.project === current) $("task").value = active.code;
 }
 function openScope(s) {
@@ -2261,6 +2345,7 @@ function openScope(s) {
     Object.assign(active, { modes, anchors, unseen, grid });
   }
   active = s;
+  if (current !== s.project) clearEvidence();
   current = s.project;
   choices();
   drawn = [];
@@ -2638,13 +2723,17 @@ $("hubForm").onsubmit = async (e) => {
       text,
       current,
       context: conversation.slice(-6),
+      query: $("attachedQuery").value,
     });
     conversation.push(
       text,
       (r.message + " " + JSON.stringify(r.tasks)).slice(0, 1000),
     );
     preview(r);
-    if (key === homeKey) hubInput.value = "";
+    if (key === homeKey) {
+      hubInput.value = "";
+      clearEvidence();
+    }
     await editDraft(key, null);
   } catch (e) {
     hubMessage(e.message);
@@ -2669,6 +2758,7 @@ $("closeInbox").onclick = () => hub.classList.remove("incoming");
 $("task").onchange = $("backDAG").onclick = () =>
   openScope(scopes.get(current + "/" + $("task").value));
 $("project").onchange = () => {
+  clearEvidence();
   current = $("project").value;
   choices();
   if ($("task").value) $("task").onchange();
@@ -2929,20 +3019,24 @@ function recoveryPanel(s, j, spec, v) {
     );
   }
 }
-function inspect(j) {
-  const s = active,
-    spec = specs[j];
-  $("auditRefresh").onclick = () => inspect(j);
+function inspect(j, runId, s = active, spec = specs[j]) {
+  $("auditRefresh").onclick = () => inspect(j, runId, s, spec);
   return readAudit(
-    id(j) + " · " + spec.title,
+    spec.id + " · " + spec.title,
     () => api("inspect", { ...target(s), taskId: spec.id }),
     (v) => {
+      if (runId) spec = v.spec;
       const runs = v.runs;
       picker.replaceChildren(
         ...runs.map(
           (r) => new Option(r.seat + " · " + r.id + " · " + r.phase, r.id),
         ),
       );
+      if (runId) {
+        if (!runs.some((r) => r.id === runId && r.phase === "sealed"))
+          throw Error("This sealed attempt is no longer available");
+        picker.value = runId;
+      }
       picker.hidden = !runs.length;
       function render() {
         body.replaceChildren();
@@ -2961,7 +3055,7 @@ function inspect(j) {
               modelLabel(v.models.qc),
           );
         if (v.version) fact(body, "Profile", profileText(v).split("\n").at(-1));
-        recoveryPanel(s, j, spec, v);
+        if (!runId) recoveryPanel(s, j, spec, v);
         if (r?.action?.headSha || r?.sha)
           fact(body, "Commit", r.action?.headSha || r.sha);
         const criteria = section(
@@ -3044,7 +3138,8 @@ function inspect(j) {
             dep.taskId,
             dep.gate +
               " · " +
-              (s.data.workflow.tasks[dep.taskId].lastQc?.headSha || "pending"),
+              (s.data?.workflow.tasks[dep.taskId]?.lastQc?.headSha ||
+                "pending"),
           );
         if (r) {
           const instructions = section(

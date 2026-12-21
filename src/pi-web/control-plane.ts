@@ -1,4 +1,6 @@
 import {productionPolicy} from "../security/policy.js";
+import {requireCleanGit} from "../automation/git.js";
+import {Supervision} from "../automation/supervision.js";
 import {RecoverySupervisor} from "../automation/recovery-supervisor.js";
 import {LocalMaintenance} from "../automation/local-maintenance.js";
 import {LOCAL_IMAGE_MAX_BASE64} from "../automation/local-image.js";
@@ -71,6 +73,7 @@ function plannedRunId(task:TaskState,seat:Seat):string {
 type Fanout={scope:string;send:(payload:JsonValue)=>void};
 /** Only the PI WEB entry point loads SDK capability descriptors at runtime. */
 export function createControlPlane(capabilities:{
+  studioPlans?:true;
   sessions:typeof PI_WEB_HOST_PI_SESSIONS_CAPABILITY;
   events:typeof PI_WEB_HOST_PI_SESSION_EVENTS_CAPABILITY;
   workspaces:typeof PI_WEB_HOST_WORKSPACES_CAPABILITY;
@@ -455,9 +458,10 @@ const plugin:PiWebServerPlugin={
       },
       replaySettledReport,
     });
+  let plans:Supervision|undefined;
   autopilot=new AutopilotEngine(store,agents,ledger,{
     ...executor,
-    reviewing:record=>supervisor.busy(record),
+    reviewing:record=>supervisor.busy(record)||!!plans?.consulting(record),
     consult:(record,workflow,c)=>supervisor.consult(record,workflow,c),
     counselResult:(record,workflow,c)=>supervisor.result(record,workflow,c),
     exhaustedReport:(r,g,taskId,runId)=>supervisor.anomaly(r,g,"missing-qc",taskId,runId),
@@ -472,6 +476,9 @@ const plugin:PiWebServerPlugin={
         record.workflowId,taskId,nextAttempt,workspaceId).decision;
     },
   });
+  if(capabilities.studioPlans)plans=new Supervision({host,ledger,store,agents,permissions,durable,
+    engine:autopilot,supervisor,convergence,provisioner,start:startConfiguredAutopilot,
+    changing:key=>startFlights.has(key)||recoveryFlights.has(key)});
   async function launchGoalProposal(p:string,o:string,goal:string,
     provider:string,model:string,effort:string|undefined,
     token:string,oneCommand:boolean,runtime:AgentRuntime="durable"){
@@ -589,6 +596,12 @@ const plugin:PiWebServerPlugin={
               const missing=Object.values(workflow.tasks).filter(t=>
                 t.spec.kind==="implementation"&&
                 t.spec.systemPurpose!=="final-integration"&&!workspacesByTask[t.spec.id]);
+              for(const contest of workflow.contests??[]){
+                if(contest.winner)continue;
+                const bases=new Set(contest.candidates.map(c=>provisioner.find(p,o,workflowId,c.id)?.baseSha));
+                if(bases.delete(undefined))bases.add(await requireCleanGit(host,projectRoot));
+                if(bases.size!==1)throw Error("Alternative worktrees require the same starting commit");
+              }
               const needsFinal=ready.config.finalization?.workspaceId==="auto";
               if(missing.length||needsFinal){
                 for(const task of missing){
@@ -596,6 +609,11 @@ const plugin:PiWebServerPlugin={
                   const plan=await provisioner.ensure(p,o,workflowId,task.spec.id,projectRoot,()=>ledger.assertCurrent(ready,false));
                   workspacesByTask[task.spec.id]=await resolveManagedGitWorkspace(
                     workspaces,p,plan.path);
+                }
+                for(const contest of workflow.contests??[]){
+                  if(contest.winner)continue;
+                  const bases=new Set(contest.candidates.map(c=>provisioner.find(p,o,workflowId,c.id)?.baseSha));
+                  if(bases.has(undefined)||bases.size!==1)throw Error("Alternative worktree baselines differ");
                 }
                 let finalization=ready.config.finalization;
                 if(needsFinal&&finalization){
@@ -824,9 +842,19 @@ const plugin:PiWebServerPlugin={
           case "list":return j(store.list(p,o));
           case "get":return j(store.get(p,o,id(ctx.input)));
           case "create":return j(store.create(p,o,ctx.input));
+          case "auto.plan.info":
+          case "auto.plan.preview":
+          case "auto.plan.suggest":
+          case "auto.plan.apply":{
+            if(!plans)throw Error("Workspace Studio only");
+            const input=object(ctx.input);
+            return j(await plans.execute(ctx.operation,p,o,id(input.workflowId),ctx.project.path,input));
+          }
           case "act":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
             const action=object(input.action) as unknown as WorkflowAction;
+            if(["revise_future","compare_future","adopt_future"].includes(action.type))
+              throw Error("Use the reviewed Studio plan operation");
             const running=ledger.get(p,o,workflowId)?.enabled===true;
             const automatedRuns=agents.hasAutomatedRun(p,o,workflowId);
             if((running||automatedRuns)&&

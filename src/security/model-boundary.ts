@@ -1,14 +1,14 @@
 /** Admission at the SDK call boundary, not a notification hook whose errors
  * the SDK may report and suppress. Cancellation must remain possible at zero budget.
  * Bind delegated methods to the original SDK object to preserve private fields. */
-import type {AssistantMessage, AssistantMessageEventStream} from "@earendil-works/pi-ai";
+import type {Context,AssistantMessage, AssistantMessageEventStream} from "@earendil-works/pi-ai";
 import type {ObserveUsage} from "./model-usage.js";
 import type {Models} from "@earendil-works/pi-ai/models";
 const REQUESTS=new Set<PropertyKey>([
   "stream","streamSimple","complete","completeSimple",
   "streamDeferred","fetchDeferred","generateImages","classify",
 ]);
-export function withModelBudget(models:Models,admit:()=>void|ObserveUsage,maxOutputTokens?:number):Models {
+export function withModelBudget(models:Models,admit:()=>void|ObserveUsage,maxOutputTokens?:number,describe?:(context:Context)=>unknown):Models {
   if(maxOutputTokens!==undefined&&(!Number.isSafeInteger(maxOutputTokens)||maxOutputTokens<1||maxOutputTokens>8192))
     throw new Error("Invalid per-request output bound");
   return new Proxy(models,{
@@ -18,6 +18,13 @@ export function withModelBudget(models:Models,admit:()=>void|ObserveUsage,maxOut
       return (...args:unknown[])=>{
         let observe:ObserveUsage|void=undefined;
         if(REQUESTS.has(property)){
+          if(describe&&["stream","streamSimple","complete","completeSimple"].includes(String(property))){
+            const context=args[1] as Context;
+            const prompt="Current host capabilities for this request. Respect all restrictions even if a tool is listed.\n"+
+              JSON.stringify(describe(context));
+            // Leave the stored transcript and the caller's tool list intact.
+            args[1]={...context,systemPrompt:[context.systemPrompt,prompt].filter(Boolean).join("\n")};
+          }
           observe=admit();
           if(maxOutputTokens!==undefined){
             // Automatic diagnosis uses text-only SDK requests. Unsupported

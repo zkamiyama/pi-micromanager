@@ -1,4 +1,5 @@
 /** Durable DAG-to-Pi dispatcher. No unverified model prose advances a Task. */
+import { canStartRole, contestFor, sidelined, settledComparison, canPropagate } from "../core/future-plan.js";
 import { WorkflowError, automaticTaskContract, type WorkflowInstance, type WorkflowAction, type TaskState } from "../core/workflow.js";
 import {internalRunId,internalCommandId} from "../core/identifiers.js";
 import {automaticDiagnosisDirective,type DiagnosticRunBudget} from "../core/automatic-diagnosis.js";
@@ -98,7 +99,8 @@ export function buildJobPrompt(workflow:WorkflowInstance,task:TaskState,kind:Job
     task.parentTaskId===a.targetTaskId&&a.status==="activated");
   const human=intervention?"\nHuman intervention "+intervention.id+":\n"+
     (intervention.instruction??"")+"\nPlanner rationale:\n"+(intervention.planRationale??"")+"\n":"";
-  const common=human+"Workflow: "+workflow.definition.title+"\nTask: "+task.spec.title+
+  const approach=kind==="implementation"?contestFor(workflow,task.spec.id)?.candidates.find(c=>c.id===task.spec.id)?.approach:undefined;
+  const common=human+(approach?"Approach for this implementation only: "+approach+"\n":"")+"Workflow: "+workflow.definition.title+"\nTask: "+task.spec.title+
     "\nTask ID: "+task.spec.id+"\nDependencies: "+depends+
     (task.spec.description?"\nRequirements:\n"+task.spec.description+"\n":"")+
     (criteria?"\nAcceptance criteria:\n"+criteria+"\n":"")+
@@ -243,9 +245,7 @@ export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[
     if(full)break;
     if(task.status!=="ready")continue;
     if(task.spec.kind==="implementation"&&task.attempts>=config.maxAttempts)continue;
-    const active=Object.values(workflow.tasks).filter(t=>t.status==="running"&&
-      t.spec.role===task.spec.role).length;
-    if(active>=workflow.definition.maxParallelByRole[task.spec.role])continue;
+    if(!canStartRole(workflow,task)||sidelined(workflow,task.spec.id))continue;
     if(task.spec.role==="reviewer"&&
       reviewerSlots(workflow,agents)>=workflow.definition.maxParallelByRole.reviewer)continue;
     if(task.spec.role==="planner"&&
@@ -272,12 +272,24 @@ export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[
 }
 export class AutopilotEngine {
   private readonly busy=new Set<string>();
-  private readonly flights=new Set<Promise<void>>();
+  private readonly flights=new Set<Promise<unknown>>();
+  private readonly ticks=new Map<string,Promise<void>>();
   private stopping=false;
   constructor(private readonly workflow:WorkflowStore,private readonly agents:AgentRegistry,
     private readonly ledger:AutopilotLedger,private readonly port:ExecutorPort){}
   private key(record:AutopilotRecord):string {
     return JSON.stringify([record.projectId,record.orchestraWorkspaceId,record.workflowId]);
+  }
+  /** The owner holds this same per-workflow exclusion across Git inspection and CAS. */
+  async withAdmissionLock<T>(record:AutopilotRecord,fn:()=>Promise<T>):Promise<T> {
+    const key=this.key(record);
+    const tick=this.ticks.get(key);
+    if(tick)await tick;
+    if(this.stopping||this.busy.has(key))throw Error("Scheduling in progress. Refresh and retry.");
+    this.busy.add(key);
+    const flight=Promise.resolve().then(fn);
+    this.flights.add(flight);
+    try{return await flight;}finally{this.busy.delete(key);this.flights.delete(flight);}
   }
   /** Stop admitting new ticks and wait before callers close the backing SQLite stores. */
   async stop():Promise<void>{
@@ -286,10 +298,15 @@ export class AutopilotEngine {
   }
   /** Tick is re-entrant safe in one server plugin lifetime; durable run IDs protect restarts. */
   tick(record:AutopilotRecord):Promise<void>{
-    if(this.stopping)return Promise.resolve();
+    const key=this.key(record);
+    if(this.stopping||this.busy.has(key))return Promise.resolve();
     const flight=this.runTick(record);
+    this.ticks.set(key,flight);
     this.flights.add(flight);
-    void flight.finally(()=>this.flights.delete(flight)).catch(()=>{});
+    void flight.finally(()=>{
+      this.flights.delete(flight);
+      if(this.ticks.get(key)===flight)this.ticks.delete(key);
+    }).catch(()=>{});
     return flight;
   }
   private async runTick(record:AutopilotRecord):Promise<void>{
@@ -664,7 +681,7 @@ export class AutopilotEngine {
     }
     // Max-attempt exhaustion is never treated as QC success.
     const exhausted=Object.values(current.tasks).find(t=>t.spec.kind==="implementation"&&
-      t.status==="ready"&&t.attempts>=record.config.maxAttempts);
+      t.status==="ready"&&t.attempts>=record.config.maxAttempts&&!contestFor(current,t.spec.id));
     if(exhausted)throw new Error("Task "+exhausted.spec.id+
       " exceeded "+record.config.maxAttempts+" implementation attempts; human review required");
     const waitingHuman=current.amendments.find(a=>a.status==="activated"&&a.synthesisTaskId&&
@@ -674,13 +691,18 @@ export class AutopilotEngine {
         "Awaiting human resume decision on "+waitingHuman.targetTaskId);
       return;
     }
-    const exhaustedQc=Object.values(current.tasks).find(t=>t.status==="needs_human");
+    const comparison=current.contests?.find(c=>!c.winner&&settledComparison(current,c));
+    if(comparison){
+      this.ledger.setProgress(record,false,"Compare alternatives for "+comparison.target+" and select a verified winner");
+      return;
+    }
+    const exhaustedQc=Object.values(current.tasks).find(t=>t.status==="needs_human"&&!contestFor(current,t.spec.id));
     if(exhaustedQc){
       this.ledger.setProgress(record,false,"QC budget exhausted for "+exhaustedQc.spec.id+
         "; inspect frozen evidence and explicitly extend budget or request diagnosis");
       return;
     }
-    const unfinished=Object.values(current.tasks).some(t=>
+    const unfinished=Object.values(current.tasks).some(t=>!sidelined(current,t.spec.id)&&
       ["ready","running","awaiting_qc","blocked","held"].includes(t.status));
     if(!unfinished){
       if(cancelledPlannerRunning){
@@ -700,7 +722,7 @@ export class AutopilotEngine {
       ["running","configured","connected","created","reserved","uncertain"].includes(b.phase));
     const pendingSol=current.amendments.some(a=>a.status==="planning");
     if(!occupied&&!pendingSol){
-      const needsIntegration=Object.values(current.tasks).filter(t=>t.status==="passed")
+      const needsIntegration=Object.values(current.tasks).filter(t=>t.status==="passed"&&canPropagate(current,t.spec.id))
         .map(t=>t.spec.id);
       if(needsIntegration.length){
         this.ledger.setProgress(record,false,

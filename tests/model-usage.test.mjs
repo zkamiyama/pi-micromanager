@@ -39,6 +39,8 @@ test("A reply only completes its admission once, even with out-of-order arrivals
   const a=x.admit(),b=x.admit();
   b(response);
   b({...response,usage:{...response.usage,input:2000}});
+  assert.deepEqual(x.db.usage([x.key]),{requests:2,estimatedUsd:null});
+  assert.deepEqual(x.db.usage([x.key,"missing"]),{requests:null,estimatedUsd:null});
   const partial=summary(x.dir);
   assert.equal(partial.requests,2);
   assert.equal(partial.measured,1);
@@ -46,6 +48,7 @@ test("A reply only completes its admission once, even with out-of-order arrivals
   assert.equal(partial.rows[0].knownEstimatedUsd,1);
   a(response);
   x.reopen();
+  assert.deepEqual(x.db.usage([x.key]),{requests:2,estimatedUsd:2});
   const all=summary(x.dir);
   assert.equal(all.requests,2);
   assert.equal(all.estimatedUsd,2);

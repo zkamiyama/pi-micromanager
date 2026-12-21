@@ -2449,6 +2449,41 @@ SOFTWARE.
         max-width: 37%;
       }
     }
+    #attachedQuery:not([hidden]) {display:flex; color:var(--accent); white-space:normal; height:auto}
+    #attachedQuery[hidden] {display:none}
+    #auditTitle {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .planWork {line-height:1.5;overflow-wrap:anywhere}
+    .planWork p {margin:6px 0;color:var(--muted)}
+    .planWork h3 {margin:14px 0 4px;font-size:13px;color:var(--ink)}
+    .planWork .fields {display:flex;gap:8px;align-items:end;flex-wrap:wrap;margin:8px 0}
+    .planWork label {display:block;flex:1 1 130px;color:var(--muted);font-size:12px}
+    .planWork input,.planWork select,.planWork textarea {display:block;width:100%;margin-top:4px;
+      border:1px solid #41485f;border-radius:5px;background:#10121b;color:var(--ink);padding:7px 9px;
+      height:auto;font:inherit;resize:vertical}
+    .planWork textarea {min-height:64px}
+    .planWork button,#auditBody .planBtn {padding:7px 11px;margin:4px 5px 0 0;height:auto;
+      border:1px solid #444966;background:#282c40;color:#ddd9ff;border-radius:5px;white-space:normal}
+    .planWork button.primary {background:#c0b5ff;color:#171625;border-color:transparent}
+    .planWork button:hover:not(:disabled){filter:brightness(1.14)}
+    .planWork button:disabled {opacity:.48}
+    .planWork article {padding:10px 12px;background:#1b1e2b;border:1px solid #35394c;border-radius:7px;margin:7px 0}
+    .planWork article b {color:#d0c8ff}
+    .planWork .variants {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(212px,100%),1fr));gap:8px}
+    .planWork .variants article {margin:2px 0;display:flex;flex-direction:column;align-items:stretch}
+    .planWork .variants article button:last-child {margin-top:auto}
+    .planWork .variants article button + button:last-child {margin-top:6px}
+    .planWork .passText {color:var(--ok)}
+    .planWork .notice {color:var(--wait)}
+    .planWork .edited {border-left:3px solid var(--ok)}
+    .planWork .removed {border-left:3px solid var(--err)}
+    .planWork .reviewBar {position:sticky;bottom:0;background:#13151ef7;padding:9px 0}
+    @media(max-width:560px){
+      #hubStats {display:none}
+      #hub .head{gap:3px}
+      #hub .head button{padding-inline:5px}
+      #auditBody .planWork .fact {display:block}
+      .planWork .fact b {display:block}
+    }
   </style>
   <nav>
     <div class="crumb">
@@ -2485,6 +2520,8 @@ SOFTWARE.
       <div class="head">
         <b>Workspace</b><span id="hubStats" class="muted"></span
         ><span class="grow"></span
+        ><button id="findEvidence" aria-label="Search evidence"><i data-i="search"></i></button
+        ><button id="manageDag" aria-label="Manage DAG" disabled>Edit DAG</button
         ><button id="drafts" disabled aria-haspopup="dialog" aria-label="Drafts">
           Drafts <small id="draftState" role="status"></small></button
         ><button id="revisions" aria-label="Quality history">
@@ -2496,6 +2533,7 @@ SOFTWARE.
       </div>
       <div id="hubChat" class="list"></div>
       <form id="hubForm" class="composer">
+        <button type="button" id="attachedQuery" hidden></button>
         <textarea
           id="hubInput"
           rows="3"
@@ -2682,4 +2720,5 @@ SOFTWARE.
     <p id="piNotice" role="status"></p>
   </dialog>
   <script src="/workspace.js"></script>
+  <script src="/supervision-ui.js"></script>
 </html>

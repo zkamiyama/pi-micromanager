@@ -24,6 +24,9 @@ test("Supervisor counts the full graph and prioritizes the target and its neighb
 import {recoveryPrompt,parseRecoveryPlan} from "../dist/automation/recovery-plan.js";
 test("An incident cannot authorize actions outside its host-selected set",()=>{
   const plan=(action,fault=issue)=>parseRecoveryPlan(JSON.stringify({action,advice:"Check the trace."}),fault);
+  const capabilities=recoveryContext(record,graph,[],issue).capabilities;
+  assert.deepEqual(capabilities.allowed,["wait","pause"]);
+  assert.match(capabilities.unavailable.advise,/verified rework/);
   assert.equal(plan("wait").action,"wait");
   for(const action of ["advise","approve","release","extend","retry","pass","merge","run"])assert.throws(()=>plan(action));
   const missing={...issue,reason:"missing-qc"};

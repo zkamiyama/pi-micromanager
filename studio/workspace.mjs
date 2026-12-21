@@ -1,3 +1,5 @@
+import { searchWorkspace } from "./evidence.mjs";
+import { evidenceFor, planControls } from "./supervision.mjs";
 import { piCatalog } from "./pi-catalog.mjs";
 import { createPiAuth } from "./pi-auth.mjs";
 import { modelChoices } from "./model-choices.mjs";
@@ -157,9 +159,15 @@ const proposal = {
     ),
   }),
 };
-export async function planWithPi(config, payload) {
+export async function planWithPi(
+  config,
+  payload,
+  format = proposal,
+  instructions,
+  frozen,
+) {
   const profile = projectProfile(config, payload.current || "");
-  const { provider, model, effort } = profile.models.planner;
+  const { provider, model, effort } = frozen ?? profile.models.planner;
   const runtime = await ModelRuntime.create({
     authPath: config.modelAuthFile,
     modelsPath: null,
@@ -168,7 +176,7 @@ export async function planWithPi(config, payload) {
   });
   const selected = runtime.getModel(provider, model);
   check(selected, "Planner model unavailable");
-  const systemPrompt = profile.quality.planner;
+  const systemPrompt = instructions ?? profile.quality.planner;
   const usage = beginPlannerUsage(privateDir(config.state), provider, model);
   let reply;
   try {
@@ -176,7 +184,7 @@ export async function planWithPi(config, payload) {
       selected,
       {
         systemPrompt,
-        tools: [proposal],
+        tools: [format],
         messages: [
           {
             role: "user",
@@ -209,7 +217,7 @@ export async function planWithPi(config, payload) {
   if (reply.stopReason === "toolUse") {
     const calls = reply.content.filter((c) => c.type === "toolCall");
     check(
-      calls.length === 1 && calls[0].name === proposal.name,
+      calls.length === 1 && calls[0].name === format.name,
       "Expected one plan",
     );
     return calls[0].arguments;
@@ -248,6 +256,7 @@ function privateDir(path) {
 }
 export async function workspace(config, notify, planner) {
   const useAgy = config.agyPlanner !== undefined;
+  const custom = planner;
   planner ??= useAgy
     ? agyPlanner(
         config.agyPlanner,
@@ -318,6 +327,7 @@ export async function workspace(config, notify, planner) {
     const host = await localHost(
       {
         project: roots.get(id),
+        studioPlans: true,
         state: privateDir(join(state, "host-" + id)),
         models: config.models,
         ...(worker ? { agyWorker: worker } : {}),
@@ -450,7 +460,22 @@ export async function workspace(config, notify, planner) {
       ),
     };
   }
+  const controls = planControls(
+    hosts,
+    (payload, tool, instructions, frozen) => {
+      if (useAgy && !custom)
+        return agyPlanner(
+          config.agyPlanner,
+          tool.parameters,
+          instructions,
+        )(config, payload);
+      return planner(config, payload, tool, instructions, frozen);
+    },
+    notify,
+  );
   async function execute(op, i) {
+    if (op === "evidence.search") return searchWorkspace(hosts, i);
+    if (op.startsWith("dag.")) return controls(op, i);
     if (op === "overview") return snapshot();
     if (["drafts.list", "drafts.settings", "drafts.put"].includes(op))
       return drafts.execute(op, i);
@@ -485,6 +510,19 @@ export async function workspace(config, notify, planner) {
       }));
       const result = await planner(config, {
         request: text,
+        capabilities: {
+          allowed: [proposal.name, ...(base ? ["propose new projects"] : [])],
+          unavailable: {
+            ...(base ? {} : { create: "Project creation disabled" }),
+            edit: "Select a workflow in Manage DAG for changes or comparisons",
+            run: "Owner must start the preview",
+            approve: "Owner only",
+            models: "Owner settings only",
+            evidence:
+              "Only attached evidence is visible. Use Search evidence in Home for other attempts.",
+          },
+        },
+        evidence: evidenceFor(hosts, i.query),
         current: i.current,
         projects: info,
         allowNew: !!base,

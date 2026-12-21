@@ -37,10 +37,18 @@ export function recoveryProofs(
   ledger: AutopilotLedger, store: WorkflowStore, history: readonly Observation[],
   durable: { assertProvedCompleted(binding: AgentBinding): void },
 ): ReadonlyMap<string, Pass> {
+  return verifiedPasses(record,workflow,known,ledger,store,
+    new Set(history.filter(intervention).map(row => row.taskId)),durable);
+}
+
+export function verifiedPasses(
+  record: AutopilotRecord, workflow: WorkflowInstance, known: readonly AgentBinding[],
+  ledger: AutopilotLedger, store: WorkflowStore, affected: ReadonlySet<string>,
+  durable: { assertProvedCompleted(binding: AgentBinding): void },
+): ReadonlyMap<string, Pass> {
   const proofs = new Map<string, Pass>();
   const { projectId: p, orchestraWorkspaceId: o, workflowId: w } = record;
   if (w !== workflow.definition.id) return proofs;
-  const affected = new Set(history.filter(intervention).map(row => row.taskId));
   if (affected.size === 0) return proofs;
   const runs = new Map(known.filter(b =>
     b.projectId === p && b.orchestraWorkspaceId === o && b.workflowId === w

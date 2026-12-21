@@ -579,3 +579,26 @@ test("Exhausted "+budget+" capacity escalates once without a new steer or a chan
   }finally{release();await x.close();}
 });
 }
+test("Every Durable request receives the current SDK tools and consumed report restriction",async()=>{
+ const x=fixture();
+ const seen=[];
+ const {getCurrentSystemPrompt,getCurrentTools}=await import("@earendil-works/pi-ai");
+ const observe=ctx=>{
+   const prompt=getCurrentSystemPrompt(ctx.messages);
+   const line=prompt.split("\n").find(s=>s.startsWith('{"role":"qc","available":'));
+   seen.push({permissions:line?JSON.parse(line):null,tools:getCurrentTools(ctx.messages).map(t=>t.name)});
+ };
+ try{
+   x.faux.setResponses([
+     ctx=>{observe(ctx);return fauxAssistantMessage([fauxToolCall("mm_qc_report",{verdict:"pass",summary:"Checked."},{id:"ok"})],{stopReason:"toolUse"});},
+     ctx=>{observe(ctx);return fauxAssistantMessage("Done");},
+   ]);
+   await x.durable.launch(x.launch);await x.waitFor(()=>x.current()?.phase==="settled");
+   assert.equal(seen.length,2);
+   assert.deepEqual(seen[0].permissions?.available,seen[0].tools);
+   assert.ok(seen[0].permissions.available.includes("mm_qc_report"));
+   assert.match(seen[0].permissions.unavailable.write,/Read-only/);
+   assert.match(seen[1].permissions.unavailable.mm_qc_report,/already submitted/);
+   assert.ok(!seen[1].permissions.available.includes("mm_qc_report"));
+ }finally{await x.close();}
+});

@@ -294,3 +294,24 @@ test("Concurrent convergence steps serialize one Git fast-forward and one DAG CA
     assert.equal(await x.tick(),"none");
   }finally{x.close();}
 });
+test("an integrated parent sends its approved SHA only to a newly added edge",async t=>{
+  const x=fixture({fanout:2});
+  t.after(()=>x.close());
+  const scope=["p","o","flow"];
+  const graph=()=>x.workflows.get(...scope);
+  function wire(after,command){
+    x.workflows.act(...scope,graph().revision,command,{type:"revise_future",source:"home",
+      plan:{reason:"change",add:[],remove:[],rewire:[{id:"consumer1",after}]}});
+  }
+  wire([],"detach");
+  await x.tick();await x.tick();
+  assert.equal(graph().tasks.source.status,"integrated");
+  assert.equal(x.integrator.hasTarget(...scope,"consumer0"),true);
+  assert.equal(x.integrator.hasTarget(...scope,"consumer1"),false);
+  x.workflows.act(...scope,graph().revision,"start-child",{type:"start",taskId:"consumer0"});
+  wire(["source"],"attach");
+  assert.equal(await x.tick(),"acted");
+  assert.equal(await x.tick(),"none");
+  assert.equal(git(x.children[1].path,"rev-parse","HEAD"),x.sourceSha);
+  assert.equal(x.mergeCount,2);
+});
