@@ -7,7 +7,7 @@ import {ModelRuntime} from '@earendil-works/pi-coding-agent';
 import {validateModelAuthFile} from '../dist/security/auth-source.js';
 import {parseProductionPolicy,installProductionPolicy,productionPolicy} from '../dist/security/policy.js';
 import {createDurableModels} from '../dist/runtime/durable-runner.js';
-import server from '../dist/pi-web/server.js';
+import {openControlPlane} from '../dist/host/secure-control.js';
 
 function fixture(){
  const root=mkdtempSync(join(tmpdir(),'mm-auth-source-test-'));
@@ -16,8 +16,8 @@ function fixture(){
  const auth=join(root,'selected.json');
  writeFileSync(auth,'{}\n',{mode:0o600});
  const policy={mode:'production',projectRoots:[project],models:[{provider:'faux',model:'faux-1'}],modelAuthFile:auth};
- const host={apiVersion:3,pluginId:'micromanager',packageRoot:pkg,dataDirectory:state,
-   lifetimeSignal:new AbortController().signal,signal:new AbortController().signal,
+ const host={packageRoot:pkg,dataDirectory:state,
+   lifetimeSignal:new AbortController().signal,
    settings:{productionSecurity:policy},logger:{debug(){},info(){},warn(){},error(){}},
    execFile:async()=>{throw Error('Metadata validation must not execute a process');}};
  return {root,project,state,pkg,auth,policy,host,close:()=>rmSync(root,{recursive:true,force:true})};
@@ -52,7 +52,7 @@ test('#92 public server refuses credential source inside its code or control-sta
   const x=fixture();try{
    const misplaced=join(x[folder],'selected.json');writeFileSync(misplaced,'{}',{mode:0o600});
    x.host.settings.productionSecurity.modelAuthFile=misplaced;
-   await assert.rejects(server.activate(x.host),/credential source/);
+   await assert.rejects(openControlPlane(x.host),/credential source/);
   }finally{x.close();}
  }
 });

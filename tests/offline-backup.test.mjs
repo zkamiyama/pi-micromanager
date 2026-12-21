@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {snapshotState,verifySnapshot,restoreSnapshotToFreshRoot} from '../dist/security/offline-backup.js';
 import {assertStateActivation} from '../dist/security/state-mode.js';
-import serverPlugin from '../dist/pi-web/server.js';
+import {openControlPlane} from '../dist/host/secure-control.js';
 import {acquireStateOwner} from '../dist/security/state-owner.js';
 function fixture(){
  const root=mkdtempSync(join(tmpdir(),'mm-offline-test-')),state=join(root,'state'),target=join(root,'snapshot');mkdirSync(state,{mode:0o700});
@@ -97,12 +97,12 @@ test('#75 restore: fresh root round-trips committed SQLite WAL, keeps quarantine
   assert.throws(()=>assertStateActivation(dest,true),/quarantined/);
   // Test the ACTUAL public server activation after a simulated restart:
   // neither compatibility nor production policy can run restored state.
-  const host={apiVersion:3,pluginId:'micromanager',dataDirectory:dest,
+  const host={dataDirectory:dest,
     packageRoot:x.root,lifetimeSignal:new AbortController().signal,
     signal:new AbortController().signal,settings:{},
     logger:{debug(){},info(){},warn(){},error(){}},
     execFile:async()=>{throw Error('Restore must never invoke host processes');}};
-  await assert.rejects(serverPlugin.activate(host),/quarantined/);
+  await assert.rejects(openControlPlane(host),/quarantined/);
   assert.equal(x.db.prepare('SELECT count(*) AS n FROM evidence').get().n,1);
   assert.ok(restored.externalDependencies.some(s=>s.includes('provider')));
  }finally{x.close();}

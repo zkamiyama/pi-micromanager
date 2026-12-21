@@ -7,6 +7,6 @@
 process.stdout.write(JSON.stringify({schemaVersion:1,status:'blocked',
   code:'legacy-autopilot-smoke-unqualified',
   successor:'docs/E2E_ACCEPTANCE.md',trackingIssue:92,
-  hostedPiWebBrowser:'not-tested',remotePublication:'not-tested',
+  studioBrowser:'not-tested',remotePublication:'not-tested',
   productionSafetyGuaranteed:false})+'\n');
 process.exitCode=2;

@@ -1,5 +1,5 @@
 /** Bounded image headers, not an image decoder or proof of QC capture.
- * The encoded limit leaves headroom inside PI WEB's 256 KiB JSON boundary. */
+ * The encoded limit bounds the size of an inline Journal image. */
 export const LOCAL_IMAGE_MAX_BYTES = 180 * 1024;
 export const LOCAL_IMAGE_MAX_BASE64 = 4 * Math.ceil(LOCAL_IMAGE_MAX_BYTES / 3);
 const dimensions = (width:number,height:number):void => {

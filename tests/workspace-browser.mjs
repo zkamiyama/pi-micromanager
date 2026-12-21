@@ -342,14 +342,19 @@ try {
       "**/api/home.ask",
       (route) =>
         route.fulfill({
-          json: { message: "Review <img src=x>", recommend: "rejected" },
+          json: {
+            message: "Review <img src=x> ![Audio](<artifacts/音声 1.wav>)",
+            recommend: "rejected",
+          },
         }),
       { times: 1 },
     );
     await reply.fill("What are the risks?");
     await reply.press("Enter");
     await card.getByText("Home recommends · Decline").waitFor();
+    await card.getByRole("button", { name: /alpha @ HEAD .*artifacts\/音声 1\.wav/ }).waitFor();
     assert.equal(await card.locator("img").count(), 0);
+    assert.equal(await card.locator("audio").count(), 0);
     await reply.fill("却下");
     await reply.press("Enter");
     await p.locator("#actions button").waitFor();
@@ -878,6 +883,10 @@ async function checkHomeRouting(p) {
           : {
               ...common,
               kind: "recovery",
+              brief: {
+                message: "![Demo](artifacts/demo.webm)\n\n```openui\nroot = Home([DAGProgress(), CostSummary()])\n```",
+                recommend: "none",
+              },
               question: "Continue " + index + "?",
               report: { role: "supervisor", summary: "Inspect the fixture." },
               options: [{ id: "resume", label: "Resume scheduling" }],
@@ -903,6 +912,24 @@ async function checkHomeRouting(p) {
   await p.route("**/api/home.decide", trap);
   await p.reload();
   await p.locator("#hubChat").getByText("Continue 1?").waitFor();
+  const report = p.locator('[data-workflow="alpha/wk-route-1"]');
+  const progress = report.locator('[data-openui="DAGProgress"]');
+  await progress.waitFor();
+  assert.match(await progress.innerText(), /wk-route-1/);
+  assert.doesNotMatch(await progress.innerText(), /wk-route-0/);
+  let usageScope;
+  await p.route("**/api/home.usage", async (route) => {
+    usageScope = route.request().postDataJSON();
+    await route.fulfill({ json: { rows: [] } });
+  }, { times: 1 });
+  await report.locator("button[data-usage]").click();
+  await report.getByText(/No recorded calls|該当する記録はありません/).waitFor();
+  assert.deepEqual(usageScope, { project: "alpha", workflowId: "wk-route-1" });
+  const demo = report.getByRole("button", { name: /alpha @ HEAD .*artifacts\/demo\.webm/ });
+  await demo.waitFor();
+  const original = await demo.elementHandle();
+  await p.evaluate(() => window.renderHomeUpdates());
+  assert.ok(await original.evaluate(el => el.isConnected), "Refreshing Home must preserve open previews");
   await p.fill("#hubInput", "再開");
   await p.press("#hubInput", "Enter");
   await p

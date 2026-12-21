@@ -7,6 +7,8 @@ permissions:
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+env:
+  OPENUI_TELEMETRY_DISABLED: '1'
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
@@ -47,8 +49,25 @@ jobs:
         env:
           MM_REQUIRE_SANDBOX: '1'
         run: node --test tests/production-safety.test.mjs tests/production-runtime.test.mjs tests/production-server-integration.test.mjs tests/production-server-isolation.required.mjs tests/offline-backup.test.mjs tests/state-owner-lifetime.test.mjs tests/production-search.required.mjs tests/production-diagnostics.required.mjs tests/automatic-diagnosis.required.mjs
-  hosted-browser:
-    # Credential-free actual host/browser/runtime only; never load local OAuth.
+  studio-browser:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: npm ci --no-audit --no-fund && npm run build
+      - run: npx --no-install playwright install --with-deps --only-shell chromium
+      - run: npm run test:studio
+      - run: npm run demo:html && npm run test:preview
+  studio-quartet:
+    # Only model responses are simulated. Use the shipped server, Chromium,
+    # independent Git worktrees, real sandboxed execution and durable restarts.
     runs-on: ubuntu-22.04
     timeout-minutes: 12
     steps:
@@ -61,29 +80,9 @@ jobs:
           package-manager-cache: false
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - run: npm ci --no-audit --no-fund && npm run build
-      - run: npx playwright install --with-deps chromium
-      - name: Four real hosted Runs, UI steer, QC, intervention and restart
-        run: npm run test:e2e:hosted-quartet -- --mode faux
-  hosted-acceptance-rehearsal:
-    # Actual PI WEB/browser/Bubblewrap. Model and remote transport are explicitly
-    # simulated; this job has no OAuth/provider or repository-write credentials.
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22'
-          package-manager-cache: false
-      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
-      - run: npm ci --no-audit --no-fund && npm run build
       - run: npx --no-install playwright install --with-deps --only-shell chromium
-      - name: Require hosted rehearsal (not real-provider or GitHub acceptance)
-        env:
-          MM_REQUIRE_SANDBOX: '1'
-        run: node scripts/local-hosted-e2e.mjs --mode rehearsal
+      - name: Verify four concurrent workers, QC, intervention and recovery
+        run: npm run test:e2e:quartet
   studio-contracts:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -114,6 +113,3 @@ jobs:
           echo "MM_LEAN_ROOT=$RUNNER_TEMP/lean-4.19.0-linux" >> "$GITHUB_ENV"
       - run: npm run test:lean
       - run: npm run test:quality
-      - run: npx --no-install playwright install --with-deps --only-shell chromium
-      - run: npm run test:studio
-      - run: npm run demo:html && npm run test:preview

@@ -1,22 +1,23 @@
 import { searchProject } from "./evidence.mjs";
 import { qualityHistory } from "./quality-history.mjs";
+import { executionUsage } from "./usage-summary.mjs";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, resolve, basename } from "node:path";
-import { secureControlPlane } from "../dist/pi-web/secure-control.js";
-import { createControlPlane } from "../dist/pi-web/control-plane.js";
+import { openControlPlane } from "../dist/host/secure-control.js";
+import { privateStateRoot } from "../dist/security/state-owner.js";
 import { guardedHostExecution } from "../dist/security/host-execution.js";
 import { parseProductionPolicy, isWithin } from "../dist/security/policy.js";
 import { assertWorkspaceBoundary } from "../dist/security/workspace-boundary.js";
 import { AgentRegistry } from "../dist/runtime/registry.js";
 import { isDurableSession } from "../dist/runtime/durable-runner.js";
+import { managedWorkspaceId } from "../dist/automation/workspace-discovery.js";
 import { gitValue } from "../dist/automation/git.js";
 import { AutopilotLedger, automationScope } from "../dist/automation/ledger.js";
 
-const digest = (s, n = 16, algorithm = "sha256") =>
-  createHash(algorithm).update(s).digest("hex").slice(0, n);
+const digest = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 function execute({
   file,
   args,
@@ -145,7 +146,7 @@ export async function localHost(
       "managed-worktrees",
       digest(automationScope(id, main.id)),
     ) + "/";
-  const key = (path) => digest(id + ":" + path, 12, "sha1");
+  const key = (path) => managedWorkspaceId(id, path);
   async function lookup({ projectId, workspaceId }) {
     if (projectId !== id) throw Error("Wrong project");
     if (workspaceId === main.id)
@@ -180,40 +181,24 @@ export async function localHost(
       },
     };
   }
-  // Local capability identifiers are internal to this adapter. No native session transport.
-  const server = secureControlPlane(
-    createControlPlane({
-      studioPlans,
-      pool,
-      reporting: reporting && {
-        ...reporting,
-        projectId: id,
-        workspaceId: main.id,
-      },
-      sessions: { id: "pi-sessions" },
-      events: { id: "pi-session-events" },
-      workspaces: { id: "workspaces" },
-    }),
-  );
-  const runtime = await server.activate(host);
+  // Validate the project and private state root before recovery can start.
+  privateStateRoot(dataDirectory);
+  assertWorkspaceBoundary(policy, root, root, dataDirectory, packageRoot);
+  const runtime = await openControlPlane(host, {
+    workspaces: { resolve: lookup },
+    studioPlans,
+    pool,
+    reporting: reporting && {
+      ...reporting,
+      projectId: id,
+      workspaceId: main.id,
+    },
+  });
   try {
-    assertWorkspaceBoundary(policy, root, root, dataDirectory, packageRoot);
-    await runtime.start({
-      signal,
-      capabilities: {
-        resolve: (cap) =>
-          cap.id === "workspaces" ? { version: 1, resolve: lookup } : undefined,
-      },
-    });
     const ctx = { project: ctxProject, workspace: main, signal };
-    const events = await runtime.peer.openChannel({
-      ...ctx,
-      operation: "agents.events",
-      input: null,
-      send: notify,
-    });
+    const unsubscribe = runtime.watchActivity({ ...ctx, send: notify });
     const request = (operation, input) =>
-      runtime.peer.request({ ...ctx, operation, input });
+      runtime.request({ ...ctx, operation, input });
     return {
       label: basename(root),
       models: policy.models,
@@ -229,6 +214,9 @@ export async function localHost(
       },
       async metrics() {
         return qualityHistory(dataDirectory, id, main.id);
+      },
+      usage(workflowId) {
+        return executionUsage(dataDirectory, id, main.id, workflowId);
       },
       async inspect(workflowId, taskId) {
         const workflow = await request("get", workflowId);
@@ -361,14 +349,14 @@ export async function localHost(
         ).slice(0, 120000);
       },
       async close() {
-        events.close();
+        unsubscribe();
         controller.abort();
-        await runtime.dispose(new AbortController().signal);
+        await runtime.dispose();
       },
     };
   } catch (e) {
     controller.abort();
-    await runtime.dispose(new AbortController().signal);
+    await runtime.dispose();
     throw e;
   }
 }

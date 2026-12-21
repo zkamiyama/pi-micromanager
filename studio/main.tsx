@@ -1,3 +1,4 @@
+import { renderMessage, styles as messageStyles } from "@pi-micromanager/renderer";
 import React, { useState, useEffect, useMemo } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -41,7 +42,7 @@ import type { WorkflowJournal } from "../src/automation/journal";
 import type { AgentBinding } from "../src/runtime/registry";
 import type { ApprovalRequest } from "../src/automation/permissions";
 import type { PublishedOperation } from "../src/automation/publication-service";
-import { available, canDecide, editTest } from "../src/pi-web/contract";
+import { available, canDecide, editTest } from "../src/core/ui-admission";
 import "@xyflow/react/dist/style.css";
 import "dockview-react/dist/styles/dockview.css";
 import "./style.css";
@@ -638,10 +639,11 @@ function RunView({ run: r }: { run: Run }) {
       </small>
       {error && <p>{error.message}</p>}
       <div className="feed">
+        <style>{messageStyles}</style>
         {data.slice(0, 16).map((v: any) => (
-          <p key={v.id}>
-            <b>{v.kind}</b> {v.text}
-          </p>
+          <div key={v.id}>
+            <b>{v.kind}</b> {v.kind === "message_completed" ? <MessageBody text={v.text} /> : v.text}
+          </div>
         ))}
       </div>
       {r.sessionId && r.phase === "running" && (
@@ -695,6 +697,11 @@ function RunView({ run: r }: { run: Run }) {
       )}
     </div>
   );
+}
+function MessageBody({text}: {text: string}) {
+  const root = React.useRef<HTMLDivElement>(null);
+  useEffect(() => { root.current?.replaceChildren(renderMessage(text)); }, [text]);
+  return <div ref={root} />;
 }
 function Inspector() {
   const { s, w, t, act, inspect } = useStudio();

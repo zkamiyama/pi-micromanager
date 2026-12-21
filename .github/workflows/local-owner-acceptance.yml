@@ -12,6 +12,8 @@ concurrency:
   group: local-owner-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  OPENUI_TELEMETRY_DISABLED: '1'
 jobs:
   local-owner:
     name: local-owner-${{ matrix.suite }} (Node ${{ matrix.node }})

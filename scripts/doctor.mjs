@@ -7,7 +7,7 @@ import {resolve,join} from "node:path";
 const args=process.argv.slice(2);
 if(args.includes("--help")||args.includes("-h")){
   console.log("Usage: npm run doctor -- [--target /absolute/path/to/trial-repo]");
-  console.log("Checks Node, Git, GitHub auth and optional PI WEB/Pi commands.");
+  console.log("Checks Node, Git, GitHub auth and the Pi CLI.");
   process.exit(0);
 }
 if(args.length!==0&&!(args.length===2&&args[0]==="--target")){
@@ -35,9 +35,7 @@ report(Boolean(process.env.npm_execpath)||run("npm",["--version"]).ok,
 report(run("gh",["--version"]).ok,"GitHub CLI (gh) available");
 report(run("gh",["auth","status"]).ok,"GitHub CLI authenticated for host-side publication");
 report(run("pi",["--version"]).ok,"Pi CLI available on this PATH",false);
-report(run("pi-web",["--version"]).ok,
-  "PI WEB CLI available on this PATH (may be managed by another service user)",false);
-report(existsSync(resolve("dist/pi-web/server.js"))&&
+report(existsSync(resolve("dist/host/control-plane.js"))&&
        existsSync(resolve("dist/runtime/companion.js")),
   "Micromanager built (run npm run build)");
 if(args.length===2){
@@ -61,6 +59,6 @@ if(args.length===2){
     report(author.ok,"Git author identity configured");
   }
 }
-console.log(failed===0?"Preflight passed. Default Pi Durable reuses the daemon user's Pi OAuth/API-key profile (run pi auth check --provider openai as that user). Confirm exact model IDs before Start; PI WEB native Sessions remain available with runtime: pi-web.":
+console.log(failed===0?"Preflight passed. Confirm Pi credentials and the exact model IDs before starting Studio.":
   "Preflight failed. Correct the required items before trying autonomous publication.");
 process.exit(failed===0?0:1);

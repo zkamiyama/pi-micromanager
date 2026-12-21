@@ -1830,6 +1830,10 @@ SOFTWARE.
     #hub .head b {
       color: #e0e4ef;
     }
+    #homeOverview {color:var(--accent);gap:5px}
+    #homeOverview[aria-expanded=true] {background:var(--sel)}
+    #homeDisplay {margin:6px 10px}
+    #homeDisplay:empty {display:none}
     #hub .left {
       background:
         linear-gradient(150deg, #1c192b55, transparent 40%), var(--bg);
@@ -2538,7 +2542,7 @@ SOFTWARE.
   <div id="hub">
     <section class="left">
       <div class="head">
-        <b>Workspace</b><span id="hubStats" class="muted"></span
+        <button type="button" id="homeOverview" aria-expanded="false" aria-controls="homeDisplay" disabled><i data-i="layers"></i><span id="homeOverviewLabel">Overview</span></button><span id="hubStats" class="muted"></span
         ><span class="grow"></span
         ><button id="findEvidence" aria-label="Search evidence"><i data-i="search"></i></button
         ><button id="manageDag" aria-label="Manage DAG" disabled>Edit DAG</button
@@ -2551,7 +2555,7 @@ SOFTWARE.
           <i data-i="workflow"></i>
         </button>
       </div>
-      <div id="hubChat" class="list"></div>
+      <div id="hubChat" class="list"><div id="homeDisplay"></div></div>
       <form id="hubForm" class="composer">
         <div class="launchOptions">
           <label><input type="checkbox" id="autoStart" checked /><span id="autoLabel">Auto-start new DAGs</span></label>
@@ -2569,7 +2573,9 @@ SOFTWARE.
           <i data-i="folder-git-2"></i
           ><b id="hubContext" class="context clip"></b
           ><span class="type">Current project</span><span class="grow"></span
-          ><button
+          ><input type="file" id="previewFile" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,audio/*,video/*" hidden />
+          <button type="button" id="localPreview"></button>
+          <button
             type="button"
             id="piSettings"
             aria-label="Models and accounts"
@@ -2752,6 +2758,8 @@ SOFTWARE.
     <p id="diagnosticAnswer" role="status"></p>
     <button id="diagnosticDraft" hidden></button>
   </dialog>
+  <link rel="stylesheet" href="/home.css" />
+  <script src="/home.js"></script>
   <script src="/diagnostics-ui.js"></script>
   <script src="/workspace.js"></script>
   <script src="/supervision-ui.js"></script>

@@ -1,28 +1,32 @@
 {
   "name": "pi-micromanager",
-  "version": "0.1.0-alpha.6",
+  "version": "0.1.0-alpha.7",
   "description": "A human-steerable control plane for Pi agent swarms",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=22.19.0"
   },
+  "allowScripts": {
+    "@openuidev/lang-core": false
+  },
   "keywords": [
     "pi-package",
     "multi-agent",
     "workflow",
-    "dag",
-    "pi-web"
+    "dag"
   ],
   "files": [
     "dist",
     "docs",
     "examples",
     "README.md",
-    "studio"
+    "studio",
+    "packages/renderer",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && npm run build:studio",
+    "build": "node scripts/clean-build.mjs && tsc -p tsconfig.json && npm run build:renderer && npm run build:studio",
     "test": "node --test tests/*.test.mjs",
     "check": "npm run build && npm test",
     "test:adversarial": "npm run build && node --test tests/adversarial-interventions.test.mjs tests/adversarial-scheduler.test.mjs",
@@ -31,20 +35,20 @@
     "test:e2e:faux": "node scripts/durable-auth-smoke.mjs --mode faux",
     "test:e2e:contracts": "node --test tests/e2e-contract.test.mjs",
     "test:e2e:local-luna": "node scripts/local-pi-oauth-smoke.mjs",
-    "test:e2e:hosted": "npm run build && node scripts/local-hosted-e2e.mjs",
-    "test:e2e:hosted-quartet": "node scripts/hosted-acceptance.mjs",
     "test:lean": "node formal/conformance.mjs",
     "test:quality": "node tests/quality-sandbox.mjs",
     "studio": "node studio/server.mjs",
     "build:studio": "tsc -p studio && vite build studio --outDir ../dist/studio --emptyOutDir",
     "demo:html": "node studio/preview.mjs",
     "test:studio": "node tests/studio-browser.mjs && node tests/studio-owner.mjs && node tests/workspace-browser.mjs && node tests/home-start-browser.mjs",
-    "test:preview": "STUDIO_PREVIEW=1 node tests/studio-browser.mjs"
+    "test:preview": "STUDIO_PREVIEW=1 node tests/studio-browser.mjs",
+    "build:renderer": "node packages/renderer/build.mjs",
+    "test:e2e:quartet": "node --test tests/quartet.required.mjs",
+    "renderer:upstream": "node packages/renderer/upstream.mjs"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.3.0",
     "@earendil-works/pi-coding-agent": "1.3.0",
-    "@jmfederico/pi-web": "1.202610.3",
     "@noble/hashes": "^2.5.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^24.13.3",
@@ -58,20 +62,7 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "^1.2.0",
-    "@earendil-works/pi-coding-agent": "^1.0.0",
-    "@jmfederico/pi-web": "^1.202610.1"
-  },
-  "piWeb": {
-    "plugins": [
-      {
-        "id": "micromanager",
-        "browserRoot": "dist/pi-web",
-        "module": "dist/pi-web/browser.js",
-        "serverModule": "dist/pi-web/server.js",
-        "machineSpecific": true,
-        "defaultEnabled": false
-      }
-    ]
+    "@earendil-works/pi-coding-agent": "^1.0.0"
   },
   "pi": {
     "extensions": [
@@ -91,5 +82,8 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.1.0"
-  }
+  },
+  "workspaces": [
+    "packages/renderer"
+  ]
 }

@@ -1,5 +1,7 @@
 # Windows/WSL local-owner acceptance: operator runbook
 
+> Historical PI WEB instructions for alpha.6 and earlier. For the standalone application use [Studio installation](INSTALL.md) and [current acceptance](LOCAL_OWNER_CI_ACCEPTANCE.md).
+
 Status: **operator verification in progress**, 2026-10-15. Scope: [ADR-0020](adr/0020-local-owner-durable-product.md), [#86](https://github.com/zkamiyama/pi-micromanager/issues/86), and parent trackers #36/#37. This is the **single trusted owner / Windows + WSL2 / localhost / Durable** profile, not a public web-service certification.
 
 ## 0. Evidence already accepted — do not repeat unnecessarily

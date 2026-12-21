@@ -86,7 +86,7 @@ export function localReceipt(config,source,result){
     checks:{typedReport:passed?'passed':'not-proved',committedInput:passed?'passed':'not-proved',
       durableReopenNoReplay:passed?'passed':'not-proved',
       authentication:passed&&config?.mode==='oauth'?'passed':'not-verified',
-      qcLoop:'not-tested',hostedPiWebBrowser:'not-tested',remotePublication:'not-tested',
+      qcLoop:'not-tested',studioBrowser:'not-tested',remotePublication:'not-tested',
       osIsolation:'not-tested-by-this-suite'},
     cleanup:result.cleanup==='removed'?'removed':result.cleanup==='not-created'?'not-created':'retained',
     productionSafetyGuaranteed:false};

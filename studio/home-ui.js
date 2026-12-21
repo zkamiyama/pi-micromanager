@@ -8,11 +8,15 @@ function homeProposal(s, result) {
   renderChange(view, result, s);
   hubChat.scrollTop = hubChat.scrollHeight;
 }
-function updateAdvice(view, advice, options) {
-  view.replaceChildren();
+const renderedAdvice = new WeakMap();
+function updateAdvice(view, advice, options, { project, code }) {
   if (!advice) return;
-  element(view, "p", advice.message);
   const offer = options.find((o) => o.id === advice.recommend);
+  // Other projects can refresh while a diagram is open or a clip is playing.
+  const key = JSON.stringify([project, code, advice.message, offer?.label]);
+  if (view.firstElementChild && renderedAdvice.get(view) === key) return;
+  view.replaceChildren(homeMessage(advice.message, project, code));
+  renderedAdvice.set(view, key);
   if (offer) element(view, "b", "Home recommends · " + offer.label);
 }
 function homeChoice(post, text) {
@@ -203,6 +207,7 @@ function homeReply(row) {
         element(response, "div", "", "homeBrief"),
         answer,
         post.options,
+        s,
       );
       if (prompt.value.trim() === text) prompt.value = "";
     },
@@ -275,8 +280,10 @@ function homeCard(s, post) {
     element(body, "p", "Original request · " + s.data.home.request, "muted");
   if (post.taskId) element(body, "p", post.taskId + " · " + post.title);
   element(body, "b", post.question);
-  if (post.report)
-    element(body, "p", post.report.role + " · " + post.report.summary);
+  if (post.report) {
+    element(body, "small", post.report.role);
+    body.append(richMessage(post.report.summary, s.project));
+  }
   if (post.status) element(body, "p", post.status);
   if (post.approval) {
     const a = post.approval;
@@ -312,7 +319,7 @@ function homeCard(s, post) {
           "div",
           c.headSha.slice(0, 12) + " · " + c.attempts + " attempt(s)",
         );
-      if (c.summary) element(card, "p", c.summary);
+      if (c.summary) card.append(richMessage(c.summary, s.project));
       showChecks(card, c);
       if (c.blocked) element(card, "p", c.blocked, "warn");
       if (c.runId)
@@ -325,11 +332,8 @@ function homeCard(s, post) {
   }
   for (const r of post.results ?? []) {
     const result = element(body, "div", "", "result");
-    element(
-      result,
-      "p",
-      r.taskId + " · " + r.headSha.slice(0, 12) + "\n" + r.summary,
-    );
+    element(result, "p", r.taskId + " · " + r.headSha.slice(0, 12));
+    result.append(richMessage(r.summary, s.project));
     action(result, "Review " + r.runId, () =>
       openAttempt({ ...target(s), ...r }),
     );
@@ -407,7 +411,7 @@ function renderHomeUpdates() {
         live.add(post.id);
         const row = homeRows.get(post.id) ?? homeCard(s, post);
         homeRows.set(post.id, row);
-        if (post.brief) updateAdvice(row.advice, post.brief, post.options);
+        if (post.brief) updateAdvice(row.advice, post.brief, post.options, s);
         else if (post.unavailable)
           row.advice.textContent =
             "Home advice unavailable. The verified choices remain available.";
@@ -416,7 +420,7 @@ function renderHomeUpdates() {
           row.advice.textContent = "Home is reviewing this update…";
           api("home.brief", { ...target(s), id: post.id })
             .then((r) => {
-              if (r.message) updateAdvice(row.advice, r, post.options);
+              if (r.message) updateAdvice(row.advice, r, post.options, s);
             })
             .catch(() => {
               row.advice.textContent =

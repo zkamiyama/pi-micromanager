@@ -7,7 +7,7 @@ import {spawnSync} from 'node:child_process';
 
 export const REPO_ROOT=fileURLToPath(new URL('../',import.meta.url));
 export const COMPONENTS=Object.freeze(['@earendil-works/pi-ai','@earendil-works/pi-durable',
-  '@earendil-works/pi-coding-agent','@earendil-works/chord','@jmfederico/pi-web']);
+  '@earendil-works/pi-coding-agent','@earendil-works/chord']);
 const CODES=new Set(['ok','invalid-arguments','approval-required','test-identity-required',
   'credential-required','source-unproved','sha-mismatch','dirty-checkout','version-mismatch',
   'unsupported-node','unsupported-provider','model-unavailable','runtime-failed',
@@ -60,7 +60,7 @@ export function parseE2EArguments(args){
   return Object.freeze({mode,provider,model,scenario,timeoutMs,expectedSha,receipt});
 }
 
-export function sourceEvidence(root=REPO_ROOT){
+export function sourceEvidence(root=REPO_ROOT,{browser=false}={}){
   const env={PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',
     GIT_CONFIG_COUNT:'2',GIT_CONFIG_KEY_0:'core.fsmonitor',GIT_CONFIG_VALUE_0:'false',
     GIT_CONFIG_KEY_1:'core.hooksPath',GIT_CONFIG_VALUE_1:'/dev/null'};
@@ -69,7 +69,7 @@ export function sourceEvidence(root=REPO_ROOT){
   if(ref.status!==0||status.status!==0||ref.error||status.error||!(/^[a-f0-9]{40}\s*$/.test(ref.stdout)))fail('source-unproved');
   const bytes=readFileSync(join(root,'package-lock.json')),lock=JSON.parse(bytes.toString('utf8'));
   const versions={};
-  for(const name of COMPONENTS){
+  for(const name of browser?[...COMPONENTS,'playwright']:COMPONENTS){
     const locked=lock.packages?.['node_modules/'+name]?.version;
     const installed=JSON.parse(readFileSync(join(root,'node_modules',name,'package.json'),'utf8')).version;
     if(typeof installed!=='string'||!/^[0-9][a-zA-Z0-9.+-]{0,79}$/.test(installed)||installed!==locked)fail('version-mismatch');
@@ -108,7 +108,7 @@ export function e2eReceipt(config,source,result){
     checks:{typedReport:passed?'passed':'not-proved',committedInput:passed?'passed':'not-proved',
       durableReopenNoReplay:passed?'passed':'not-proved',
       authentication:config?.mode==='authenticated'&&passed?'passed':'not-verified',
-      osIsolation:'not-tested-by-this-suite',hostedPiWebBrowser:'not-tested',remotePublication:'not-tested'},
+      osIsolation:'not-tested-by-this-suite',studioBrowser:'not-tested',remotePublication:'not-tested'},
     requests:count,maxRequests:4,maxOutputTokensPerRequest:256,
     cleanup:result.cleanup==='removed'?'removed':result.cleanup==='not-created'?'not-created':'retained',
     productionSafetyGuaranteed:false};

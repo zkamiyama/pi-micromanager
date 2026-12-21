@@ -1,5 +1,7 @@
 # Local acceptance: actual PI WEB, browser and Workflow lifecycle
 
+> Historical PI WEB instructions for alpha.6 and earlier. For the standalone application use [Studio installation](INSTALL.md) and [current acceptance](LOCAL_OWNER_CI_ACCEPTANCE.md).
+
 Scope: #92 and #2–#4, separate from the SDK-only #91 smoke test. Use a new temporary state root and separate test processes; do not stop or change an existing service. Model use and same-repository test branches follow the [owner authorization](LOCAL_LUNA_ACCEPTANCE_AUTHORIZATION.md).
 
 **Recorded acceptance:** the [actual OAuth quartet receipt](ADR19_DIAGNOSTICS_AND_COCKPIT_ACCEPTANCE.md) covers the reviewed #3/#4 scope. The separate [real publication/recovery receipt](HOSTED_E2E_LIVE_ACCEPTANCE_2026-10-15.md) covers #92. Neither receipt certifies the unfinished local-owner artifact/lifecycle profile in ADR-0020.

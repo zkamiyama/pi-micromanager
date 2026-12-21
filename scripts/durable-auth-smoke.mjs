@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Explicit model-SDK acceptance only, not hosted PI WEB or OS isolation. */
+/** Explicit model-SDK acceptance only, not Studio browser or OS isolation. */
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';

@@ -86,7 +86,7 @@ test('local-owner actual server: delayed provider is joined on lifetime loss and
   const run=await x.peer('auto.propose',{goal:'Create a synthetic test-only plan',provider:'faux',model:'faux-1',runtime:'durable'});
   await waitFor(()=>m.faux.state.callCount===1);
   x.lifetime.abort(new Error('Synthetic local owner ended'));
-  await x.plugin.dispose(new AbortController().signal);
+  await x.runtime.dispose();
   const agents=new AgentRegistry(join(x.state,'agents.sqlite'));
   try{
    const state=agents.getRun('p','orchestra',run.draftWorkflowId,run.runId);

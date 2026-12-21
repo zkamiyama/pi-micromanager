@@ -125,7 +125,7 @@ test('local-owner retirement: unresolved deletion protects its archived public e
   const planned=await x.peer('auto.maintenance.preview',{workflowId:'wf'});
   assert.equal(planned.artifacts.ids.length,0,'Unconfirmed resource retirement is a real retention pin');
   assert.ok(planned.artifacts.protectedCount>=2);assert.equal(removals(x),1);
-  x.setFault(undefined);await x.plugin.dispose(new AbortController().signal);await x.activate();
+  x.setFault(undefined);await x.runtime.dispose();await x.activate();
   assert.equal((await x.peer('auto.maintenance.preview',{workflowId:'wf'})).artifacts.ids.length,0);
  }finally{await x.close();}
 });
@@ -133,7 +133,7 @@ test('local-owner retirement: successful reopen preserves tombstones and never r
  const x=await completedLocalOwner();try{
   const proposal=await preview(x),runs=await x.peer('agents.list',{view:'all'});
   const first=await retire(x,proposal);assert.equal(first.phase,'completed');
-  await x.plugin.dispose(new AbortController().signal);await x.activate();
+  await x.runtime.dispose();await x.activate();
   const again=await x.peer('auto.worktree.retire.confirm',{previewId:proposal.id});
   assert.equal(again.id,first.id);assert.equal(again.phase,'completed');
   for(const run of runs)assert.equal(existsSync(join(x.state,'durable-runs',run.sessionId.slice(8)+'.sqlite')),false);
@@ -158,7 +158,7 @@ test('local-owner retirement: an active SQLite WAL reader prevents checkpoint an
 
 test('local-owner retirement: startup automatically reclaims an eligible completed Workflow exactly once', {timeout:40000},async()=>{
  const x=await completedLocalOwner({autoReclaimWorktrees:true});try{
-  await x.plugin.dispose(new AbortController().signal);await x.activate();
+  await x.runtime.dispose();await x.activate();
   let status;const end=Date.now()+15000;
   while(Date.now()<end){
    status=(await x.peer('auto.maintenance.preview',{workflowId:'wf'})).status;
@@ -166,7 +166,7 @@ test('local-owner retirement: startup automatically reclaims an eligible complet
    await new Promise(r=>setTimeout(r,25));
   }
   assert.equal(status?.phase,'completed');assert.equal(existsSync(x.plan.path),false);assert.equal(removals(x),1);
-  const first=status.id;await x.plugin.dispose(new AbortController().signal);await x.activate();
+  const first=status.id;await x.runtime.dispose();await x.activate();
   assert.equal((await x.peer('auto.maintenance.preview',{workflowId:'wf'})).status.id,first);
   assert.equal(removals(x),1);assert.equal(x.faux.state.callCount,4);
  }finally{await x.close();}

@@ -72,7 +72,7 @@ test('ADR19 public production server: explicit QC fail creates two budgeted read
   }}finally{db.close();}
   const before=faux.state.callCount;await new Promise(r=>setTimeout(r,200));
   assert.equal(faux.state.callCount,before,'No autonomous rework after synthesis');
-  await x.plugin.dispose(new AbortController().signal);await x.activate();
+  await x.runtime.dispose();await x.activate();
   current=await x.peer('get','wf');
   assert.equal(current.tasks.task.status,'held');assert.equal(current.amendments[0].id,episode.id);
   assert.equal(current.amendments[0].automatic.deadline,episode.automatic.deadline);

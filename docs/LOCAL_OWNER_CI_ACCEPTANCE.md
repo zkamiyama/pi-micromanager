@@ -22,17 +22,15 @@ node scripts/local-owner-ci.mjs browser
 
 The browser cache is outside the repository. The gate creates a fresh HOME, supplies only allowlisted environment variables, and never loads the operator's Pi or GitHub credentials. Missing Linux namespace support is a failure, not a sandbox fallback. Use an appropriate test host; do not weaken OS policy to pass a test.
 
-The six-job matrix is Node 22/24 multiplied by `contracts`, `lifecycle` and `browser`. It checks out the **exact PR head SHA**, with read-only GitHub permissions and `persist-credentials: false`. Existing five-job CI remains required. Neither workflow dispatches a real provider request, writes an external repository, or deploys anything.
+The six-job matrix is Node 22/24 multiplied by `contracts`, `lifecycle` and `browser`. It checks out the **exact PR head SHA**, with read-only GitHub permissions and `persist-credentials: false`. The separate Studio CI workflow remains required. Neither workflow dispatches a real provider request, writes an external repository, or deploys anything.
 
 | Gate | Minimum tests per Node | What is real |
 | --- | ---: | --- |
-| contracts | 27 | SQLite, immutable local artifact bytes, quota/pin/decoder bounds, actual server peer requests, Git ADR inspection, durable maintenance admission |
+| contracts | 33 | SQLite, immutable local artifact bytes, quota/pin/decoder bounds, actual server peer requests, Git ADR inspection, durable maintenance admission |
 | lifecycle | 17 | Actual product server/engine, Pi Durable Harness, Bubblewrap, temporary Git Worktrees and Run DBs, disposal/reactivation, concrete deletion and fault injection |
-| browser | 3 | Shipped PI WEB, sandbox-enabled Chromium, scoped public peer, actual model-backed faux implementation/QC, UI image upload/decode/pin, archived text, Git ADR links and daemon restart |
+| browser | 7 | Studio, sandbox-enabled Chromium, authentication, command scope, Journal refresh, restart, pending and rejected approvals |
 
-The small Journal peer fixture constructs synthetic sealed records using public repository classes for inexpensive contract tests. It is not claimed as actual model execution. The lifecycle and final browser tests obtain their sealed records from the real Harness with the official deterministic faux provider. The test adapter does not inject a replacement Journal UI.
-
-Every gate rejects failed exit, missing/duplicate summary, zero or too few tests, skip, todo, cancellation and timeout. A bounded `LOCAL_OWNER_CI_RECEIPT` records source SHA, clean-tree status, lockfile digest, component versions, exact Node version, test counts and failure names. Success is an observation about that source/environment, not a general security certificate.
+The Journal fixture uses synthetic records. The lifecycle tests use the real Harness and deterministic model responses. Run `npm run test:e2e:quartet` for the separate four-worker browser journey.
 
 ## Implemented protections
 
@@ -43,7 +41,7 @@ Every gate rejects failed exit, missing/duplicate summary, zero or too few tests
 - Original Worktree creation records include directory identity. Legacy rows without that evidence are not automatically promoted to deletion authority. Current scope, root, Git common directory, registration, branch/HEAD, retained ref, clean/ignored/untracked/submodule state, leases, current generation and final filesystem inventory are checked. No `--force` or recursive-delete substitute is used.
 - Actual Harness shutdown and successful persisted input/evidence precede Run DB reclamation. SQLite aliases are refused before opening/checkpointing. A busy WAL reader, failed integrity check, expired/unverified archive or changed authority retains original data. Separate no-replay tombstones remain after removal.
 - Maintenance is admitted through a small persistent operation receipt, not a long blocking peer request. The same request ID returns the original outcome, never a second invocation. An interrupted operation is marked uncertain after reopen. New side effects are bounded by a 120-second deadline, four concurrent maintenance operations and per-command limits. Shutdown drains admitted operations before state ownership is released.
-- The Journal UI uses the public scoped peer. Images/log text are loaded only on explicit selection; image bytes are not automatically passed to models or Git. Git ADR links retain immutable commit provenance and survive daemon restart/detail expiry.
+- The local Journal uses the scoped control plane. Images/log text are loaded only on explicit selection; image bytes are not automatically passed to models or Git. Git ADR links retain immutable commit provenance and survive daemon restart/detail expiry.
 
 ## Fault evidence and limitations
 
@@ -53,6 +51,6 @@ Tests simulate specific interruption boundaries. They do not certify every power
 
 ## Target WSL verification after merge
 
-The operator may run the same credential-free gates on the merged commit in their development WSL environment. Record the exact commit, kernel/Node versions, namespace outcome and public-host browser results. Run only on disposable state; do not point tests at an existing daemon's state root. The fresh local-owner launch configuration is documented in [Local-owner operation](LOCAL_OWNER_OPERATION.md).
+The operator may run the same credential-free gates on the merged commit in their development WSL environment. Record the exact commit, kernel/Node versions, namespace outcome and Studio browser results. Run only on disposable state; do not point tests at an existing daemon's state root. See [Studio setup](INSTALL.md) for a fresh state root.
 
 Those observations are still separate from the explicitly approved real OAuth/provider/GitHub test-target acceptance for that profile. Prior strict-profile live receipts are historical evidence, not a new local-owner live result. Keep #86 and its parent qualification trackers open until the selected target evidence is supplied. All receipts keep `productionSafetyGuaranteed: false`.

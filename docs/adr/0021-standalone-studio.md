@@ -4,9 +4,9 @@ Accepted for the experimental Studio entry point.
 
 ## Decision
 
-Run a browser client and a loopback Fastify server alongside the existing PI WEB plugin. The client owns navigation, task selection, panels and drafts. The server owns project selection, policy, credentials and execution. WebSocket notifications invalidate snapshots. Clients fetch current state after updates and poll to recover missed notifications.
+Run a browser client and a loopback Fastify server as a standalone application. The client owns navigation, task selection, panels and drafts. The server owns project selection, policy, credentials and execution. WebSocket notifications invalidate snapshots. Clients fetch current state after updates and poll to recover missed notifications.
 
-Both entry points instantiate the same secured control plane. The plugin supplies PI WEB capabilities. Studio supplies a local host adapter and uses Pi Durable. Building both still installs PI WEB dependencies. Changes to host interfaces must be tested against both adapters.
+[ADR 0032](0032-independent-studio.md) retires the PI WEB plugin. Studio supplies the local host directly and runs Pi Durable.
 
 ## Modes and recovery
 

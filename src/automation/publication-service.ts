@@ -7,7 +7,7 @@ import {createHash,randomUUID} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import {mkdirSync} from "node:fs";
 import {dirname} from "node:path";
-import type {PiWebHostWorkspacesV1} from "@jmfederico/pi-web/server-plugin-api";
+import type {WorkspaceResolver} from "../host/contract.js";
 import type {WorkflowStore} from "../core/store.js";
 import type {WorkflowInstance} from "../core/workflow.js";
 import {hasCurrentPass} from "../core/future-plan.js";
@@ -28,7 +28,7 @@ interface OperationRow extends PublishedOperation {scope:string;fingerprint:stri
 interface PublicationOptions {
   path:string;host:GitHost;workflows:WorkflowStore;
   agents:AgentRegistry;ledger:AutopilotLedger;permissions:PermissionLedger;
-  workspaces():PiWebHostWorkspacesV1|undefined;
+  workspaces():WorkspaceResolver|undefined;
 }
 const COLS="id,scope,workflow_id AS workflowId,task_id AS taskId,"+
   "action,qc_run_id AS qcRunId,sha,branch,destination,"+
@@ -499,7 +499,7 @@ export class PublicationManager {
       if(this.options.agents.hasUnsealedWorkspace(p,workspaceId))
         throw new Error("Implementation workspace is still leased by an active Run");
       const api=this.options.workspaces();
-      if(!api)throw new Error("PI WEB Workspaces capability is unavailable");
+      if(!api)throw new Error("Workspace resolver unavailable");
       const authority=await api.resolve({projectId:p,workspaceId});
       const target=authority.workspace;
       if(authority.project.id!==p||target.projectId!==p||target.id!==workspaceId||

@@ -1393,6 +1393,7 @@ overlay.onclose = () => {
 };
 
 const tipMap = {
+  "#homeOverview": ["案件の概況を開閉（モデル呼び出しなし）", "Toggle project overview without a model call"],
   "#home": ["全プロジェクトのチャットと通知", "Workspace chat and inbox"],
   "#editDag, #manageDag": [
     "未着手の手順を変更、並行案を比較・採用",
@@ -1405,7 +1406,11 @@ const tipMap = {
   "#backDAG": ["現在のタスクへ戻る", "Return to current task"],
   "#toggleInbox": ["全体の通知を開く", "All notifications"],
   "#closeInbox": ["チャットに戻る", "Back to chat"],
-  "#hubForm button": ["依頼を送る", "Send request"],
+  "#localPreview": [
+    "画像・動画・音声を選択するか、入力欄に貼り付けて端末内で確認します。モデルには送信しません。",
+    "Choose or paste images, video or audio in the message box for local preview only.",
+  ],
+  "#hubForm .primary": ["依頼を送る", "Send request"],
   "#hubInput": [
     "プロジェクト名を指定。改行で複数の依頼を分けます",
     "Name a project. Use one line per request.",
@@ -1617,7 +1622,69 @@ function showHome(open = true) {
     if (page === 2 && fit) fitGraph();
   }
 }
-function hubMessage(text, user = false) {
+function artifactControl(project, path, lang) {
+  const container = document.createElement("div");
+  const button = document.createElement("button");
+  button.type = "button";
+  const ja = lang === "ja";
+  button.textContent = (ja ? "プレビュー" : "Preview") + " · " + project + " @ HEAD · " + path;
+  button.style.whiteSpace = "normal";
+  const status = document.createElement("small");
+  status.setAttribute("role", "status");
+  container.append(button, status);
+  button.onclick = async () => {
+    button.disabled = true;
+    status.textContent = ja ? "読み込み中…" : "Loading…";
+    try {
+      const res = await fetch("/api/project-media", {
+        method: "POST",
+        headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
+        body: JSON.stringify({ project, path }),
+      });
+      if (!res.ok) throw Error();
+      const commit = res.headers.get("x-artifact-commit");
+      const file = new File([await res.blob()], path, {type: MicromanagerRenderer.mediaType(path)});
+      const node = MicromanagerRenderer.previewFile(file, lang);
+      status.textContent = project + " @ " + commit.slice(0,12);
+      node.addEventListener("preview-close", () => {
+        status.textContent = "";
+        button.disabled = false;
+      }, {once:true});
+      container.append(node);
+    } catch {
+      status.textContent = ja ? "HEAD にある16 MiB以下の対応ファイルのみ表示できます。" :
+        "Preview unavailable. Check HEAD, file type and the 16 MiB limit.";
+      button.disabled = false;
+    }
+  };
+  return container;
+}
+function rendererHost(project, workflowId) {
+  const lang = $("lang").value;
+  return {
+    diagrams: true, lang, project, workflowId,
+    snapshot: () => ({ projects: snapshot.projects, at: snapshotAt }),
+    refresh,
+    usage: () => api("home.usage", {project, workflowId}),
+    mediaControl: project ? path => artifactControl(project, path, lang) : undefined,
+  };
+}
+function richMessage(text, project) {
+  // Raw worker reports keep the existing markdown and media controls.
+  return MicromanagerRenderer.renderMessage(text, rendererHost(project));
+}
+function homeMessage(text, project, workflowId) {
+  return MicromanagerRenderer.renderHomeMessage(text, rendererHost(project, workflowId));
+}
+function appendToChat(row) {
+  hubChat.append(row);
+  hubChat.scrollTop = hubChat.scrollHeight;
+  // Leave the takeaway and view selector visible for tall status replies.
+  if (row.offsetHeight > hubChat.clientHeight && row.querySelector(".mm-board")) {
+    hubChat.scrollTop += row.getBoundingClientRect().top - hubChat.getBoundingClientRect().top;
+  }
+}
+function hubMessage(text, user = false, rich = false, project) {
   const row = document.createElement("div");
   row.className = "msg" + (user ? " you" : "");
   row.innerHTML =
@@ -1631,9 +1698,9 @@ function hubMessage(text, user = false) {
     "</b><time>" +
     new Date().toLocaleTimeString("en-GB") +
     "</time></div><p></p></div>";
-  row.querySelector("p").textContent = text;
-  hubChat.append(row);
-  hubChat.scrollTop = hubChat.scrollHeight;
+  if (rich) row.querySelector("p").replaceWith(homeMessage(text, project));
+  else row.querySelector("p").textContent = text;
+  appendToChat(row);
   return row.lastElementChild;
 }
 
@@ -1644,6 +1711,7 @@ const scopes = new Map(),
   conversations = new Map(),
   pending = (t) => t.approvals.filter((a) => a.state === "pending");
 let snapshot,
+  snapshotAt,
   initial,
   specs,
   current = "",
@@ -2335,6 +2403,15 @@ $("draftDays").onchange = async (e) => {
 };
 
 const homeProfile = () => snapshot.profiles[current] ?? snapshot.defaultProfile;
+const overviewToggle = $("homeOverview"), homeDisplay = $("homeDisplay");
+function showOverview(show) {
+  overviewToggle.setAttribute("aria-expanded", String(show));
+  homeDisplay.replaceChildren();
+  if (!show) return;
+  homeDisplay.append(MicromanagerRenderer.renderOverview(rendererHost(current)));
+  appendToChat(homeDisplay);
+}
+overviewToggle.onclick = () => showOverview(!homeDisplay.childElementCount);
 function showHomeModel() {
   const { home, models } = homeProfile();
   $("model").textContent =
@@ -2346,6 +2423,7 @@ function choices() {
   if (homeKey !== key) {
     homeKey = key;
     hubInput.value = drafts.get(key)?.value?.text || "";
+    if (homeDisplay.childElementCount) showOverview(true);
   }
   $("project").replaceChildren(
     ...snapshot.projects.map((p) => new Option(p.id, p.id)),
@@ -2401,8 +2479,10 @@ function readOverview() {
 }
 function applyOverview(data) {
   const key = JSON.stringify(data);
+  snapshotAt = Date.now();
   if (key === previous) return;
   snapshot = data;
+  overviewToggle.disabled = false;
   current = current || data.projects[0]?.id || "";
   for (const p of data.projects)
     for (const t of p.tasks) {
@@ -2569,8 +2649,8 @@ async function showLaunch(response) {
   hubChat.scrollTop = hubChat.scrollHeight;
 }
 
-function preview(result, manual = false, restoredBatch) {
-  const box = hubMessage(result.message);
+function preview(result, manual = false, restoredBatch, project) {
+  const box = hubMessage(result.message, false, true, project);
   if (!result.tasks.length) return;
   const batch = restoredBatch || "b" + crypto.randomUUID().slice(0, 12);
   const key = "plan/" + batch;
@@ -2782,8 +2862,32 @@ $("manual").onclick = () => {
   );
 };
 const autoStart=$("autoStart"),autoFollow=$("autoFollow");
+$("localPreview").onclick = () => $("previewFile").click();
+$("previewFile").onchange = (event) => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (file) showLocalPreview(file);
+};
+hubInput.addEventListener("paste", (event) => {
+  const files = event.clipboardData?.files;
+  if (!files?.length) return;
+  // Clipboard file names, paths and HTML must not become draft or model text.
+  event.preventDefault();
+  for (const file of files) showLocalPreview(file);
+});
+function showLocalPreview(file) {
+  const lang = $("lang").value;
+  const node = MicromanagerRenderer.previewFile(file, lang);
+  const row = hubMessage(lang === "ja" ? "端末内のプレビュー・送信なし" : "Local preview · not sent", true);
+  node.addEventListener("preview-close", () => row.parentElement.remove(), { once: true });
+  row.append(node);
+  hubChat.scrollTop = hubChat.scrollHeight;
+}
 function launchOptions(){
  const ja=$("lang").value==="ja";
+ $("homeOverviewLabel").textContent=ja?"概況":"Overview";
+ $("localPreview").textContent=ja?"プレビュー":"Preview";
+ $("localPreview").title=ja?"画像・音声・動画を端末内で表示（送信なし）":"Preview local images, audio or video without uploading";
  $("autoLabel").textContent=ja?"新規DAGを自動承認して開始":"Approve and start new DAGs automatically";
  $("autoFollowLabel").textContent=ja?"Homeの自動報告（API料金が発生する場合あり）":"Home updates (may incur charges)";
  $("autoFollowOption").style.display=autoStart.checked?"":"none";
@@ -2797,6 +2901,9 @@ for(const toggle of [autoStart,autoFollow]){
  };
 }
 $("lang").addEventListener("change",launchOptions);
+$("lang").addEventListener("change", () => {
+  if (homeDisplay.childElementCount) showOverview(true);
+});
 launchOptions();
 $("hubForm").onsubmit = async (e) => {
   e.preventDefault();
@@ -2806,6 +2913,7 @@ $("hubForm").onsubmit = async (e) => {
   if (window.routeHomeChoice?.(text)) return;
   // Bind the reply to the project and model route selected at send time.
   const { routing } = homeProfile();
+  const originProject = current;
   const conversation = conversations.get(key);
   const context = conversation && conversation.routing === routing ? conversation.turns : [];
   hubInput.readOnly = true;
@@ -2831,9 +2939,9 @@ $("hubForm").onsubmit = async (e) => {
       ],
     });
     if(r.launch){
-      hubMessage(r.message);
+      hubMessage(r.message, false, true, originProject);
       await showLaunch(r.launch);
-    }else preview(r);
+    }else preview(r, false, undefined, originProject);
     if (key === homeKey) {
       hubInput.value = "";
       clearEvidence();

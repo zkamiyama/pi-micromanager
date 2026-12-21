@@ -4,7 +4,7 @@ import {randomUUID} from "node:crypto";
 import {mkdirSync} from "node:fs";
 import {dirname} from "node:path";
 import {DatabaseSync} from "node:sqlite";
-import type {PiWebHostWorkspacesV1} from "@jmfederico/pi-web/server-plugin-api";
+import type {WorkspaceResolver} from "../host/contract.js";
 import type {WorkflowStore} from "../core/store.js";
 import type {AgentRegistry,AgentBinding} from "../runtime/registry.js";
 import type {AutopilotLedger} from "./ledger.js";
@@ -19,7 +19,7 @@ export interface IntegrationPreview {
 interface IntegrationRow extends IntegrationPreview {scope:string}
 interface IntegrationOptions {
   path:string;host:GitHost;workflows:WorkflowStore;agents:AgentRegistry;
-  ledger:AutopilotLedger;workspaces():PiWebHostWorkspacesV1|undefined;
+  ledger:AutopilotLedger;workspaces():WorkspaceResolver|undefined;
 }
 const PREVIEW_TTL=10*60*1000;
 const ROWS="id,scope,workflow_id AS workflowId,task_id AS taskId,"+
@@ -76,7 +76,7 @@ export class IntegrationVerifier {
     if(source.workspaceId===targetWorkspaceId||implementerWorkspace===targetWorkspaceId)
       throw new Error("Source implementation/QC Worktree is not proof of integration into another Workspace");
     const provider=this.options.workspaces();
-    if(!provider)throw new Error("Public PI WEB Workspaces capability is not ready");
+    if(!provider)throw new Error("Workspace resolver is not ready");
     const authority=await provider.resolve({projectId,workspaceId:targetWorkspaceId});
     const target=authority.workspace;
     if(authority.project.id!==projectId||target.id!==targetWorkspaceId||
@@ -85,7 +85,7 @@ export class IntegrationVerifier {
     // The target must be an actual Git Worktree, but can be main (read-only
     // validation of an integration performed by the operator outside MAMC).
     if(target.provider?.metadata?.isGitWorktree!==true)
-      throw new Error("Target must be an existing PI WEB Git workspace");
+      throw new Error("Target must be an existing Git workspace");
     if(this.options.agents.hasUnsealedWorkspace(projectId,targetWorkspaceId))
       throw new Error("Target has an active or unsealed Pi Run");
     const head=await requireCleanGit(this.options.host,target.path);

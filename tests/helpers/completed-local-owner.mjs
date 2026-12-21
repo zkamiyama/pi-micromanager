@@ -42,7 +42,7 @@ export async function completedLocalOwner({autoReclaimWorktrees=false}={}){
   await x.peer('auto.integration.confirm',{previewId:integration.id});
   assert.equal(faux.state.callCount,4);
   // Preserve the live accessor: spreading x alone freezes the original instance.
-  return {...x,plan,faux,get plugin(){return x.plugin;},setFault(f){fault=f;},
+  return {...x,plan,faux,get runtime(){return x.runtime;},setFault(f){fault=f;},
    async close(){try{await x.close();}finally{ModelRuntime.create=previous;}}};
  }catch(error){try{await x.close();}finally{ModelRuntime.create=previous;}throw error;}
 }

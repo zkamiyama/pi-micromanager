@@ -1,4 +1,4 @@
-/** Public PI WEB Host API adapter for the deterministic Autopilot engine. */
+/** Host execution adapter for the deterministic Autopilot engine. */
 import { internalRunId,sessionDisplayName } from "../core/identifiers.js";
 import { randomUUID,createHash } from "node:crypto";
 import {capturePrivateFailure} from "./private-test-diagnostics.js";
@@ -8,9 +8,9 @@ import {requireCleanGit} from "./git.js";
 import {testInvocation,assertTestEnvironment} from "./test-execution.js";
 import { resolve } from "node:path";
 import type {
-  ServerPluginActivationContext, PiWebHostPiSessionsV1,
-  PiWebHostWorkspacesV1,
-} from "@jmfederico/pi-web/server-plugin-api";
+  HostContext, HostSessions,
+  WorkspaceResolver,
+} from "../host/contract.js";
 import type { WorkflowStore } from "../core/store.js";
 import {automaticTaskContract,type TaskState,type WorkflowInstance} from "../core/workflow.js";
 import type { AgentBinding, AgentRegistry, Reservation, Seat } from "../runtime/registry.js";
@@ -21,7 +21,7 @@ import type { AgentRuntime, AutopilotLedger } from "./ledger.js";
 import type { ExecutorPort, LaunchJob } from "./engine.js";
 import { finalMergeShas } from "./final-sources.js";
 
-// Prevent Git environment inherited from a Pi/PI WEB host from redirecting
+// Prevent Git environment inherited from a Pi host from redirecting
 // commands to an unrelated repository, index, or object store.
 const GIT_ENV_KEYS=[
   "GIT_ALTERNATE_OBJECT_DIRECTORIES","GIT_COMMON_DIR","GIT_DIR",
@@ -29,16 +29,15 @@ const GIT_ENV_KEYS=[
   "GIT_QUARANTINE_PATH","GIT_WORK_TREE",
 ];
 export interface HostPortOptions {
-  host:ServerPluginActivationContext;
+  host:HostContext;
   workflows:WorkflowStore;
   agents:AgentRegistry;
   ledger?:AutopilotLedger;
-  /** Production routes new Workflows to Durable; legacy fixtures and
-   * persisted pi-web profiles keep the host-native session path. */
+  /** Studio requires Durable. Only isolated fixtures supply a native transport. */
   durable?:DurableRunHost;
   getRuntime?(p:string,o:string,w:string):AgentRuntime;
-  getSessions():PiWebHostPiSessionsV1|undefined;
-  getWorkspaces():PiWebHostWorkspacesV1|undefined;
+  getSessions():HostSessions|undefined;
+  getWorkspaces():WorkspaceResolver|undefined;
   probe(binding:AgentBinding):Promise<{bridge:PiSessionBridge;status:string}>;
   validateRun(task:TaskState,seat:Seat):string;
   replaySettledReport(binding:AgentBinding):Promise<void>;
@@ -87,7 +86,7 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
   }
   async function workspace(projectId:string,workspaceId:string){
     const api=options.getWorkspaces();
-    if(!api)throw new Error("PI WEB workspaces capability unavailable");
+    if(!api)throw new Error("Workspace resolver unavailable");
     const authority=await api.resolve({projectId,workspaceId});
     if(authority.project.id!==projectId||authority.workspace.projectId!==projectId||
       authority.workspace.id!==workspaceId)throw new Error("Workspace authority mismatch");
@@ -107,10 +106,10 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
   async function linkedWorktree(projectId:string,workspaceId:string){
     const w=await workspace(projectId,workspaceId);
     if(w.isMain||w.provider?.metadata?.isGitWorktree!==true)
-      throw new Error("Automatic code execution requires an existing linked, isolated PI WEB Git worktree");
+      throw new Error("Automatic code execution requires an existing linked, isolated Git worktree");
     const root=await gitRead(w.path,["rev-parse","--show-toplevel"]);
     if(resolve(root)!==resolve(w.path))
-      throw new Error("Git root does not match the resolved PI WEB linked worktree");
+      throw new Error("Git root does not match the resolved linked worktree");
     return w;
   }
   return {
@@ -206,13 +205,13 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
           cwd:executablePath,prompt:job.prompt,assertAdmitted:admitted});
       }
       const sessions=options.getSessions();
-      if(!sessions)throw new Error("PI WEB native Pi sessions capability unavailable");
+      if(!sessions)throw new Error("Native Pi sessions unavailable");
       notify(agents.reserve(reservation));
       // Any uncertain sessions.create response intentionally leaves this durable
       // reservation untouched; operator reconciliation is required.
       admitted();
       const created=await sessions.create({projectId:job.projectId,workspaceId:job.workspaceId});
-      // Preserve the exact Session identity even if the plugin was revoked
+      // Preserve the exact Session identity even if the host was stopped
       // during the non-atomic host creation response. Never send a new prompt
       // when shutdown is already in progress.
       let binding=agents.assign(reservation,created.sessionId);

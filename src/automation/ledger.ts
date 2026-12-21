@@ -20,7 +20,7 @@ export interface PublicationConfig {
   draft:true;
 }
 export interface FinalizationConfig {
-  /** Real PI WEB ID, or "auto" until opted-in provisioning resolves it. */
+  /** Resolved workspace ID, or "auto" until opted-in provisioning resolves it. */
   workspaceId:string;
   /** End-to-end YOLO: promote Draft PR to ready and use GitHub auto-merge. */
   autoMerge:boolean;
@@ -48,7 +48,7 @@ export interface AutopilotConfig {
   maxConcurrentRuns?:number;
   /** Cap opt-in managed Worktree creation before any Git mutation. */
   maxManagedWorktrees?:number;
-  /** Existing PI WEB linked, isolated worktree per implementation Task. */
+  /** Existing isolated Git worktree per implementation Task. */
   workspaces:Record<string,string>;
   /** An optional independent prelinked read-only QC snapshot workspace, per Task. */
   reviewWorkspaces?:Record<string,string>;
@@ -260,8 +260,8 @@ export class AutopilotLedger {
       this.db.exec("ALTER TABLE autopilots ADD COLUMN generation INTEGER NOT NULL DEFAULT 0");
   }
   close():void{this.db.close();}
-  /** Pre-Durable configurations remain on native PI WEB Sessions,
-   * including currently running Workflows after a daemon upgrade. */
+  /** Preserve the original runtime of pre-Durable records so Studio can reject
+   * unsupported configurations before restoring work. */
   private persisted(raw:unknown):AutopilotConfig{
     const value=object(raw);
     return parseAutopilotConfig(value.runtime===undefined?

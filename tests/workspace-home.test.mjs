@@ -30,7 +30,7 @@ async function setup(t, follow = true) {
     workspace(
       config,
       () => {},
-      async (_cfg, input, tool, _system, model) => {
+      async (_cfg, input, tool, system, model) => {
         if (!tool)
           return {
             message: "Two tasks",
@@ -49,7 +49,7 @@ async function setup(t, follow = true) {
               ],
             })),
           };
-        calls.push({ input, tool, model });
+        calls.push({ input, tool, model, system });
         return reply();
       },
     );
@@ -121,8 +121,12 @@ test("Home routes by original request, project and question, with one paid brief
   ]);
   assert.deepEqual(first, second);
   assert.equal(x.calls.length, 1);
-  const { tool, input, model } = x.calls[0];
+  const { tool, input, model, system } = x.calls[0];
   assert.equal(tool.name, "home_update");
+  assert.match(system, /Markdown table/i);
+  assert.match(system, /```mermaid/);
+  assert.match(system, /```openui/);
+  assert.match(system, /!\[.+?\]\(<artifacts\/.+?>\)/);
   assert.equal(model.model, "faux-1");
   assert.equal(input.originalRequest, "Check both readers");
   assert.equal(input.approvedGoal, "Verify alpha");
@@ -132,6 +136,10 @@ test("Home routes by original request, project and question, with one paid brief
   await x.restart();
   assert.deepEqual(await x.call("home.brief", a), first);
   assert.equal(x.calls.length, 1);
+  const message = "Review first.\n\n| Choice | Effect |\n| --- | --- |\n| Decline | Pause |\n\n```openui\nroot = Home([DAGProgress()])\n```";
+  x.setReply(() => ({ message, recommend: "none" }));
+  assert.equal((await x.call("home.ask", { ...a, text: "Compare my options" })).message, message);
+  assert.equal(x.calls[1].system, system);
   await assert.rejects(
     x.call("home.decide", { ...b, id: a.id, choice: "approved" }),
     /changed/,

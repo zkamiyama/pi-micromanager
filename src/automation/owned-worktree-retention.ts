@@ -4,7 +4,7 @@ import {createHash,randomUUID} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import {existsSync,lstatSync,realpathSync,readdirSync} from "node:fs";
 import {join,resolve} from "node:path";
-import type {PiWebHostWorkspacesV1} from "@jmfederico/pi-web/server-plugin-api";
+import type {WorkspaceResolver} from "../host/contract.js";
 import type {WorkflowStore} from "../core/store.js";
 import type {AgentRegistry} from "../runtime/registry.js";
 import {managedBranch} from "../core/identifiers.js";
@@ -20,7 +20,7 @@ export interface WorktreeRetirement {
 interface Row extends WorktreeRetirement {scope:string;path:string;repoRoot:string;inode:string;manifest:string}
 interface Options {
  dataDirectory:string;host:GitHost;workflows:WorkflowStore;agents:AgentRegistry;ledger:AutopilotLedger;
- provisioner:ManagedWorktreeProvisioner;workspaces():PiWebHostWorkspacesV1|undefined;
+ provisioner:ManagedWorktreeProvisioner;workspaces():WorkspaceResolver|undefined;
  protected(p:string,o:string,w:string):boolean;
  /** Joins only owned successful Runs and exports their public projections. */
  prepareRuns(p:string,o:string,w:string,check?:()=>void):Promise<void>;

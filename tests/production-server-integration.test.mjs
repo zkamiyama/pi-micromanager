@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdirSync,symlinkSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
-import serverPlugin from '../dist/pi-web/server.js';
+import {openControlPlane} from '../dist/host/secure-control.js';
 import {acquireStateOwner} from '../dist/security/state-owner.js';
 import {AutopilotLedger} from '../dist/automation/ledger.js';
 import {fixture,workflow,configuration} from './helpers/production-server-fixture.mjs';
@@ -44,8 +44,8 @@ test('#79 public server: reject managed parent; allow only an exact managed leaf
 });
 test('#79 public activation: persisted production marker cannot be opened in compatibility mode',async()=>{
   const x=fixture();try{
-    await x.activate();await x.plugin.dispose(new AbortController().signal);
-    await assert.rejects(serverPlugin.activate({...x.host,settings:{}}),/implicit downgrade/);
+    await x.activate();await x.runtime.dispose();
+    await assert.rejects(openControlPlane({...x.host,settings:{}},{workspaces:x.workspaces}),/implicit downgrade/);
   }finally{await x.close();}
 });
 for(const scenario of ['pause','reconfigure','owner-loss']){
@@ -72,7 +72,7 @@ for(const scenario of ['pause','reconfigure','owner-loss']){
         x.releasePreflight();
         await rejected;
         if(scenario==='owner-loss'){
-          await x.plugin.dispose(new AbortController().signal);
+          await x.runtime.dispose();
           const successor=await acquireStateOwner(x.state);
           try{successor.assertHeld();}finally{await successor.release();}
         }
@@ -123,7 +123,7 @@ test('S05 public startup rejects persisted enabled compatibility config before s
  const x=fixture();
  try{
   await x.activate();await x.peer('create',workflow);
-  await x.plugin.dispose(new AbortController().signal);
+  await x.runtime.dispose();
   const db=new AutopilotLedger(join(x.state,'autopilot.sqlite'));
   try{
    db.save('p','orchestra','wf',{...configuration,runtime:'pi-web',
@@ -132,4 +132,55 @@ test('S05 public startup rejects persisted enabled compatibility config before s
   }finally{db.close();}
   await assert.rejects(x.activate(),/Production requires/);
  }finally{await x.close();}
+});
+
+test('Studio starts without native sessions and refuses an injected transport before recovery',async()=>{
+  const x=fixture();
+  try{
+    const unexpected=async()=>assert.fail('Production must never call a native session transport');
+    const options={workspaces:x.workspaces,sessions:{create:unexpected},events:{connect:unexpected}};
+    await assert.rejects(openControlPlane(x.host,options),/forbidden/);
+    // A rejected startup releases its lock before another open is admitted.
+    await x.activate();
+    assert.deepEqual(await x.peer('list',null),[]);
+    assert.equal(x.calls.length,0);
+  }finally{await x.close();}
+});
+
+test('Local requests and activity subscriptions enforce scope, cancellation and shutdown',async()=>{
+  const x=fixture();
+  try{
+    const runtime=await x.activate();
+    const stop=new AbortController();
+    const context={
+      project:{id:'p',path:x.project,name:'Test project'},
+      workspace:{id:'orchestra',projectId:'p',path:x.project,isMain:true},
+      signal:stop.signal,send:()=>assert.fail('No activity expected'),
+    };
+    const foreign={...context,workspace:{...context.workspace,projectId:'other'}};
+    assert.throws(()=>runtime.watchActivity(foreign),/scope/);
+    await assert.rejects(runtime.request({...foreign,operation:'list',input:null}),/scope/);
+    const unsubscribe=runtime.watchActivity(context);
+    stop.abort();
+    unsubscribe();
+    assert.throws(()=>runtime.watchActivity(context),/abort/i);
+    await Promise.all([runtime.dispose(),runtime.dispose()]);
+    assert.throws(()=>runtime.watchActivity({...context,signal:x.lifetime.signal}),/stopping/);
+  }finally{await x.close();}
+});
+
+test('Managed worktree lookup rejects a stale workspace before invoking Git',async()=>{
+  const x=fixture();
+  try{
+    const resolve=x.workspaces.resolve;
+    x.workspaces.resolve=async selection=>{
+      const result=await resolve(selection);
+      return {...result,workspace:{...result.workspace,id:'wrong-workspace'}};
+    };
+    await x.activate();
+    await x.peer('create',workflow);
+    await x.peer('auto.configure',{workflowId:'wf',config:configuration});
+    await assert.rejects(x.peer('auto.worktree.preview',{workflowId:'wf',taskId:'task'}),/authority/);
+    assert.equal(x.calls.length,0);
+  }finally{await x.close();}
 });

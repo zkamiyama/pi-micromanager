@@ -69,7 +69,7 @@ test('#87 capacity limits survive activation while uncertain Run reservations an
   ledger.reserve(key,'synthetic',{...DEFAULT_LIMITS,maxConcurrentRuns:1},Date.now());
   ledger.finish(key,'uncertain');ledger.close();
   writeFileSync(join(x.state,'synthetic-pressure'),Buffer.alloc(4*MB));
-  await x.plugin.dispose(new AbortController().signal);await x.activate();
+  await x.runtime.dispose();await x.activate();
   assert.equal((await x.peer('security.capacity',null)).reason,'state-limit');
   const reopened=new RunSafetyLedger(path);
   try{

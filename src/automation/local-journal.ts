@@ -2,7 +2,7 @@
 import {createHash} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import {join} from "node:path";
-import type {PiWebHostWorkspacesV1} from "@jmfederico/pi-web/server-plugin-api";
+import type {WorkspaceResolver} from "../host/contract.js";
 import type {WorkflowStore} from "../core/store.js";
 import type {AgentBinding,AgentRegistry} from "../runtime/registry.js";
 import {isDurableSession} from "../runtime/durable-runner.js";
@@ -14,7 +14,7 @@ import {gitValue,requireCleanGit,type GitHost} from "./git.js";
 
 interface Options {
   dataDirectory:string;workflows:WorkflowStore;agents:AgentRegistry;ledger:AutopilotLedger;
-  host:GitHost;policy:ArtifactPolicy;workspaces():PiWebHostWorkspacesV1|undefined;
+  host:GitHost;policy:ArtifactPolicy;workspaces():WorkspaceResolver|undefined;
   externallyPinned(p:string,o:string,w:string):boolean;
   retirementPending?(p:string,o:string,w:string):boolean;
 }

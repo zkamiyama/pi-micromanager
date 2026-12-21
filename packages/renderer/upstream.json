@@ -1,0 +1,11 @@
+{
+  "repository": "https://github.com/jmfederico/pi-web.git",
+  "tag": "v1.202610.3",
+  "commit": "29f0ace6d955a458a947bb0f03673fa069afb8da",
+  "files": {
+    "LICENSE": "26db08d8486f1532848a8cacefc5d88fb58cdc74",
+    "pi-web-plugins/files/workspaceMarkdown.ts": "42e25cf03fb70e5a5384908b3d5e4d83251cb132",
+    "pi-web-plugins/mermaid/mermaid-engine.ts": "fe22fa897bfa1c60d81eef75590da6c55b3502f2",
+    "src/client/src/formatting/contentRendering.ts": "b8ed5938837d31b098cfefec2cf9501536c38828"
+  }
+}

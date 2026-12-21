@@ -1,27 +1,27 @@
 # Install and run Studio
 
-These steps target [v0.1.0-alpha.6](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.6). Studio runs locally for one owner. It can run without a PI WEB server. For the separate plugin, see [Development](../README.md#development).
+Studio runs locally for one owner. The ZIP includes the offline simulation. For live projects, follow **Run Studio locally** and **Start a live workspace**. Keep any PI WEB state directory separate.
 
 ## Open the offline demo
 
-Download both [pi-micromanager-0.1.0-alpha.6.zip](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.6/pi-micromanager-0.1.0-alpha.6.zip) and [SHA256SUMS](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.6/SHA256SUMS) into one directory. The built ZIP contains the demo. GitHub's automatic source archives require a build.
+Download both [pi-micromanager-0.1.0-alpha.7.zip](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.7/pi-micromanager-0.1.0-alpha.7.zip) and [SHA256SUMS](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.7/SHA256SUMS) into one directory. The built ZIP contains the demo. GitHub's automatic source archives require a build.
 
 On Linux or WSL, run these commands in the download directory. Continue only if the checksum prints **OK**.
 
 ```sh
 sha256sum -c SHA256SUMS
-unzip pi-micromanager-0.1.0-alpha.6.zip
-cd pi-micromanager-0.1.0-alpha.6
+unzip pi-micromanager-0.1.0-alpha.7.zip
+cd pi-micromanager-0.1.0-alpha.7
 ```
 
 Open `dist/micromanager-demo.html` in a browser. Choose **作業を開始**, **テスト合格**, then **QC 合格**. Inspect the graph in **Workflow** and the event in **Journal**. Everything is simulated. Reloading clears the demo.
 
 ## Run Studio locally
 
-Use Linux or WSL 2 with Node.js 22.19 or later and npm. Under WSL keep the installation and projects in the Linux filesystem under your home directory. If you already extracted the ZIP there, skip the clone.
+Use Linux or WSL 2 with Node.js 22.19 or later and npm. Under WSL keep the installation and projects in the Linux filesystem under your home directory. If you are in a source checkout, skip the clone. The ZIP and tag below reproduce alpha.7.
 
 ```sh
-git clone --branch v0.1.0-alpha.6 https://github.com/zkamiyama/pi-micromanager.git
+git clone --branch v0.1.0-alpha.7 https://github.com/zkamiyama/pi-micromanager.git
 cd pi-micromanager
 ```
 
@@ -30,10 +30,12 @@ Run the remaining commands from the directory containing `package.json`.
 ```sh
 node --version
 npm --version
-npm ci
+OPENUI_TELEMETRY_DISABLED=1 npm ci
 npm run build
 npm run studio
 ```
+
+The environment variable disables OpenUI's install telemetry even on older npm versions. The browser uses the local parser without an OpenUI account.
 
 Look for **Studio demo**. Open the whole terminal URL, including the fragment after `#`. Keep it private. This single-project simulation needs no account. To generate the portable HTML from source, run `npm run demo:html` after building.
 
@@ -144,7 +146,7 @@ Before stopping, check for running tasks and save any drafts. Press **Ctrl+C** a
 | Symptom | What to check |
 | --- | --- |
 | Home is missing | Check for **Studio workspace**. Pass the JSON path after `--` and use the plural `projects` field. |
-| A module under dist is missing | Run `npm ci` and `npm run build` in the Studio directory. |
+| A module under dist is missing | Run `OPENUI_TELEMETRY_DISABLED=1 npm ci` and `npm run build` in the Studio directory. |
 | The browser rejects the URL | Copy the entire current URL including the fragment. Avoid sharing it in logs or screenshots. |
 | Private directory error | Use owner-only directories (0700) for state and creation. Avoid symlinks and shared mounts. |
 | Unsafe host model credential source | Check that your private Pi file is owned by you, has mode 0600, has no links and lives outside all managed paths. Its parent must be private against writes by others. |

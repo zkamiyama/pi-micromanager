@@ -5,7 +5,7 @@ import {DatabaseSync} from "node:sqlite";
 import {dirname,join,resolve,sep} from "node:path";
 import {mkdirSync,existsSync,lstatSync,realpathSync,
   readFileSync,writeFileSync} from "node:fs";
-import type {PiWebHostWorkspacesV1} from "@jmfederico/pi-web/server-plugin-api";
+import type {WorkspaceResolver} from "../host/contract.js";
 import type {WorkflowStore,} from "../core/store.js";
 import type {AgentRegistry} from "../runtime/registry.js";
 import type {AutopilotLedger} from "./ledger.js";
@@ -28,7 +28,7 @@ interface AdrRow extends AdrDraft{scope:string;target_path:string;created_at:str
 interface AdrOptions {
   path:string;workflows:WorkflowStore;agents:AgentRegistry;ledger:AutopilotLedger;
   screenshots:ScreenshotEvidence;host:GitHost;
-  workspaces():PiWebHostWorkspacesV1|undefined;
+  workspaces():WorkspaceResolver|undefined;
 }
 const FIELDS="id,scope,workflow_id AS workflowId,target_workspace_id AS targetWorkspaceId,"+
   "filename,target_head AS targetHead,workflow_revision AS workflowRevision,"+
@@ -144,13 +144,13 @@ export class AdrPromotion {
         .includes(workspaceId))
       throw new Error("ADR review target must be separate from implementation/QC Worktrees");
     const api=this.opt.workspaces();
-    if(!api)throw new Error("PI WEB Workspace capability unavailable");
+    if(!api)throw new Error("Workspace resolver unavailable");
     const result=await api.resolve({projectId:p,workspaceId});
     const workspace=result.workspace;
     if(result.project.id!==p||workspace.projectId!==p||
       workspace.id!==workspaceId||workspace.isMain||
       workspace.provider?.metadata?.isGitWorktree!==true)
-      throw new Error("ADRs can only be staged in a linked non-main PI WEB Git Worktree");
+      throw new Error("ADRs can only be staged in a linked non-main Git Worktree");
     if(this.opt.agents.hasUnsealedWorkspace(p,workspaceId))
       throw new Error("Target ADR Git Worktree is leased by an unfinished Pi Run");
     const head=await requireCleanGit(this.opt.host,workspace.path);

@@ -26,7 +26,7 @@ test('local-owner public server: lost successful Git removal response stays unce
   assert.equal(lost,true);assert.equal(existsSync(x.plan.path),false);assert.equal(removals(x),1);
   const persisted=await x.peer('auto.maintenance.preview',{workflowId:'wf'});
   assert.equal(persisted.worktrees.find(r=>r.id===proposal.id).state,'uncertain');
-  x.setFault(undefined);await x.plugin.dispose(new AbortController().signal);await x.activate();
+  x.setFault(undefined);await x.runtime.dispose();await x.activate();
   assert.equal((await retire(x,proposal)).phase,'blocked','Original failed receipt is returned without replay');
   assert.equal(removals(x),1);assert.equal(x.faux.state.callCount,4);
   const agents=new AgentRegistry(join(x.state,'agents.sqlite'));
@@ -74,7 +74,7 @@ test('local-owner public server: a caller cannot confirm another Orchestra retir
  {timeout:35000},async()=>{
  const x=await completedLocalOwner();try{
   const proposal=await preview(x);
-  await assert.rejects(x.plugin.peer.request({operation:'auto.worktree.retire.confirm',input:{previewId:proposal.id},signal:new AbortController().signal,
+  await assert.rejects(x.runtime.request({operation:'auto.worktree.retire.confirm',input:{previewId:proposal.id},signal:new AbortController().signal,
    project:{id:'p',name:'Fixture',path:x.project},workspace:{id:'other-orchestra',projectId:'p',path:x.project,isMain:true}}),/scope/);
   assert.equal(removals(x),0);assert.equal(existsSync(x.plan.path),true);
  }finally{await x.close();}

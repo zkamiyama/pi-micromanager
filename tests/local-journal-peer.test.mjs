@@ -17,7 +17,7 @@ test('local Journal public server: image source, metadata-only listing and expli
    {...x.image,workflowId:'foreign'},{...x.image,base64:'not base64!'}])
    await assert.rejects(x.peer('auto.journal.local.import',input));
   const controller=new AbortController();
-  await assert.rejects(x.plugin.peer.request({operation:'auto.journal.local.read',input:{artifactId:artifact.id},signal:controller.signal,
+  await assert.rejects(x.runtime.request({operation:'auto.journal.local.read',input:{artifactId:artifact.id},signal:controller.signal,
    project:{id:'p',path:x.project,name:'Fixture'},workspace:{id:'other-orchestra',projectId:'p',path:x.project,isMain:true}}),/scope/);
  }finally{await x.close();}
 });
@@ -33,7 +33,7 @@ test('local Journal public server: active or unsealed Runs and an aborted reques
  const x=await localJournalFixture();try{
   await assert.rejects(x.peer('auto.worktree.retire.preview',{workflowId:'wf',taskId:'task'}),/retained|unfinished/i);
   const stop=new AbortController();stop.abort(new Error('Synthetic cancelled request'));
-  await assert.rejects(x.plugin.peer.request({operation:'auto.maintenance.run',input:{workflowId:'wf'},signal:stop.signal,
+  await assert.rejects(x.runtime.request({operation:'auto.maintenance.run',input:{workflowId:'wf'},signal:stop.signal,
    project:{id:'p',name:'Fixture',path:x.project},workspace:{id:'orchestra',projectId:'p',path:x.project,isMain:true}}));
  }finally{await x.close();}
 });

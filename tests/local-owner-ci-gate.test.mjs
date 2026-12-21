@@ -22,3 +22,10 @@ test('local CI gate manifests refer to explicit existing suites and cannot silen
   for(const file of suite.files)assert.equal(existsSync(new URL('../'+file,import.meta.url)),true,file);
  }
 });
+
+test('Studio acceptance includes the media boundary, real owner HTTP and sandboxed browser cases',()=>{
+ assert.ok(SUITES.contracts.files.includes('tests/project-media.test.mjs'));
+ assert.ok(SUITES.contracts.files.includes('tests/studio.test.mjs'));
+ assert.ok(SUITES.browser.files.includes('tests/local-owner-browser.required.mjs'));
+ assert.ok(SUITES.browser.minimum>=7);
+});

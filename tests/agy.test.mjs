@@ -91,6 +91,8 @@ test("Tool-free agy routes each Home follow-up through its reviewed response sch
 const args=process.argv;
 const fields=JSON.parse(args[args.indexOf("--json-schema")+1]).properties;
 const init={agent:args[args.indexOf("--agent")+1],tools:[],permission_mode:"request-review"};
+const prompt=require("node:fs").readFileSync(".agents/agents/"+init.agent+".md","utf8");
+if(prompt.includes("mermaid") !== Boolean(fields.message))process.exit(3);
 console.log(JSON.stringify({event:"init",init}));
 let data="";
 process.stdin.on("data",c=>data+=c);
