@@ -2,7 +2,7 @@
 
 Manage Pi agents across Git repositories, follow their work in a live graph and review changes before approving commits.
 
-**[Installation and first task](docs/INSTALL.md)** · [Download the alpha](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.6) · [Troubleshooting](docs/INSTALL.md#stop-restart-and-troubleshoot)
+**[Installation and first task](docs/INSTALL.md)** · [Download the alpha](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.7) · [Troubleshooting](docs/INSTALL.md#stop-restart-and-troubleshoot)
 
 | Goal | Start here |
 | --- | --- |
@@ -71,7 +71,7 @@ For real local work, follow [Studio setup and verification](docs/adr/0021-standa
 
 ## Home previews
 
-This checkout runs Studio independently. It no longer installs or registers a PI WEB plugin. The [alpha.6 release](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.6) predates this change. Use this source checkout for the new renderer. Keep any old plugin data separate.
+This checkout runs Studio independently. It no longer installs or registers a PI WEB plugin. The [alpha.6 release](https://github.com/zkamiyama/pi-micromanager/releases/tag/v0.1.0-alpha.6) predates this change. The new renderer ships with alpha.7. Keep any old plugin data separate.
 
 Select **Home → Overview** to check projects without calling a model. Use the tabs for DAG progress, current QC results, running agents and estimated costs. Select **Refresh status** to update the snapshot. Select **Load usage** for recorded execution costs. Home and Planner calls are excluded.
 

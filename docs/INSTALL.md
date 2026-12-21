@@ -1,27 +1,27 @@
 # Install and run Studio
 
-Studio runs locally for one owner. The offline ZIP below is the previous release. To use the [standalone renderer](adr/0032-independent-studio.md), run the commands in **Run Studio locally** from this source checkout. Never reuse a PI WEB state directory.
+Studio runs locally for one owner. The ZIP includes the offline simulation. For live projects, follow **Run Studio locally** and **Start a live workspace**. Keep any PI WEB state directory separate.
 
 ## Open the offline demo
 
-Download both [pi-micromanager-0.1.0-alpha.6.zip](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.6/pi-micromanager-0.1.0-alpha.6.zip) and [SHA256SUMS](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.6/SHA256SUMS) into one directory. The built ZIP contains the demo. GitHub's automatic source archives require a build.
+Download both [pi-micromanager-0.1.0-alpha.7.zip](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.7/pi-micromanager-0.1.0-alpha.7.zip) and [SHA256SUMS](https://github.com/zkamiyama/pi-micromanager/releases/download/v0.1.0-alpha.7/SHA256SUMS) into one directory. The built ZIP contains the demo. GitHub's automatic source archives require a build.
 
 On Linux or WSL, run these commands in the download directory. Continue only if the checksum prints **OK**.
 
 ```sh
 sha256sum -c SHA256SUMS
-unzip pi-micromanager-0.1.0-alpha.6.zip
-cd pi-micromanager-0.1.0-alpha.6
+unzip pi-micromanager-0.1.0-alpha.7.zip
+cd pi-micromanager-0.1.0-alpha.7
 ```
 
 Open `dist/micromanager-demo.html` in a browser. Choose **作業を開始**, **テスト合格**, then **QC 合格**. Inspect the graph in **Workflow** and the event in **Journal**. Everything is simulated. Reloading clears the demo.
 
 ## Run Studio locally
 
-Use Linux or WSL 2 with Node.js 22.19 or later and npm. Under WSL keep the installation and projects in the Linux filesystem under your home directory. If you are in a source checkout, skip the clone. The ZIP and tag below reproduce alpha.6.
+Use Linux or WSL 2 with Node.js 22.19 or later and npm. Under WSL keep the installation and projects in the Linux filesystem under your home directory. If you are in a source checkout, skip the clone. The ZIP and tag below reproduce alpha.7.
 
 ```sh
-git clone --branch v0.1.0-alpha.6 https://github.com/zkamiyama/pi-micromanager.git
+git clone --branch v0.1.0-alpha.7 https://github.com/zkamiyama/pi-micromanager.git
 cd pi-micromanager
 ```
 
