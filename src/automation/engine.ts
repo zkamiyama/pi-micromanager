@@ -7,8 +7,8 @@ import { AgentRegistry, type AgentBinding, type Seat } from "../runtime/registry
 import { StaleControlError, AutopilotLedger, type AutopilotConfig, type ModelProfile, type AutopilotRecord } from "./ledger.js";
 
 import {makeContract,protocol,type Contract} from "./quality.js";
-import { markFailure } from "./counsel.js";
 import {assertRecoveryJob,assertReviewIdentity,missingQc,recoveryJob,recoveryRunId} from "./report-recovery.js";
+import { checkedCounsel, counselRequest, markFailure, type CounselRequest, type CounselResult } from "./counsel.js";
 import { finalMergeShas } from "./final-sources.js";
 export type JobKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning";
 export interface LaunchJob {
@@ -52,6 +52,10 @@ export interface ExecutorPort {
    * admitting any Task that might otherwise start on stale source. */
   converge?(record:AutopilotRecord,workflow:WorkflowInstance):
     Promise<"acted"|"waiting"|"denied"|"none">;
+  /** Read-only advice for a single proved rework boundary. The host owns the
+   * durable claim and must persist a result before admission can continue. */
+  consult?(record:AutopilotRecord,workflow:WorkflowInstance,request:CounselRequest):Promise<CounselResult>;
+  counselResult?(record:AutopilotRecord,workflow:WorkflowInstance,request:CounselRequest):CounselResult|undefined;
   /** Authorize a modifying Pi attempt before opening its Session. */
   authorizeImplementation?(record:AutopilotRecord,workflow:WorkflowInstance,
     taskId:string,nextAttempt:number):"allow"|"ask"|"deny";
@@ -499,6 +503,27 @@ export class AutopilotEngine {
       const automatic=automaticTaskContract(current,current.tasks[next.taskId]!);
       if(automatic&&automatic.budget.deadline<=Date.now())throw new Error("Automatic diagnosis deadline exhausted; human review required");
       const nextAttempt=current.tasks[next.taskId]!.attempts+1;
+      const request=counselRequest(record,current.tasks[next.taskId]!,known,this.ledger,this.workflow);
+      if(request){
+        this.ledger.assertCurrent(record);
+        let stored=this.port.counselResult?.(record,current,request);
+        if(!stored){
+          if(!this.port.consult||!this.port.counselResult)
+            throw Error("No recovery advisor available for "+next.taskId);
+          this.ledger.setProgress(record,true,"Consulting "+request.role+" before rework on "+next.taskId);
+          const result=await this.port.consult(record,current,request);
+          if(this.stopping)return;
+          this.ledger.assertCurrent(record);
+          if(this.workflow.get(p,o,workflowId).revision!==current.revision)return;
+          stored=checkedCounsel(this.port.counselResult(record,current,request));
+          if(stored.action!==result.action||stored.advice!==result.advice)
+            throw Error("Recovery decision differs from its durable receipt");
+        }
+        if(checkedCounsel(stored).action==="pause"){
+          this.ledger.setProgress(record,false,"Review "+request.role+" advice before resuming "+next.taskId);
+          return;
+        }
+      }
       if(current.tasks[next.taskId]?.spec.kind==="implementation"&&
         this.port.authorizeImplementation){
         const decision=this.port.authorizeImplementation(record,current,

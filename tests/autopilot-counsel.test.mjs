@@ -112,3 +112,99 @@ test("Unknown host outcomes, inconclusive reviews and passing runs break the str
   await x.attempt({verdict:"pass"});
   assert.deepEqual(x.history(),[]);
 });
+
+function advisor(x, respond = request => ({action:"advise",advice:"Advice from "+request.role})) {
+  const calls = [], saved = new Map();
+  x.port.counselResult = (_record,_workflow,request) => saved.get(request.failures.at(-1).runId);
+  x.port.consult = async (_record,_workflow,request) => {
+    calls.push(request);
+    const result = await respond(request);
+    saved.set(request.failures.at(-1).runId,result);
+    return result;
+  };
+  return {calls,saved};
+}
+
+test("The default recovery path escalates after three and five proven failures",async t => {
+  const x = fixture(t), {calls} = advisor(x);
+  for (let i=0;i<6;i++) await x.attempt(i%2 ? {verdict:"fail"} : {});
+  await x.tick();
+  assert.deepEqual(calls.map(c=>[c.taskId,c.role,c.failures.length]),[
+    ["api","architect",3],["api","supervisor",5],
+  ]);
+  assert.equal(x.task().attempts,6);
+  assert.match(x.status().status,/exceeded 6/);
+});
+
+const early = {...defaults,architectAfter:1,supervisorAfter:2};
+test("Permission waits reuse one durable answer and never start an unapproved attempt",async t => {
+  const x = fixture(t,{recovery:early}), {calls} = advisor(x);
+  await x.attempt();
+  x.port.authorizeImplementation = () => "ask";
+  await x.tick(); await x.tick();
+  assert.equal(calls.length,1);
+  assert.equal(x.task().attempts,1);
+  assert.equal(x.launches.length,1);
+  assert.match(x.status().status,/Awaiting implementation permission/);
+  x.port.authorizeImplementation = () => "allow";
+  await x.tick();
+  assert.equal(x.task().attempts,2);
+  assert.equal(calls.length,1);
+});
+
+test("A paused or stale advisory decision cannot reserve another attempt",async t => {
+  for (const mode of ["pause","manual","missing","mismatch","invalid"]) {
+    const x = fixture(t,{recovery:early});
+    await x.attempt();
+    advisor(x,() => {
+      if(mode==="manual") x.ledger.setStatus(...ids,false,"Operator pause");
+      return {action:mode==="pause" ? "pause" : mode==="invalid" ? "approve" : "advise",advice:"Inspect the contract"};
+    });
+    if (mode==="missing") x.port.counselResult = () => undefined;
+    if (mode==="mismatch") {
+      let called = false;
+      x.port.counselResult = () => {
+        if (called) return {action:"advise",advice:"Different decision"};
+        called = true;
+      };
+    }
+    await x.tick();
+    assert.equal(x.status().enabled,false,mode);
+    assert.equal(x.task().attempts,1,mode);
+    assert.equal(x.task().status,"ready");
+    if(mode==="manual") assert.equal(x.status().status,"Operator pause");
+  }
+});
+
+test("Existing policies and exhausted budgets never acquire extra model calls",async t => {
+  for (const options of [{recovery:null},{recovery:early,maxAttempts:1},{recovery:early,maxQcRounds:1}]) {
+    const x = fixture(t,options), {calls} = advisor(x);
+    await x.attempt({verdict:"fail"});
+    if(!options.recovery) {
+      await x.attempt();
+      await x.attempt();
+    }
+    await x.tick();
+    assert.equal(calls.length,0);
+    if(options.recovery) assert.equal(x.status().enabled,false);
+  }
+});
+
+test("An intervention during the model call wins before a permission request",async t => {
+  const x = fixture(t,{recovery:early});
+  await x.attempt();
+  let approvals = 0;
+  x.port.authorizeImplementation = () => {approvals++; return "allow";};
+  advisor(x,() => {
+    x.store.act(...ids,x.store.get(...ids).revision,"hold",{
+      type:"request_intervention",interventionId:"hold",targetTaskId:"api",
+      afterQcRunId:"next",instruction:"Investigate before passing QC",
+    });
+    return {action:"advise",advice:"Try a different approach"};
+  });
+  await x.tick();
+  assert.equal(approvals,0);
+  assert.equal(x.task().attempts,1);
+  assert.equal(x.task().status,"ready");
+  assert.equal(x.store.get(...ids).amendments[0].status,"planning");
+});

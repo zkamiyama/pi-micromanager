@@ -114,3 +114,29 @@ export function failureHistory(
   }
   return failures.reverse();
 }
+
+/** Evaluate a threshold once for the next eligible attempt. Never spend
+ * extra runs on held nodes or expand an owner's existing retry budget. */
+export function counselRequest(
+  record: AutopilotRecord, task: TaskState, known: readonly AgentBinding[],
+  ledger: AutopilotLedger, store: WorkflowStore,
+): CounselRequest | undefined {
+  const policy = record.config.recovery;
+  if (!policy || task.spec.kind !== "implementation" ||
+      (task.status !== "ready" && task.status !== "running")) return;
+  const through = task.attempts - (task.status === "running" ? 1 : 0);
+  const architectAfter = policy.architectAfter ?? 3;
+  if (through < architectAfter || through >= record.config.maxAttempts) return;
+  const failures = failureHistory(record, task, known, ledger, store);
+  const role = failures.length === architectAfter ? "architect"
+    : failures.length === (policy.supervisorAfter ?? 5) ? "supervisor" : undefined;
+  return role ? { taskId: task.spec.id, role, failures } : undefined;
+}
+
+export function checkedCounsel(result?: CounselResult): CounselResult {
+  if (!result || (result.action !== "advise" && result.action !== "pause") ||
+      typeof result.advice !== "string" || !result.advice.trim() ||
+      result.advice.includes("\0") || result.advice.length > 750)
+    throw Error("Recovery requires a valid persisted advisory decision");
+  return result;
+}
