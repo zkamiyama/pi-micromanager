@@ -8,7 +8,7 @@ import { StaleControlError, AutopilotLedger, type AutopilotConfig, type ModelPro
 
 import {makeContract,protocol,type Contract} from "./quality.js";
 import {assertRecoveryJob,assertReviewIdentity,missingQc,recoveryJob,recoveryRunId} from "./report-recovery.js";
-import { checkedCounsel, counselRequest, markFailure, type CounselRequest, type CounselResult } from "./counsel.js";
+import { checkedCounsel, counselRequest, markFailure, writerAdvice, type CounselRequest, type CounselResult } from "./counsel.js";
 import { finalMergeShas } from "./final-sources.js";
 export type JobKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning";
 export interface LaunchJob {
@@ -560,14 +560,22 @@ export class AutopilotEngine {
         const previous=known.filter(b=>b.taskId===task.spec.id&&b.phase==="sealed"&&
           (b.seat==="qc"||b.seat==="implementer")).slice(0,4);
         const synthesis=reworkSynthesis(current,task,known,this.ledger);
-        // Keep the latest QC findings inside the existing four-snippet budget.
+        // Read the exact receipt again after the durable start. Never repeat a
+        // paid consultation while reconstructing a launch after a restart.
+        const request=counselRequest(record,task,known,this.ledger,this.workflow);
+        const advice=request?writerAdvice(request,this.port.counselResult?.(record,current,request)):undefined;
+        const dependencies=advice?sources.splice(0):[];
+        // Give advice and synthesis priority inside the four-snippet budget.
+        if(advice)sources.push(advice);
         if(synthesis)sources.push(synthesis);
-        for(const b of previous.slice(0,synthesis?3:4)){
+        const slots=4-Number(!!synthesis)-Number(!!advice);
+        for(const b of previous.slice(0,slots)){
           const report=this.ledger.report(b);
           const failed=report?.kind==="qc"?report.checks?.filter(x=>x.verdict!=="pass").map(x=>"#"+x.id+" "+x.file+":"+x.line+" "+x.evidence).join(" | "):undefined;
           const note=failed?failed+" | "+report?.summary:this.ledger.evidence(b)?.text??report?.summary;
-          if(note)sources.push(b.runId+": "+note.slice(0,synthesis?800:950));
+          if(note)sources.push(b.runId+": "+note.slice(0,synthesis||advice?800:950));
         }
+        if(advice)sources.push(...dependencies.slice(0,4-sources.length));
       }
       const quality=record.config.quality;
       const contract=quality&&!task.spec.systemPurpose&&task.spec.kind==="implementation"?
