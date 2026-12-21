@@ -8,7 +8,7 @@ import type { Incident, RecoveryPlan } from "./recovery-plan.js";
 type Scope=Pick<AutopilotRecord,"projectId"|"orchestraWorkspaceId"|"workflowId">;
 interface Entry {
   at:number; role:"host"|Incident["role"]; taskId:string; runId?:string;
-  event:"nudge"|"review"|"failed"|"stale"|"recovered"|RecoveryPlan["action"];
+  event:"nudge"|"review"|"failed"|"stale"|"progress"|RecoveryPlan["action"];
   summary:string;
 }
 interface Receipt {
@@ -93,7 +93,7 @@ export class RecoveryLog {
   observation(r:AutopilotRecord,i:Incident,progress:boolean) {
     const runId=run(i);
     this.add(r,incidentId(r,i)+":observation",{role:"host",taskId:i.taskId,...(runId?{runId}:{}),
-      event:progress?"recovered":"pause",at:Date.now(),summary:progress?
+      event:progress?"progress":"pause",at:Date.now(),summary:progress?
         "Observed activity after review. Completion and QC still require proof.":
         "No progress in the final observation window. Check the live worker."});
   }
@@ -101,7 +101,7 @@ export class RecoveryLog {
   interrupted(r:AutopilotRecord):boolean {
     const rows=this.db.prepare("SELECT id,status FROM recovery_calls WHERE scope=? AND generation=? AND status IN ('pending','wait','failed','pause')")
       .all(scope(r),r.generation) as {id:string;status:string}[];
-    return rows.some(row=>row.status!=="wait"||!this.db.prepare("SELECT 1 FROM recovery_events WHERE scope=? AND token=? AND json_extract(entry,'$.event')='recovered'")
+    return rows.some(row=>row.status!=="wait"||!this.db.prepare("SELECT 1 FROM recovery_events WHERE scope=? AND token=? AND json_extract(entry,'$.event')='progress'")
       .get(scope(r),row.id+":observation"));
   }
 }

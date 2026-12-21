@@ -12,8 +12,9 @@ import {digest} from "./quality.js";
 export const recoveryRunId=(original:string)=>"recheck-"+digest(original).slice(0,48);
 export const missingQc="missing-qc";
 export function assertDurableReview(binding:AgentBinding):void{
-  if(!binding.sessionId||!/^durable:[0-9a-f]{64}$/.test(binding.sessionId))
-    throw Error("QC reinspection requires a Durable session");
+  const {projectId,orchestraWorkspaceId,workflowId,runId}=binding;
+  if(binding.sessionId!=="durable:"+digest(JSON.stringify([projectId,orchestraWorkspaceId,workflowId,runId])))
+    throw Error("QC handoff requires the exact scoped Durable session");
 }
 
 export function assertReviewIdentity(binding:AgentBinding,job:LaunchJob):void{
@@ -70,6 +71,7 @@ export function acknowledgeQc(ledger:AutopilotLedger,store:WorkflowStore,agents:
   const original=internalRunId("qc",binding.taskId,pending.attempt);
   if(binding.runId!==original&&binding.runId!==recoveryRunId(original))return;
   const job=ledger.launchFor(binding);
+  assertDurableReview(binding);
   assertReviewIdentity(binding,job);
   const implementation=internalRunId("impl",binding.taskId,pending.attempt);
   const {projectId:p,orchestraWorkspaceId:o,workflowId:w}=binding;
@@ -78,8 +80,10 @@ export function acknowledgeQc(ledger:AutopilotLedger,store:WorkflowStore,agents:
     !writer.requestId.startsWith("auto:")||current.definition.id!==w||
     !store.wasApplied(p,o,w,"auto:complete:"+implementation))
     throw Error("QC handoff has no sealed implementation receipt");
-  const proof=ledger.evidence(writer),action=ledger.preparedTransition(writer)?.action;
-  if(proof?.kind!=="implementation"||proof.ref!==writer.evidenceRef||proof.sessionId!==writer.sessionId||
+  assertDurableReview(writer);
+  const proof=ledger.evidence(writer),transition=ledger.preparedTransition(writer),action=transition?.action;
+  if(transition?.kind!=="implementation"||transition.details!==proof?.text||
+    proof?.kind!=="implementation"||proof.ref!==writer.evidenceRef||proof.sessionId!==writer.sessionId||
     action?.type!=="implementation_finished"||action.taskId!==binding.taskId||!action.testsPassed||
     action.headSha!==pending.headSha||action.criteriaRevision!==pending.criteriaRevision||
     pending.attempt!==task.attempts||job.headSha!==pending.headSha||

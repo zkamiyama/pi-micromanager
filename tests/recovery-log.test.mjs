@@ -23,7 +23,7 @@ test("A restart preserves the consultation claim, pending wait and single decisi
   assert.ok(log.interrupted(record));
   log.observation(record,issue,true);
   assert.ok(!log.interrupted(record));
-  assert.deepEqual(log.history(record).map(x=>x.event),["recovered","wait","review","nudge"]);
+  assert.deepEqual(log.history(record).map(x=>x.event),["progress","wait","review","nudge"]);
   assert.equal(log.history({...record,projectId:"another"}).length,0);
 });
 test("Three consecutive supervisor incidents without a pass stop, including across tasks",t=>{

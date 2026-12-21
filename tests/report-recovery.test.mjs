@@ -12,7 +12,7 @@ import {AutopilotLedger} from "../dist/automation/ledger.js";
 import {AutopilotEngine} from "../dist/automation/engine.js";
 import {createHostExecutor} from "../dist/automation/host-port.js";
 import {digest} from "../dist/automation/quality.js";
-import {recoveryRunId,recoveryHandoffs} from "../dist/automation/report-recovery.js";
+import {acknowledgeQc,recoveryRunId,recoveryHandoffs} from "../dist/automation/report-recovery.js";
 
 const sha="c".repeat(40),writer="impl-api-1",review="qc-api-1",repeat=recoveryRunId(review);
 const scope=["p","o","wf"];
@@ -55,7 +55,7 @@ async function setup(t,{dropAck=false,faux}={}){
         assertProvedCompleted:b=>{if(b.runId===x.unproved)throw Error("Missing durable proof");},
         async launch({reservation:r,assertAdmitted,kind,model}){
           assertAdmitted();registry.reserve(r);
-          const binding=registry.assign(r,"durable:"+digest(r.runId));
+          const binding=registry.assign(r,"durable:"+digest(JSON.stringify([...scope,r.runId])));
           x.launches.push({id:r.runId,kind});
           return registry.update(binding,"running",model);
         },
@@ -267,4 +267,11 @@ test("Pi Durable can recheck a missing verdict across a real SQLite host restart
   assert.equal(faux.state.callCount,4);
   assert.deepEqual(recoveryHandoffs(x.ledger,x.registry.listWorkflow(...scope)).map(e=>e.event).sort(),
     ["qc_ack","qc_ack","recheck","recovered"]);
+});
+
+test("A valid Durable identity from a different Run cannot acknowledge a lost review handoff",async t=>{
+  const x=await setup(t,{dropAck:true});
+  const wrong={...x.run(review),sessionId:x.run(writer).sessionId};
+  assert.throws(()=>acknowledgeQc(x.ledger,x.store,x.registry,x.wf(),wrong),/exact scoped Durable/);
+  assert.equal(x.ledger.qualityReceipt(x.run(review),"qc-ack"),undefined);
 });
