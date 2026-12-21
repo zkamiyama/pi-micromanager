@@ -75,6 +75,16 @@ export function draftStore({ state, projects, newProjectRoot }, hasProject) {
     JSON.stringify([state, newProjectRoot, Object.entries(projects).sort()]),
   );
   const db = new DatabaseSync(join(state, "drafts.sqlite"));
+  // An older workspace used port-specific browser storage. We can't infer
+  // consent from a different origin, even if a draft survives the upgrade.
+  const upgrading = db
+    .prepare(
+      `
+    SELECT 1 FROM sqlite_schema WHERE name='retention'
+      AND NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name='launch_preferences')
+  `,
+    )
+    .get();
   db.exec(`
     PRAGMA foreign_keys=ON;
     PRAGMA secure_delete=ON;
@@ -86,7 +96,54 @@ export function draftStore({ state, projects, newProjectRoot }, hasProject) {
       key TEXT NOT NULL, version TEXT NOT NULL, at INTEGER NOT NULL,
       value TEXT NOT NULL, PRIMARY KEY(scope,key)
     );
+    CREATE TABLE IF NOT EXISTS launch_preferences (
+      scope TEXT PRIMARY KEY, version TEXT NOT NULL,
+      autoStart INTEGER NOT NULL CHECK(autoStart IN (0,1)),
+      autoFollow INTEGER NOT NULL CHECK(autoFollow IN (0,1))
+    );
   `);
+  // Keep this independent of retention. Deleting drafts never resets consent.
+  const previous = db
+    .prepare("SELECT 1 FROM retention WHERE scope=?")
+    .get(scope);
+  const initial = upgrading || previous ? 0 : 1;
+  db.prepare(
+    `INSERT OR IGNORE INTO launch_preferences
+    (scope,version,autoStart,autoFollow) VALUES(?,?,?,?)`,
+  ).run(scope, randomUUID(), initial, initial);
+
+  function preferences() {
+    const row = db
+      .prepare(
+        "SELECT version,autoStart,autoFollow FROM launch_preferences WHERE scope=?",
+      )
+      .get(scope);
+    if (
+      !row?.version ||
+      ![0, 1].includes(row.autoStart) ||
+      ![0, 1].includes(row.autoFollow)
+    )
+      throw Error("Home preferences unavailable.");
+    return {
+      version: row.version,
+      autoStart: !!row.autoStart,
+      autoFollow: !!row.autoFollow,
+    };
+  }
+
+  function savePreferences(input) {
+    fields(input, ["version", "autoStart", "autoFollow"]);
+    const { version, autoStart, autoFollow } = input;
+    if (typeof autoStart !== "boolean" || typeof autoFollow !== "boolean")
+      throw Error("Invalid Home preferences.");
+    if (preferences().version !== version)
+      throw Error("Home preferences changed. Reload before editing.");
+    db.prepare(
+      `UPDATE launch_preferences SET version=?,autoStart=?,autoFollow=?
+      WHERE scope=?`,
+    ).run(randomUUID(), Number(autoStart), Number(autoFollow), scope);
+    return preferences();
+  }
   const expire = db.prepare(`DELETE FROM drafts WHERE at <= ? - 86400000 *
     (SELECT days FROM retention WHERE scope=drafts.scope)`);
   expire.run(Date.now());
@@ -147,6 +204,8 @@ export function draftStore({ state, projects, newProjectRoot }, hasProject) {
     return { version: next };
   }
   function act(op, input, now) {
+    if (op === "launch.preferences")
+      return Object.keys(input).length ? savePreferences(input) : preferences();
     expire.run(now);
     if (op === "drafts.settings") {
       fields(input, ["days"]);
@@ -179,6 +238,7 @@ export function draftStore({ state, projects, newProjectRoot }, hasProject) {
   }
   return {
     close: () => db.close(),
+    preferences,
     execute(op, input) {
       db.exec("BEGIN IMMEDIATE");
       try {

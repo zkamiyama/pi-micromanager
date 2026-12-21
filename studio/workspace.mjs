@@ -3,12 +3,14 @@ import { readProjectMedia } from "./project-media.mjs";
 import { advisorTurn } from "../dist/runtime/advisor-session.js";
 import { withModelBudget } from "../dist/security/model-boundary.js";
 import { ParallelCapacity } from "../dist/automation/parallel-capacity.js";
+import { declinedStep } from "../dist/automation/report-projection.js";
 import { diagnosticHome } from "./diagnostic-home.mjs";
 import { homeDesk, withHomePresentation } from "./home.mjs";
 import { digest } from "../dist/automation/quality.js";
 import { searchWorkspace } from "./evidence.mjs";
 import { evidenceFor, planControls } from "./supervision.mjs";
-import { piCatalog } from "./pi-catalog.mjs";
+import { readHomeImage } from "./home-image.mjs";
+import { piCatalog, supportsImages } from "./pi-catalog.mjs";
 import { createPiAuth } from "./pi-auth.mjs";
 import { modelChoices } from "./model-choices.mjs";
 import { agyPlanner } from "./agy.mjs";
@@ -30,7 +32,7 @@ import {
   statSync,
 } from "node:fs";
 import { join, resolve, isAbsolute } from "node:path";
-import { beginPlannerUsage } from "./planner-usage.mjs";
+import { beginPlannerUsage, routingUsage } from "./planner-usage.mjs";
 import { fileURLToPath } from "node:url";
 import { localHost } from "./host.mjs";
 import { parseProductionLimits } from "../dist/security/policy.js";
@@ -45,6 +47,10 @@ const valid = (id) =>
   !["constructor", "prototype", "new"].includes(id);
 const check = (v, message) => {
   if (!v) throw Error(message);
+};
+const requestText = (text) => {
+  check(typeof text === "string" && text.trim() && text.length <= 3000, "Invalid text length");
+  return text;
 };
 const clean = (s, n) => {
   check(
@@ -171,6 +177,7 @@ export async function planWithPi(
   format = proposal,
   instructions,
   frozen,
+  image,
 ) {
   const profile = projectProfile(config, payload.current || "");
   const { provider, model, effort } = frozen ?? profile.models.planner;
@@ -190,6 +197,9 @@ export async function planWithPi(
     format.name === "home_update" ||
     (format === proposal && !homeModel(config, project));
   const native = homeTurn && typeof runtime.streamSimple === "function";
+  check(!image || (homeTurn && selected.input?.includes("image")),
+    "The selected Home model cannot accept images.");
+  const content = (text) => image ? [{ type: "text", text }, image] : text;
   const state = privateDir(config.state);
   const pending = new Set();
   const reserve = () => {
@@ -224,8 +234,8 @@ export async function planWithPi(
         ]),
       );
       const signal = AbortSignal.timeout(90000);
-      // Only the current provider call sees recalled notes. Never write the
-      // note block to the durable user message or replay it after a correction.
+      // Add notes and the image only at the current provider boundary.
+      // Neither belongs in the durable transcript or later turns.
       const { projectMemory: hints, ...input } = payload;
       const turn = {
         instructions: systemPrompt.replace(
@@ -237,11 +247,13 @@ export async function planWithPi(
         input,
       };
       const prompt = JSON.stringify(turn);
-      const recall = hints ? (ctx) => {
+      let provided = false;
+      const recall = hints || image ? (ctx) => {
         const last = ctx.messages.at(-1);
         if (last?.role !== "user" || last.content !== prompt) return ctx;
+        provided = true;
         return { ...ctx, messages: [...ctx.messages.slice(0,-1),
-          { ...last, content: JSON.stringify({ ...turn, input: payload }) }] };
+          { ...last, content: content(JSON.stringify({ ...turn, input: payload })) }] };
       } : undefined;
       reply = await advisorTurn(
         state,
@@ -253,6 +265,7 @@ export async function planWithPi(
         signal,
         "home",
       );
+      check(!image || provided, "Could not attach the image to this Home turn.");
     } else {
       reply = await runtime.completeSimple(
         selected,
@@ -262,7 +275,7 @@ export async function planWithPi(
           messages: [
             {
               role: "user",
-              content: JSON.stringify(payload),
+              content: content(JSON.stringify(payload)),
               timestamp: Date.now(),
             },
           ],
@@ -433,7 +446,7 @@ export async function workspace(config, notify, planner, record) {
       homeModel(config, project) ?? null,
       useAgy && !custom ? { agy: digest(config.agyPlanner) } : profile.models.planner,
     ]));
-  const consult = (payload, tool, instructions, frozen) => {
+  const consult = (payload, tool, instructions, frozen, image) => {
     if (frozen?.agy)
       return agyPlanner(
         config.agyPlanner,
@@ -441,8 +454,8 @@ export async function workspace(config, notify, planner, record) {
         instructions,
       )(config, payload);
     return useAgy && !custom
-      ? planWithPi(config, payload, tool, instructions, frozen)
-      : planner(config, payload, tool, instructions, frozen);
+      ? planWithPi(config, payload, tool, instructions, frozen, image)
+      : planner(config, payload, tool, instructions, frozen, image);
   };
   const controls = planControls(
     hosts,
@@ -574,9 +587,11 @@ export async function workspace(config, notify, planner, record) {
           version: auto?.config?.quality?.version,
           tdd: auto?.config?.quality?.tdd,
           enabled: auto?.enabled,
+          generation: auto?.generation,
           status: auto?.status,
           recoveryHistory: auto?.recoveryHistory ?? [],
           approvals: state.approvals,
+          declinedStep: declinedStep(auto, state.approvals),
           home: home.present(id, state),
           runs: bindings,
           history: history.sort((a, b) => a.id - b.id),
@@ -626,13 +641,16 @@ export async function workspace(config, notify, planner, record) {
         );
         await host.request("get", i.workflowId);
       }
-      return { rows: host.usage(i.workflowId) };
+      return {
+        rows: host.usage(i.workflowId),
+        ...(i.workflowId ? {} : { routing: routingUsage(state) }),
+      };
     }
     if (op.startsWith("home.")) return home.execute(op, i);
     if (op === "evidence.search") return searchWorkspace(hosts, i);
     if (op.startsWith("dag.")) return controls(op, i);
     if (op === "overview") return snapshot(i?.activity);
-    if (["drafts.list", "drafts.settings", "drafts.put"].includes(op))
+    if (["drafts.list", "drafts.settings", "drafts.put", "launch.preferences"].includes(op))
       return drafts.execute(op, i);
     if (op === "pi.catalog") return piCatalog();
     if (op === "pi.auth") return auth.execute(i);
@@ -650,16 +668,35 @@ export async function workspace(config, notify, planner, record) {
         for (const row of await h.metrics()) rows.push({ project, ...row });
       return { rows };
     }
+    if (op === "plan.images") {
+      const project = i.current || "";
+      check(!project || hosts.has(project), "Project unavailable");
+      const contact = homePlanner(project);
+      return { supported: !custom && !contact.agy && i.routing === routing(project) &&
+        await supportsImages(contact) };
+    }
     if (op === "plan") {
-      const text = clean(i.text, 3000);
+      const text = requestText(i.text);
       const selectedConfig = config;
       const auto = i.autoStart === true;
+      const checkConsent = () => {
+        if (!auto) return;
+        const choices = drafts.preferences();
+        check(
+          choices.autoStart && (i.follow !== true || choices.autoFollow),
+          "Home preferences changed. Reload and review before sending.",
+        );
+      };
+      checkConsent();
       const known = new Set(hosts.keys());
       check(!i.current || hosts.has(i.current), "Project unavailable");
       check(
         i.routing === undefined || i.routing === routing(i.current || ""),
         "Home or Planner changed. Review the selected models and send again.",
       );
+      const image = i.images === undefined ? undefined : readHomeImage(i.images);
+      check(!image || (!custom && i.routing && !homePlanner(i.current || "").agy),
+        "Review the selected Home model before attaching an image.");
       const info = [];
       for (const [project, h] of hosts)
         info.push({ project, tasks: await h.request("auto.report.summaries", null) });
@@ -671,7 +708,7 @@ export async function workspace(config, notify, planner, record) {
         allowNew: !!base,
         evidence: evidenceFor(hosts, i.query),
         conversation: Array.isArray(i.context)
-          ? i.context.slice(-6).map((t) => clean(t, 1000))
+          ? i.context.slice(-6).map(requestText)
           : [],
       };
       const unchanged = () =>
@@ -699,6 +736,7 @@ export async function workspace(config, notify, planner, record) {
           intake,
           homeInstructions,
           contact,
+          image,
         );
         await verifyNotes();
         check(typeof decision?.delegate === "boolean", "Invalid Home response");
@@ -725,7 +763,7 @@ export async function workspace(config, notify, planner, record) {
               "Only attached evidence is visible. Use Search evidence in Home for other attempts.",
           },
         },
-      });
+      }, undefined, undefined, undefined, separate ? undefined : image);
       await verifyNotes();
       check(
         Array.isArray(result.tasks) && result.tasks.length <= 6,
@@ -761,7 +799,8 @@ export async function workspace(config, notify, planner, record) {
         }),
       };
       if (!auto || !plan.tasks.length) return plan;
-      const batch = "b" + randomUUID();
+      checkConsent();
+      const batch = "b" + i.requestId;
       const tasks = plan.tasks.map((t) => ({
         ...t,
         reviewedProfile: projectProfile(config, t.project).quality.version,
@@ -905,7 +944,12 @@ export async function workspace(config, notify, planner, record) {
     return data ?? {};
   }
   return {
-    execute,
+    execute: async (op, input) => {
+      if (op === "plan.receipt") return batches.receipt(input.requestId);
+      if (op === "plan" && (input.autoStart === true || input.requestId !== undefined))
+        return batches.planOnce(input, () => execute(op, input));
+      return execute(op, input);
+    },
     close,
     projectMedia: (project, path) => readProjectMedia(hosts.has(project) && roots.get(project), path),
     diagnosticProjects: () => [...hosts.keys()],

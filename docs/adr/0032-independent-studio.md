@@ -36,11 +36,17 @@ Studio uses the [OpenUI Lang Core](https://github.com/thesysdev/openui) parser a
 
 - **Scope.** Project overview compares mounted projects. Details use the project selected when the owner sent the question. A workflow update or follow-up limits status and cost data to the original project and workflow. Media paths are project-relative.
 - **Status.** The time above the panels is the last Studio snapshot used for the view. **Refresh status** reads a new snapshot. Each project includes the latest 100 workflows plus pending Home workflows and up to 200 runs, prioritizing active runs. Retired steps and losing candidates are excluded. Implementation progress counts current QC passes on selected or uncontested steps after holds clear. This does not certify integration. Blocked counts include held steps and steps needing human input.
-- **Costs.** **Load usage** queries recorded execution calls over the entire selected scope. Studio groups by provider and model. It excludes Home and Planner calls and leaves incomplete totals blank with a dash. Estimates can differ from the provider's invoice. Refresh costs separately with **Reload usage**.
+- **Costs.** **Load usage** queries recorded execution calls over the entire selected scope. Studio groups by provider and model. This table excludes Home and Planner calls and leaves incomplete totals blank with a dash. The project overview shows separate workspace-wide Home and Planner counts, including pending calls. A missing price leaves their total unknown. Individual workflow reports exclude these shared counts. Estimates can differ from the provider's invoice. Refresh costs separately with **Reload usage**.
 
 ## Media and trust
 
-Home's Preview button opens a user-selected file in the current browser. No upload or model attachment is made. For an agent result, use Markdown such as `![Demo](artifacts/demo.webm)`. The owner clicks a separate button showing the originating project and path. Studio reads the current HEAD of that mounted project and shows the actual commit next to the preview. This can differ from the source of an older report. A preview confers no QC authority.
+Pasting a file or choosing **Preview** opens a local preview outside Home’s conversation. The model cannot see it. Audio, video, GIF and AVIF stay local.
+
+To share one PNG, JPEG or WebP image up to 2 MiB, choose **Attach to Home**, check the file name and destination in the composer, then send a message. **Detach** cancels the attachment. Changing project or model clears the selection. Studio offers this action only when the selected Pi model accepts image input.
+
+The Home provider receives the original image, including embedded metadata, on that turn. Studio keeps the image bytes out of drafts, conversation history and subsequent requests. A separate Planner can receive Home’s written description. Provider retention policies still apply.
+
+For an agent result, use Markdown such as `![Demo](artifacts/demo.webm)`. The owner clicks a separate button showing the originating project and path. Studio reads the current HEAD of that mounted project and shows the actual commit next to the preview. This can differ from the source of an older report. A preview confers no QC authority.
 
 Only regular Git blobs inside `artifacts/` up to 16 MiB are eligible. Images support PNG, JPEG, GIF, WebP and AVIF. Media supports MP3, WAV, Ogg, MP4 and WebM subject to browser codec support. Each request reads the whole blob. The browser can seek inside it. No public file URL, network range endpoint, remote image fetch, uncommitted worktree access or persistent player session is provided. For larger or uncommitted files use the browser picker. Closing a preview releases its object URL.
 

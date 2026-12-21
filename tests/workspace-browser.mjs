@@ -51,6 +51,7 @@ try {
       console.log(m.text().split("http")[0].slice(0, 130));
   });
   await p.goto("http://" + app.authority + "/#" + app.secret);
+  await p.selectOption("#lang", "en");
   await p.locator("#home svg path").waitFor();
   await p.setViewportSize({ width: 390, height: 844 });
   await p.locator("#home svg path").waitFor();
@@ -85,7 +86,8 @@ try {
     assert.equal(await p.inputValue("#hubInput"), "");
     await p.click("#drafts");
     await p.selectOption("#draftDays", "7");
-    await waitSaved();
+    await p.locator('#drafts[data-state="on"]').waitFor();
+    assert.equal(await p.innerText("#draftState"), (await p.inputValue("#lang")) === "ja" ? "オン" : "On");
     await p.click("#draftClose");
     await p.route(
       "**/api/drafts.put",
@@ -645,6 +647,7 @@ async function checkRecovery(p) {
     t.workflow.tasks["step-1"].status = "ready";
     t.enabled = false;
     t.status = "Stopped";
+    delete t.declinedStep;
     // The event log lists newer rows first. A decision can share the
     // millisecond of the request it supersedes.
     t.recoveryHistory = [

@@ -30,7 +30,7 @@ export async function testMedia(page) {
     }
   };
   page.on("request", track);
-  const root = page.locator("#hubChat mm-local-preview");
+  const root = page.locator("#previewTray mm-local-preview");
   const input = page.locator("#previewFile");
   const close = async () => {
     await root.getByRole("button").click();

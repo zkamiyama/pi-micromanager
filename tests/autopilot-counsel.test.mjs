@@ -8,7 +8,9 @@ import { WorkflowStore } from "../dist/core/store.js";
 import { AgentRegistry } from "../dist/runtime/registry.js";
 import { AutopilotLedger } from "../dist/automation/ledger.js";
 import { AutopilotEngine } from "../dist/automation/engine.js";
-import { failureHistory } from "../dist/automation/counsel.js";
+import { failureHistory, counselRequest } from "../dist/automation/counsel.js";
+
+import { questions } from "../dist/automation/report-projection.js";
 
 const ids = ["project", "studio", "workflow"];
 const profile = model => ({provider:"faux", model});
@@ -264,4 +266,34 @@ test("Only the replacement review counts and reaches the next writer after a los
   assert.ok(writer.prompt.includes("Review "+retry));
   assert.doesNotMatch(writer.prompt,/No structured verdict|privateDiagnostic=/);
   assert.equal(x.task().status,"passed");
+});
+
+test("A missing host outcome cannot be treated as an inconclusive QC boundary or retried from Home",async t=>{
+  const x=fixture(t,{recovery:{...defaults,cascade:[profile("audit")]}});
+  await x.attempt({completed:false});
+  await x.attempt({verdict:"fail"});
+  await x.attempt();
+  await x.tick();
+  assert.equal(x.status().enabled,false);
+  assert.equal(x.task().attempts,3);
+  assert.match(x.status().status,/Incomplete cascade failure evidence for api at attempt 1/);
+  const [post]=questions({auto:x.status(),workflow:x.store.get(...ids),approvals:[]});
+  assert.deepEqual(post.options,[]);
+  assert.match(post.status,/sealed writer/);
+  assert.match(post.advice,/restore the missing records/);
+});
+
+test("A sealed inconclusive review ends a streak only for the exact matching writer",async t=>{
+  const x=fixture(t,{recovery:{...defaults,cascade:[profile("audit")]}});
+  await x.attempt({verdict:"fail"});
+  await x.attempt({verdict:"inconclusive"});
+  await x.attempt();
+  const request=known=>counselRequest(x.status(),x.task(),known,x.ledger,x.store);
+  assert.equal(request(x.known()),undefined);
+  for(const runId of ["impl-api-2","qc-api-2"]) {
+    for(const patch of [{phase:"settled"},{requestId:"manual"},{evidenceRef:"wrong"},{projectId:"other"}]){
+      const known=x.known().map(b=>b.runId===runId?{...b,...patch}:b);
+      assert.throws(()=>request(known),/Incomplete cascade failure evidence for api at attempt 2/);
+    }
+  }
 });

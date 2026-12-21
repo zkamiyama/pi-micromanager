@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import { createReadStream, existsSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { demoHost } from "./demo.mjs";
+import { maxEncodedImage } from "./home-image.mjs";
 import { workspace } from "./workspace.mjs";
 import { localHost } from "./host.mjs";
 
@@ -136,10 +137,9 @@ export async function openStudio(config, port = 0) {
       }
     });
   }
-  app.post("/api/:op", async (req, res) =>
+  const operation = async (req, res, op = req.params.op) =>
     context.run(randomBytes(8).toString("hex"), async () => {
-      const { op } = req.params,
-        i = req.body;
+      const i = req.body;
       const began = Date.now();
       const event = {
         op,
@@ -294,8 +294,10 @@ export async function openStudio(config, port = 0) {
         if (!failed && (!noisy || ms > 1000))
           record("api.end", { ...event, ms, status: res.statusCode });
       }
-    }),
-  );
+    });
+  app.post("/api/:op", (req, res) => operation(req, res));
+  if (multi) app.post("/api/plan", { bodyLimit: 256000 + maxEncodedImage },
+    (req, res) => operation(req, res, "plan"));
   const root = fileURLToPath(new URL("../dist/studio", import.meta.url));
   if (multi) {
     // Fixed build outputs only. No file paths or workspace data in these routes.

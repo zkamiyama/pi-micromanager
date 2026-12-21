@@ -31,11 +31,27 @@ Studio supplies the original batch ID and an opaque conversation key tied to the
 
 The inbox retains the latest state per assignment. Decision receipts have a separate history. Closing the server stops local scheduling. Report delivery itself never calls a model. Opening a workspace can request a billable explanation if the owner enabled **Let Home** at launch.
 
+### Clarifications and Home explanations
+
+The inbox counts a run waiting for clarification as awaiting an answer. Its notification opens the corresponding input in Home. When another step advances, the browser keeps the editor and selection for an unchanged question in the same workflow, step and run. If the graph arrives before its report, the browser detaches the editor until it can match the question again. A confirmation opened against an earlier report still requires a fresh review.
+
+Home can finish or reuse an automatic explanation when a permission request gets a new ID. The cache key includes the project root, workflow, original planner, goal, request, decision context, selected steps and question evidence, including the operation, run, destination and commit. The host still validates the exact permission ID when the owner decides.
+
 ### Owner replies
 
 The host serializes replies per workflow. It checks the current route, question, revision, generation and offered choice again. A winner selection goes through the existing commit-specific preview and apply path. A resume must pass the same production configuration and storage checks as a direct start.
 
+Home, Inbox and the DAG approval list use the same confirmed question for commit and integration permissions. The Inbox binds its confirmation to the delivered question ID. A refreshed question invalidates the old action even if the underlying permission ID stays the same. When the current report is unavailable, the UI waits for delivery. Publication actions remain outside the Home protocol.
+
 Before applying a decision the host records its intent. After an interruption it can recover the receipt from the exact permission state, an applied workflow command or the recorded scheduling transition. A missing proof cannot authorize a replay. Model output supplies no executable action, authority, destination or model selection.
+
+### Scheduling controls
+
+The DAG header and the step inspector both confirm scheduling changes against the generation the owner saw. A newer pause invalidates an older resume even if both views display a paused state. Pausing only stops new admissions. Already running agents continue and the DAG header shows their count. A resume may incur model charges and cannot release a held step.
+
+### Declined implementation attempts
+
+Declining a commit attempt stops new admissions for the whole DAG, including independent work. The next review identifies the declined attempt by the current revision and worktree. Historical decisions remain visible after a revision. If an unstarted, editable step has no dependents and another step remains, the owner can preview removing just that step. Other cases use the existing manual and assisted planning controls. Applying the reviewed plan leaves scheduling paused. A distinct owner confirmation is required to resume, and each new attempt still needs its own permission.
 
 ## Verification boundary
 

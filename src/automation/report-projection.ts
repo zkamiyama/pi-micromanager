@@ -1,6 +1,8 @@
+import { recoveryBudget } from "../core/cascade.js";
 import {impact} from "../core/clarification.js";
-import { sidelined } from "../core/future-plan.js";
+import { contestFor, sidelined } from "../core/future-plan.js";
 import { heldReviewMatches, type QCRecord } from "../core/workflow.js";
+import type { AutopilotRecord } from "./ledger.js";
 import type { ApprovalRequest } from "./permissions.js";
 import { publicChecks, publicText } from "./public-evidence.js";
 import type { Supervision } from "./supervision.js";
@@ -79,6 +81,18 @@ function candidate(x: Comparison["candidates"][number]) {
 
 const option = (id: string, label: string) => ({ id, label });
 const resume = option("resume", "Resume scheduling");
+const quantity = (n: number, unit: string) => n + " " + unit + (n === 1 ? "" : "s");
+
+export function declinedStep(
+  auto: AutopilotRecord | undefined,
+  approvals: readonly ApprovalRequest[],
+) {
+  if (!auto || auto.enabled) return;
+  return approvals.find((a) => a.rejectedAtCurrentRevision &&
+    a.target === (a.taskId === "mm-final-integration"
+      ? auto.config.finalization?.workspaceId
+      : auto.config.workspaces[a.taskId]))?.taskId;
+}
 
 // Project decisions come from authoritative host state. Neither a model nor a
 // client supplies an approval ID, Git SHA, revision, or executable action.
@@ -173,6 +187,18 @@ export function questions(state: ReportSnapshot): Question[] {
     );
     return posts;
   }
+  const declined = declinedStep(auto, approvals);
+  if (declined) {
+    include(
+      "recovery",
+      declined,
+      "Attempt declined. Scheduling is paused for this DAG.",
+      "Review the plan before resuming. To keep independent steps, remove the declined step if editable or propose a revised plan.",
+      [],
+      { status: publicText(auto.status, 500) },
+    );
+    return posts;
+  }
   if ("unverified" in state && state.unverified) {
     include(
       "review",
@@ -182,23 +208,55 @@ export function questions(state: ReportSnapshot): Question[] {
     );
     return posts;
   }
+  // Older versions also paused valid inconclusive histories. Let the owner
+  // resume those once so the host can check the original receipts again.
+  if (!auto.enabled && /^Paused safely: (?:Error: )?Incomplete cascade failure evidence for /.test(auto.status)) {
+    include("review", undefined, "Recovery evidence is incomplete.",
+      "Inspect the attempt history and restore the missing records before starting again. If the records cannot be recovered, keep this assignment paused and make a new plan.",
+      [], { status: publicText(auto.status, 500) });
+    return posts;
+  }
+  const budget = (id: string) => {
+    const t = g.tasks[id]!;
+    const ceiling = Math.min(t.cascade?.ceiling ?? auto.config.maxAttempts, auto.config.maxAttempts);
+    return recoveryBudget(t.attempts, ceiling, contestFor(g, id)?.attemptLimit ?? ceiling,
+      t.qcRounds, t.qcBudget ?? g.definition.maxQcRounds);
+  };
+  const stoppedCandidates = new Set<string>();
   for (const c of "comparisons" in state ? state.comparisons : []) {
     const candidates = c.candidates.map(candidate);
     const eligible = candidates.filter((x) => !x.blocked && x.verified);
+    if (!eligible.length) for (const x of candidates) stoppedCandidates.add(x.id);
     include(
       "compare",
       c.target,
-      "Which implementation should continue?",
+      eligible.length ? "Which implementation should continue?" : "No alternative can be selected yet.",
       eligible.length
         ? "Compare the verified results against your original goal. Only the selected commit can reach the next step."
-        : "No candidate is eligible. Check each finding before continuing.",
+        : "Check each finding before retrying. If no retry is available, keep this comparison paused and plan a different approach.",
       eligible.map((x) => option("select/" + x.id, "Choose " + x.id)),
-      { candidates },
+      {
+        candidates,
+        ...(!eligible.length ? {
+          status: candidates.map(x => g.tasks[x.id]
+            ? x.id + " · " + quantity(budget(x.id).remaining, "attempt") + " left"
+            : x.id + " · unavailable").join(" · "),
+        } : {}),
+      },
     );
   }
-  if (posts.length) return posts;
+  if (posts.length && !stoppedCandidates.size) return posts;
   const live = Object.values(g.tasks).filter((t) => !sidelined(g, t.spec.id));
+  // Approving one alternative releases only that attempt. Its stopped peers
+  // must not hide the separate start decision.
+  const retry = live.find(t => t.status === "ready" && t.cascade?.permit === t.attempts + 1 &&
+    contestFor(g, t.spec.id) && budget(t.spec.id).canRetry);
+  const blockedResume = /^(Implementation permission denied|Automatic dependent Git integration denied)|exceeded .* attempts|manual reconciliation/i.test(auto.status);
+  if (retry && !posts.some(p => p.options.length) && !auto.enabled && state.canExtend && !blockedResume)
+    include("paused", retry.spec.id, "A retry is authorized. Resume scheduling?",
+      "Starting can incur charges for all eligible steps. Other stopped alternatives stay paused.", [resume]);
   for (const t of live) {
+    if (stoppedCandidates.size && !stoppedCandidates.has(t.spec.id)) continue;
     if (t.status !== "held" && t.status !== "needs_human") continue;
     const id = t.spec.id;
     const a = g.amendments.find(
@@ -213,7 +271,8 @@ export function questions(state: ReportSnapshot): Question[] {
     const rounds = t.qcBudget ?? g.definition.maxQcRounds;
     if(t.cascade && t.status==="needs_human" && t.attempts>=t.cascade.limit){
       const available=state.canExtend&&!auto.enabled;
-      if(available&&t.attempts<Math.min(t.cascade.ceiling,auto.config.maxAttempts)&&t.qcRounds<rounds){
+      const {remaining,canRetry}=budget(id);
+      if(available&&canRetry){
         options.push(option("continue","Allow one retry with existing sessions"),
           option("reset-qc","Allow one retry with a fresh QC session"),
           option("reset-all","Allow one retry with fresh writer and QC sessions"));
@@ -222,7 +281,10 @@ export function questions(state: ReportSnapshot): Question[] {
       const history="recoveryHistory" in auto?auto.recoveryHistory:[];
       const last=history.find(e=>e.role==="architect"&&e.taskId===id&&["advise","pause"].includes(e.event));
       include("intervention",id,"Cascade exhausted after "+t.attempts+" attempts. Goal unverified.",
-        "Review the evidence and decide whether to change the approach. A retry keeps cumulative budgets and requires a separate Start.",
+        quantity(remaining,"attempt")+" and "+quantity(Math.max(0,rounds-t.qcRounds),"QC round")+" left. "+
+        (!available ? "Pause scheduling and wait for all runs to settle before choosing." : canRetry ?
+          "A retry requires a separate Start. Leave paused to defer a decision." :
+          "No retry is available. Keep paused and plan a different approach."),
         options,{...(last?{report:{role:"Latest cascade advice",summary:publicText(last.summary,750),runId:last.runId}}:{}),
         requirements:publicText(t.spec.description??""),criteria:t.spec.acceptanceCriteria?.map(x=>publicText(x))??[],
         status:t.cascade.rethink?"Paused for replanning":"Owner decision required",rounds});
@@ -304,11 +366,7 @@ export function questions(state: ReportSnapshot): Question[] {
     const step =
       last?.taskId ??
       live.find((t) => t.lastQc?.verdict === "inconclusive")?.spec.id;
-    const blocked =
-      !reviewed &&
-      /^(Implementation permission denied|Automatic dependent Git integration denied)|exceeded .* attempts|manual reconciliation/i.test(
-        auto.status,
-      );
+    const blocked = !reviewed && blockedResume;
     include(
       human ? "paused" : "recovery",
       step,

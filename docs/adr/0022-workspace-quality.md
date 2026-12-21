@@ -15,7 +15,7 @@ Use the shield on a node or maximized chat to inspect the run. Choose an attempt
 When you start a plan, the [Orchestrator records the return route](0023-workflow-reports.md) for each assignment under the original request. You can switch projects or reopen Studio. The Home conversation shows the project, workflow and affected step for each question. When the Supervisor pauses, check its findings here. You can also review a commit request, inspect the checks, select a verified alternative or resolve a completed diagnosis.
 
 1. Read the original goal and the current choices. Use **Reply to Home** on that message for questions about risks or tradeoffs. Asking a question can incur a model charge.
-2. Choose an action or type a short reply such as `approve`, `decline` or `resume`. The main input accepts a decision when only one question has choices. For simultaneous requests, reply on the matching message.
+2. Choose an action or type a short reply such as `approve`, `decline` or `resume`. The main input opens a confirmation for an explicit command only when one question in the current project has choices. Use the matching card for simultaneous requests. Short answers such as `yes`, `no`, `はい` and `いいえ` are conversation. They cannot authorize work or automatically start a plan. Conversation follows the current project and model route. Questions and receipts remain visible across projects.
 3. Confirm the operation and its target. Home can recommend an option. Only you can authorize it. Changes to the workflow or scheduling invalidate old confirmations. Choosing a winner also requires a reason and review of the exact DAG change.
 4. Check the receipt in Home. The scheduler uses the confirmed decision and the next Supervisor consultation receives recent decisions for that workflow. An enabled workflow can continue. If scheduling was paused, choose **Resume scheduling** when ready. Resuming preserves outstanding holds and permissions.
 
@@ -41,7 +41,7 @@ When an imported plan lists multiple gates on the same prerequisite, editing tha
 
 Select one editable step and describe two or three approaches, one per line. Each candidate has its own branch, worktree, attempts and independent QC. They share the starting commit, requirements, criteria, models and test policy. Only the writer sees its assigned approach. Approving the comparison lets two sibling writers run concurrently when capacity permits. Other steps retain their usual role limits. Each attempt can incur charges and still requires commit permission.
 
-Dependent work waits for a decision. After the reviews settle or the attempt limits are reached, the inbox opens a side-by-side comparison. It includes findings, citations, attempt and model request counts, and an estimated cost for writer and QC calls when all prices are available. A failed candidate can never win. The host requires sealed writer and QC runs, matching durable outcomes, successful verification, a current QC pass and a clean checkout at the reviewed commit. If no candidate qualifies, inspect the failed attempts.
+Dependent work waits for a decision. After the reviews settle or the attempt limits are reached, the inbox opens a side-by-side comparison. It includes findings, citations, attempt and model request counts, and an estimated cost for writer and QC calls when all prices are available. A failed candidate can never win. The host requires sealed writer and QC runs, matching durable outcomes, successful verification, a current QC pass and a clean checkout at the reviewed commit. If no candidate qualifies, Home shows each candidate's remaining attempts. For a [stopped cascade](0030-cascade.md), you can authorize one retry if both the attempt and QC budgets allow it. Choose **Resume scheduling** separately to start eligible work. You can also keep the comparison paused and reconsider the approach.
 
 Review the selected run, commit and reason before applying. Studio redirects future work to that exact winner, preserves other results for inspection and excludes them from scheduling and integration. Completed diagnoses stay linked to the candidate they examined, even when another candidate wins. Git still checks the source and destination before an approved fast-forward. Comparisons are limited to managed local workflows without publication or final integration.
 
@@ -139,7 +139,9 @@ The ledger records the pause and a receipt for that QC Run in one transaction.
 On restart, the scheduler checks the current attempt before admitting more work.
 If the process stopped after committing the verdict, it finishes sealing the
 Run and records any missing pause. An explicit restart after that pause
-allows work to continue under the existing policy.
+allows work to continue under the existing policy. The attempt and QC round
+stay spent. The inconclusive review ends the streak of consecutive failures
+used to request advice. A missing or mismatched receipt still stops recovery.
 
 Older versions did not record this receipt. If the current attempt ended
 in an inconclusive review and rework has not started, upgrading may require

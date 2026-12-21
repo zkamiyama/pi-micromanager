@@ -168,7 +168,7 @@ test("Home answers separately, delegates work to Planner, and starts only valid 
   w = await open();
   assert.equal((await w.execute("pi.models", { project: "" })).roles.home, 1);
   const ask = (text, autoStart = true) =>
-    w.execute("plan", { text, autoStart, follow: false });
+    w.execute("plan", { text, autoStart, follow: false, requestId: crypto.randomUUID() });
   const routing = (await w.execute("overview", {})).defaultProfile.routing;
   assert.notEqual(routing, previous);
   await assert.rejects(

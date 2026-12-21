@@ -189,13 +189,27 @@ function costPanel(label, host, t) {
     results.replaceChildren();
     message.textContent = t("集計中…", "Loading…");
     try {
-      const { rows } = await host.usage();
+      const { rows, routing } = await host.usage();
       message.textContent = rows.length
         ? t(
             "全期間の記録済み実行。Home・Plannerは除外。未計測分がある項目は —",
             "All recorded runs, excluding Home and Planner. A dash indicates missing data.",
           )
-        : t("該当する記録はありません", "No recorded calls");
+        : t(
+            "作業者の実行に該当する記録はありません。Home・Planner は別集計です。",
+            "No recorded calls for workers. Home and Planner are counted separately.",
+          );
+      if (routing === null)
+        results.append(node("p", t("全案件の計画用の集計を取得できません。", "Workspace routing usage unavailable.")));
+      else if (routing) {
+        const price = routing.estimatedUsd == null ? t("不明", "unknown")
+          : routing.estimatedUsd > 0 && routing.estimatedUsd < 0.000001
+            ? "< $0.000001" : money.format(routing.estimatedUsd);
+        results.append(node("p", t(
+          `ワークスペース全体・全期間の呼び出し（応答待ちを含む）　Home ${routing.home} 回、Planner ${routing.planner} 回。推定額 ${price}`,
+          `Workspace calls, all time (including pending) · Home ${routing.home} · Planner ${routing.planner} · Est. ${price}`,
+        )));
+      }
       if (rows.length)
         results.append(
           table(

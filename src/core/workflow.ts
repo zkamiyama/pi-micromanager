@@ -1,6 +1,6 @@
 /** Pure, deterministic workflow state machine. No model or filesystem I/O. */
 import {reviseFuture,canPropagate,hasCurrentPass,contestFor,sidelined,canStartRole,changeContest,type Contest,type PlanAction,type RevisionNote} from "./future-plan.js";
-import {retryAllowed,type Cascade} from "./cascade.js";
+import {recoveryBudget,retryAllowed,type Cascade} from "./cascade.js";
 import {internalRunId,diagnosisTaskId,synthesisTaskId} from "./identifiers.js";
 import {validateAutomaticDirective,automaticEpisodeId,diagnosticBudget,type AutomaticDiagnosisDirective,type DiagnosticRunBudget,type DiagnosticModel} from "./automatic-diagnosis.js";
 import {validatePermissions,type WorkflowPermissions} from "./permissions.js";
@@ -585,7 +585,9 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       if(action.decision==="rethink"){
         c.rethink=true;
       }else{
-        invariant(t.attempts<c.ceiling&&t.qcRounds<(t.qcBudget??instance.definition.maxQcRounds),
+        const comparisonLimit=contestFor(instance,t.spec.id)?.attemptLimit??c.ceiling;
+        invariant(recoveryBudget(t.attempts,c.ceiling,comparisonLimit,t.qcRounds,
+          t.qcBudget??instance.definition.maxQcRounds).canRetry,
           "budget_exhausted","No remaining attempts or QC rounds");
         delete c.rethink;
         delete c.reset;

@@ -1,4 +1,4 @@
-import {stage} from "../core/cascade.js";
+import {cascadeReview} from "../core/cascade.js";
 import { internalRunId } from "../core/identifiers.js";
 import type { WorkflowStore } from "../core/store.js";
 import type { TaskState, WorkflowAction } from "../core/workflow.js";
@@ -63,11 +63,12 @@ function failureSummary(ledger: AutopilotLedger, binding: AgentBinding, details:
 /** Count a single final failure per consecutive writer attempt. A replacement
  * read-only review can have its own Run ID. Its receipt still names the same
  * writer attempt, snapshot and criteria. Registry timestamps are not ordering. */
-export function failureHistory(
+function failureSequence(
   record: AutopilotRecord, task: TaskState, known: readonly AgentBinding[],
   ledger: AutopilotLedger, store: WorkflowStore,
-): CounselFailure[] {
-  if (task.spec.kind !== "implementation") return [];
+) {
+  const failures: CounselFailure[] = [];
+  if (task.spec.kind !== "implementation") return { failures, complete: true };
   const through = task.attempts - (task.status === "running" ? 1 : 0);
   const byRun = new Map(known.filter(b =>
     b.projectId === record.projectId && b.orchestraWorkspaceId === record.orchestraWorkspaceId &&
@@ -87,13 +88,13 @@ export function failureHistory(
 
   const reviews = new Map<number, AgentBinding | null>();
   for (const b of byRun.values()) {
-    if (b.seat !== "qc" || !ledger.qualityReceipt(b, failureStage)) continue;
+    if (b.seat !== "qc") continue;
     const action = ledger.preparedTransition(b)?.action;
     if (action?.type !== "qc_finalized" || action.runId !== b.runId) continue;
     reviews.set(action.attempt, reviews.has(action.attempt) ? null : b);
   }
 
-  const failures: CounselFailure[] = [];
+  let boundary = false;
   for (let attempt = through; attempt > 0; --attempt) {
     const writer = byRun.get(internalRunId("impl", task.spec.id, attempt));
     if (!writer) break;
@@ -104,19 +105,35 @@ export function failureHistory(
     if (review === null || implementation.testsPassed !== !!review) break;
     const binding = review ?? writer;
     const result = review ? receipt(review, "qc") : work;
-    if (!result || ledger.qualityReceipt(binding, failureStage) !==
-        failureProof(binding, attempt, result.action, result.details)) break;
+    if (!result) break;
+    const proof = ledger.qualityReceipt(binding, failureStage);
     if (review) {
       const q = result.action;
-      if (q.type !== "qc_finalized" || q.taskId !== task.spec.id || q.verdict !== "fail" ||
+      if (q.type !== "qc_finalized" || q.taskId !== task.spec.id ||
           q.headSha !== implementation.headSha || q.criteriaRevision !== implementation.criteriaRevision) break;
+      if (q.verdict !== "fail") {
+        // Only a committed QC result for this exact writer can explain a gap.
+        // An inconclusive result still costs an attempt and a QC round.
+        const report = ledger.report(review);
+        boundary = !proof && (q.verdict === "pass" || q.verdict === "inconclusive") &&
+          report?.kind === "qc" && report.runId === q.runId && report.verdict === q.verdict;
+        break;
+      }
     }
+    if (proof !== failureProof(binding, attempt, result.action, result.details)) break;
     failures.push({
       attempt, kind: review ? "qc" : "implementation", runId: binding.runId,
       headSha: implementation.headSha, summary: failureSummary(ledger, binding, result.details),
     });
   }
-  return failures.reverse();
+  return { failures: failures.reverse(), complete: boundary || failures.length === through };
+}
+
+export function failureHistory(
+  record: AutopilotRecord, task: TaskState, known: readonly AgentBinding[],
+  ledger: AutopilotLedger, store: WorkflowStore,
+): CounselFailure[] {
+  return failureSequence(record, task, known, ledger, store).failures;
 }
 
 /** Evaluate a threshold once for the next eligible attempt. Never spend
@@ -131,14 +148,16 @@ export function counselRequest(
   const through = task.attempts - (task.status === "running" ? 1 : 0);
   const architectAfter = policy.architectAfter ?? 3;
   if (through < architectAfter || through >= record.config.maxAttempts) return;
-  const failures = failureHistory(record, task, known, ledger, store);
+  const { failures, complete } = failureSequence(record, task, known, ledger, store);
   if(policy.cascade){
-    const level=stage(through,architectAfter,policy.cascade.length);
-    if(level>policy.cascade.length){
+    const level=cascadeReview(through, failures.length, complete, architectAfter, policy.cascade.length);
+    if(level==="owner"){
       if(task.cascade?.permit!==through+1)throw Error("Missing owner cascade decision");
       return;
     }
-    if(failures.length!==through)throw Error("Incomplete cascade failure evidence. Owner review required");
+    if(level==="missing")throw Error("Incomplete cascade failure evidence for "+task.spec.id+
+      " at attempt "+(through-failures.length)+". Check the sealed writer, host checks and matching QC receipt.");
+    if(level<0)return;
     return {taskId:task.spec.id,role:"architect",failures,level};
   }
   const role = failures.length === architectAfter ? "architect"

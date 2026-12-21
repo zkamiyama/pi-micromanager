@@ -808,7 +808,7 @@ export class AutopilotEngine {
     }
     const comparison=current.contests?.find(c=>!c.winner&&settledComparison(current,c));
     if(comparison){
-      this.ledger.setProgress(record,false,"Compare alternatives for "+comparison.target+" and select a verified winner");
+      this.ledger.setProgress(record,false,"Review alternatives for "+comparison.target+". Only a verified winner can continue.");
       return;
     }
     const exhaustedQc=Object.values(current.tasks).find(t=>t.status==="needs_human"&&!contestFor(current,t.spec.id));

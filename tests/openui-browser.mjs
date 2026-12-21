@@ -98,6 +98,7 @@ export async function testOpenUI(browser, dir) {
         pathname.startsWith("/api/") &&
         ![
           "/api/drafts.list",
+          "/api/launch.preferences",
           "/api/drafts.put",
           "/api/diagnostics.event",
         ].includes(pathname)
@@ -132,6 +133,10 @@ export async function testOpenUI(browser, dir) {
     const card = page
       .locator("#hubChat .mm-message")
       .filter({ hasText: "Status update" });
+    await card.waitFor({ state: "attached" });
+    assert.equal(await card.isVisible(), false);
+    await page.selectOption("#project", "alpha");
+    assert.ok(await composer.isVisible(), "Changing the chat scope must keep Home open");
     await card.getByText("Status update", { exact: true }).waitFor();
     const view = (name) => card.locator('[data-openui="' + name + '"]');
     for (const name of views) await view(name).waitFor({ state: "attached" });
