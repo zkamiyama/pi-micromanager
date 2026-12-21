@@ -59,3 +59,45 @@ test("workspace model choices are scoped, revision-bound and checked against own
   w = await workspace({ ...cfg, models: [...cfg.models].reverse() }, () => {});
   assert.equal((await get()).roles.planner, 0);
 });
+
+test("Project resets preserve owner role overrides and resume workspace inheritance", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "role-reset-"));
+  const cfg = {
+    projects: {},
+    newProjectRoot: join(root, "projects"),
+    state: join(root, "state"),
+    models: [
+      { provider: "openai", model: "a" },
+      { provider: "anthropic", model: "b" },
+      { provider: "opencode", model: "c" },
+    ],
+    profiles: { alpha: { roles: { qc: { model: 2 } } } },
+  };
+  const w = await workspace(cfg, () => {});
+  t.after(async () => {
+    await w.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const read = (project) => w.execute("pi.models", { project });
+  const write = (project, revision, roles) =>
+    w.execute("pi.select", { project, revision, roles });
+  const alpha = await read("alpha");
+  assert.equal(alpha.overridden, false);
+  assert.deepEqual(alpha.projectRoles, ["qc"]);
+  // Pin values identical to the defaults. Their provenance must survive.
+  const pinned = await write("alpha", alpha.revision, alpha.roles);
+  assert.equal(pinned.overridden, true);
+  const original = await read("");
+  await write("", original.revision, { ...original.roles, planner: 1, qc: 1 });
+  await assert.rejects(write("alpha", pinned.revision, null), /changed/);
+  const unchanged = await read("alpha");
+  assert.deepEqual(unchanged.roles, alpha.roles);
+  const restored = await write("alpha", unchanged.revision, null);
+  assert.equal(restored.overridden, false);
+  assert.equal(restored.roles.qc, 2);
+  assert.equal(restored.roles.planner, 1);
+  const defaults = await read("");
+  assert.equal(defaults.overridden, true);
+  await write("", defaults.revision, null);
+  assert.deepEqual((await read("alpha")).roles, alpha.roles);
+});

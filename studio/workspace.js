@@ -2551,6 +2551,38 @@ $("revisions").onclick = () => {
     $("piSave").disabled = !dirty();
   }
   function renderRoles() {
+    const projectNames = data.projectRoles.map((role) => labels[role]);
+    let source = "Using the owner's workspace configuration.";
+    if (project) {
+      source = projectNames.length
+        ? "Project configuration sets " +
+          projectNames.join(", ") +
+          "." +
+          (projectNames.length < Object.keys(labels).length
+            ? " Other roles inherit workspace defaults."
+            : "")
+        : "Inherits workspace defaults.";
+    }
+    $("piOrigin").hidden = false;
+    $("piRoleSource").textContent = !data.overridden
+      ? source
+      : project
+        ? "Pinned for this project. All four roles stay fixed when defaults change."
+        : "Saved workspace defaults apply to roles that inherit them.";
+    $("piReset").hidden = !data.overridden;
+    $("piReset").onclick = () => {
+      const target = project || "workspace defaults";
+      if (
+        confirm(
+          "Reset all four model choices for " +
+            target +
+            "? " +
+            source +
+            (dirty() ? " Unsaved changes will be discarded." : ""),
+        )
+      )
+        void models(true, true);
+    };
     $("piRows").replaceChildren();
     for (const [role, name] of Object.entries(labels)) {
       const row = document.createElement("div"),
@@ -2568,7 +2600,11 @@ $("revisions").onclick = () => {
       });
       select.value = data.roles[role];
       select.onchange = () => {
-        notice();
+        notice(
+          project && dirty() && !data.overridden
+            ? "Saving pins every role for this project."
+            : "",
+        );
         roleState(role);
       };
       row.append(label, select, status);
@@ -2576,8 +2612,9 @@ $("revisions").onclick = () => {
     }
     Object.keys(labels).forEach(roleState);
   }
-  async function models(save = false) {
+  async function models(save = false, reset = false) {
     const id = ++version;
+    if (!data) $("piOrigin").hidden = true;
     $("piAssignments").disabled = $("piAccounts").disabled = true;
     notice(save ? "Saving…" : "Loading…");
     try {
@@ -2590,7 +2627,7 @@ $("revisions").onclick = () => {
       const result = save
         ? await api("pi.select", {
             project: target,
-            roles: changes(),
+            roles: reset ? null : changes(),
             revision: data.revision,
           })
         : await api("pi.models", { project: target });
@@ -2598,7 +2635,10 @@ $("revisions").onclick = () => {
       project = target;
       data = result;
       renderRoles();
-      notice(save ? "Saved for future work." : "", "ok");
+      notice(
+        reset ? "Reset for future work." : save ? "Saved for future work." : "",
+        "ok",
+      );
       if (save)
         void refresh().catch(() =>
           notice("Saved. Refresh Home to see the changes."),

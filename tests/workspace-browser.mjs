@@ -163,6 +163,15 @@ try {
     await p.waitForFunction(
       () => document.getElementById("pi-qc").value === "1",
     );
+    await p.getByText("Pinned for this project", { exact: false }).waitFor();
+    p.once("dialog", (dialog) => dialog.dismiss());
+    await p.click("#piReset");
+    assert.equal(await p.inputValue("#pi-qc"), "1");
+    p.once("dialog", (dialog) => dialog.accept());
+    await p.click("#piReset");
+    await p.getByText("Inherits workspace defaults.").waitFor();
+    assert.equal(await p.inputValue("#pi-qc"), "0");
+    assert(await p.locator("#piReset").isHidden());
     await p.click("#piClose");
     console.log(
       "PASS scoped model selection, temporary Pi key and OAuth cancel",

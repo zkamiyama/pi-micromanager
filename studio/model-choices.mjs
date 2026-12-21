@@ -64,6 +64,10 @@ export function modelChoices(initial, state, hasProject) {
     return {
       models: models.map(({ provider, model }) => ({ provider, model })),
       roles: pairs((role) => selected[role]?.model ?? 0),
+      overridden: choices.has(project),
+      projectRoles: roles.filter(
+        (role) => profiles?.[project]?.roles?.[role] != null,
+      ),
       revision: hash([source, project, ...choices]),
     };
   }
