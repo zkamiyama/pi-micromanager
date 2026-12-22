@@ -83,6 +83,20 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 	await inDashboard("Simulation");
 	await chooseLanguage("ja");
 	await inDashboard("シミュレーション");
+	const verifyCanvas = async () => {
+		await browser.settled("[data-mm-board]");
+		const measured = await browser.evaluate(`(() => {
+ const box=s=>document.querySelector(s).getBoundingClientRect();
+ const g=box("[data-mm-graph]"), h=box("[data-mm-overlay]"), board=box("[data-mm-board]");
+ return {bottom:g.bottom-box("[data-mm-dashboard]").bottom, overlay:g.top-h.top,
+ x:(board.left+board.right-g.left-g.right)/2,
+ y:board.top-Math.max(h.bottom,(g.bottom+g.top-board.height)/2),
+ clip:board.bottom-g.bottom};
+ })()`);
+		assert.ok(Math.abs(measured.bottom) < 2 && Math.abs(measured.overlay) < 2, JSON.stringify(measured));
+		assert.ok(Math.abs(measured.x) < 2 && Math.abs(measured.y) < 2 && measured.clip < 2, JSON.stringify(measured));
+	};
+	await verifyCanvas();
 	const checkCards = async (scheme) => {
 		await browser.colorScheme(scheme);
 		await browser.settled("[data-mm-board]");
@@ -210,6 +224,7 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 	const phoneText = await glyphs("api");
 	const phoneCard = "[data-mm-step=api] button";
 	const phoneBefore = await browser.box(phoneCard);
+	await verifyCanvas();
 	if (process.env.MM_ROAM_SHOTS) await browser.screenshot(join(process.env.MM_ROAM_SHOTS, "roam-before-phone.png"));
 	const swipe = async (forward) => {
 		await browser.evaluate('document.querySelector("[data-mm-graph]").scrollIntoView({ block: "center" })');
@@ -380,6 +395,14 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 	});
 	await api("auto.start", { ...scope, expectedGeneration: generation });
 	await inDashboard("承認待ち");
+	const graphTop = () => browser.evaluate('document.querySelector("[data-mm-graph]").getBoundingClientRect().top');
+	const top = await graphTop();
+	await browser.click("[data-mm-action=requests]");
+	assert.equal(await graphTop(), top);
+	await browser.click("[data-mm-action=requests]");
+	assert.equal(await graphTop(), top);
+	await browser.click("[data-mm-action=requests]");
+	assert.equal(await graphTop(), top);
 	await browser.click('[data-mm-action="decline"]');
 	await has("[data-things-confirm-go]");
 	assert.equal((await api("snapshot", scope)).permissions.approvals[0].state, "pending");
@@ -389,6 +412,7 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 	);
 	const state = await api("snapshot", scope);
 	assert.equal(state.permissions.approvals[0].state, "rejected");
+	assert.equal(await graphTop(), top);
 	assert.deepEqual(state.runs, []);
 	await fits();
 	await browser.leave();

@@ -235,3 +235,33 @@ it("retains the origin when transferring to the workspace and drops it after lea
 		await page.close(context);
 	}
 });
+
+it("keeps DAG drafts in their own conversation and submits directly without a sheet", async () => {
+	const requests: GoalInput[] = [];
+	const page = await chatPage(requests);
+	try {
+		const { screen, user } = page;
+		const chat = page.history.url;
+		page.render(
+			<CommandScope>
+				<ReturnBar {...where("4")} />
+			</CommandScope>,
+		);
+		await user.click(await screen.findByRole("button", { name: "DAG" }));
+		await user.click(await screen.findByText("DAG project"));
+		await user.click(await screen.findByText("app"));
+		await user.type(await screen.findByRole("textbox"), "Build an invoice");
+		const send = await screen.findByRole("button", { name: "Plan and run" });
+		await waitFor(() => assert.equal((send as HTMLButtonElement).disabled, false), { timeout: 4000 });
+		assert.equal(requests.length, 0);
+		assert.equal(screen.queryByRole("dialog"), null);
+		await user.click(send);
+		await waitFor(() => assert.equal(requests.length, 1));
+		assert.equal(requests[0].project, "app");
+		assert.equal(requests[0].autoStart, true);
+		assert.deepEqual(requests[0].replyTo, where("4").where);
+		assert.equal(page.history.url, chat);
+	} finally {
+		await page.close(context);
+	}
+});

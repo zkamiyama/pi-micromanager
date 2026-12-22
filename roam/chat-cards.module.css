@@ -83,3 +83,15 @@
 		min-block-size: 2rem;
 	}
 }
+
+.summary {
+	display: grid;
+	gap: 0.4rem;
+	padding-block: 0.8rem;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	line-height: 1.55;
+}
+.summary strong {
+	color: var(--semantic-color-icon-information);
+}

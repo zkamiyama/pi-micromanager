@@ -18,6 +18,7 @@ export interface HomeCard {
 	criteria?: string[];
 	approval?: { action: string; target: string; runId: string; headSha?: string };
 	report?: string;
+	summary?: string;
 	blockedCount?: number;
 	results?: { taskId: string; summary: string; headSha: string }[];
 }

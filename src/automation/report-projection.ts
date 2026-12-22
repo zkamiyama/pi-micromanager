@@ -140,7 +140,7 @@ export function questions(state: ReportSnapshot): Question[] {
           ? "May I integrate this reviewed commit into "+target[0]+" by fast-forward or a clean merge of approved dependencies?"
           : "May I fast-forward " + target[0] + " to this reviewed commit?",
       (commit
-        ? "Check the scope and criteria before allowing a paid attempt."
+        ? "Review the scope and criteria before allowing edits and a commit."
         : "Check the reviewed commit and the destination baseline before integrating.") +
         (auto.enabled
           ? " Approval allows scheduling to continue."

@@ -47,12 +47,57 @@ function focusedDescription(step: Step, ja: boolean) {
 	return requirements(scope.map((line) => criterion(line, ja)).join("\n"), ja);
 }
 
+// The button stays in normal flow. ResizeObserver remeasures the wires
+// throughout the short height animation, including interrupted transitions.
+function useCardHeight(focus: string | undefined, loading: boolean) {
+	const button = useRef<HTMLButtonElement>(null);
+	const last = useRef<
+		{ height: number; width: number; text: string; loading: boolean; motion?: Animation } | undefined
+	>(undefined);
+	useLayoutEffect(() => {
+		const el = button.current;
+		if (!el || !el.animate) return;
+		const before = last.current;
+		if (focus || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+			before?.motion?.cancel();
+			last.current = undefined;
+			return;
+		}
+		const text = el.textContent ?? "";
+		const width = el.offsetWidth;
+		if (before?.text === text && before.width === width && before.loading === loading) return;
+		const from = before?.motion?.playState === "running" ? el.offsetHeight : before?.height;
+		before?.motion?.cancel();
+		const height = el.offsetHeight;
+		const motion =
+			from && height && before?.width === width && Math.abs(from - height) > 1
+				? el.animate(
+						[
+							{ height: `${from}px`, overflow: "clip" },
+							{ height: `${height}px`, overflow: "clip" },
+						],
+						{
+							// While changing activity subscriptions, hold only the previous box.
+							// Stale text is removed immediately. A failed reconnect must still collapse.
+							delay: loading && height < from ? 3000 : 0,
+							fill: "backwards",
+							duration: 180,
+							easing: "cubic-bezier(.2,.75,.3,1)",
+						},
+					)
+				: undefined;
+		last.current = { height, width, text, loading, ...(motion && { motion }) };
+	});
+	return button;
+}
+
 function Node({
 	step,
 	steps,
 	selected,
 	open,
 	logs,
+	loading,
 	approval,
 	focus,
 }: {
@@ -61,11 +106,13 @@ function Node({
 	selected: boolean;
 	open: () => void;
 	logs: Row[];
+	loading: boolean;
 	approval: boolean;
 	focus: string | undefined;
 }) {
 	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
+	const button = useCardHeight(focus, loading);
 	const status = nodeStatus(step, logs, approval);
 	const done = ["passed", "integrated", "done"].includes(status);
 	const label =
@@ -93,7 +140,14 @@ function Node({
 			data-state={status}
 			className={styles.step}
 		>
-			<button type="button" aria-haspopup="dialog" aria-expanded={selected} onClick={open} className={styles.open}>
+			<button
+				ref={button}
+				type="button"
+				aria-haspopup="dialog"
+				aria-expanded={selected}
+				onClick={open}
+				className={styles.open}
+			>
 				<span className={styles.line}>
 					<span className={styles.identity}>
 						<span className={styles.ordinal}>{number(step)}</span>
@@ -297,6 +351,7 @@ function animateChanges(board: HTMLElement, before: Layout, after: Layout) {
 export function Dependencies({
 	controls,
 	activity = [],
+	loading = false,
 	approvals = [],
 	steps,
 	selected,
@@ -305,6 +360,7 @@ export function Dependencies({
 	controls?: HTMLElement | null;
 	steps: readonly Step[];
 	activity?: readonly Row[];
+	loading?: boolean;
 	approvals?: readonly { taskId: string }[];
 	selected?: string | undefined;
 	onOpen: (step: Step) => void;
@@ -372,6 +428,7 @@ export function Dependencies({
 									steps={steps}
 									selected={step.id === selected}
 									logs={byStep.get(step.id) ?? []}
+									loading={loading}
 									approval={pending.has(step.id)}
 									focus={view.id}
 									open={() => onOpen(step)}

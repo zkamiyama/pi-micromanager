@@ -23,6 +23,7 @@
     "examples",
     "README.md",
     "studio",
+    "application",
     "packages/renderer",
     "THIRD_PARTY_NOTICES.md"
   ],

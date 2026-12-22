@@ -45,3 +45,10 @@ export function validatePermissions(value:unknown):asserts value is WorkflowPerm
       throw new Error("Invalid permission decision for "+action);
   }
 }
+
+/** Only the two local Git actions can be delegated by a project owner. */
+export function localPermissions(enabled = false): WorkflowPermissions {
+  if (typeof enabled !== "boolean") throw Error("Invalid local YOLO mode");
+  const decision = enabled ? "allow" : "ask";
+  return { default: "deny", actions: { "git.commit": decision, "git.integrate": decision } };
+}

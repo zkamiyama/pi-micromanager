@@ -17,7 +17,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { commandsAt, useRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import type { AnswerFootProps, ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Goal } from "./goal.tsx";
 import { useDashboard } from "./hook.ts";
 import styles from "./launch.module.css";
@@ -71,7 +71,137 @@ function useOpenGoal() {
 export function ReturnSource({ where }: ComposerButtonProps) {
 	const open = useOpenGoal();
 	useCommand(FromAnswer, open ? (answer) => open(answer, originOf(where)) : undefined);
-	return null;
+	return open && where.session && where.conversation ? (
+		<InlineOrder key={JSON.stringify(originOf(where))} origin={originOf(where)} />
+	) : null;
+}
+
+export function LocalToggle({ project, changed }: { project?: string; changed?: () => void }) {
+	const { snapshot, call } = useDashboard();
+	const { t } = useUiMessages();
+	const ja = t("locale") === "ja";
+	const modes = snapshot?.localModes;
+	const current = project ? modes?.find((m) => m.project === project) : modes?.length === 1 ? modes[0] : undefined;
+	const [ack, confirm] = useState<{ before: string; enabled: boolean; version: string }>();
+	const mode =
+		current && ack && ack.before === current.version
+			? { ...current, enabled: ack.enabled, version: ack.version }
+			: current;
+	const [saving, save] = useState(false);
+	const [error, fail] = useState(false);
+	if (!mode || !call || snapshot?.truncated) return null;
+	const label = ja
+		? "新しいグラフのコミットと統合を自動承認。QCは必須。外部公開なし。"
+		: "Auto-approve local commits and integration for new graphs. QC required. No publishing.";
+	return (
+		<span className={styles.mode}>
+			<button
+				type="button"
+				role="switch"
+				aria-checked={mode.enabled}
+				aria-label={`YOLO · ${mode.project}. ${label}`}
+				title={label}
+				data-mm-yolo={mode.project}
+				disabled={saving}
+				onClick={async () => {
+					save(true);
+					fail(false);
+					try {
+						const result = await call("goal.yolo", { ...mode, enabled: !mode.enabled });
+						if (current) confirm({ before: current.version, enabled: result.enabled, version: result.version });
+						changed?.();
+					} catch {
+						fail(true);
+					} finally {
+						save(false);
+					}
+				}}
+			>
+				<span aria-hidden="true" />
+				YOLO · <bdi>{mode.project}</bdi>
+			</button>
+			{error && <small role="alert">{ja ? "設定を確認してください" : "Check current settings"}</small>}
+		</span>
+	);
+}
+
+function InlineOrder({ origin }: { origin: Origin }) {
+	const [active, setActive] = useState(false);
+	const { t } = useUiMessages();
+	const ja = t("locale") === "ja";
+	const [id] = usePageSlot(activity);
+	if (!active)
+		return (
+			<>
+				<Button
+					density="compact"
+					hierarchy="tertiary"
+					data-mm-chat="dag"
+					disabled={!!id}
+					onClick={() => setActive(true)}
+				>
+					DAG
+				</Button>
+				<LocalToggle />
+			</>
+		);
+	return (
+		<div className={styles.order} data-mm-order="composer">
+			<Button density="compact" hierarchy="tertiary" data-mm-order="back" onClick={() => setActive(false)}>
+				{ja ? "← チャット" : "← Chat"}
+			</Button>
+			<OrderFields origin={origin} ja={ja} close={() => setActive(false)} />
+		</div>
+	);
+}
+function OrderFields({ origin, ja, close }: { origin: Origin; ja: boolean; close: () => void }) {
+	const { snapshot, call, status } = useDashboard();
+	const projects = snapshot?.projects ?? [];
+	const [choice, pick] = useState<string>();
+	const [refresh, reload] = useState(0);
+	const project = choice ?? (projects.length === 1 ? projects[0] : "");
+	if (!snapshot || !call || snapshot.mode !== "workspace" || !projects.length)
+		return (
+			<output>
+				{status === "loading"
+					? "…"
+					: ja
+						? "Studio の接続とプロジェクトを確認してください。"
+						: "Check the Studio connection and projects."}
+			</output>
+		);
+	return (
+		<>
+			<RowList>
+				<PickRow
+					data={{ "data-mm-order": "project" }}
+					label={ja ? "発注先" : "DAG project"}
+					options={projects.map((value) => ({ value, label: value }))}
+					value={project ?? ""}
+					onPick={pick}
+				/>
+			</RowList>
+			{project && projects.includes(project) && (
+				<LocalToggle project={project} changed={() => reload((n) => n + 1)} />
+			)}
+			{project && projects.includes(project) ? (
+				<Goal
+					key={JSON.stringify([snapshot.instance, project, refresh])}
+					instance={snapshot.instance}
+					call={call}
+					project={project}
+					ja={ja}
+					inline
+					evidence={undefined}
+					detach={() => {}}
+					replyTo={origin}
+					onSubmitted={close}
+				/>
+			) : (
+				<output>{ja ? "プロジェクトを選択してください。" : "Select a project."}</output>
+			)}
+		</>
+	);
 }
 
 export function ComposerGoal({ where }: ComposerButtonProps) {
@@ -271,6 +401,7 @@ function SheetContents({
 	transfer: (source?: Transfer) => void;
 }) {
 	const { instance, flows } = snapshot;
+	const [refresh, reload] = useState(0);
 	const [replyTo] = usePageSlot(address);
 	const [projectId, setProject] = usePageSlot(scope, instance);
 	const [evidence, attach] = usePageSlot(attachment, instance);
@@ -311,11 +442,14 @@ function SheetContents({
 					/>
 				</RowList>
 			)}
+			{!id && project && projects.includes(project) && (
+				<LocalToggle project={project} changed={() => reload((n) => n + 1)} />
+			)}
 			{!id && project && !projects.includes(project) ? (
 				<output>{ja ? "対象プロジェクトを選び直してください。" : "Choose another project."}</output>
 			) : (
 				<Goal
-					key={project}
+					key={JSON.stringify([project, refresh])}
 					instance={instance}
 					project={project}
 					ja={ja}

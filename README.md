@@ -2,6 +2,10 @@
 
 # pi-micromanager
 
+[![Watch Pi Roam run a task graph in YOLO mode](docs/images/roam-autofit.png)](docs/images/roam-autofit.mp4)
+
+[Watch the real 42-second demo (MP4)](docs/images/roam-autofit.mp4) · Coding chat → parallel implementation → independent QC → Home AI summary. Captured in Pi Roam with GPT-6.1 Sol Low; idle time is shortened.
+
 > See everything. Hear everything. Steer anything. Welcome to Cognitive Overload!
 
 **Run a team of coding agents from one [Pi Roam](https://pi.dev/roam) conversation.** Give them a goal. A planner splits the work into steps, agents tackle independent steps in parallel, and a separate reviewer checks the results. Questions, approvals and the final report come back to the chat where you started.
@@ -18,9 +22,11 @@
 
 > Let customers preview and download invoices as PDFs. Add tests for both outputs.
 
-1. In a Coding chat, choose **New goal** beside Send. Pick a repository and choose **Plan and run**. You can review and edit the plan first.
+1. In a Coding chat, ask Pi to build and run a multi-agent task graph in the current project. You can also choose **New goal** beside Send to select a repository and review the plan before running.
 2. Keep working in chat. When an agent needs a decision, **Ask Home** for context, answer a question or review the proposed change. Reopen the card from **Goals**.
 3. Choose **Open Task Graph** to see which steps depend on each other. Select a running step to read its output, send instructions or stop it.
+
+For new graphs, enable **YOLO** for the project to automatically approve local commits and integration. Independent QC is still required, and external publication is disabled.
 
 The arrows show which steps must finish before others can start. If a quality check (QC) requests changes, the worker can revise the same step and submit it again, up to the retry limit.
 

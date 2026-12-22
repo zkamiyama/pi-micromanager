@@ -6,11 +6,13 @@ import { Activity, type Batch } from "./activity.ts";
 import { send, snapshot, watchActivity, work } from "./bridge.ts";
 import { Dashboard, type Feed } from "./contract.ts";
 import { serveInbox } from "./inbox-server.ts";
+import { serveOrders } from "./order-server.ts";
 import { returnIndex, routeGoal, serveRoutes } from "./return-server.ts";
 import type { Outcome } from "./wire.ts";
 
 export default defineFacet((host, facet) => {
 	serveRoutes(host);
+	serveOrders(host);
 	serveInbox(facet);
 	host.serve(
 		Activity,

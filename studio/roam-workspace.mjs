@@ -23,6 +23,8 @@ export function ownerOperations(engine, instance, notify, projectFlow) {
       if (!input || typeof input !== "object" || Array.isArray(input)) return denied;
       let result;
       switch (op) {
+        case "goal.yolo": result = engine.setLocalMode(input); break;
+        case "goal.match": result = { project: engine.projectAt(input.folder) }; break;
         case "goal.submit": case "goal.context": case "goal.status": case "goal.start":
           result = await goals.invoke(op, input); break;
         case "home.cards": case "home.reply": case "home.ask": case "home.advice":

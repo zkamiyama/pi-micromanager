@@ -20,13 +20,30 @@ import type { WorkspaceCall } from "./workspace-api.ts";
 
 const drafts = plugin(mmPlugin.name).pageSlot<string>("home-answer", { initial: "" });
 
-export function ChatEntry({ entry, committed, session, conversation }: EntryRendererProps<{ receipt: string }>) {
+export function ChatEntry({
+	entry,
+	committed,
+	session,
+	conversation,
+}: EntryRendererProps<{ receipt: string; result?: string }>) {
 	const { links } = useDashboard();
 	if (!committed || typeof entry.data?.receipt !== "string") return null;
 	const targets = links?.filter(
 		(l) => l.receipt === entry.data.receipt && l.origin.session === session && l.origin.conversation === conversation,
 	);
 	if (!targets?.length) return null;
+	if (entry.data.result !== undefined) {
+		const link = targets.find((l) => l.binding === entry.data.result);
+		if (!link?.complete || !link.summary) return null;
+		return (
+			<section data-mm-home="summary" aria-live="polite" className={styles.summary}>
+				<strong>
+					Home AI · <bdi>{link.project}</bdi>
+				</strong>
+				<div>{link.summary}</div>
+			</section>
+		);
+	}
 	return (
 		<div data-mm-home="transcript">
 			{targets.map((l) => (
@@ -102,7 +119,7 @@ export function Monitor() {
 		const next = new Map<string, ReturnLink>();
 		for (const l of links ?? []) {
 			const before = previous.current?.get(l.binding);
-			if (before && ((l.complete && !before.complete) || l.attention > before.attention)) show(l.binding);
+			if (before && l.attention > before.attention) show(l.binding);
 			next.set(l.binding, l);
 		}
 		previous.current = next;
@@ -114,11 +131,11 @@ export function Monitor() {
 				<ChatCard binding={requested} onNavigate={close} />
 			</SheetFrame>
 		);
-	if (!link) return null;
-	const title = link.complete ? (ja ? "完了報告" : "Completion report") : ja ? "要対応" : "Needs attention";
+	if (!link || link.complete) return null;
+	const title = ja ? "要対応" : "Needs attention";
 	if (launch) return null;
 	return (
-		<div className={toast.toast} lang={t("locale")} data-mm-home={link.complete ? "complete" : "attention"}>
+		<div className={toast.toast} lang={t("locale")} data-mm-home="attention">
 			<Notice.Root live semantic="information" onClose={() => show("")}>
 				<Notice.Icon />
 				<Notice.Title>
@@ -131,7 +148,7 @@ export function Monitor() {
 							show("");
 						}}
 					>
-						{link.complete ? (ja ? "報告を見る" : "View report") : ja ? "確認する" : "Review"}
+						{ja ? "確認する" : "Review"}
 					</Notice.Action>
 				</Notice.Actions>
 				<Notice.Close aria-label={ja ? "閉じる" : "Dismiss"} />
@@ -325,19 +342,21 @@ function LiveCard({
 				<span>{ja ? "この依頼は終了しました" : "This request has closed."}</span>
 			) : null}
 			{current &&
-				cards.map((card) => (
-					<Question
-						key={card.key}
-						call={call}
-						frame={current}
-						card={card}
-						instance={instance}
-						binding={link.binding}
-						busy={busy}
-						ja={ja}
-						ask={ask}
-					/>
-				))}
+				cards
+					.filter((card) => card.kind !== "complete" || !!onNavigate)
+					.map((card) => (
+						<Question
+							key={card.key}
+							call={call}
+							frame={current}
+							card={card}
+							instance={instance}
+							binding={link.binding}
+							busy={busy}
+							ja={ja}
+							ask={ask}
+						/>
+					))}
 			{current?.truncated && (
 				<small>
 					{ja ? "ほかの依頼は Studio の Home で確認できます。" : "See Studio Home for remaining requests."}

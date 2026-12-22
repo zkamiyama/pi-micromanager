@@ -105,20 +105,26 @@ function digest(data: string) {
 // submission ID is shared across timeouts, owner tabs and server restarts.
 function delivery(runtime: ServerRuntime) {
 	const delivering = new Set<string>();
-	return (receipt: string, person: PersonId, origin: Origin, signal?: AbortSignal) => {
-		if (!origin.session || delivering.has(receipt)) return;
-		const route = { session: origin.session, conversation: origin.conversation, receipt };
+	const posted = new Set<string>();
+	return (receipt: string, person: PersonId, origin: Origin, signal?: AbortSignal, result?: string) => {
+		const key = result ?? receipt;
+		if (!origin.session || delivering.has(key) || posted.has(key)) return;
+		const route = { session: origin.session, conversation: origin.conversation, receipt, ...(result && { result }) };
 		if (checkValue(EntryRoute, route)) return;
-		delivering.add(receipt);
+		delivering.add(key);
 		const timeout = AbortSignal.timeout(12000);
 		const context = withAbortSignal(signal ? AbortSignal.any([signal, timeout]) : timeout, BACKGROUND_CONTEXT);
 		void runtime.host
 			.root(async (live) => {
-				if (await placeReturnEntry(runtime, route as EntryRoute, live))
-					await (await live.get(Routes, {})).placed({ receipt, person, origin }, live);
+				if (!(await placeReturnEntry(runtime, route as EntryRoute, live))) return;
+				if (result) {
+					posted.add(result);
+					return;
+				}
+				await (await live.get(Routes, {})).placed({ receipt, person, origin }, live);
 			}, context)
 			.catch(() => {})
-			.finally(() => delivering.delete(receipt));
+			.finally(() => delivering.delete(key));
 	};
 }
 
@@ -172,8 +178,14 @@ export function returnIndex(runtime: ServerRuntime, principal: PiRoamPrincipal) 
 			current.add(binding);
 			const state = JSON.stringify(flow);
 			const previous = cached.get(binding);
-			if (previous && previous.state === state && Date.now() - previous.at < 15000) {
+			if (
+				previous &&
+				previous.state === state &&
+				(!previous.link.complete || previous.link.summary) &&
+				Date.now() - previous.at < 15000
+			) {
 				links.push({ ...previous.link, placed });
+				if (placed && previous.link.summary) place(receipt, person, origin, signal, binding);
 				return;
 			}
 			const raw = await read("home.cards", { project, workflowId });
@@ -187,7 +199,9 @@ export function returnIndex(runtime: ServerRuntime, principal: PiRoamPrincipal) 
 			)
 				return;
 			const pending = frame.cards.filter((c) => c.kind !== "complete").map((c) => ({ id: c.key, kind: c.kind }));
+			const summary = frame.complete && frame.cards.find((c) => c.kind === "complete")?.summary;
 			const link = {
+				...(summary && { summary }),
 				binding,
 				receipt,
 				origin,
@@ -199,6 +213,7 @@ export function returnIndex(runtime: ServerRuntime, principal: PiRoamPrincipal) 
 				complete: frame.complete,
 			};
 			links.push(link);
+			if (placed && summary) place(receipt, person, origin, signal, binding);
 			if (!frame.truncated && (pending.length || previous?.link.attention !== 0))
 				await syncInbox(ctx, person, binding, pending);
 			cached.set(binding, { link, state, at: Date.now() });

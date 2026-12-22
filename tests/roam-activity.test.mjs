@@ -147,3 +147,14 @@ test("Only the matching reinspection or sealed QC appears, and active rows get t
   assert.ok(page.rows.every(r => r.live && r.entries.length === 3));
   assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 128 * 1024);
 });
+
+test("A card can receive four tool calls with both start and finish receipts", async () => {
+  const {read, events, run} = fixture();
+  run.latestKind = "tool_finished";
+  for (const [i, tool] of ["ls", "read", "edit", "write", "bash"].entries()) {
+    events.push(event(2*i+1, "tool_started", tool), event(2*i+2, "tool_finished", tool + " finished"));
+  }
+  const entries = (await read(scope)).rows[0].entries;
+  assert.equal(entries.length, 8);
+  assert.deepEqual(entries.filter(e => e.kind === "tool_finished").map(e => e.text), ["read", "edit", "write", "bash"]);
+});

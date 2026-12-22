@@ -19,7 +19,7 @@ const row = obj({
 	seat: id,
 	model: str({ max: 512 }),
 	live: bool(),
-	entries: arr(entry, { max: 3 }),
+	entries: arr(entry, { max: 8 }),
 });
 export type Row = Static<typeof row>;
 export const Batch = obj({ rows: arr(row, { max: 32 }) });

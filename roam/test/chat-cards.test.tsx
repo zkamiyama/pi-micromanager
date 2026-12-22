@@ -75,6 +75,7 @@ it("ignores copied or transient entries, withdraws a stale review and shows a ve
 				stamp,
 				attention: frame.complete ? 0 : 1,
 				complete: frame.complete,
+				...(frame.complete && { summary: "Home verified the invoice." }),
 			},
 		],
 	});
@@ -116,6 +117,13 @@ it("ignores copied or transient entries, withdraws a stale review and shows a ve
 				<ChatEntry {...props} conversation={ids.conversation("2")} />
 				<ChatEntry {...props} entry={{ ...entry, data: { receipt: "copied" } }} />
 				<ChatEntry {...props} />
+				<ChatEntry {...props} entry={{ ...entry, data: { receipt, result: "link" } }} />
+				<ChatEntry
+					{...props}
+					conversation={ids.conversation("2")}
+					entry={{ ...entry, data: { receipt, result: "link" } }}
+				/>
+				<ChatEntry {...props} entry={{ ...entry, data: { receipt, result: "other" } }} />
 			</>,
 		);
 		const button = await screen.findByRole("button", { name: "Allow this change" });
@@ -141,11 +149,15 @@ it("ignores copied or transient entries, withdraws a stale review and shows a ve
 			},
 		];
 		feed.set(state("three"));
-		await screen.findByText(/PDF verified/);
+		await screen.findByText(/Complete · QC 1\/1/);
+		assert.equal(screen.getAllByText("Home verified the invoice.").length, 1);
+		assert.equal(screen.queryByRole("dialog"), null);
+		assert.equal(screen.queryByText(/PDF verified/), null);
 		assert.equal(screen.queryByRole("button", { name: "Allow this change" }), null);
 		assert.equal(page.history.url, start);
 		feed.set({ status: "offline" });
 		await waitFor(() => assert.ok(!screen.queryByText(frame.title)));
+		assert.equal(screen.queryByText("Home verified the invoice."), null);
 		assert.deepEqual([...new Set(operations)], ["home.cards"]);
 		assert.deepEqual(page.errors, []);
 	} finally {

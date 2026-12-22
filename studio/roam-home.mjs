@@ -98,6 +98,9 @@ async function projectCard(engine, flow, questions, p, spec) {
       r.taskId === s.id && r.runId === s.qc.runId && r.headSha === s.qc.headSha && commit(r.headSha)));
     if (!mayComplete(selected.length, verified.length, flow.scheduling === "paused",
       selected.length !== p.results.length || flow.steps.some((s) => s.active))) throw Error("Home changed");
+    const message = p.brief?.message;
+    if (typeof message === "string" && message.trim() && message === publicText(message, 700) &&
+        !message.includes("[withheld]")) card.summary = message;
     card.results = p.results
       .map(({ taskId, headSha, summary }) => ({ taskId, headSha, summary: publicText(summary) }));
   }

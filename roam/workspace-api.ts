@@ -44,7 +44,9 @@ export interface GoalInput {
 	query?: string;
 	evidenceDigest?: string;
 }
+export type LocalMode = { project: string; enabled: boolean; version: string };
 interface GoalsApi {
+	"goal.yolo": [LocalMode, LocalMode];
 	"goal.context": [{ project: string }, GoalContext];
 	"goal.submit": [GoalInput, Progress];
 	"goal.status": [{ requestId: string }, Progress];
@@ -59,6 +61,8 @@ export const Work = obj({
 	instance: str({ min: 1, max: 128 }),
 	op: oneOf(
 		"goal.context",
+		"goal.match",
+		"goal.yolo",
 		"goal.submit",
 		"goal.status",
 		"goal.start",

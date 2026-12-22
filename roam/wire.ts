@@ -56,6 +56,7 @@ export const Snapshot = obj({
 	instance: id,
 	mode: oneOf("demo", "standalone", "workspace"),
 	projects: opt(arr(id)),
+	localModes: opt(arr(obj({ project: id, enabled: bool(), version: id }))),
 	flows: arr(Flow),
 	truncated: bool(),
 });

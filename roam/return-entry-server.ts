@@ -5,9 +5,9 @@ import { EntryRoute, ReturnEntry } from "./return-entry.ts";
 // Never retry a stale route against the current main conversation.
 export async function placeReturnEntry(runtime: ServerRuntime, route: EntryRoute, context: Context): Promise<boolean> {
 	if (checkValue(EntryRoute, route)) return false;
-	const { session, conversation, receipt } = route;
+	const { session, conversation, receipt, result } = route;
 	return runtime.host.root(async (ctx) => {
 		const worker = await ctx.get(ReturnEntry, { session });
-		return worker.place({ conversation, receipt }, ctx);
+		return worker.place({ conversation, receipt, ...(result && { result }) }, ctx);
 	}, context);
 }

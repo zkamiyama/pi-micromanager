@@ -19,6 +19,7 @@ type Props = {
 	onSubmitted?: () => void;
 	secondary?: ReactNode;
 	replyTo?: Origin | undefined;
+	inline?: boolean;
 };
 
 const manualChoice = plugin(mmPlugin.name).pageSlot<boolean>("manual-review", { initial: false });
@@ -56,10 +57,22 @@ function HomeUpdates({
 	);
 }
 
-export function Goal({ project, instance, call, ja, evidence, detach, onSubmitted, secondary, replyTo }: Props) {
+export function Goal({
+	project,
+	instance,
+	call,
+	ja,
+	evidence,
+	detach,
+	onSubmitted,
+	secondary,
+	replyTo,
+	inline,
+}: Props) {
 	const [id, remember] = usePageSlot(activity);
 	const [result, update] = usePageSlot(state, instance + id);
-	const [text, write] = usePageSlot(draft, JSON.stringify([instance, project]));
+	const draftKey = JSON.stringify(inline ? [instance, project, replyTo] : [instance, project]);
+	const [text, write] = usePageSlot(draft, draftKey);
 	const [, sent] = usePageSlot(submitted, instance);
 	const [answer, consume] = usePageSlot(handoff);
 	const [context, route] = useState<GoalContext>();
@@ -70,7 +83,7 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 
 	const busy = useRef(false);
 	const autoStart = !!context?.autoStart && !manual;
-	const homeUpdates = context?.autoFollow === true && !declined;
+	const homeUpdates = !inline && context?.autoFollow === true && !declined;
 	const waiting = !!id && (!result || result.phase === "planning" || result.phase === "starting");
 	const words = text.trim();
 	const issue = ja
@@ -116,7 +129,7 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 		if (!ready || !context || busy.current) return;
 		busy.current = true;
 		const requestId = crypto.randomUUID();
-		sent({ project, text, requestId });
+		sent({ project, text, requestId, draftKey });
 		detach();
 		remember(requestId);
 		try {
@@ -186,7 +199,7 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 		);
 	return (
 		<Stack gap="medium" align="stretch">
-			{answer && (
+			{!inline && answer && (
 				<Card>
 					<Stack gap="small" align="stretch">
 						<strong>{ja ? "チャットの回答" : "Answer from chat"}</strong>
@@ -212,7 +225,14 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 				<Field.Label>{ja ? "実現したいこと" : "What do you want to achieve?"}</Field.Label>
 				<TextArea
 					data-mm-goal="text"
-					rows={5}
+					rows={inline ? 2 : 5}
+					onKeyDown={(event) => {
+						if (inline && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+							event.preventDefault();
+							event.stopPropagation();
+							void submit();
+						}
+					}}
 					value={text}
 					disabled={waiting}
 					onValueChange={(value) => {
@@ -282,7 +302,7 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 					</Button>
 				</Stack>
 			)}
-			{replyTo && (
+			{!inline && replyTo && (
 				<span className={styles.caption}>
 					{replyTo.session
 						? ja
@@ -300,7 +320,7 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 						: "This workspace requires a Task Graph review before work starts."}
 				</span>
 			)}
-			{context && (context.autoStart || context.autoFollow) && (
+			{!inline && context && (context.autoStart || context.autoFollow) && (
 				<RowList>
 					{context.autoStart && (
 						<CheckRow
