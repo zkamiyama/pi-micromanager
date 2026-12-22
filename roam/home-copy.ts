@@ -12,8 +12,8 @@ const prompts = new Map<string, string>([
 		"結果はローカルに保存されています。公開前にコミットを確認してください。",
 	],
 	[
-		"Attempt declined. Scheduling is paused for this DAG.",
-		"実行を拒否したため、この DAG の自動実行を一時停止しました。",
+		"Attempt declined. Scheduling is paused for this Task Graph.",
+		"実行を拒否したため、このタスクグラフの自動実行を一時停止しました。",
 	],
 	[
 		"Review the plan before resuming. To keep independent steps, remove the declined step if editable or propose a revised plan.",

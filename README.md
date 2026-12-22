@@ -10,7 +10,7 @@
 
 <p align="center">
   <img src="docs/images/roam-goal.png" width="31%" alt="New goal in Roam with a request for invoice previews and PDF downloads">
-  <img src="docs/images/roam-approval.png" width="31%" alt="Home asks for permission to edit and commit in the original chat">
+  <img src="docs/images/roam-approval.png" width="31%" alt="Home requests approval for an invoice change">
   <img src="docs/images/roam-dark-phone.png" width="31%" alt="A running agent checks the invoice data while dependent steps wait">
 </p>
 
@@ -20,13 +20,15 @@
 
 1. In a Coding chat, choose **New goal** beside Send. Pick a repository and choose **Plan and run**. You can review and edit the plan first.
 2. Keep working in chat. When an agent needs a decision, **Ask Home** for context, answer a question or review the proposed change. Reopen the card from **Goals**.
-3. Choose **Open DAG** to see which steps depend on each other. Select a running step to read its output, send instructions or stop it.
+3. Choose **Open Task Graph** to see which steps depend on each other. Select a running step to read its output, send instructions or stop it.
+
+The arrows show which steps must finish before others can start. If a quality check (QC) requests changes, the worker can revise the same step and submit it again, up to the retry limit.
 
 Swipe or press **←** or **→** to follow a running step. When it finishes or waits, the view follows the next connected step as it starts. **Fit graph** ends tracking.
 
 ![Focus stays on address wrapping through quality control, moves to the dependent test, then returns to the full graph](docs/images/roam-follow.gif)
 
-*Captured in Pi Roam. The phone screens use a scripted model. The animation shows the built-in simulation.*
+*The goal form and Home card show Pi Roam components rendered in Chromium with sample data. The running graph uses a scripted model. The animation shows the built-in simulation.*
 
 ## Try it locally
 

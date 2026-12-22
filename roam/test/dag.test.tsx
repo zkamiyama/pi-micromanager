@@ -138,7 +138,7 @@ it("edits, previews and confirms only the immutable ticket for this revision", a
 	await page.user.click(await page.screen.findByRole("button", { name: "Apply changes" }));
 	await page.screen.findByText(/Saved revision 3.*paused/);
 	assert.deepEqual(applies, [{ ...scope, ticket: preview.ticket }]);
-	await page.user.click(page.screen.getByRole("button", { name: "Back to DAG" }));
+	await page.user.click(page.screen.getByRole("button", { name: "Back to Task Graph" }));
 	assert.ok(closed);
 });
 
@@ -153,7 +153,7 @@ it("blocks cycles and dangling dependencies and requires consent before discardi
 	assert.ok((page.screen.getByRole("button", { name: "変更内容を確認" }) as HTMLButtonElement).disabled);
 	await page.user.click(first.getByRole("button", { name: "削除" }));
 	await page.screen.findByText(/step-2 の前提工程に削除予定/);
-	await page.user.click(page.screen.getByRole("button", { name: "DAG に戻る" }));
+	await page.user.click(page.screen.getByRole("button", { name: "タスクグラフに戻る" }));
 	const dialog = within(await page.screen.findByRole("dialog"));
 	assert.equal(closed, false);
 	await page.user.click(dialog.getByRole("button", { name: "破棄" }));

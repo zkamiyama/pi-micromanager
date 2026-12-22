@@ -551,6 +551,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
               "acceptance criteria. Prefer qc_passed dependency gates; use integrated only "+
               "where explicit upstream Git integration is required. "+
               "Use lowercase kebab-case Task/workflow IDs. "+
+              "Maximize safe parallelism. Split independent edits across disjoint files and order tasks only for prerequisites or conflicting edits. "+
               "Call mm_workflow_proposal exactly once. Do not edit source files, "+
               "create Pi Sessions, execute shell commands, or start implementation. "+
               (oneCommand?

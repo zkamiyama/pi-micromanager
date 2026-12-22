@@ -129,7 +129,7 @@ it("opens a goal over chat, keeps the draft on Back, and sends the chosen answer
 		await waitFor(() => assert.equal((send as HTMLButtonElement).disabled, false), { timeout: 4000 });
 		await user.click(send);
 		await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
-		await screen.findByRole("button", { name: "Open DAG" }, { timeout: 4000 });
+		await screen.findByRole("button", { name: "Open Task Graph" }, { timeout: 4000 });
 		assert.equal(page.history.url, chat);
 		assert.equal(requests.length, 1);
 		assert.deepEqual(requests[0], {
@@ -142,7 +142,7 @@ it("opens a goal over chat, keeps the draft on Back, and sends the chosen answer
 			autoStart: true,
 			homeUpdates: false,
 		});
-		await user.click(screen.getByRole("button", { name: "Open DAG" }));
+		await user.click(screen.getByRole("button", { name: "Open Task Graph" }));
 		await waitFor(() => assert.notEqual(page.history.url, chat));
 		assert.deepEqual(page.errors, []);
 	} finally {
@@ -224,9 +224,9 @@ it("retains the origin when transferring to the workspace and drops it after lea
 		await user.click(await screen.findByRole("button", { name: "New goal" }));
 		await screen.findByText(follow);
 		await user.click(await screen.findByRole("button", { name: "Open Micromanager" }));
-		await screen.findByRole("tab", { name: "DAG" });
+		await screen.findByRole("tab", { name: /^(Task Graph|Graph)$/ });
 		await screen.findByText(follow);
-		await user.click(screen.getByRole("tab", { name: "DAG" }));
+		await user.click(screen.getByRole("tab", { name: /^(Task Graph|Graph)$/ }));
 		await user.click(screen.getByRole("tab", { name: "New goal" }));
 		await screen.findByRole("textbox");
 		assert.equal(screen.queryByText(follow), null);

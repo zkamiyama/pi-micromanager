@@ -174,7 +174,9 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 		return (
 			<Stack align="stretch" gap="medium">
 				<Heading level={2} size={4}>
-					{ja ? "DAG を生成できませんでした。実行は開始していません。" : "No DAG generated. No work started."}
+					{ja
+						? "タスクグラフを生成できませんでした。実行は開始していません。"
+						: "No Task Graph generated. No work started."}
 				</Heading>
 				<div className={styles.description}>{result.message}</div>
 				<Button data-mm-goal="revise" onClick={clear}>
@@ -294,8 +296,8 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 			{context && !context.autoStart && (
 				<span>
 					{ja
-						? "このワークスペースでは実行前に DAG の確認が必要です。"
-						: "This workspace requires a DAG review before work starts."}
+						? "このワークスペースでは実行前にタスクグラフの確認が必要です。"
+						: "This workspace requires a Task Graph review before work starts."}
 				</span>
 			)}
 			{context && (context.autoStart || context.autoFollow) && (
@@ -306,7 +308,7 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 							checked={manual}
 							disabled={!!id}
 							onChange={setManual}
-							label={ja ? "実行前に DAG を確認・編集" : "Review DAG before running"}
+							label={ja ? "実行前にタスクグラフを確認・編集" : "Review Task Graph before running"}
 						/>
 					)}
 					{context.autoFollow && (
@@ -357,8 +359,8 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 									? "計画を作成して実行"
 									: "Plan and run"
 								: ja
-									? "DAG を生成"
-									: "Generate DAG"}
+									? "タスクグラフを生成"
+									: "Generate Task Graph"}
 					</Button>
 				)}
 			</Stack>
@@ -441,7 +443,7 @@ function Review({
 	return (
 		<Stack gap="medium" align="stretch">
 			<Heading level={2} size={4}>
-				{ja ? "DAG を確認" : "Review DAG"}
+				{ja ? "タスクグラフを確認" : "Review Task Graph"}
 			</Heading>
 			{result.message}
 			{result.tasks.map((task, k) => (
@@ -501,7 +503,9 @@ function Review({
 			))}
 			{!valid && (
 				<output>
-					{ja ? "入力エラーを修正すると実行できます。" : "Fix the highlighted fields before running the DAG."}
+					{ja
+						? "入力エラーを修正すると実行できます。"
+						: "Fix the highlighted fields before running the Task Graph."}
 				</output>
 			)}
 			{result.updatesHome && (
@@ -524,7 +528,7 @@ function Review({
 						void start(steps, !!result.updatesHome && !declined);
 					}}
 				>
-					{ja ? "DAG を実行" : "Run DAG"}
+					{ja ? "タスクグラフを実行" : "Run Task Graph"}
 				</Button>
 				<Button hierarchy="tertiary" disabled={busy} onClick={cancel}>
 					{ja ? "キャンセル" : "Cancel"}

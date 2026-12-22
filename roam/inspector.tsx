@@ -404,8 +404,8 @@ function Controls({
 	const explanation = (op: Intent) => {
 		if (op === "abort")
 			return ja
-				? "実行を中断すると、途中の変更が残ることがあります。DAG 全体が一時停止し、Studio での復旧が必要になる場合があります。"
-				: "Stopping can leave partial changes and pause the DAG. You may need to recover the run in Studio.";
+				? "実行を中断すると、途中の変更が残ることがあります。タスクグラフ全体が一時停止し、Studio での復旧が必要になる場合があります。"
+				: "Stopping can leave partial changes and pause the Task Graph. You may need to recover the run in Studio.";
 		if (op === "investigate")
 			return ja
 				? "QC 後にこの工程を保留して調査します。独立した工程は続行できます。"

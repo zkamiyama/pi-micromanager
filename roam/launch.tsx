@@ -120,8 +120,8 @@ export function Tracker({
 										: "Started"
 									: r.existing
 										? ja
-											? "既存の DAG"
-											: "Existing DAG"
+											? "既存のタスクグラフ"
+											: "Existing Task Graph"
 										: ja
 											? "開始できませんでした"
 											: "Did not start"}{" "}
@@ -152,7 +152,13 @@ export function Tracker({
 										openWorkspace();
 									}}
 								>
-									{r.started || r.existing ? (ja ? "DAG を開く" : "Open DAG") : ja ? "全案件" : "Overview"}
+									{r.started || r.existing
+										? ja
+											? "タスクグラフを開く"
+											: "Open Task Graph"
+										: ja
+											? "全案件"
+											: "Overview"}
 								</Notice.Action>
 							</Notice.Actions>
 							<Notice.Close
@@ -185,16 +191,16 @@ export function Tracker({
 								? "実行を準備中…"
 								: "Starting…"
 							: ja
-								? "DAG を生成中…"
-								: "Generating DAG…"
+								? "タスクグラフを生成中…"
+								: "Generating Task Graph…"
 						: result?.phase === "review"
 							? ja
-								? "DAG を確認してください"
-								: "DAG ready for review"
+								? "タスクグラフを確認してください"
+								: "Task Graph ready for review"
 							: result?.phase === "answer"
 								? ja
-									? "DAG を生成できませんでした"
-									: "No DAG generated"
+									? "タスクグラフを生成できませんでした"
+									: "No Task Graph generated"
 								: complete
 									? ja
 										? "新しく開始した作業はありません。"
