@@ -31,21 +31,44 @@ theorem later_edit_survives (a b s t : Nat) (r : Reply) (newer : t > s) :
     keep a b s t r = true := by
   simp [keep, Nat.ne_of_lt newer]
 
--- Waiting includes runs for which the proper action is an answer in Home.
+-- A clarification can outlive its Home card. A recorded answer remains
+-- queued until the scheduler admits it. Stop intent takes precedence.
+inductive Activity where
+  | inactive | working | waiting | queued | stopping
+  deriving DecidableEq, Repr
+
 structure Target where
   live : Bool
   session : Bool
-  waiting : Bool
+  question : Bool
   archived : Bool
   duplicate : Bool
+  answered : Bool
+  stopping : Bool
+  parked : Bool
+
+def activity (r : Target) : Activity :=
+  if !r.live || r.archived then .inactive
+  else if r.stopping then .stopping
+  else if r.answered then .queued
+  else if r.question || r.parked then .waiting
+  else .working
 
 def addressable (r : Target) : Bool :=
-  r.live && r.session && !r.waiting && !r.archived && !r.duplicate
+  activity r == .working && r.session && !r.duplicate
 
 theorem no_interruption (r : Target) (h : addressable r = true) :
-    r.waiting = false ∧ r.archived = false ∧ r.duplicate = false := by
-  simp [addressable] at h
-  exact ⟨h.1.1.2, h.1.2, h.2⟩
+    r.question = false ∧ r.archived = false ∧ r.duplicate = false ∧
+    r.answered = false ∧ r.stopping = false ∧ r.parked = false := by
+  simp [addressable, activity] at h
+  repeat' split at h
+  all_goals simp_all
+
+theorem answer_is_not_admission (r : Target)
+    (live : r.live = true) (visible : r.archived = false)
+    (answered : r.answered = true) (proceed : r.stopping = false) :
+    activity r = .queued ∧ addressable r = false := by
+  simp [activity, addressable, live, visible, answered, proceed]
 
 -- A reviewed empty excerpt is distinct from the absence of a preview.
 -- Equality denotes equality of the shared excerpt under the digest assumption.
@@ -66,9 +89,10 @@ def main : IO Unit := do
   for reply in [Reply.ok, .failed, .uncertain, .unknown] do
     for received in [:2] do
       IO.println s!"reply {repr reply} {received} {repr (classify 1 received reply)}"
-  for n in [:32] do
-    let t : Target := ⟨n.testBit 0, n.testBit 1, n.testBit 2, n.testBit 3, n.testBit 4⟩
-    IO.println s!"target {n} {addressable t}"
+  for n in [:256] do
+    let t : Target := ⟨n.testBit 0, n.testBit 1, n.testBit 2, n.testBit 3,
+      n.testBit 4, n.testBit 5, n.testBit 6, n.testBit 7⟩
+    IO.println s!"target {n} {addressable t} {repr (activity t)}"
   let contents := fun (n : Nat) => (List.range 3).filter (fun i => n.testBit i)
   for before in [:9] do
     for after in [:8] do

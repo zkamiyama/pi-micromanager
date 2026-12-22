@@ -739,7 +739,9 @@ test("host pressure before or during admission preserves the same answer for a l
  try{
    const binding=await parkQuestion(x);
    const q=x.durable.waiting(binding),key=binding.sessionId.slice(8);
+   assert.equal(x.durable.inputState(binding),"waiting");
    x.durable.answer(binding,q.id,"seconds");
+   assert.equal(x.durable.inputState(binding),"queued");
    const initial=runs.inputs(key);
    const hold=id=>runs.reserveAdvice(binding,id,x.options.limits).key;
    const first=hold("other");
@@ -752,12 +754,14 @@ test("host pressure before or during admission preserves the same answer for a l
    });
    assert.equal(x.durable.queued(binding),true);
    assert.deepEqual(runs.inputs(key),initial);
+   assert.equal(x.durable.inputState(binding),"queued");
    assert.equal(x.faux.state.callCount,3);
    runs.finish(second,"completed");
    x.faux.setResponses([fauxAssistantMessage("Rechecked")]);
    await x.durable.resumeInput(binding,x.project,"qc",()=>{});
    await x.waitFor(()=>x.current().phase==="settled");
    assert.equal(x.faux.state.callCount,4);
+   assert.equal(x.durable.inputState(binding),undefined);
    assert.deepEqual(runs.inputs(key),[...initial,"mm:answer:"+q.id].sort());
    x.durable.assertProvedCompleted(x.current());
  }finally{runs.close();await x.close();}
@@ -788,4 +792,28 @@ test("owner question parks a proved turn, releases capacity and resumes the same
    assert.equal(x.current().sessionId,b.sessionId);
    x.durable.assertProvedCompleted(x.current());
  }finally{await x.close();}
+});
+
+test("A run with a durable stop request admits no late Now or Next message",async()=>{
+  const x=fixture();
+  let release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  x.faux.setResponses([async()=>{await gate;return fauxAssistantMessage("Interrupted");}]);
+  try{
+    const stale=await x.durable.launch(x.launch);
+    await x.waitFor(()=>x.faux.state.callCount===1);
+    // The abort has been recorded, but Pi has not acknowledged it yet.
+    x.agents.requestAbort(stale);
+    for(const run of [stale,x.current()])for(const mode of ["steer","followUp"])
+      await assert.rejects(x.durable.command(run,x.project,"qc",mode,"late-"+mode,"Late instruction"),/stop|abort|interrupt/i);
+    const check=new DatabaseSync(join(x.data,"run-safety.sqlite"));
+    try{assert.equal(check.prepare("SELECT count(*) AS n FROM safety_inputs").get().n,1);}
+    finally{check.close();}
+    const abort=x.durable.command(stale,x.project,"qc","abort","retry-stop");
+    release();
+    assert.equal((await abort).status,"ok");
+    await x.waitFor(()=>x.current().phase==="settled");
+    assert.equal(x.faux.state.callCount,1);
+    assert.throws(()=>x.durable.assertProvedCompleted(x.current()));
+  }finally{release();await x.close();}
 });

@@ -387,7 +387,7 @@ export class AutopilotLedger {
   }
   /** A restart must observe both the pause and its receipt, or neither.
    * An explicit Start after a committed pause must not pause the same Run again. */
-  pauseInconclusiveOnce(record:AutopilotRecord,binding:AgentBinding):boolean{
+  pauseInconclusiveOnce(record:AutopilotRecord,binding:AgentBinding,settling=false):boolean{
     if(binding.projectId!==record.projectId||binding.orchestraWorkspaceId!==record.orchestraWorkspaceId||
       binding.workflowId!==record.workflowId||binding.seat!=="qc"||binding.phase!=="sealed")
       throw new Error("Expected sealed QC in the current Workflow");
@@ -395,7 +395,9 @@ export class AutopilotLedger {
     if(this.qualityReceipt(binding,stage))return false;
     this.db.exec("BEGIN IMMEDIATE");
     try{
-      if(!this.setProgress(record,false,"Inconclusive QC for "+binding.taskId+"; inspect evidence before resuming",!!record.settling))
+      // Another stop can already own the pause, including an owner refusal.
+      const status=record.settling?record.status:"Inconclusive QC for "+binding.taskId+"; inspect evidence before resuming";
+      if(!this.setProgress(record,false,status,settling||!!record.settling))
         throw new StaleControlError();
       this.recordQuality(binding,stage,String(record.generation));
       this.db.exec("COMMIT");

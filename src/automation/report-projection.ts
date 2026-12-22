@@ -1,7 +1,8 @@
 import { recoveryBudget } from "../core/cascade.js";
 import {impact} from "../core/clarification.js";
 import { contestFor, sidelined } from "../core/future-plan.js";
-import { canCloseFailedAlternative, heldReviewMatches, type QCRecord } from "../core/workflow.js";
+import { canCloseFailedAlternative, diagnosisDecisionReady } from "../core/diagnosis.js";
+import type { QCRecord } from "../core/workflow.js";
 import type { AutopilotRecord } from "./ledger.js";
 import type { ApprovalRequest } from "./permissions.js";
 import { publicChecks, publicText } from "./public-evidence.js";
@@ -271,7 +272,9 @@ export function questions(state: ReportSnapshot): Question[] {
         a.synthesisTaskId &&
         g.tasks[a.synthesisTaskId]?.status === "done",
     );
-    const report = state.diagnoses?.find((d) => d.amendment === a?.id);
+    const report = a && diagnosisDecisionReady(g, t, a)
+      ? state.diagnoses?.find((d) => d.amendment === a.id)
+      : undefined;
     const options = [];
     const rounds = t.qcBudget ?? g.definition.maxQcRounds;
     if(t.cascade && t.status==="needs_human" && t.attempts>=t.cascade.limit){
@@ -295,7 +298,7 @@ export function questions(state: ReportSnapshot): Question[] {
         status:t.cascade.rethink?"Paused for replanning":"Owner decision required",rounds});
       continue;
     }
-    if (report && a && t.lastQc?.verdict === "pass" && heldReviewMatches(g, t, a))
+    if (report && t.lastQc?.verdict === "pass")
       options.push(option("accept_pass", "Accept verified pass"));
     const closeFailed = report && a && canCloseFailedAlternative(g, t, a);
     if (closeFailed) options.push(option("close_failed", "Close this diagnosis without retrying"));
@@ -304,6 +307,7 @@ export function questions(state: ReportSnapshot): Question[] {
     if (
       state.canExtend &&
       !auto.enabled &&
+      (!a || report) &&
       t.qcRounds >= rounds &&
       rounds < 100 &&
       budget(id).remaining > 0

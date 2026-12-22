@@ -113,7 +113,7 @@ export function reviseFuture(
     retired.add(id);
   }
   g.retiredTaskIds = [...retired];
-  ensure(retired.size <= 512, "retired identity budget exhausted");
+  if (plan.remove.length) reserveWithdrawals(g, 0);
   g.definition.tasks = g.definition.tasks.filter(
     (t) => !plan.remove.includes(t.id),
   );
@@ -194,11 +194,24 @@ export interface Contest {
     revision: number;
   };
 }
+const retirementLimit = 512;
+function untouched(g: WorkflowInstance, c: Contest) {
+  return !c.winner && c.candidates.every(({ id }) => editable(g.tasks[id]));
+}
+
+/** Each untouched comparison may still retire its extra IDs. Starting any
+ * candidate makes cancellation impossible and releases that reservation. */
+function reserveWithdrawals(g: WorkflowInstance, extra: number) {
+  let required = (g.retiredTaskIds?.length ?? 0) + extra;
+  for (const c of g.contests ?? [])
+    if (untouched(g, c)) required += c.candidates.length - 1;
+  ensure(required <= retirementLimit, "retired identity budget exhausted, keep space to cancel comparisons");
+}
+
 /** Cancellation restores the untouched task, never a winner or its result. */
 export function canCancelComparison(g: WorkflowInstance, c: Contest) {
-  return !planBarrier(g) && !c.winner &&
-    c.candidates.every(({id}) => editable(g.tasks[id])) &&
-    (g.retiredTaskIds?.length ?? 0) + c.candidates.length - 1 <= 512;
+  return !planBarrier(g) && untouched(g, c) &&
+    (g.retiredTaskIds?.length ?? 0) + c.candidates.length - 1 <= retirementLimit;
 }
 export type PlanAction =
   | { type: "cancel_comparison"; source: "home"; target: string; reason: string }
@@ -366,6 +379,7 @@ export function changeContest(
         new Set(a.approaches.map((x) => x.trim())).size === a.approaches.length,
       "provide two or three distinct approaches",
     );
+    reserveWithdrawals(g, a.approaches.length - 1);
     let index = 2;
     const candidates = a.approaches.map((approach, i) => {
       if (!i) return { id: a.target, approach };

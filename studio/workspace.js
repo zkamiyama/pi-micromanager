@@ -111,7 +111,7 @@ const names = [],
     "9de7f6 5bb9c6",
     "ffeab1 e6b479",
   ],
-  states = ["ok", "run", "err", "wait", "idle", "idle", "run", "wait"],
+  states = ["ok", "run", "err", "wait", "idle", "idle", "run", "wait", "wait", "wait"],
   labels = [
     "Done",
     "Running",
@@ -121,6 +121,8 @@ const names = [],
     "Ready",
     "QC",
     "Awaiting answer",
+    "Answer queued",
+    "Stopping",
   ],
   glyph = [
     "circle-check",
@@ -130,6 +132,8 @@ const names = [],
     "clock-3",
     "clock-3",
     "shield-check",
+    "circle-pause",
+    "clock-3",
     "circle-pause",
   ];
 const agent = (i) =>
@@ -146,7 +150,7 @@ const agent = (i) =>
     states[s] +
     '">' +
     icon(glyph[s], 13) +
-    (s === 7 ? waitingLabel() : labels[s]) +
+    statusLabel(s) +
     "</span>",
   id = (i) => "#" + String(i + 1).padStart(2, "0"),
   stamp = (i) => new Date((52320 - i * 11) * 1000).toISOString().slice(11, 19),
@@ -213,7 +217,7 @@ function detail(j) {
       "　" +
       roles[j] +
       "　" +
-      (state(j) === 7 ? waitingLabel() : labels[state(j)]) +
+      statusLabel(state(j)) +
       "　" +
       logs[j].at(-1).at +
       "\n\n" +
@@ -401,13 +405,31 @@ function motion() {
     $("motion").hidden = !!active.data.declinedStep;
     $("editDag").textContent = active.data.declinedStep ? reviewPlanLabel() : "Edit DAG";
     $("motion").setAttribute("aria-label", scheduleVerb(playing));
-    $("motion").disabled = !canToggle(active.data) || !!active.data.declinedStep;
-    const { active: working, questions } = MicromanagerRenderer.workflowActivity(active.data);
-    const label = $("lang").value === "ja"
+    const change = active.scheduling;
+    $("motion").disabled = !!change || !canToggle(active.data) || !!active.data.declinedStep;
+    if (active.data.starting) {
+      const label = ui("Starting workflow…", "起動準備中…");
+      $("motion").setAttribute("aria-label", label);
+      $("scheduleStatus").textContent = label;
+      return;
+    }
+    if (change) {
+      $("scheduleStatus").textContent = change.phase === "submitting"
+        ? ui("Updating scheduling…", "開始設定を変更中…")
+        : change.phase === "refreshing"
+          ? ui("Checking scheduling…", "開始設定を確認中…")
+          : change.wasEnabled
+            ? ui("Scheduling paused · waiting for refresh", "新規開始を停止しました。最新の状態を取得中です")
+            : ui("Resume accepted · waiting for refresh", "再開を受け付けました。最新の状態を取得中です");
+      return;
+    }
+    const { active: working, unanswered, queued, stopping } = MicromanagerRenderer.workflowActivity(active.data);
+    const label = ($("lang").value === "ja"
       ? (playing ? "新規開始オン" : "新規開始を停止中") + " · 実行中 " + working.length + " 件" +
-        (questions.length ? " · 回答待ち " + questions.length + " 件" : "")
+        (unanswered ? " · 回答待ち " + unanswered + " 件" : "")
       : (playing ? "Scheduling on" : "Scheduling paused") + " · " + working.length + " running" +
-        (questions.length ? " · " + questions.length + " awaiting answer" : "");
+        (unanswered ? " · " + unanswered + " awaiting answer" : "")) +
+      activityCounts(queued, stopping);
     if ($("scheduleStatus").textContent !== label)
       $("scheduleStatus").textContent = label;
   }
@@ -467,7 +489,7 @@ function node(j) {
     states[s] +
     '">' +
     icon(glyph[s], 13) +
-    (s === 7 ? waitingLabel() : labels[s]) +
+    statusLabel(s) +
     '</span></div><div class="title"><small>' +
     id(j) +
     '</small><b class="clip">' +
@@ -1614,7 +1636,16 @@ let serial = 100,
   returnToInbox,
   planForm = null;
 const ui = (en, ja) => $("lang").value === "ja" ? ja : en;
-const waitingLabel = () => ui("Awaiting answer", "回答待ち");
+const pausedStatus = { waiting: 7, queued: 8, stopping: 9 };
+function statusLabel(code) {
+  const ja = { 7: "回答待ち", 8: "回答済み・再開待ち", 9: "停止処理中" };
+  return ui(labels[code], ja[code] ?? labels[code]);
+}
+function activityCounts(answers, stops) {
+  return (answers ? ui(" · " + answers + (answers === 1 ? " answer queued" : " answers queued"),
+    " · 回答済み・再開待ち " + answers + "件") : "") +
+    (stops ? ui(" · " + stops + " stopping", " · 停止処理中 " + stops + "件") : "");
+}
 // Bind only Studio-owned labels. Leave project data, model output and editable
 // values untouched, including during a language change on a live question.
 const translatedNodes = new WeakMap();
@@ -1856,13 +1887,27 @@ function declineWarning(lang = $("lang").value) {
     ? "拒否すると、独立した工程も含め、この DAG 全体で新しい作業の開始が止まります。実行中の作業は続きます。"
     : "Declining pauses scheduling for this entire DAG, including independent steps. Running agents will continue.";
 }
+function approvalDetails(a, lang = $("lang").value) {
+  if (a.action === "git.integrate") {
+    let tuple;
+    try { tuple = JSON.parse(a.target); } catch {}
+    if (Array.isArray(tuple) && tuple.length === 4 && tuple.every(v => typeof v === "string")) {
+      const [step, workspace, baseline, branch] = tuple;
+      const fields = lang === "ja"
+        ? ["統合先の工程", "統合先のブランチ", "作業領域", "統合前のコミット", "確認済みのコミット"]
+        : ["Destination step", "Destination branch", "Workspace", "Current commit", "Reviewed commit"];
+      return [step, branch, workspace, baseline, a.headSha]
+        .map((value, i) => fields[i] + " · " + value).join("\n");
+    }
+  }
+  return [a.target, a.headSha !== "pre-commit" && a.headSha].filter(Boolean).join("\n");
+}
 function approval(el, s, a) {
   const info = [
     s.title,
     a.taskId,
     a.action,
-    a.target,
-    a.headSha,
+    approvalDetails(a),
     ["git.commit", "git.integrate"].includes(a.action) && declineWarning(),
     a.action === "git.commit"
       ? ui("Allow this attempt to edit and commit in its worktree.", "今回の試行で作業用ツリーの編集とコミットを許可します。モデルの利用には料金がかかる場合があります。")
@@ -1890,8 +1935,9 @@ function approval(el, s, a) {
         const row = homeRows.get(post.id);
         if (!row || row.s !== s) throw Error(ui("The Home question changed. Review again.", "質問が変わりました。最新の内容を確認してください。"));
         return deliver(row, { ...choice, label });
-      });
+      }).dataset.answer = "";
     }
+    window.syncApproval?.(box);
     return box;
   }
   // Publication operations are outside the Home permission protocol.
@@ -1907,10 +1953,16 @@ function approval(el, s, a) {
                 approvalId: a.id,
                 decision: v === "Approve" ? "approved" : "rejected",
               });
-              await refresh();
             } catch (e) {
-              show("Decision failed", e.message);
+              show(ui("Decision unconfirmed", "判断を確認できませんでした"), e.message);
+              return;
             }
+            await refresh().catch(() => {
+              hubMessage(s.key + " · " + ui(
+                "Decision recorded. Could not refresh the inbox. Do not resubmit.",
+                "判断を記録しました。受信箱の更新に失敗しましたが、再送は不要です。",
+              )).setAttribute("role", "status");
+            });
           },
         ],
       ]),
@@ -1925,10 +1977,12 @@ function review() {
   if (!el.children.length) packet(el, active.project, "No pending approvals");
 }
 function displayStatus(t) {
-  const { active: running } = MicromanagerRenderer.workflowActivity(t);
-  if (running.length)
-    return running.map((r) => r.taskId + " · " + r.seat).join(", ");
-  return t.status || "Ready";
+  if (t.starting) return ui("Starting workflow…", "起動準備中…");
+  const { active: running, pausedTasks } = MicromanagerRenderer.workflowActivity(t);
+  return [
+    ...running.map((r) => r.taskId + " · " + r.seat),
+    ...Array.from(pausedTasks, ([id, reason]) => id + " · " + statusLabel(pausedStatus[reason])),
+  ].join(", ") || t.status || "Ready";
 }
 function inspectInbox(s, taskId, button) {
   if ($("inboxList").contains(button)) returnToInbox = button;
@@ -1958,6 +2012,8 @@ function renderInbox() {
     notifications = new Set(),
     regular = [];
   let running = 0,
+    answers = 0,
+    stopping = 0,
     questions = 0,
     approvals = 0;
   function attention(box, key) {
@@ -2012,9 +2068,11 @@ function renderInbox() {
         true,
       );
       attention(box, key);
-      questions++;
     }
+    questions += activity.unanswered;
     running += activity.active.length;
+    answers += activity.queued;
+    stopping += activity.stopping;
     const permissions = pending(s.data);
     approvals += permissions.length;
     for (const a of permissions)
@@ -2150,7 +2208,7 @@ function renderInbox() {
       preventScroll: true,
     });
   const count = notifications.size,
-    summary = ja
+    summary = (ja
       ? "実行中 " + running + "件 · 要対応 " + count + "件" +
         (questions ? " · 回答待ち " + questions + "件" : "") +
         (approvals ? " · 承認待ち " + approvals + "件" : "")
@@ -2159,7 +2217,8 @@ function renderInbox() {
         count +
         (count === 1 ? " needs you" : " need you") +
         (questions ? " · " + questions + " awaiting answer" : "") +
-        (approvals ? " · " + approvals + " awaiting approval" : "");
+        (approvals ? " · " + approvals + " awaiting approval" : "")) +
+      activityCounts(answers, stopping);
   if ($("inboxStats").textContent !== summary)
     $("inboxStats").textContent = summary;
   $("hubStats").textContent =
@@ -2211,7 +2270,10 @@ function syncGraph(fresh) {
   const indices = new Map(specs.map((x, j) => [x.id, j]));
   const index = (id) => indices.get(id) ?? -1;
   const awaiting = new Set(pending(t).map((a) => a.taskId));
-  const { waiting, active: working } = MicromanagerRenderer.workflowActivity(t);
+  const { pausedTasks, paused: byRun, active: working } = MicromanagerRenderer.workflowActivity(t);
+  composerPauses.clear();
+  for (const [id, reason] of pausedTasks)
+    composerPauses.set(stepKey(active, id), reason);
   const latest = new Map();
   for (const run of t.runs)
     if (!latest.has(run.taskId) || (run.phase === "running" && latest.get(run.taskId).phase !== "running"))
@@ -2245,9 +2307,9 @@ function syncGraph(fresh) {
     initial[j] = [354 * col, 270 * row];
     const run = latest.get(x.id);
     const st = w.tasks[x.id].status;
-    const needsAnswer = run && waiting.has(run.runId);
-    stack[j] = needsAnswer
-      ? 7
+    const paused = run ? byRun.get(run.runId) : pausedTasks.get(x.id);
+    stack[j] = paused
+      ? pausedStatus[paused]
       : awaiting.has(x.id)
       ? 3
       : st === "awaiting_qc"
@@ -2263,7 +2325,7 @@ function syncGraph(fresh) {
                 : 4;
     // Diagnosis and synthesis nodes have no implementation criteria.
     const criteria = x.acceptanceCriteria ?? [];
-    summary[j] = (needsAnswer ? waitingLabel() : st) + " · " + (run?.latestText || criteria[0] || x.title);
+    summary[j] = (paused ? statusLabel(stack[j]) : st) + " · " + (run?.latestText || criteria[0] || x.title);
     logs[j] = [
       {
         who: j,
@@ -2317,10 +2379,17 @@ function syncGraph(fresh) {
   motion();
   for (const [j] of slots) {
     const el = $("cell" + j);
+    const key = stepKey(active, specs[j].id);
+    if (el.dataset.s !== String(stack[j])) {
+      const marker = el.querySelector(".now").firstElementChild;
+      marker.outerHTML = stack[j] === 1 ? '<i class="beacon"></i>' : icon(glyph[stack[j]], 13);
+    }
     el.dataset.s = stack[j];
     el.querySelector(".status").outerHTML = status(stack[j]);
+    updateComposer(el.querySelector("form"), key);
     $("summary" + j).textContent = summary[j];
     if (focusJob === j && overlay.open) {
+      updateComposer($("focusCompose"), key);
       $("focusOp").textContent = summary[j];
       $("focusBar").querySelector(".status").outerHTML = status(stack[j]);
     }
@@ -2359,6 +2428,7 @@ function syncGraph(fresh) {
 // Keep unsent text in memory even when the host's opt-in storage is unavailable.
 // Node positions can change. A message always belongs to one task ID.
 const drafts = new Map(),
+  composerPauses = new Map(),
   sending = new Set(),
   nextTurn = new Set(),
   planPanels = new Map();
@@ -2368,8 +2438,9 @@ const messageLimit = 16000;
 function updateComposer(form, key) {
   const input = form.querySelector("textarea");
   const busy = sending.has(key);
+  const pause = composerPauses.get(key);
   input.readOnly = busy;
-  form.querySelector("select").disabled = busy;
+  form.querySelector("select").disabled = busy || !!pause;
   let hint = form.querySelector(".messageStatus");
   if (!hint) {
     hint = document.createElement("small");
@@ -2381,7 +2452,11 @@ function updateComposer(form, key) {
   }
   const valid = lengthHint(input, hint, messageLimit);
   if (busy) hint.textContent = ui("Sending…", "送信中…");
-  form.querySelector("button").disabled = busy || !valid || !input.value.trim();
+  else if (pause && valid && input.value.trim()) hint.textContent =
+    pause === "waiting" ? ui("Answer in Home", "Home で回答してください") :
+    pause === "queued" ? ui("Wait for this step to resume", "工程が再開すると送信できます") :
+    ui("This run is stopping", "停止処理中は送信できません");
+  form.querySelector("button").disabled = busy || !!pause || !valid || !input.value.trim();
 }
 let homeKey,
   draftDays = 0,
@@ -2603,7 +2678,7 @@ const memoryPreviews = new Map();
     check.textContent = t("Preview", "確認");
     input.placeholder = t("A project convention or lesson to remember", "覚えておく開発方針や教訓");
     $("memorySave").textContent = t("Save", "保存");
-    let data, editing;
+    let data, editing, operation;
     let previewVersion = 0;
     const searchModes = {
       local: t(
@@ -2672,9 +2747,15 @@ const memoryPreviews = new Map();
         if (active() && version === previewVersion) check.disabled = false;
       }
     };
-    const discard = () => !data || panel.disabled ||
-      (input.value === (editing?.text ?? "") && pin.checked === !!editing?.pinned) ||
-      confirm(t("Discard unsaved changes?", "未保存の変更を破棄しますか？"));
+    function discard() {
+      if (operation === "save" || operation === "forget")
+        return confirm(t(
+          "The update is still in progress. Closing won't cancel it. If it fails your edits will be lost. Close anyway?",
+          "更新中です。閉じても更新は続き、失敗した場合は入力内容が失われます。閉じますか？",
+        ));
+      return !data || (input.value === (editing?.text ?? "") && pin.checked === !!editing?.pinned) ||
+        confirm(t("Discard unsaved changes?", "未保存の変更を破棄しますか？"));
+    }
     const update = () => {
       const valid = lengthHint(input, $("memoryCount"), 360, true);
       $("memorySave").disabled = !valid || !input.value.trim();
@@ -2728,7 +2809,8 @@ const memoryPreviews = new Map();
       }
     }
     async function request(op, fields) {
-      if (!active()) return;
+      if (!active() || operation) return;
+      operation = op;
       query.value = "";
       clearMatches();
       panel.disabled = true;
@@ -2753,6 +2835,7 @@ const memoryPreviews = new Map();
         status.textContent = t("Could not update memory. ", "記憶を更新できませんでした。") + error.message;
         reload.hidden = false;
       } finally {
+        operation = undefined;
         if (active()) panel.disabled = false;
       }
     }
@@ -2760,7 +2843,7 @@ const memoryPreviews = new Map();
     pin.onchange = clearMatches;
     reload.onclick = () => { if (discard()) void request("list"); };
     $("memoryCancel").textContent = t("Cancel", "キャンセル");
-    $("memoryCancel").onclick = () => edit();
+    $("memoryCancel").onclick = () => { if (discard()) edit(); };
     $("memoryForm").onsubmit = (e) => {
       e.preventDefault();
       if (!panel.disabled && !$("memorySave").disabled)
@@ -3046,17 +3129,38 @@ historyButton.onclick = async () => {
     if (!same() || !confirm(ui("Start a new chat without previous turns?", "以前の会話を引き継がず、新しく始めますか？"))) return;
     changing = fresh.disabled = true;
     error.textContent = ui("Starting a new chat…", "新しい会話を開始しています…");
+    let result;
     try {
-      await api("home.new", { project, routing, confirm: true });
-      conversations.delete("home/" + project);
-      await refresh();
-      if (same()) chatDialog.close();
+      result = await api("home.new", { project, routing, confirm: true });
+      if (!result?.routing) throw Error(ui("New chat unconfirmed. Check history.", "新しい会話の開始を確認できません。履歴をご確認ください。"));
     } catch (e) {
       if (same()) {
+        changing = false;
         error.textContent = e.message;
         fresh.disabled = hubInput.readOnly;
       }
+      return;
     }
+    const key = "home/" + project;
+    if (conversations.get(key)?.routing === routing) conversations.delete(key);
+    // Wait for any earlier read to drain. On read failure, retire the old
+    // transcript using the thread identity acknowledged by the host.
+    try {
+      await refresh();
+    } catch {
+      const profile = snapshot.profiles[project] ?? snapshot.defaultProfile;
+      if (profile.routing === routing) {
+        profile.routing = result.routing;
+        profile.chat = "new";
+        previous = "";
+        if (project === current) choices();
+      }
+      hubMessage(ui(
+        "New chat started. Could not refresh the overview. You can continue here.",
+        "新しい会話を開始しました。概況の更新に失敗しましたが、このまま続けられます。",
+      ), false, false, project, result.routing).setAttribute("role", "status");
+    }
+    if (same()) chatDialog.close();
   };
   $("chatClose").ariaLabel = ui("Close history", "会話履歴を閉じる");
   $("chatClose").onclick = () => chatDialog.close();
@@ -3179,6 +3283,8 @@ function applyOverview(data) {
         k = p.id + "/" + code;
       const s = scopes.get(k) || { key: k, project: p.id, code, title };
       s.data = t;
+      if (s.scheduling?.phase === "stale" && t.generation !== s.scheduling.generation)
+        delete s.scheduling;
       scopes.set(k, s);
     }
   choices();
@@ -3188,7 +3294,7 @@ function applyOverview(data) {
   previous = key;
 }
 function canToggle(v) {
-  return typeof v.enabled === "boolean" && Number.isSafeInteger(v.generation);
+  return !v.starting && typeof v.enabled === "boolean" && Number.isSafeInteger(v.generation);
 }
 function scheduleVerb(enabled) {
   if ($("lang").value === "ja")
@@ -3208,11 +3314,29 @@ function confirmScheduling(s, { enabled }) {
   return confirm(scheduleVerb(enabled) + " for " + s.key + "? " + warning);
 }
 async function changeScheduling(s, { enabled, generation }) {
-  await api(enabled ? "auto.pause" : "auto.start", {
-    ...target(s),
-    expectedGeneration: generation,
-  });
-  await refresh();
+  // The toolbar and inspector share one operation per workflow. An old
+  // overview must not invite another click after the host accepted the first.
+  if (s.scheduling) return;
+  const change = { phase: "submitting", wasEnabled: enabled, generation };
+  const update = () => { if (active === s && !activeHome()) motion(); };
+  s.scheduling = change;
+  update();
+  try {
+    await api(enabled ? "auto.pause" : "auto.start", {
+      ...target(s),
+      expectedGeneration: generation,
+    });
+    change.phase = "refreshing";
+    update();
+    try {
+      await refresh();
+    } catch {
+      if (s.data.generation === generation) change.phase = "stale";
+    }
+  } finally {
+    if (change.phase !== "stale") delete s.scheduling;
+    update();
+  }
 }
 async function toggleRun() {
   const s = active, observed = s.data;
@@ -3232,11 +3356,8 @@ async function sendNode(j, input, timing) {
     key = stepKey(s, taskId),
     prior = drafts.get(key)?.value,
     run = running(s, taskId);
-  if (!run && MicromanagerRenderer.workflowActivity(s.data).questions.some((q) => q.taskId === taskId))
-    return show(
-      ui("Awaiting answer", "回答待ち"),
-      ui("Answer this step in Home. Your draft is retained.", "Home でこの工程の質問に回答してください。下書きは残っています。"),
-    );
+  // Enter and requestSubmit() can bypass a disabled submit button.
+  if (composerPauses.has(key)) return;
   if (!run)
     return show(
       "No active session",
@@ -3926,7 +4047,8 @@ $("hubForm").onsubmit = async (e) => {
     const source = drafts.get(key)?.value;
     const r = await submitHomePlan({
       draftVersion,
-      autoStart:automatic,follow:automatic&&autoFollow.checked,
+      autoStart: automatic, follow: automatic && autoFollow.checked,
+      preferenceVersion: automatic ? launchVersion : undefined,
       text,
       current: originProject,
       routing,
@@ -3945,7 +4067,8 @@ $("hubForm").onsubmit = async (e) => {
       selected.row.remove();
       if (selected === attachment) detachImage();
     }
-    if (memory === memoryPreviews.get(originProject)) memoryPreviews.delete(originProject);
+    if (!r.recovered && memory?.text === text && memory === memoryPreviews.get(originProject))
+      memoryPreviews.delete(originProject);
     conversations.set(key, {
       routing,
       turns: [
@@ -4139,6 +4262,8 @@ const audit = $("audit"),
   picker = $("auditRun");
 let auditEpoch = 0;
 audit.onclose = () => {
+  // A close event can arrive after the next inspector has already opened.
+  if (audit.open) return;
   auditEpoch++;
   hideTip();
   document.body.append(tip);
@@ -4160,7 +4285,7 @@ async function readAudit(title, load, display) {
     if (auditEpoch === epoch) body.textContent = e.message;
   }
 }
-function recoveryPanel(s, j, spec, v) {
+function recoveryPanel(s, spec, v, reload) {
   const history = v.recoveryHistory ?? [];
   if (!history.length && !v.recovery) return;
   const panel = section(
@@ -4221,14 +4346,16 @@ function recoveryPanel(s, j, spec, v) {
         return;
       }
       await changeScheduling(s, v);
-      if (controls.isConnected && audit.open && active === s) await inspect(j);
+      if (controls.isConnected && audit.open && active === s) await reload();
     });
   }
   if (v.runs.some((r) => r.phase === "running")) {
     action(controls, "Open live chat", () => {
-      if (active !== s || specs[j]?.id !== spec.id) return;
+      if (active !== s) return;
+      const index = specs.findIndex(x => x.id === spec.id);
+      if (index < 0) throw Error("This step is no longer available.");
       audit.close();
-      full(j);
+      full(index);
       $("focusInput")?.focus();
     });
   }
@@ -4265,24 +4392,26 @@ function recoveryPanel(s, j, spec, v) {
     );
   }
 }
-function inspect(j, runId, s = active, spec = specs[j]) {
-  $("auditRefresh").onclick = () => inspect(j, runId, s, spec);
+function inspect(j, runId, s = active, spec = specs[j], selectedRun = runId) {
+  // A run belongs to a step identity, independent of graph and picker order.
+  const reload = () => inspect(j, runId, s, spec, selectedRun);
+  $("auditRefresh").onclick = reload;
   return readAudit(
     spec.id + " · " + spec.title,
     () => api("inspect", { ...target(s), taskId: spec.id }),
     (v) => {
-      if (runId) spec = v.spec;
+      if (v.spec.id !== spec.id) throw Error("The selected step changed. Reopen it.");
+      spec = v.spec;
       const runs = v.runs;
+      if (selectedRun && !runs.some(r => r.id === selectedRun &&
+          (selectedRun !== runId || r.phase === "sealed")))
+        throw Error("The selected attempt is no longer available.");
       picker.replaceChildren(
         ...runs.map(
           (r) => new Option(r.seat + " · " + r.id + " · " + r.phase, r.id),
         ),
       );
-      if (runId) {
-        if (!runs.some((r) => r.id === runId && r.phase === "sealed"))
-          throw Error("This sealed attempt is no longer available");
-        picker.value = runId;
-      }
+      if (selectedRun) picker.value = selectedRun;
       picker.hidden = !runs.length;
       function render() {
         body.replaceChildren();
@@ -4301,7 +4430,7 @@ function inspect(j, runId, s = active, spec = specs[j]) {
               modelLabel(v.models.qc),
           );
         if (v.version) fact(body, "Profile", profileText(v).split("\n").at(-1));
-        if (!runId && j >= 0) recoveryPanel(s, j, spec, v);
+        if (!runId && j >= 0) recoveryPanel(s, spec, v, reload);
         if (r?.action?.headSha || r?.sha)
           fact(body, "Commit", r.action?.headSha || r.sha);
         const criteria = section(
@@ -4405,7 +4534,10 @@ function inspect(j, runId, s = active, spec = specs[j]) {
           );
         }
       }
-      picker.onchange = render;
+      picker.onchange = () => {
+        selectedRun = picker.value;
+        render();
+      };
       render();
     },
   );
@@ -4927,16 +5059,20 @@ $("revisions").onclick = () => {
           );
         return;
       }
-      const list = await auth({ action: "list" });
+      if (!["saved", "cancelled"].includes(result.state)) throw Error();
+      const outcome = result.state === "saved"
+        ? ui("Credential saved for " + provider.value + ".", provider.value + " の認証情報を保存しました。")
+        : ui("Sign-in cancelled.", "ログインをキャンセルしました。");
+      // An empty account list is safer than another Replace button based on
+      // the pre-save credential state. Reopening settings reads it afresh.
+      const list = await auth({ action: "list" }).catch(() => null);
       if (id !== version) return;
       clearSignIn();
       loadAccounts(list);
-      notice(
-        result.state === "saved"
-          ? "Credential saved for " + provider.value + "."
-          : "Sign-in cancelled.",
-        "ok",
-      );
+      notice(list ? outcome : outcome + " " + ui(
+        "Could not refresh accounts. Reopen settings to check the saved state.",
+        "一覧を更新できませんでした。設定を開き直して保存状態をご確認ください。",
+      ), list ? "ok" : "err");
     } catch {
       if (id !== version) return;
       stop();

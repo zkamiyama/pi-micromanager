@@ -1199,3 +1199,28 @@ for(const parallel of [false,true])test("Standalone one-command refusal retires 
     assert.notEqual((await host.request("auto.quick.start",next)).workflowId,workflowId);
   }finally{await host.cleanup();}
 });
+
+test("Stopping the quick planner invalidates even a late, well-formed proposal",async()=>{
+ const host=fakeHost();
+ try{
+   await host.activate();
+   const {profileVersion}=await host.request("auto.quick.configure",quickProfile());
+   const goal=await host.request("auto.quick.start",{
+     expectedProfileVersion:profileVersion,requestId:quickRequestId,goal:"Implement a tested endpoint",
+   });
+   const planner=await eventually(()=>[...host.sessions.values()].find(s=>
+     s.commands.some(c=>c.type==="configure"&&c.job?.runId===goal.runId)&&
+     s.commands.some(c=>c.type==="message")),15000);
+   await host.request("agents.command",{sessionId:planner.id,action:"abort",requestId:"stop-planner"});
+   planner.finish({kind:"workflow_plan",runId:goal.runId,summary:"Late proposal",definition,at:Date.now()});
+   const row=await eventually(async()=>{
+     const r=(await host.request("auto.quick.status",null)).goals[0];
+     return ["starting","running","needs_attention"].includes(r?.phase)?r:null;
+   },15000);
+   assert.equal(row.phase,"needs_attention");
+   assert.match(row.message,/interrupted/);
+   assert.equal(host.createdWorktrees.size,0);
+   assert.equal(host.sessions.size,1);
+   assert.deepEqual(await host.request("list",null),[]);
+ }finally{await host.cleanup();}
+});

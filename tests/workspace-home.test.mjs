@@ -207,7 +207,7 @@ test("Opting out keeps owner choices while suppressing paid briefings", async (t
 });
 test("A held diagnosis requires explicit resolution and a verified pass before acceptance", () => {
   const impl = {
-    spec: { id: "s", title: "Write" },
+    spec: { id: "s", title: "Write", kind: "implementation" },
     status: "held",
     attempts: 2,
     qcRounds: 2,
@@ -220,13 +220,24 @@ test("A held diagnosis requires explicit resolution and a verified pass before a
     diagnoses: [],
     workflow: {
       definition: { maxQcRounds: 3 },
-      tasks: { s: impl, report: { spec: { id: "report" }, status: "done" } },
+      tasks: {
+        s: impl,
+        "diag-a-one": {
+          status: "done", parentTaskId: "s",
+          spec: { id: "diag-a-one", kind: "diagnosis", dependsOn: [{ taskId: "s", gate: "qc_finalized" }] },
+        },
+        "synthesis-a": {
+          status: "done", parentTaskId: "s",
+          spec: { id: "synthesis-a", kind: "synthesis", dependsOn: [{ taskId: "diag-a-one", gate: "completed" }] },
+        },
+      },
       amendments: [
         {
           id: "a",
           status: "activated",
           targetTaskId: "s",
-          synthesisTaskId: "report",
+          synthesisTaskId: "synthesis-a",
+          agents: [{ id: "one" }],
           afterQcRunId: "qc-s-2",
         },
       ],
@@ -247,7 +258,7 @@ test("A held diagnosis requires explicit resolution and a verified pass before a
   impl.lastQc.verdict = "pass";
   assert.deepEqual(choices(), ["accept_pass", "rework"]);
   impl.lastQc.attempt = 1;
-  assert.deepEqual(choices(), ["rework"]);
+  assert.deepEqual(choices(), [], "a superseded review cannot authorize more work");
   impl.lastQc.attempt = 2;
   impl.qcRounds = 3;
   assert.deepEqual(choices(), ["accept_pass", "extend"]);

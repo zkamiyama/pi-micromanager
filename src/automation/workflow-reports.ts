@@ -398,10 +398,17 @@ export class WorkflowReports {
       try {
         await apply(post, option.id);
         this.reconcile(w, true);
-        await this.project(w);
       } catch (e) {
         this.repair(w);
         throw e;
+      }
+      // The answer has a durable receipt. A subsequent projection failure
+      // invalidates the inbox snapshot, never the owner's decision.
+      try {
+        await this.project(w);
+      } catch {
+        this.repair(w);
+        this.failed();
       }
       return { choice: option.id, recorded: true };
     });

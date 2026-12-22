@@ -6,9 +6,22 @@ export function workflowActivity(data) {
     if (winner)
       for (const { id } of candidates) if (winner.id !== id) archived.add(id);
   }
+  // A delivered question can disappear before the worker is admitted again.
+  // The host's parked state also covers delayed delivery and Supervisor replies.
+  const live = (data.runs ?? []).filter(
+    (r) => r.phase === "running" && !archived.has(r.taskId),
+  );
+  const paused = new Map();
+  for (const r of live) {
+    if (r.abortRequested) paused.set(r.runId, "stopping");
+    else if (r.inputState === "waiting" || r.inputState === "queued")
+      paused.set(r.runId, r.inputState);
+  }
   const byQuestion = new Map();
   for (const post of data.home?.posts ?? []) {
     if (post.kind !== "clarification" || archived.has(post.taskId)) continue;
+    if (paused.has(post.runId) && paused.get(post.runId) !== "waiting")
+      continue;
     const identity = JSON.stringify([
       post.taskId,
       post.runId,
@@ -18,12 +31,44 @@ export function workflowActivity(data) {
     byQuestion.set(identity, post);
   }
   const questions = [...byQuestion.values()];
-  const waiting = new Set(questions.map((post) => post.runId).filter(Boolean));
-  const active = (data.runs ?? []).filter(
-    (r) =>
-      r.phase === "running" && !archived.has(r.taskId) && !waiting.has(r.runId),
-  );
-  return { archived, questions, waiting, active };
+  // Older snapshots only identify the pause through a Home post.
+  const pausedTasks = new Map(),
+    waiting = new Set();
+  for (const q of questions) {
+    if (q.runId) {
+      paused.set(q.runId, "waiting");
+      waiting.add(q.runId);
+    }
+    pausedTasks.set(q.taskId, "waiting");
+  }
+  const active = [];
+  let unanswered = questions.length,
+    queued = 0,
+    stopping = 0;
+  for (const run of live) {
+    const reason = paused.get(run.runId);
+    if (!reason) active.push(run);
+    else {
+      pausedTasks.set(run.taskId, reason);
+      if (reason === "waiting" && !waiting.has(run.runId)) {
+        waiting.add(run.runId);
+        unanswered++;
+      }
+      if (reason === "queued") queued++;
+      if (reason === "stopping") stopping++;
+    }
+  }
+  return {
+    archived,
+    questions,
+    waiting,
+    paused,
+    pausedTasks,
+    unanswered,
+    queued,
+    stopping,
+    active,
+  };
 }
 
 // The Important filter uses the immutable event kind, never today's DAG state.
@@ -70,8 +115,8 @@ export function commandOutcome(requestId, receipt) {
 }
 
 export function messageTarget(data, taskId) {
-  const { active, questions } = workflowActivity(data);
-  if (questions.some((q) => q.taskId === taskId)) return;
+  const { active, pausedTasks } = workflowActivity(data);
+  if (pausedTasks.has(taskId)) return;
   const targets = active.filter((r) => r.taskId === taskId);
   if (targets.length === 1 && targets[0].sessionId && targets[0].runId)
     return targets[0];

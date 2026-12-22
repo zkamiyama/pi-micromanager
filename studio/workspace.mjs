@@ -545,6 +545,11 @@ export async function workspace(config, notify, planner, record) {
     await mount(id);
   }
   let busy = false;
+  // Batch launches are serialized. A configured workflow may still be
+  // preparing its worktrees when the first overview reaches the browser.
+  let starting;
+  const isStarting = (project, workflowId) =>
+    starting?.project === project && starting?.workflowId === workflowId;
   // Legacy API consumers receive all activity. The browser asks for only the
   // graph on screen, or passes null while looking at the workspace inbox.
   async function snapshot(activity) {
@@ -567,6 +572,7 @@ export async function workspace(config, notify, planner, record) {
       }
       for (const workflowId of ids) {
         const scope = { workflowId };
+        const preparing = isStarting(id, workflowId);
         const state = await h.request("auto.report.state", scope);
         const { auto, workflow: w } = state;
         const bindings = byWorkflow.get(workflowId) ?? [];
@@ -590,17 +596,20 @@ export async function workspace(config, notify, planner, record) {
             })),
           );
         }
+        const presentation = home.present(id, state);
+        if (preparing && !auto?.enabled) presentation.posts = [];
         tasks.push({
           workflow: w,
           version: auto?.config?.quality?.version,
           tdd: auto?.config?.quality?.tdd,
           enabled: auto?.enabled,
+          ...(preparing && !auto?.enabled ? { starting: true } : {}),
           generation: auto?.generation,
           status: auto?.status,
           recoveryHistory: auto?.recoveryHistory ?? [],
           approvals: state.approvals,
           declinedStep: declinedStep(auto, state.approvals),
-          home: home.present(id, state),
+          home: presentation,
           runs: bindings,
           history: history.sort((a, b) => a.id - b.id),
         });
@@ -680,6 +689,8 @@ export async function workspace(config, notify, planner, record) {
         ...(i.workflowId ? {} : { routing: routingUsage(state) }),
       };
     }
+    if (op === "home.decide" && i.choice === "resume")
+      check(!isStarting(i.project, i.workflowId), "This workflow is already starting.");
     if (op.startsWith("home.")) return home.execute(op, i);
     if (op === "evidence.search") return searchWorkspace(hosts, i);
     if (op.startsWith("dag.")) return controls(op, i);
@@ -716,10 +727,15 @@ export async function workspace(config, notify, planner, record) {
       const selectedConfig = config;
       const project = i.current || "";
       const auto = i.autoStart === true;
+      // Older clients may omit the revision. Pin it at the first check so
+      // turning approval off and on cannot revive a request already in flight.
+      let preferenceVersion = i.preferenceVersion;
       const checkConsent = () => {
         if (!auto) return;
         const choices = drafts.preferences();
+        if (preferenceVersion === undefined) preferenceVersion = choices.version;
         check(
+          choices.version === preferenceVersion &&
           choices.autoStart && (i.follow !== true || choices.autoFollow),
           "Home preferences changed. Reload and review before sending.",
         );
@@ -781,6 +797,8 @@ export async function workspace(config, notify, planner, record) {
         if (!decision.delegate)
           return { message: clean(decision.message, 3000), tasks: [] };
         request.homeHandoff = clean(decision.message, 3000);
+        // The separate Planner is another potentially paid dispatch.
+        checkConsent();
       }
       const makePlan = () => planner(config, {
         ...request,
@@ -921,6 +939,13 @@ export async function workspace(config, notify, planner, record) {
         const receipt = batches.admit(
           i.batch, i.tasks, plans, rootFor,
           sources.map(([key, version]) => drafts.source(key, version)),
+          () => {
+            check(
+              !i.tasks.some((task) => task.create === true && hosts.has(task.project)),
+              "Project destination changed. Review the existing project before starting.",
+            );
+            if (i.planVersion !== undefined) drafts.checkPlan(i);
+          },
         );
         for (const [key, version] of sources)
           if (batches.submitted(drafts.source(key, version))) drafts.retire(key, version);
@@ -941,7 +966,10 @@ export async function workspace(config, notify, planner, record) {
               await create(project);
             }
             const h = hosts.get(project);
-            if (!readOnly) await h.request("create", def);
+            if (!readOnly) {
+              starting = { project, ...scope };
+              await h.request("create", def);
+            }
             const saved = await h.request("auto.status", scope);
             if (saved) {
               receipt.confirm(index);
@@ -963,9 +991,11 @@ export async function workspace(config, notify, planner, record) {
               maxConcurrentRuns: limits.maxConcurrentRuns,
               ...profile,
             };
-            await h.request("auto.configure", { ...scope, config });
+            const configured = await h.request("auto.configure", {
+              ...scope, config, expectedGeneration: null,
+            });
             receipt.confirm(index);
-            await h.request("auto.start", scope);
+            await h.request("auto.start", { ...scope, expectedGeneration: configured.generation });
             results.push({ project, ...scope, started: true });
           } catch (e) {
             results.push({
@@ -974,6 +1004,8 @@ export async function workspace(config, notify, planner, record) {
               started: false,
               error: String(e.message).slice(0, 280),
             });
+          } finally {
+            starting = undefined;
           }
         }
         notify();
@@ -984,7 +1016,13 @@ export async function workspace(config, notify, planner, record) {
     }
     const h = hosts.get(i.project);
     check(h && typeof i.workflowId === "string", "Select a project and task");
-    if (op === "inspect") return h.inspect(i.workflowId, i.taskId);
+    if (op === "inspect") {
+      const preparing = isStarting(i.project, i.workflowId);
+      const view = await h.inspect(i.workflowId, i.taskId);
+      return preparing && !view.enabled ? { ...view, starting: true } : view;
+    }
+    if (op === "auto.start")
+      check(!isStarting(i.project, i.workflowId), "This workflow is already starting.");
     const { project, ...payload } = i;
     if (op === "agents.command") {
       const bindings = await h.request("agents.list", { view: "active" });

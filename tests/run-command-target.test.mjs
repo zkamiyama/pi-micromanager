@@ -19,3 +19,8 @@ test("Studio refuses inactive and ambiguous commands", () => {
   assert.equal(commandTarget([run,run], run), undefined);
   assert.equal(commandTarget([], run), undefined);
 });
+
+test("A parked or stopping run cannot receive steering messages", () => {
+  for (const state of [{ inputState: "waiting" }, { inputState: "queued" }, { abortRequested: 1 }])
+    assert.equal(commandTarget([{ ...run, ...state }], run), undefined);
+});
