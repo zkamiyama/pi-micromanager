@@ -105,7 +105,9 @@ Scroll to zoom, drag to rearrange or double-click a node to maximize it. Open th
 
 ## Use Pi Roam on a phone or desktop
 
-[Install the optional Micromanager app](../roam/README.md) on a trusted Pi running as the same Linux user. Stop Studio before switching to `npm run studio:roam -- /absolute/path/to/workspace.json`. Use the same private configuration and state directory. Sign into Roam as an owner. Do not forward the Studio URL or expose its HTTP port. Each owner of the connected Pi can see the whole dashboard and make available decisions.
+[Install the optional Micromanager app](../roam/README.md) on a trusted Pi running as the same Linux user. Stop Studio before switching to `npm run studio:roam -- /absolute/path/to/workspace.json`. Use the same private configuration and state directory. Sign into Roam as an owner. Do not forward the Studio URL or expose its HTTP port. Each owner of the connected Pi can see and operate the entire workspace, including starting paid work, reading notes across projects and changing role assignments.
+
+Use a configuration with `projects` to [create goals and manage the workspace in Roam](../roam/README.md#start-a-goal). Open the Micromanager app from the switcher. Using `project` instead starts the single-project monitor.
 
 ## Use your own repositories
 

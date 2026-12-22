@@ -1069,6 +1069,7 @@ export async function workspace(config, notify, planner, record) {
       return execute(op, input);
     },
     close,
+    recordReviewed: batches.recordReviewed,
     projectMedia: (project, path) => readProjectMedia(hosts.has(project) && roots.get(project), path),
     diagnosticProjects: () => [...hosts.keys()],
     diagnostics: diagnosticHome(() => homePlanner(""), consult),

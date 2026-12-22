@@ -4,7 +4,7 @@ import { Button, Notice, Stack } from "@earendil-works/elanor-react";
 import { str } from "@earendil-works/pi-roam/v1";
 import { homePath, navigate, plugin, useMe, useMessages, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import type { AnswerFootProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import styles from "./app.module.css";
 import { useDashboard } from "./hook.ts";
 import { messages } from "./messages.ts";
@@ -67,6 +67,7 @@ function Watch({ id }: { id: string }) {
 	) : null;
 }
 export function Tracker({ id, call, instance }: { id: string; call: WorkspaceCall; instance: string }) {
+	const [seen, hide] = useState(false);
 	const [result, update] = usePageSlot(state, instance + id);
 	const [source, sent] = usePageSlot(submitted, instance);
 	const [, write] = usePageSlot(draft, JSON.stringify([instance, source?.project]));
@@ -119,6 +120,7 @@ export function Tracker({ id, call, instance }: { id: string; call: WorkspaceCal
 	const started = rows.filter((row) => row.started);
 	const review = result?.phase === "review" || result?.phase === "answer";
 	const dismiss = () => remember((current) => (current === id ? "" : current));
+	if (review && seen) return null;
 	if (review)
 		return (
 			<div className={styles.toast} data-mm-notice={result.phase}>
@@ -136,12 +138,14 @@ export function Tracker({ id, call, instance }: { id: string; call: WorkspaceCal
 					<Notice.Actions>
 						<Notice.Action
 							onClick={() => {
+								hide(true);
 								setView("goal");
 								open();
 							}}
 						>
 							{ja ? "開く" : "Open"}
 						</Notice.Action>
+						<Notice.Action onClick={() => hide(true)}>{ja ? "閉じる" : "Dismiss"}</Notice.Action>
 					</Notice.Actions>
 				</Notice.Root>
 			</div>
@@ -165,6 +169,12 @@ export function Tracker({ id, call, instance }: { id: string; call: WorkspaceCal
 									? "DAG を生成中…"
 									: "Generating DAG…"}
 						</>
+					) : complete && !started.length ? (
+						ja ? (
+							"新しく開始した作業はありません。"
+						) : (
+							"No new workflows started."
+						)
 					) : complete ? (
 						ja ? (
 							`実行を開始しました（${started.length} / ${rows.length} 件）`
@@ -200,8 +210,10 @@ export function Tracker({ id, call, instance }: { id: string; call: WorkspaceCal
 							data-mm-open={r.workflowId}
 							hierarchy={r.started ? "primary" : "secondary"}
 							onClick={() => {
-								choose(destination(r.project, r.workflowId));
-								setView("dag");
+								if (r.started || r.existing) {
+									choose(destination(r.project, r.workflowId));
+									setView("dag");
+								} else setView("overview");
 								dismiss();
 								open();
 							}}

@@ -27,7 +27,7 @@ import { Dependencies } from "./dependencies.tsx";
 import { Goal } from "./goal.tsx";
 import { Knowledge } from "./knowledge.tsx";
 import type { Evidence } from "./knowledge-api.ts";
-import { destination, selection, view } from "./launch.tsx";
+import { activity, destination, selection, view } from "./launch.tsx";
 import { messages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
 import { Roles } from "./roles.tsx";
@@ -490,6 +490,7 @@ function Desk({
 	const ja = t("locale") === "ja";
 	const { instance, flows } = snapshot;
 	const [tab, go] = usePageSlot(view);
+	const [activeGoal] = usePageSlot(activity);
 	const [selected, choose] = usePageSlot(selection, instance);
 	const [id, setId] = usePageSlot(scope, instance);
 	const current = flows.find((f) => keyOf(f) === selected);
@@ -573,31 +574,33 @@ function Desk({
 			{tab === "dag" && flows.length > 0 && <Workspace snapshot={snapshot} call={call} {...actions} />}
 			{tab !== "dag" && tab !== "overview" && (
 				<>
-					<div data-mm-scope={project}>
-						<Picker
-							label={t("project")}
-							selected={project}
-							pick={(p) => {
-								attach(undefined);
-								setId(p);
-							}}
-							options={[
-								{
-									value: "",
-									label:
-										tab === "models"
-											? ja
-												? "ワークスペースの既定値"
-												: "Workspace defaults"
-											: ja
-												? "全案件"
-												: "All projects",
-								},
-								...projects.map((p) => ({ value: p, label: p })),
-							]}
-						/>
-					</div>
-					{project && !projects.includes(project) ? (
+					{(tab !== "goal" || !activeGoal) && (
+						<div data-mm-scope={project}>
+							<Picker
+								label={t("project")}
+								selected={project}
+								pick={(p) => {
+									attach(undefined);
+									setId(p);
+								}}
+								options={[
+									{
+										value: "",
+										label:
+											tab === "models"
+												? ja
+													? "ワークスペースの既定値"
+													: "Workspace defaults"
+												: ja
+													? "全案件"
+													: "All projects",
+									},
+									...projects.map((p) => ({ value: p, label: p })),
+								]}
+							/>
+						</div>
+					)}
+					{project && !projects.includes(project) && !(tab === "goal" && activeGoal) ? (
 						<Warning text={t("flowLost")} />
 					) : tab === "models" ? (
 						<Roles key={project} project={project} call={call} instance={instance} ja={ja} />

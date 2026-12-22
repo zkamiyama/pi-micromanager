@@ -9,12 +9,13 @@ import {
 	Stack,
 	TextArea,
 } from "@earendil-works/elanor-react";
-import { usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { plugin, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef, useState } from "react";
 import styles from "./app.module.css";
 import type { Evidence, Recall } from "./knowledge-api.ts";
 import { activity, draft, handoff, state, submitted } from "./launch.tsx";
 
+import { mmPlugin } from "./plugin.ts";
 import type { GoalContext, PlanStep, Progress, WorkspaceCall } from "./workspace-api.ts";
 
 type Props = {
@@ -26,6 +27,9 @@ type Props = {
 	detach: () => void;
 };
 
+const manualChoice = plugin(mmPlugin.name).pageSlot<boolean>("manual-review", { initial: false });
+type EditedPlan = (PlanStep & { links: string; lines: string })[][];
+const edits = plugin(mmPlugin.name).pageSlot<EditedPlan | undefined>("plan-edits", { initial: undefined });
 type Preview = { text: string; recall: Recall };
 export function Goal({ project, instance, call, ja, evidence, detach }: Props) {
 	const [id, remember] = usePageSlot(activity);
@@ -34,7 +38,7 @@ export function Goal({ project, instance, call, ja, evidence, detach }: Props) {
 	const [, sent] = usePageSlot(submitted, instance);
 	const [answer, consume] = usePageSlot(handoff);
 	const [context, route] = useState<GoalContext>();
-	const [manual, setManual] = useState(false);
+	const [manual, setManual] = usePageSlot(manualChoice, JSON.stringify([instance, project]));
 	const [preview, show] = useState<Preview>();
 	const [error, report] = useState("");
 
@@ -298,11 +302,12 @@ function Review({
 	start: (steps: PlanStep[][]) => Promise<void>;
 	cancel: () => void;
 }) {
-	const [plans, change] = useState(() =>
+	const [edited, change] = usePageSlot(edits, result.ticket);
+	const plans =
+		edited ??
 		result.tasks.map((task) =>
 			task.steps.map((step) => ({ ...step, links: step.after.join(", "), lines: step.criteria.join("\n") })),
-		),
-	);
+		);
 	const [busy, setBusy] = useState(false);
 	const steps = plans.map((list) =>
 		list.map(({ links, lines, ...step }) => ({
@@ -361,11 +366,12 @@ function Review({
 								</strong>
 								{fields.map(([key, title]) => {
 									const props = {
+										"data-mm-edit": key,
 										value: s[key],
 										disabled: busy,
 										onValueChange: (v: string) =>
 											change((prev) =>
-												prev.map((list, x) =>
+												(prev ?? plans).map((list, x) =>
 													x !== k
 														? list
 														: list.map((entry, y) => (y === i ? { ...entry, [key]: v } : entry)),

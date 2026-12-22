@@ -111,6 +111,15 @@ export function batchStore(state) {
       db.close();
     },
     receipt,
+    // An owner can start a preview later. Store only the resulting launch
+    // facts under the already claimed request. Never replace a prior result.
+    recordReviewed(id, launch) {
+      const batch = "b" + requestId(id);
+      if (!read.get(batch) || db.prepare(
+        "UPDATE home_requests SET receipt=? WHERE id=? AND receipt='{}'",
+      ).run(JSON.stringify(planReceipt({ batch, launch })), id).changes !== 1)
+        throw Error("Review receipt unavailable");
+    },
     submitted: (fingerprint) =>
       !!db
         .prepare("SELECT 1 FROM submitted_drafts WHERE fingerprint=?")

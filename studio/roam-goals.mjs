@@ -73,7 +73,9 @@ export function goalOperations(engine, notify) {
       batch, origin, tasks: tasks.map((task, i) => ({ ...task, steps: steps[i] })), follow: false,
     });
     job.review = undefined;
-    return launchProgress(requestId, { batch, launch }, tasks);
+    const result = launchProgress(requestId, { batch, launch }, tasks);
+    if (result.phase === "complete") engine.recordReviewed(requestId, launch);
+    return result;
   }
   async function invoke(op, i) {
     for (const [id, job] of jobs)

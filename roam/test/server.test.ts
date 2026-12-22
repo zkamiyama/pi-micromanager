@@ -21,6 +21,7 @@ const command: Command = {
 	generation: 1,
 	action: "pause",
 };
+const work = { instance: "live", op: "knowledge.list", payload: '{"project":"website"}' } as const;
 const snapshot: Snapshot = {
 	version: 1,
 	mode: "workspace",
@@ -66,6 +67,7 @@ it("refuses other people, agents and server calls, withdraws revoked access and 
 					const ref = await ctx.get(Dashboard, {});
 					await until(ref.feed, (value) => value.status === "offline", within("offline Studio", ctx));
 					assert.equal(await ref.send(command, ctx), "denied");
+					assert.equal((await ref.work(work, ctx)).ok, false);
 				},
 				context,
 				{ principal },
@@ -81,6 +83,7 @@ it("refuses other people, agents and server calls, withdraws revoked access and 
 				const ref = await ctx.get(Dashboard, {});
 				await store.setOwner({ person: guest.person, owner: false }, context);
 				await refused(ref.send(command, ctx));
+				await refused(ref.work(work, ctx));
 			},
 			context,
 			{ principal: guest },
@@ -133,6 +136,7 @@ it("reads privately, pins the instance, refreshes after one command and never re
 				await until(ref.feed, (value) => value.status === "ready", within("first snapshot", ctx));
 				assert.deepEqual(ref.feed.value, { status: "ready", snapshot });
 				assert.equal(await ref.send({ ...command, instance: "old" }, ctx), "stale");
+				assert.equal((await ref.work({ ...work, instance: "old" }, ctx)).ok, false);
 				assert.equal(await ref.send(command, ctx), "ok");
 				assert.deepEqual(sent, [command]);
 				await until(ref.feed, (v) => v.status === "ready" && v.snapshot.flows.length === 0, within("refresh", ctx));

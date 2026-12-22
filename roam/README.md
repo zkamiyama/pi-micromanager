@@ -1,6 +1,6 @@
 # Micromanager
 
-Follow Studio workflows, inspect dependencies and quality checks, and review local Git decisions from Pi Roam. The app uses the same running Studio as the browser UI. The Roam owner can use it from any device signed into that Pi.
+Create goals, edit workflows, assign models and use Home memory in Pi Roam. The app uses the same running Studio as the browser UI. The Roam owner can use it from any device signed into that Pi.
 
 ## Install
 
@@ -16,6 +16,8 @@ pi-roam plugin install "$PWD/roam"
 
 Check the folder and approve the install. If you run several Pis, use `--pi <name>` for the intended one. The plugin has no runtime npm dependencies of its own. Roam supplies the UI and the SDK. You only need to install the plugin's development dependencies to change or test it.
 
+If upgrading from 1.1, stop Studio, point the installed plugin at the new release folder using Roam’s Plugins page, and apply the change. Upgrade the host and plugin together.
+
 ## Try the demo
 
 From the Studio root, run `npm run studio:roam` without a configuration. Keep its terminal open and the Studio URL private. Choose **Micromanager** in Roam's app switcher. The demo shows a simulated workflow. It cannot launch agents or approve work.
@@ -28,15 +30,31 @@ Stop the demo or your existing Studio before restarting it with the same [config
 npm run studio:roam -- /absolute/path/to/workspace.json
 ```
 
-- Start work in Studio. In Roam, select a project and workflow to see tasks, dependencies, attempts and current QC results.
+Keep this process running. All the following workspace operations work in Roam without opening a Studio browser tab. Use a configuration with `projects`, even for one repository. The older `project` mode supports monitoring and local decisions only.
+
+## Start a goal
+
+1. In Coding, choose **Use answer as goal** under a response. Check the exact text and choose **Use as goal** or **Append**. You can also open **New goal** from a composer or from Micromanager. Sending a regular chat message never starts a workflow.
+2. Select the project explicitly. The first project is selected initially. **All projects** lets Home route to multiple projects and propose new ones if configured. Check which models and notes will receive your request. Only the text you choose and the displayed Home context are submitted. This does not copy a Coding session or its attachments.
+3. **Plan and run** authorizes Home and Planner to call models and schedule the validated plan. Usage can incur charges. Fresh workspaces allow automatic starts. Existing manual settings still require review. To review once, select **Review and edit the DAG before starting**. Edit the generated steps and prerequisites, then start or cancel.
+4. Continue using Roam while the indicator shows progress. Select **Open DAG** on the in-app notification to follow a started workflow. Each destination has its own link. A question or an unclear request can produce a Home reply without starting work.
+
+## Manage the workspace
+
+- **Overview** lists workflows across projects with scheduling status, pending decisions and QC counts. Select a workflow to see its steps.
+- **DAG** shows dependencies and current QC. Choose **Edit DAG** to add, remove, replace or reconnect eligible future steps. Review the before and after state and apply the change. An intervening edit or scheduling change invalidates the preview.
+- **Models** assigns Home, Planner, Implementer, QC, Architect and Supervisor. Select workspace defaults or an individual project. Use the configured Studio model catalog. Provider accounts and credentials remain on the host. A Roam chat model and a Studio role model can differ. Changes apply to future uses. Existing workflows keep their configured execution profiles.
+- **Memory & search** manages the same notes as Home. Edit, pin, forget or preview matching notes privately. Search execution evidence across all projects. Review the excerpt and attach it to one goal. Attached evidence can include information from another project. Check the destination before sending.
 - Pause prevents new scheduling. Work already running continues. Resume may run every eligible step and incur model charges. It does not clear a hold.
 - Read the task, operation, run and target before approving. A commit decision authorizes the implementation attempt. Integration approves a specific change into the stated target. Declining can block dependent work. Publication and decisions that cannot be fully reviewed here stay in Studio.
 - If a decision is out of date, check the latest view and confirm again. If delivery is uncertain, check Studio before taking further action. Reopening the app never repeats a command.
-- Use Studio for Home conversations, new goals, DAG edits, detailed evidence, comparisons, model setup and diagnostics.
+- Use Studio for comparisons, provider sign-in, detailed logs, publication and diagnostics.
 
 ## Access and recovery
 
 The app uses Roam's owner check. It never needs a Studio link, bearer token or model credential. The opt-in launcher creates a private Unix socket at `~/.config/pi-micromanager/roam.sock`. One shared Studio can run per OS account. Other users, non-owner Roam members and session agents cannot use the dashboard. A process with the same OS account can access the socket. Use separate accounts for separate trust domains.
+
+Only an opaque request ID is kept in Roam device storage for launch recovery. A reload checks the receipt and never resends a goal. Switch apps freely. Unsaved edits are held in memory, and a full reload can lose them. Manual previews expire after 30 minutes and on Studio restart. If a result is uncertain, use **Check again** and inspect **Overview** before submitting a new request.
 
 If Studio appears offline, check that both servers use the same home directory and user, that Studio started with `--roam`, and that its private directory is owned by that user with mode 0700. Keep the socket on a Linux filesystem. The view reconnects automatically. If a large workspace is marked incomplete, inspect omitted workflows in Studio.
 
@@ -44,4 +62,4 @@ Stop Studio with Ctrl+C and start it with `npm run studio -- /absolute/path/to/w
 
 ## Development
 
-Use Node.js 26.15.1 or later for plugin development. From this directory run `npm ci --ignore-scripts`, `npm run check`, `npm test` and `npm run test:page`. Run `CHROMIUM_BIN=/absolute/path/to/chromium npm run test:browser` on Linux after building Studio. It starts an isolated Pi and Studio in a temporary home, then verifies a local decision without starting a model. Use **Apply** on Roam's Plugins page after editing a linked folder.
+Use Node.js 26.15.1 or later for plugin development. From this directory run `npm ci --ignore-scripts`, `npm run check`, `npm test` and `npm run test:page`. Run `CHROMIUM_BIN=/absolute/path/to/chromium npm run test:browser` on Linux after building Studio. The tests start isolated Pis and Studio in temporary homes. They use local Git projects and scripted model responses, with real permissions, storage, scheduling and browser interaction. Use **Apply** on Roam's Plugins page after editing a linked folder.

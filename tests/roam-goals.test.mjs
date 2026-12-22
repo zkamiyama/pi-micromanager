@@ -91,7 +91,7 @@ test("Roam dispatches through Home once, recovers a lost receipt after restart a
 
 test("Manual Home consent survives in Roam, edits use a single ticket and never bypass Git approval", async t => {
   const { open } = await fixture(t);
-  const host = await open();
+  let host = await open();
   t.after(() => host.close());
   const { engine, goal, call, drain, dashboard, rpc } = host;
   const old = await goal();
@@ -116,6 +116,11 @@ test("Manual Home consent survives in Roam, edits use a single ticket and never 
   const [flow]=(await dashboard.snapshot()).flows;
   assert.equal(flow.steps[0].title,"Changed by owner");
   assert.equal(flow.steps[0].attempts,0);
+  const expected = await call("goal.status",{requestId});
+  await host.close();
+  host = await open();
+  assert.deepEqual(await host.call("goal.status",{requestId}), expected);
+  assert.equal((await host.rpc("goal.start",revised)).ok,false);
 });
 
 test("An answer, a misrouted plan or changed memory cannot announce a launch",async t=>{

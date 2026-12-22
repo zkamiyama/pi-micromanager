@@ -10,7 +10,6 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { DESKTOP, openPage, owner } from "@earendil-works/pi-roam/v1/testing";
 import { openStudio } from "../../studio/server.mjs";
-import { mmPlugin } from "../plugin.ts";
 
 const step = {
 	title: "Read invoices",
@@ -133,7 +132,10 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	const wait = (expression) => observe(expression, () => browser.wait(expression));
 	const has = (selector) => wait(`document.querySelector(${JSON.stringify(selector)})`);
 	const project = "alpha";
-	await page.open(`/?app=${mmPlugin.app("app")}`);
+	await page.open("/?app=pi.coding.app");
+	await click("[data-mm-chat=goal]");
+	await has("[data-mm-goal=text]");
+	assert.equal(calls.length, 0);
 	await click("[data-mm-view=models]");
 	await click("[data-mm-role=planner]");
 	await click('[data-mm-role-option="planner-1"]');
@@ -166,6 +168,8 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	// The app must keep following this exact request when the goal form is no longer mounted.
 	await click("[data-mm-view=overview]");
 	await wait('!document.querySelector("[data-mm-goal=text]")');
+	await has("[data-mm-notice=planning]");
+	await browser.reload();
 	await has("[data-mm-notice=planning]");
 	planner.resolve();
 	await has("[data-mm-open]");
@@ -205,6 +209,25 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	);
 	assert.equal(info.changes.length, 1);
 	assert.equal(calls.length, 1);
+	// Review is opt-in here. Leaving the app section must not discard edits or start the plan.
+	await click("[data-mm-view=goal]");
+	await type("[data-mm-goal=text]", "Reconcile invoices");
+	await click("[data-mm-goal=manual]");
+	await click("[data-mm-goal=send]");
+	await click("[data-mm-notice=review] button");
+	await type("[data-mm-edit=title]", " monthly ");
+	await click("[data-mm-view=overview]");
+	assert.equal(await browser.evaluate('document.querySelectorAll("[data-mm-flow]").length'), 1);
+	await click("[data-mm-view=goal]");
+	await has("[data-mm-edit=title]");
+	const title = await browser.evaluate('document.querySelector("[data-mm-edit=title]").value.trim()');
+	assert.ok(title.includes("monthly"));
+	await click("[data-mm-goal=start]");
+	await has("[data-mm-open]");
+	const next = await browser.evaluate('document.querySelector("[data-mm-open]").getAttribute("data-mm-open")');
+	assert.notEqual(next, workflowId);
+	assert.equal((await read("dag.info", { project, workflowId: next })).tasks[0].title, title);
+	assert.equal(calls.length, 2);
 	await browser.leave();
 	assert.deepEqual(browser.errors, []);
 	assert.deepEqual(server.errors, []);
