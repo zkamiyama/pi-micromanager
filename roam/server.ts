@@ -5,9 +5,13 @@ import { admitOwner, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { Activity, type Batch } from "./activity.ts";
 import { send, snapshot, watchActivity, work } from "./bridge.ts";
 import { Dashboard, type Feed } from "./contract.ts";
+import { serveInbox } from "./inbox-server.ts";
+import { returnIndex, routeGoal, serveRoutes } from "./return-server.ts";
 import type { Outcome } from "./wire.ts";
 
-export default defineFacet((host) => {
+export default defineFacet((host, facet) => {
+	serveRoutes(host);
+	serveInbox(facet);
 	host.serve(
 		Activity,
 		(params, _principal, _admitted, self) => {
@@ -33,8 +37,10 @@ export default defineFacet((host) => {
 	);
 	host.serve(
 		Dashboard,
-		(_params, _principal, _admitted, self) => {
-			const home = self.registry(ServerRuntime).value.home;
+		(_params, principal, _admitted, self) => {
+			const runtime = self.registry(ServerRuntime).value;
+			const home = runtime.home;
+			const returns = returnIndex(runtime, principal);
 			const feed = self.writable<Feed>({ status: "loading" });
 			let reading: Promise<void> | undefined;
 			let writing = false;
@@ -44,10 +50,14 @@ export default defineFacet((host) => {
 				const value = await snapshot(home, lifetime);
 				if (lifetime?.aborted) return;
 				// Chord compares by identity. Do not broadcast an unchanged snapshot on every tick.
-				const next = JSON.stringify(value);
+				const links = value ? await returns(value, lifetime).catch(() => []) : [];
+				if (lifetime?.aborted) return;
+				const next = JSON.stringify([value, links]);
 				if (next === previous) return;
 				previous = next;
-				feed.set(value ? { status: "ready", snapshot: value } : { status: "offline" });
+				feed.set(
+					value ? { status: "ready", snapshot: value, ...(links.length && { links }) } : { status: "offline" },
+				);
 			};
 			self.onLive(async (ctx) => {
 				lifetime = ctx.abortSignal;
@@ -76,6 +86,13 @@ export default defineFacet((host) => {
 						lifetime && ctx.abortSignal
 							? AbortSignal.any([lifetime, ctx.abortSignal])
 							: (lifetime ?? ctx.abortSignal);
+					if (command.op === "goal.submit" && principal.kind === "person") {
+						try {
+							command = await routeGoal(command, principal.person, ctx);
+						} catch {
+							return { ok: false as const, error: "Invalid goal origin." };
+						}
+					}
 					return work(home, command, signal);
 				},
 				send: async (command, ctx): Promise<Outcome> => {

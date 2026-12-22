@@ -11,9 +11,12 @@ import { fileURLToPath } from "node:url";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { BACKGROUND_CONTEXT as context, LocaleChoice } from "@earendil-works/pi-roam/v1";
-import { DESKTOP, openPage, owner, PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { BACKGROUND_CONTEXT as context, LocaleChoice, RequestInbox, until } from "@earendil-works/pi-roam/v1";
+import { makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { DESKTOP, openPage, owner, PHONE, within } from "@earendil-works/pi-roam/v1/testing";
 import { openStudio } from "../../studio/server.mjs";
+import { Reminder } from "../inbox.ts";
 
 const request = "請求書の PDF 出力に対応し、印刷プレビューと自動テストを追加してください。";
 const instruction = "長い会社名と空欄の住所もテストしてください。";
@@ -31,6 +34,46 @@ const steps = [
 	step("印刷プレビューを追加", "ブラウザで仕上がりを確認できるようにする", [1]),
 	step("出力結果をまとめて検証", "両方の画面で金額と宛先を照合する", [2, 3]),
 ];
+
+// A real conversation already exists when the owner opens the goal sheet.
+// This session needs no model or paid turn to receive its passive reply.
+async function codingSession(page) {
+	return page.server.host.root(async (ctx) => {
+		const things = await ctx.get(Things, {});
+		const pi = await things.pi({}, ctx);
+		const { workspace } = await makeWorkspace(
+			things,
+			SessionWorkspace,
+			{
+				workspace: pi,
+				name: "請求書の改善",
+				input: { model: null, location: null },
+				by: { kind: "person", person: page.as.person },
+			},
+			ctx,
+		);
+		return `/w/${pi}/${workspace}?app=pi.coding.app`;
+	}, context);
+}
+
+// Read the owner's native Inbox independently of the transcript component.
+async function reminder(page, pending) {
+	return page.server.host.root(
+		async (ctx) => {
+			const inbox = await ctx.get(RequestInbox, {});
+			for (;;) {
+				const before = inbox.revision.value;
+				const { rows } = await inbox.page({ closed: false, limit: 100 }, ctx);
+				const matches = rows.filter((r) => r.type === Reminder.name && r.input.kind === "permission");
+				assert.ok(matches.length <= 1, "Duplicate approval reminder");
+				if (Boolean(matches.length) === pending) return matches[0]?.request;
+				await until(inbox.revision, (v) => v !== before, within("Micromanager Inbox change", ctx));
+			}
+		},
+		context,
+		{ principal: page.as },
+	);
+}
 
 // Another Studio client revises the future work while the first worker is still running.
 async function extendPlan(studio, workflowId) {
@@ -61,7 +104,7 @@ async function extendPlan(studio, workflowId) {
 	await dag("apply", { ticket });
 }
 
-test("An owner opens the goal sheet over Coding, follows the graph and steers the selected worker on desktop and phone", async (t) => {
+test("An owner approves in the original Coding chat and steers the worker on desktop and phone", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "mm-node-browser-"));
 	const plugin = join(root, "roam"),
 		project = join(root, "invoices");
@@ -128,14 +171,32 @@ test("An owner opens the goal sheet over Coding, follows the graph and steers th
 			return fauxAssistantMessage("確認しました。");
 		},
 	]);
+	const question = "この工程で確認することは？";
+	const explanation = "日付と金額の表記を揃えます。既存 API は変更しません。今回は編集とコミットだけが対象です。";
+	let consultations = 0;
 	let plans = 0;
 	ModelRuntime.create = async () =>
-		plans
+		plans && consultations
 			? models
 			: {
 					getModel: (provider, id) => ({ provider, id, input: ["text"] }),
 					async completeSimple(model, turn) {
 						const input = JSON.parse(turn.messages[0].content);
+						if (input.supervisorUpdate) {
+							assert.equal(input.ownerReply, question);
+							assert.equal(input.supervisorUpdate.operation, "git.commit");
+							assert.deepEqual(input.discussion, []);
+							consultations++;
+							return {
+								role: "assistant",
+								provider: model.provider,
+								model: model.id,
+								stopReason: "stop",
+								content: [
+									{ type: "text", text: JSON.stringify({ message: explanation, recommend: "approved" }) },
+								],
+							};
+						}
 						assert.equal(input.request, request);
 						await planning.promise;
 						plans++;
@@ -178,16 +239,17 @@ test("An owner opens the goal sheet over Coding, follows the graph and steers th
 		await b.evaluate("document.fonts.ready.then(()=>true)");
 		await delay(320);
 		const overflow = await b.evaluate(
-			'document.documentElement.scrollWidth>window.innerWidth+1||Array.from(document.querySelectorAll("[data-mm-dashboard],[data-mm-node=details]")).some(e=>e.scrollWidth>e.clientWidth+1)',
+			'document.documentElement.scrollWidth>window.innerWidth+1||Array.from(document.querySelectorAll("[data-mm-dashboard],[data-mm-node=details],[data-mm-home=card]")).some(e=>e.scrollWidth>e.clientWidth+1)',
 		);
 		if (process.env.MM_ROAM_SHOTS) await b.screenshot(join(process.env.MM_ROAM_SHOTS, `${name}.png`));
 		assert.equal(overflow, false, name);
 	};
 	try {
-		await page.open("/?app=pi.coding.app");
-		await b.settled("[data-mm-chat=goal]");
+		await page.open(await codingSession(page));
+		const goal = "[data-coding-session] [data-mm-chat=goal]";
+		await b.settled(goal);
 		await capture("roam-chat");
-		await click("[data-mm-chat=goal]");
+		await click(goal);
 		await has("[data-mm-goal=sheet] [data-mm-goal=text]");
 		await b.type("[data-mm-goal=text]", request);
 		await has("[data-mm-goal=send]:enabled");
@@ -198,10 +260,50 @@ test("An owner opens the goal sheet over Coding, follows the graph and steers th
 		planning.resolve();
 		await has("[data-mm-open]");
 		const workflowId = await b.evaluate('document.querySelector("[data-mm-open]").dataset.mmOpen');
-		await click("[data-mm-open]");
-		await has('[data-mm-step="step-4"]');
-		await click("[data-mm-action=approve]");
+		await click("[data-mm-open-card]");
+		await has("[role=dialog] [data-mm-reply=approved]");
+		await b.back();
+		await b.wait('!document.querySelector("[role=dialog] [data-mm-reply=approved]")');
+		await b.wait('!document.querySelector("[data-mm-notice]")');
+		const homeCard = "[data-mm-home=transcript]";
+		const approval = `${homeCard} [data-mm-reply=approved]`;
+		await has(approval);
+		const notice = await reminder(page, true);
+		await b.reload();
+		await has(approval);
+		assert.equal(await reminder(page, true), notice);
+		assert.equal(await b.evaluate(`document.querySelectorAll("${homeCard}").length`), 1);
+		assert.match(await b.text(homeCard), /請求データを整える/);
+		await capture("roam-home-approval");
+		assert.equal(consultations, 0);
+		await click(`${homeCard} [data-mm-home=discuss]`);
+		await has("[data-mm-home=prompt]");
+		await b.evaluate('document.querySelector("[data-mm-home=prompt]").scrollIntoView({block:"center"})');
+		await b.settled("[data-mm-home=prompt]");
+		await b.type("[data-mm-home=prompt]", question);
+		assert.equal(await b.evaluate('document.querySelector("[data-mm-home=prompt]").value'), question);
+		await click("[data-mm-home=ask]");
+		await has("[data-mm-home=advice]");
+		assert.match(await b.text(homeCard), /日付と金額の表記/);
+		assert.equal(consultations, 1);
+		assert.equal(await reminder(page, true), notice);
+		await b.colorScheme("dark");
+		await capture("roam-home-discussion");
+		await b.size(PHONE);
+		await has("[data-mm-home=advice]");
+		await b.evaluate('document.querySelector("[data-mm-home=advice]").scrollIntoView({block:"center"})');
+		await capture("roam-home-phone");
+		await b.size(DESKTOP);
+		await b.colorScheme("light");
+		await click(`${homeCard} [data-mm-home=discuss]`);
+		await b.evaluate('document.querySelector("[data-mm-reply=approved]").scrollIntoView({block:"center"})');
+		await b.settled(approval);
+		await click(approval);
 		await click("[data-things-confirm-go]");
+		await b.wait(`!document.querySelector("${approval}")`);
+		await reminder(page, false);
+		await click(`${homeCard} [data-mm-home=dag]`);
+		await has('[data-mm-step="step-4"]');
 		await has('[data-mm-step="step-1"][data-status=running]');
 		const card = '[data-mm-step="step-1"] ';
 		const delta = `${card}[data-mm-event=message_delta] bdi`;
@@ -295,6 +397,7 @@ test("An owner opens the goal sheet over Coding, follows the graph and steers th
 		await has("[data-mm-memory=add]");
 		await capture("roam-memory");
 		assert.equal(plans, 1);
+		assert.equal(consultations, 1);
 		await b.leave();
 		assert.deepEqual([b.errors, page.server.errors, page.server.pageErrors], [[], [], []]);
 	} catch (e) {

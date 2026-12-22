@@ -1,0 +1,63 @@
+.card {
+	display: grid;
+	min-inline-size: 0;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--semantic-dimension-space-gap-small);
+	margin-block: 0.5rem;
+	border: 1px solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	padding: 0.8rem 1rem;
+	background: var(--semantic-color-background-canvas);
+	overflow-wrap: anywhere;
+}
+.meta {
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-secondary);
+}
+.row,
+.actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+}
+.row {
+	justify-content: space-between;
+}
+.content {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 0.45rem;
+	padding-block-start: 0.65rem;
+	border-block-start: 1px solid var(--semantic-color-border-secondary);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.content ul {
+	margin: 0;
+	padding-inline-start: 1.25rem;
+}
+.content code {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	font-size: 0.85em;
+}
+.target {
+	padding: 0.45rem 0.65rem;
+	background: var(--semantic-color-background-fill-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+}
+.discussion {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	justify-items: start;
+	gap: 0.35rem;
+}
+.discussion > :not(button) {
+	justify-self: stretch;
+}
+.exchange {
+	background: var(--semantic-color-background-fill-secondary);
+	padding: 0.6rem;
+	border-radius: var(--semantic-dimension-radius-medium);
+}

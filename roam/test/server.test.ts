@@ -6,15 +6,14 @@ import { chmod, mkdir } from "node:fs/promises";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
 import { checkValue, BACKGROUND_CONTEXT as context, type PiRoamPrincipal, until } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { ids, owner, person, refused, testPlugin, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
 import { Activity, Batch } from "../activity.ts";
 import { Dashboard } from "../contract.ts";
 import { Command, Snapshot } from "../wire.ts";
+import { installedPlugin } from "./installed.ts";
 
-const root = fileURLToPath(new URL("../", import.meta.url));
 const graph = { instance: "live", project: "website", workflowId: "fix", revision: 3, generation: 1 };
 const command: Command = {
 	...graph,
@@ -73,8 +72,8 @@ it("accepts only the versioned projection and the four bounded operations", () =
 	assert.ok(checkValue(Command, { ...command, url: "external" }));
 });
 
-it("refuses other people, agents and server calls, withdraws revoked access and blocks offline sends", async () => {
-	const app = await testPlugin(root, { kind: "server" }, context);
+it("refuses other people, agents and server calls, withdraws revoked access and blocks offline sends", async (t) => {
+	const app = await testPlugin(await installedPlugin(t), { kind: "server" }, context);
 	try {
 		const host = app.host;
 		const guest = await person(app, { name: "Guest" }, context);
@@ -127,7 +126,7 @@ it("refuses other people, agents and server calls, withdraws revoked access and 
 });
 
 it("reads privately, pins the instance, refreshes after one command and never replays a lost reply", async (t) => {
-	const app = await testPlugin(root, { kind: "server" }, context);
+	const app = await testPlugin(await installedPlugin(t), { kind: "server" }, context);
 	const sent: Command[] = [];
 	let current: unknown = snapshot;
 	const studio = createServer(async (req, res) => {
@@ -176,7 +175,7 @@ it("reads privately, pins the instance, refreshes after one command and never re
 });
 
 it("publishes whole activity frames, withdraws malformed data and closes an idle hold", async (t) => {
-	const app = await testPlugin(root, { kind: "server" }, context);
+	const app = await testPlugin(await installedPlugin(t), { kind: "server" }, context);
 	const batch: Batch = {
 		rows: [
 			{

@@ -1,0 +1,247 @@
+// Route a verified launch, never an agent message or a project name. The
+// mapping is owned by this Pi, and survives losing the launch acknowledgement.
+import { createHash } from "node:crypto";
+import {
+	BACKGROUND_CONTEXT,
+	bool,
+	type Ctx,
+	checkValue,
+	type FacetHost,
+	json,
+	method,
+	nul,
+	obj,
+	PersonId,
+	type PiRoamPrincipal,
+	str,
+	union,
+	withAbortSignal,
+} from "@earendil-works/pi-roam/v1";
+import type { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { work } from "./bridge.ts";
+import type { HomeCards } from "./home-api.ts";
+import { syncInbox } from "./inbox-server.ts";
+import { mmPlugin } from "./plugin.ts";
+import { EntryRoute } from "./return-entry.ts";
+import { placeReturnEntry } from "./return-entry-server.ts";
+import { Origin, type ReturnLink } from "./return-link.ts";
+import type { Flow, Snapshot } from "./wire.ts";
+import type { Progress, Work } from "./workspace-api.ts";
+
+const Receipt = str({ pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", max: 36 });
+const Target = obj({ receipt: Receipt, person: PersonId, origin: Origin });
+const Routes = mmPlugin.local("return-routes", {
+	version: 1,
+	params: {},
+	members: {
+		reserve: method(Target, bool()),
+		lookup: method(
+			obj({ receipt: Receipt, person: PersonId }),
+			union([nul(), obj({ origin: Origin, placed: bool() })]),
+		),
+		placed: method(Target),
+	},
+});
+const Records = mmPlugin.table("origins", {
+	version: 1,
+	columns: { receipt: str(), person: PersonId, origin: json(Origin, { version: 1 }), placed: bool() },
+	key: ["receipt"],
+});
+export function serveRoutes(host: FacetHost<PiRoamPrincipal>) {
+	host.serve(Routes, (_params, self) => {
+		const table = self.table(Records);
+		return {
+			reserve: (target, ctx) =>
+				self.tx(async (tx) => {
+					const row = await tx.get(table, { receipt: target.receipt });
+					if (row)
+						return (
+							row.person === target.person &&
+							row.origin.workspace === target.origin.workspace &&
+							row.origin.session === target.origin.session &&
+							row.origin.conversation === target.origin.conversation
+						);
+					tx.put(table, { ...target, placed: false });
+					return true;
+				}, ctx),
+			lookup: ({ receipt, person }, ctx) =>
+				self.tx(async (tx) => {
+					const row = await tx.get(table, { receipt });
+					return row?.person === person ? { origin: row.origin, placed: row.placed } : null;
+				}, ctx),
+			placed: ({ receipt, person }, ctx) =>
+				self.tx(async (tx) => {
+					const row = await tx.get(table, { receipt });
+					if (row?.person === person) tx.put(table, { ...row, placed: true });
+					return null;
+				}, ctx),
+		};
+	});
+}
+
+type Caller = Ctx<PiRoamPrincipal>;
+// Strip the Roam address before entering Studio's strict goal contract.
+export async function routeGoal(command: Work, person: PersonId, ctx: Caller): Promise<Work> {
+	const { replyTo, ...goal } = JSON.parse(command.payload);
+	if (replyTo === undefined) return command;
+	const receipt = goal.requestId;
+	const target = { receipt, origin: replyTo, person };
+	if (
+		checkValue(Target, target) ||
+		((replyTo.session || replyTo.conversation) &&
+			(replyTo.workspace !== replyTo.session ||
+				checkValue(EntryRoute, { session: replyTo.session, conversation: replyTo.conversation, receipt })))
+	)
+		throw Error("Invalid origin");
+	if (!(await (await ctx.get(Routes, {})).reserve(target, ctx))) throw Error("Origin changed");
+	return { ...command, payload: JSON.stringify(goal) };
+}
+
+function digest(data: string) {
+	return createHash("sha256").update(data).digest("hex");
+}
+
+// A sleeping worker must not stall other conversations or Inbox. The durable
+// submission ID is shared across timeouts, owner tabs and server restarts.
+function delivery(runtime: ServerRuntime) {
+	const delivering = new Set<string>();
+	return (receipt: string, person: PersonId, origin: Origin, signal?: AbortSignal) => {
+		if (!origin.session || delivering.has(receipt)) return;
+		const route = { session: origin.session, conversation: origin.conversation, receipt };
+		if (checkValue(EntryRoute, route)) return;
+		delivering.add(receipt);
+		const timeout = AbortSignal.timeout(12000);
+		const context = withAbortSignal(signal ? AbortSignal.any([signal, timeout]) : timeout, BACKGROUND_CONTEXT);
+		void runtime.host
+			.root(async (live) => {
+				if (await placeReturnEntry(runtime, route as EntryRoute, live))
+					await (await live.get(Routes, {})).placed({ receipt, person, origin }, live);
+			}, context)
+			.catch(() => {})
+			.finally(() => delivering.delete(receipt));
+	};
+}
+
+function visibleReceipts(snapshot: Snapshot) {
+	const visible = new Map<string, Flow[]>();
+	for (const flow of snapshot.flows) {
+		const receipt = /^wk-b([a-f0-9-]{36})-[0-5]$/.exec(flow.id)?.[1];
+		if (!receipt || checkValue(Receipt, receipt)) continue;
+		const group = visible.get(receipt) ?? [];
+		group.push(flow);
+		visible.set(receipt, group);
+	}
+	return visible;
+}
+
+// One index per admitted owner. A different Studio must prove the original
+// receipt again, even if it exposes a workflow with the same name.
+export function returnIndex(runtime: ServerRuntime, principal: PiRoamPrincipal) {
+	let instance = "";
+	const verified = new Map<string, Progress>();
+	const cached = new Map<string, { at: number; state: string; link: ReturnLink }>();
+	const place = delivery(runtime);
+	return async (snapshot: Snapshot, signal?: AbortSignal): Promise<ReturnLink[]> => {
+		if (principal.kind !== "person" || snapshot.mode !== "workspace") return [];
+		const { person } = principal;
+		if (instance !== snapshot.instance) {
+			verified.clear();
+			cached.clear();
+			instance = snapshot.instance;
+		}
+		const visible = visibleReceipts(snapshot);
+		for (const id of verified.keys()) if (!visible.has(id)) verified.delete(id);
+		if (!visible.size) {
+			cached.clear();
+			return [];
+		}
+		const current = new Set<string>();
+		const read = async (op: "goal.status" | "home.cards", input: object) => {
+			const result = await work(
+				runtime.home,
+				{ op, instance: snapshot.instance, payload: JSON.stringify(input) },
+				signal,
+			);
+			if (!result.ok) throw Error("No current receipt");
+			return result.value;
+		};
+		const links: ReturnLink[] = [];
+		async function projectCard(ctx: Caller, flow: Flow, receipt: string, origin: Origin, placed: boolean) {
+			const { project, id: workflowId } = flow;
+			const binding = digest(JSON.stringify([person, receipt, project, workflowId]));
+			current.add(binding);
+			const state = JSON.stringify(flow);
+			const previous = cached.get(binding);
+			if (previous && previous.state === state && Date.now() - previous.at < 15000) {
+				links.push({ ...previous.link, placed });
+				return;
+			}
+			const raw = await read("home.cards", { project, workflowId });
+			const frame: HomeCards = JSON.parse(raw);
+			if (
+				signal?.aborted ||
+				frame.project !== project ||
+				frame.workflowId !== workflowId ||
+				frame.revision !== flow.revision ||
+				frame.generation !== flow.generation
+			)
+				return;
+			const pending = frame.cards.filter((c) => c.kind !== "complete").map((c) => ({ id: c.key, kind: c.kind }));
+			const link = {
+				binding,
+				receipt,
+				origin,
+				project,
+				workflowId,
+				placed,
+				stamp: digest(raw),
+				attention: pending.length,
+				complete: frame.complete,
+			};
+			links.push(link);
+			if (!frame.truncated && (pending.length || previous?.link.attention !== 0))
+				await syncInbox(ctx, person, binding, pending);
+			cached.set(binding, { link, state, at: Date.now() });
+		}
+		await runtime.host.root(
+			async (ctx) => {
+				const routes = await ctx.get(Routes, {});
+				for (const [receipt, flows] of visible) {
+					if (signal?.aborted) break;
+					const row = await routes.lookup({ receipt, person }, ctx);
+					if (!row) continue;
+					let launch = verified.get(receipt);
+					if (!launch) {
+						try {
+							launch = JSON.parse(await read("goal.status", { requestId: receipt }));
+						} catch {
+							continue;
+						}
+						if (launch?.phase !== "complete") continue;
+						verified.set(receipt, launch);
+					}
+					if (launch.phase !== "complete") continue;
+					const destinations = flows.filter((f) =>
+						launch.results.some(
+							(r) => r.project === f.project && r.workflowId === f.id && (r.started || r.existing),
+						),
+					);
+					if (!destinations.length) continue;
+					if (!row.placed) place(receipt, person, row.origin, signal);
+					for (const flow of destinations) {
+						if (signal?.aborted) break;
+						// One destination can be reconciling while a sibling needs an answer.
+						// Unavailable reads never clear reminders or authorize a retry.
+						try {
+							await projectCard(ctx, flow, receipt, row.origin, row.placed);
+						} catch {}
+					}
+				}
+			},
+			signal ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT,
+			{ principal },
+		);
+		for (const key of cached.keys()) if (!current.has(key)) cached.delete(key);
+		return links;
+	};
+}

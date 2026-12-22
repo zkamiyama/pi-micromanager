@@ -2,6 +2,7 @@
 // and the Roam remote with the same closed schemas, including at version skew.
 
 import { arr, bool, int, lit, nullable, obj, oneOf, opt, type Static, str } from "@earendil-works/pi-roam/v1";
+import type { ReturnLink } from "./return-link.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
 
 const id = str({ max: 512 });
@@ -75,6 +76,7 @@ export const Outcome = oneOf("ok", "stale", "denied", "unknown");
 export type Outcome = Static<typeof Outcome>;
 
 export interface DashboardProps {
+	links?: ReturnLink[] | undefined;
 	call?: WorkspaceCall | undefined;
 	status: "loading" | "denied" | "offline" | "ready";
 	snapshot: Snapshot | null;

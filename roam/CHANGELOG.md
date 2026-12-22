@@ -2,6 +2,9 @@
 
 ### Added
 
+- Receive progress, requests and verified completion reports in the Coding conversation that launched a goal. Reopen the card from **Goals** below the composer.
+- Ask Home about a request, reply to questions and confirm eligible decisions from the conversation or Roam Inbox. Advice cannot authorize work.
+
 - Follow public text as it streams into the DAG, including timestamped tool activity. The selected step shares the same live feed.
 - Open a goal sheet directly over Coding using the branching arrow beside Send or below an answer.
 - Select a DAG step to see activity, changed filenames and QC history. Guide a running agent now or on its next turn, or stop the selected run.

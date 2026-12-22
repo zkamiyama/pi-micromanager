@@ -32,6 +32,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Activity } from "./activity.ts";
 import styles from "./app.module.css";
+import { useWorkspaceOrigin } from "./chat-goal.tsx";
 import { DagEditor } from "./dag.tsx";
 import { Dependencies } from "./dependencies.tsx";
 import { Goal } from "./goal.tsx";
@@ -557,6 +558,7 @@ function Desk({
 	const current = flows.find((f) => keyOf(f) === selected);
 	const project = id ?? current?.project ?? projects[0] ?? "";
 	const [evidence, attach] = usePageSlot(attachment, instance);
+	const replyTo = useWorkspaceOrigin(instance, project, tab === "goal" && !activeGoal);
 	const show = (f: Flow) => {
 		choose(destination(f.project, f.id));
 		setId(f.project);
@@ -702,6 +704,7 @@ function Desk({
 						/>
 					) : (
 						<Goal
+							replyTo={replyTo}
 							key={project}
 							project={project}
 							instance={instance}

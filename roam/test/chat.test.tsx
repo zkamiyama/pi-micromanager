@@ -4,14 +4,19 @@ import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { pageStandIns, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
+import { CommandScope } from "@earendil-works/pi-roam/v1/web";
+import { useRoute } from "@earendil-works/pi-roam/v1/web/kit";
+import type { ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor } from "@testing-library/dom";
-import { Foot, NewGoal } from "../chat-goal.tsx";
+import { Dashboard as Desk } from "../app.tsx";
+import { ReturnBar } from "../chat-cards.tsx";
+import { ComposerGoal, Foot, NewGoal } from "../chat-goal.tsx";
 import { Dashboard, type Feed } from "../contract.ts";
+import { useDashboard } from "../hook.ts";
 import web from "../web.tsx";
 import type { GoalInput } from "../workspace-api.ts";
 
-it("opens a goal over chat, keeps the draft on Back, and sends the chosen answer once without leaving chat", async () => {
-	const requests: GoalInput[] = [];
+function chatPage(requests: GoalInput[]) {
 	const viewer = { person: ids.person("lea"), name: "Lea", owner: true };
 	const feed = standInValue<Feed>({
 		status: "ready",
@@ -24,7 +29,7 @@ it("opens a goal over chat, keeps the draft on Back, and sends the chosen answer
 			flows: [],
 		},
 	});
-	const page = await pageStandIns(
+	return pageStandIns(
 		{
 			as: viewer,
 			builtIns: ["things", "transcript", "mentions", "preferences"],
@@ -74,26 +79,37 @@ it("opens a goal over chat, keeps the draft on Back, and sends the chosen answer
 		},
 		context,
 	);
+}
+
+function Answer({ text }: { text: string }) {
+	return (
+		<Foot
+			answer={{ key: text, markdown: text }}
+			arrived={true}
+			time={null}
+			quote={null}
+			copy="Copy"
+			quoteButton="Quote"
+			timeNode={null}
+			BuiltIn={({ copy, quoteButton }) => (
+				<div>
+					{copy} {quoteButton}
+				</div>
+			)}
+		/>
+	);
+}
+
+it("opens a goal over chat, keeps the draft on Back, and sends the chosen answer once without leaving chat", async () => {
+	const requests: GoalInput[] = [];
+	const page = await chatPage(requests);
 	try {
 		const { screen, user } = page;
 		const chat = page.history.url;
 		page.render(
 			<>
 				<NewGoal />
-				<Foot
-					answer={{ key: "answer", markdown: "Add tests" }}
-					arrived={true}
-					time={null}
-					quote={null}
-					copy="Copy"
-					quoteButton="Quote"
-					timeNode={null}
-					BuiltIn={({ copy, quoteButton }) => (
-						<div>
-							{copy} {quoteButton}
-						</div>
-					)}
-				/>
+				<Answer text="Add tests" />
 			</>,
 		);
 		await user.click(await screen.findByRole("button", { name: "New goal" }));
@@ -128,6 +144,92 @@ it("opens a goal over chat, keeps the draft on Back, and sends the chosen answer
 		});
 		await user.click(screen.getByRole("button", { name: "Open DAG" }));
 		await waitFor(() => assert.notEqual(page.history.url, chat));
+		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(context);
+	}
+});
+
+const where = (id: string): ComposerButtonProps => {
+	const session = ids.session("home");
+	return {
+		where: { session, workspace: session, conversation: ids.conversation(id) },
+		focus: () => {},
+		insert: () => {},
+	};
+};
+
+const follow = "Follow progress and respond to requests in this conversation.";
+it("routes answers through the clicked pane on a phone, never through a parent or ambiguous composer", async () => {
+	const requests: GoalInput[] = [];
+	const page = await chatPage(requests);
+	try {
+		const { screen, user } = page;
+		page.behavior.setViewport(PHONE);
+		page.render(
+			<CommandScope>
+				<ReturnBar {...where("1")} />
+				<CommandScope>
+					<Answer text="No composer" />
+				</CommandScope>
+				<CommandScope>
+					<Answer text="Two composers" />
+					<ReturnBar {...where("2")} />
+					<ReturnBar {...where("3")} />
+				</CommandScope>
+				<CommandScope>
+					<Answer text="Target" />
+					<ReturnBar {...where("4")} />
+				</CommandScope>
+				<CommandScope>
+					<ReturnBar {...where("5")} />
+				</CommandScope>
+			</CommandScope>,
+		);
+		const buttons = await screen.findAllByRole("button", { name: "Use answer as goal" });
+		assert.equal(buttons.length, 3);
+		for (const button of buttons.slice(0, 2)) {
+			await user.click(button);
+			await screen.findByRole("textbox");
+			assert.equal(screen.queryByText(follow), null);
+			page.back();
+			await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
+		}
+		await user.click(buttons[2]);
+		await screen.findByText(follow);
+		await user.click(await screen.findByRole("button", { name: "Use as goal" }));
+		const submit = await screen.findByRole("button", { name: "Plan and run" });
+		await waitFor(() => assert.equal((submit as HTMLButtonElement).disabled, false), { timeout: 4000 });
+		await user.click(submit);
+		await waitFor(() => assert.equal(requests.length, 1));
+		assert.deepEqual(requests[0].replyTo, where("4").where);
+		assert.equal(requests[0].text, "Target");
+		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(context);
+	}
+});
+
+function TransferScene() {
+	const route = useRoute();
+	const dashboard = useDashboard();
+	return route.kind === "home" && route.app ? <Desk {...dashboard} /> : <ComposerGoal {...where("7")} />;
+}
+
+it("retains the origin when transferring to the workspace and drops it after leaving the draft", async () => {
+	const page = await chatPage([]);
+	try {
+		const { screen, user } = page;
+		page.render(<TransferScene />);
+		await user.click(await screen.findByRole("button", { name: "New goal" }));
+		await screen.findByText(follow);
+		await user.click(await screen.findByRole("button", { name: "Open Micromanager" }));
+		await screen.findByRole("tab", { name: "DAG" });
+		await screen.findByText(follow);
+		await user.click(screen.getByRole("tab", { name: "DAG" }));
+		await user.click(screen.getByRole("tab", { name: "New goal" }));
+		await screen.findByRole("textbox");
+		assert.equal(screen.queryByText(follow), null);
 		assert.deepEqual(page.errors, []);
 	} finally {
 		await page.close(context);

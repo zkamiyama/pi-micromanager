@@ -4,9 +4,11 @@ import { dagOperation } from "./roam-dag.mjs";
 import { knowledgeOperation } from "./roam-knowledge.mjs";
 import { rolesOperation } from "./roam-roles.mjs";
 import { goalOperations } from "./roam-goals.mjs";
+import { homeOperations } from "./roam-home.mjs";
 
-export function ownerOperations(engine, instance, notify) {
+export function ownerOperations(engine, instance, notify, projectFlow) {
   const goals = goalOperations(engine, notify);
+  const home = homeOperations(engine, instance, notify, projectFlow);
   async function request(command) {
     const denied = { ok: false, error: "Workspace unavailable or request out of date." };
     if (!command || Object.keys(command).length !== 3 || command.instance !== instance ||
@@ -23,6 +25,8 @@ export function ownerOperations(engine, instance, notify) {
       switch (op) {
         case "goal.submit": case "goal.context": case "goal.status": case "goal.start":
           result = await goals.invoke(op, input); break;
+        case "home.cards": case "home.reply": case "home.ask": case "home.advice":
+          result = await home.invoke(op, input); break;
         case "node.info": case "node.act":
           result = await engine.node(op, input); break;
         case "dag.info": case "dag.preview": case "dag.apply":
@@ -41,5 +45,5 @@ export function ownerOperations(engine, instance, notify) {
       return error?.publicMessage === true ? { ok: false, error: error.message.slice(0, 400) } : denied;
     }
   }
-  return { request, drain: goals.drain };
+  return { request, drain: () => Promise.all([goals.drain(), home.drain()]) };
 }

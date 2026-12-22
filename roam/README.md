@@ -40,6 +40,17 @@ Keep this process running. All the following workspace operations work in Roam w
 4. **Home updates in Studio** inherits your Studio preference. Clear it before submitting or starting a reviewed plan to opt out. Opening Studio can send context to the displayed model for paid explanations. Reading the live graph in Roam does not request explanations.
 5. Continue using Roam while the indicator shows progress. Select **Open DAG** on the in-app notification to follow a started workflow. Each destination has its own link. If Planner returns no tasks, no work starts. Choose **Revise goal** to clarify the draft.
 
+## Manage a goal in its original chat
+
+Launch from an existing Coding conversation to receive one live Home card there. Each destination shows its own progress, active steps, QC count and pending decisions. Use **Goals** below the composer to find the card again in a long conversation. **Open DAG** takes you to the graph when you need a closer look.
+
+- **Review a request.** Check what the worker wants to change, the target and the acceptance criteria. Confirm an approval or rejection, answer a worker's question, or choose an available recovery action. Pause new work from the card. A completion report appears after Studio verifies the results.
+- **Ask Home.** Open the discussion on a request and send a question to the displayed model. Home receives the question, recent discussion and case context. Charges may apply. Advice never approves work. A normal Coding message stays in Coding. Reading the card and receiving notifications do not call a model.
+- **Check Inbox.** The owner who launched the goal also gets a personal Roam request for each outstanding item. Use the form inside it to respond. The Inbox menu's **Decline** dismisses only the reminder. Responding through the card, Inbox or Studio updates all three views. A changed request needs a new review.
+- **Return later.** Keep a signed-in Roam page open for live updates. Reopening it checks for outstanding work. Roam shows in-app notices without sending an OS push notification. The separate **Home updates in Studio** preference controls automated model explanations.
+
+If you start from Coding before a conversation exists, use **Goals** on that start screen and **Inbox**. A goal created directly in Micromanager has no originating chat. A goal never attaches itself to whichever conversation you open next.
+
 ## Manage the workspace
 
 - **Overview** lists workflows across projects with scheduling status, pending decisions and QC counts. Select a workflow to see its steps.
@@ -72,7 +83,7 @@ Available actions depend on the current run and Studio's checks. A draft stays b
 
 The app uses Roam's owner check. It never needs a Studio link, bearer token or model credential. The opt-in launcher creates a private Unix socket at `~/.config/pi-micromanager/roam.sock`. One shared Studio can run per OS account. Other users, non-owner Roam members and session agents cannot use the dashboard. A process with the same OS account can access the socket. Use separate accounts for separate trust domains.
 
-Only an opaque request ID is kept in Roam device storage for launch recovery. A reload checks the receipt and never resends a goal. Switch apps freely. Unsaved edits are held in memory, and a full reload can lose them. Manual previews expire after 30 minutes and on Studio restart. If a result is uncertain, use **Check again** and inspect **Overview** before submitting a new request.
+Roam keeps an opaque request ID on the device for launch recovery. The Pi stores the original owner and conversation address separately. The Coding transcript stores only a reference. The plugin checks the signed-in owner and current Studio state before displaying the card. It does not copy workflow data into the Coding model's context. A reload checks the receipt and never resends a goal. Switch apps freely. Unsaved edits are held in memory, and a full reload can lose them. Manual previews expire after 30 minutes and on Studio restart. If a result is uncertain, use **Check again** and inspect **Overview** before submitting a new request.
 
 If Studio appears offline, check that both servers use the same home directory and user, that Studio started with `--roam`, and that its private directory is owned by that user with mode 0700. Keep the socket on a Linux filesystem. The view reconnects automatically. If a large workspace is marked incomplete, inspect omitted workflows in Studio.
 

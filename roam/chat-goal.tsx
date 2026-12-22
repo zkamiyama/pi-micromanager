@@ -1,19 +1,24 @@
 // One page-level sheet outlives the chat button that opened it. Roam can recycle
 // a transcript row or move a control into its phone overflow menu at any time.
 import { Button, IconButton, Stack, Tooltip } from "@earendil-works/elanor-react";
+import { str } from "@earendil-works/pi-roam/v1";
 import {
 	CallSplitIcon,
+	type Command,
 	PickRow,
 	plugin,
 	RowList,
 	SheetFrame,
+	useCommand,
 	useMe,
 	useMessages,
 	usePageSlot,
+	useScreenId,
 	useSheet,
 } from "@earendil-works/pi-roam/v1/web";
-import type { AnswerFootProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect, useRef } from "react";
+import { commandsAt, useRoute } from "@earendil-works/pi-roam/v1/web/kit";
+import type { AnswerFootProps, ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { Goal } from "./goal.tsx";
 import { useDashboard } from "./hook.ts";
 import styles from "./launch.module.css";
@@ -30,18 +35,56 @@ import {
 } from "./launch.tsx";
 import { messages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
+import type { Origin } from "./return-link.ts";
 import type { Snapshot } from "./wire.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
 
 const quick = plugin(mmPlugin.name).pageSlot<boolean>("chat-goal", { initial: false });
 
-export function NewGoal({ answer = "" }: { answer?: string }) {
-	const me = useMe();
-	const { t } = useMessages(messages);
-	const ja = t("locale") === "ja";
+const address = plugin(mmPlugin.name).pageSlot<Origin | undefined>("goal-origin", { initial: undefined });
+export function originOf(where: ComposerButtonProps["where"]): Origin {
+	return { workspace: where.workspace, session: where.session ?? "", conversation: where.conversation ?? "" };
+}
+
+// A footer has no address. Its pane's own composer can open the sheet.
+// Never use an ancestor's handler or pick between two composers in one pane.
+const FromAnswer: Command<string> = {
+	id: mmPlugin.id("goal-from-answer"),
+	title: messages.message("appTitle"),
+	args: str(),
+};
+const AnswerPane: Command = { id: mmPlugin.id("goal-answer-pane"), title: messages.message("appTitle") };
+
+function useOpenGoal() {
+	const [, setOrigin] = usePageSlot(address);
 	const [, share] = usePageSlot(handoff);
 	const [, request] = usePageSlot(quick);
-	if (me?.kind !== "person" || !me.owner) return null;
+	const me = useMe();
+	if (me?.kind !== "person" || !me.owner) return undefined;
+	return (answer: string, source?: Origin) => {
+		setOrigin(source);
+		share(answer);
+		request(true);
+	};
+}
+
+// Always mounted in the "below" slot. Phone controls move into an overflow menu.
+export function ReturnSource({ where }: ComposerButtonProps) {
+	const open = useOpenGoal();
+	useCommand(FromAnswer, open ? (answer) => open(answer, originOf(where)) : undefined);
+	return null;
+}
+
+export function ComposerGoal({ where }: ComposerButtonProps) {
+	return <NewGoal source={originOf(where)} />;
+}
+
+export function NewGoal({ answer = "", source }: { answer?: string; source?: Origin }) {
+	const { t } = useMessages(messages);
+	const ja = t("locale") === "ja";
+	const open = useOpenGoal();
+	useCommand(AnswerPane, open && answer ? () => undefined : undefined);
+	if (!open) return null;
 	const label = answer ? (ja ? "この回答を目標にする" : "Use answer as goal") : ja ? "新しい目標" : "New goal";
 	return (
 		<Tooltip.Root>
@@ -54,9 +97,17 @@ export function NewGoal({ answer = "" }: { answer?: string }) {
 						hierarchy="tertiary"
 						density={answer ? "compact" : "default"}
 						data-mm-chat={answer ? "answer" : "goal"}
-						onClick={() => {
-							share(answer);
-							request(true);
+						onClick={(event) => {
+							if (answer && !source) {
+								const commands = commandsAt(event.currentTarget);
+								const pane = commands.find((c) => c.command === AnswerPane.id)?.scope;
+								const composer = commands.find((c) => c.command === FromAnswer.id);
+								if (composer && composer.scope === pane && pane.handlers.get(FromAnswer.id)?.length === 1) {
+									composer.handler.run(answer);
+									return;
+								}
+							}
+							open(answer, source);
 						}}
 					/>
 				}
@@ -87,12 +138,38 @@ export function Foot(props: AnswerFootProps) {
 	);
 }
 
+type Transfer = { instance: string; project: string; replyTo: Origin };
+const transferred = plugin(mmPlugin.name).pageSlot<(Transfer & { screen: string }) | undefined>("transferred-goal", {
+	initial: undefined,
+});
+
+// An intentional move keeps the return address for this visit and draft only.
+export function useWorkspaceOrigin(instance: string, project: string, editing: boolean): Origin | undefined {
+	const [source, clear] = usePageSlot(transferred);
+	const screen = useScreenId();
+	const match = editing && source?.screen === screen && source.instance === instance && source.project === project;
+	useLayoutEffect(() => {
+		if (source && !match) clear(undefined);
+	}, [source, match, clear]);
+	return match ? source.replyTo : undefined;
+}
+
 export function LaunchHold() {
 	const [id] = usePageSlot(activity);
 	const [requested, request] = usePageSlot(quick);
 	const [, share] = usePageSlot(handoff);
 	const { open, close, isOpen } = useSheet();
 	const transferring = useRef(false);
+	const pending = useRef<Transfer | undefined>(undefined);
+	const [, receive] = usePageSlot(transferred);
+	const screen = useScreenId();
+	const route = useRoute();
+	const workspace = route.kind === "home" && route.app?.app === mmPlugin.app("app");
+	useLayoutEffect(() => {
+		const next = pending.current;
+		pending.current = undefined;
+		receive(next && workspace ? { ...next, screen } : undefined);
+	}, [screen, workspace, receive]);
 	useEffect(() => {
 		if (!requested) return;
 		transferring.current = false;
@@ -109,7 +186,8 @@ export function LaunchHold() {
 			id={id}
 			visible={visible}
 			close={close}
-			transfer={() => {
+			transfer={(source) => {
+				pending.current = source;
 				transferring.current = true;
 				openWorkspace();
 				close();
@@ -129,16 +207,22 @@ function Watch({
 	id: string;
 	visible: boolean;
 	close: () => void;
-	transfer: () => void;
+	transfer: (source?: Transfer) => void;
 }) {
-	const { snapshot, call, status } = useDashboard();
+	const { snapshot, call, status, links } = useDashboard();
 	const { t } = useMessages(messages);
 	const ja = t("locale") === "ja";
 	const ready = snapshot && call && snapshot.mode === "workspace" && snapshot.projects;
 	return (
 		<>
 			{ready && id && (
-				<Tracker key={JSON.stringify([snapshot.instance, id])} id={id} call={call} instance={snapshot.instance} />
+				<Tracker
+					links={links}
+					key={JSON.stringify([snapshot.instance, id])}
+					id={id}
+					call={call}
+					instance={snapshot.instance}
+				/>
 			)}
 			{visible && (
 				<SheetFrame title={ja ? "新しい目標" : "New goal"} onClose={close}>
@@ -184,9 +268,10 @@ function SheetContents({
 	call: WorkspaceCall;
 	ja: boolean;
 	close: () => void;
-	transfer: () => void;
+	transfer: (source?: Transfer) => void;
 }) {
 	const { instance, flows } = snapshot;
+	const [replyTo] = usePageSlot(address);
 	const [projectId, setProject] = usePageSlot(scope, instance);
 	const [evidence, attach] = usePageSlot(attachment, instance);
 	const [selected] = usePageSlot(selection, instance);
@@ -201,7 +286,7 @@ function SheetContents({
 			onClick={() => {
 				setProject(project);
 				setView("goal");
-				transfer();
+				transfer(replyTo && !id ? { instance, project, replyTo } : undefined);
 			}}
 		>
 			{ja ? "Micromanager を開く" : "Open Micromanager"}
@@ -238,6 +323,7 @@ function SheetContents({
 					evidence={evidence}
 					detach={() => attach(undefined)}
 					onSubmitted={close}
+					replyTo={replyTo}
 					secondary={workspace}
 				/>
 			)}

@@ -1,0 +1,188 @@
+// Exercise Roam's actual request sheet. The reminder grants no Studio permissions.
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import {
+	allow,
+	constant,
+	BACKGROUND_CONTEXT as context,
+	Request,
+	type RequestId,
+	RequestInbox,
+	type RequestView,
+} from "@earendil-works/pi-roam/v1";
+import { ids } from "@earendil-works/pi-roam/v1/testing";
+import { pageStandIns, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
+import { RequestSheet, useRequest } from "@earendil-works/pi-roam/v1/web";
+import { waitFor, within } from "@testing-library/dom";
+import { Dashboard, type Feed } from "../contract.ts";
+import type { HomeCards, HomeReply } from "../home-api.ts";
+import { Reminder } from "../inbox.ts";
+import web from "../web.tsx";
+
+it("uses the original chat form to answer just the selected Inbox question through Studio", async () => {
+	const viewer = { name: "Lea", person: ids.person("lea"), owner: true };
+	const request = "notice" as RequestId;
+	const input = { binding: "a".repeat(64), decision: "b".repeat(64), kind: "clarification" };
+	const view: RequestView = {
+		request,
+		type: Reminder.name,
+		workspace: ids.workspace("pi"),
+		place: "Root",
+		asker: viewer.name,
+		why: "Micromanager",
+		input,
+		description: "Micromanager",
+		rule: { kind: "first" },
+		atLeast: "admin",
+		raisedAt: ids.epochMs(Date.now()),
+		expiresAt: ids.epochMs(Date.now() + 60000),
+		eligible: 1,
+		answered: 0,
+		canAnswer: true,
+		canWithdraw: true,
+		outcome: null,
+		available: true,
+		youAnswered: false,
+	};
+	const revision = standInValue<string>("1");
+	const target = { project: "app", workflowId: "website", revision: 9, generation: 2 };
+	const { project, workflowId } = target;
+	const card = {
+		id: "c".repeat(64),
+		key: input.decision,
+		kind: "clarification" as const,
+		question: "Which region?",
+		advice: "",
+		options: [{ id: "clarify", label: "Review reply" }],
+	};
+	const frame: HomeCards = {
+		...target,
+		title: "Deploy",
+		enabled: true,
+		complete: false,
+		passed: 0,
+		total: 2,
+		running: 0,
+		truncated: false,
+		cards: [card, { ...card, id: "d".repeat(64), key: "e".repeat(64), question: "Other question" }],
+	};
+	const feed: Feed = {
+		status: "ready",
+		snapshot: {
+			version: 1,
+			instance: "desk",
+			mode: "workspace",
+			truncated: false,
+			flows: [
+				{
+					project,
+					id: workflowId,
+					revision: target.revision,
+					generation: target.generation,
+					title: frame.title,
+					scheduling: "running",
+					canPause: true,
+					canResume: false,
+					steps: [],
+					approvals: [],
+				},
+			],
+		},
+		links: [
+			{
+				binding: input.binding,
+				origin: { workspace: "pi", session: "home", conversation: "1" },
+				receipt: "original",
+				project,
+				workflowId,
+				stamp: "a",
+				attention: 2,
+				complete: false,
+				placed: true,
+			},
+		],
+	};
+	const replies: HomeReply[] = [];
+	const forbidden = async (): Promise<never> => {
+		throw Error("Unexpected native action");
+	};
+	const page = await pageStandIns(
+		{
+			as: viewer,
+			builtIns: ["things", "transcript", "mentions", "preferences"],
+			facets: [{ name: "micromanager.studio", facet: web }],
+			serve: [
+				{
+					serve: (host) => {
+						host.serve(
+							Dashboard,
+							() => ({
+								feed: constant(feed),
+								send: forbidden,
+								work: async ({ op, payload }) => {
+									if (op === "home.cards") {
+										assert.deepEqual(JSON.parse(payload), { project, workflowId });
+										return { ok: true as const, value: JSON.stringify(frame) };
+									}
+									assert.equal(op, "home.reply");
+									replies.push(JSON.parse(payload));
+									frame.cards.shift();
+									return { ok: true as const, value: JSON.stringify({ status: "accepted" }) };
+								},
+							}),
+							{ admit: () => constant(allow({})) },
+						);
+						host.serve(
+							Request,
+							() => ({ read: async () => view, answer: forbidden, decline: forbidden, withdraw: forbidden }),
+							{ admit: () => constant(allow({ granted: ["view", "respond", "ask"] })) },
+						);
+						host.serve(
+							RequestInbox,
+							(_params, _principal, _admitted, self) => ({
+								revision: revision.watch(self),
+								count: async () => 1,
+								page: forbidden,
+								actionablePage: forbidden,
+							}),
+							{ admit: () => constant(allow({})) },
+						);
+					},
+				},
+			],
+		},
+		context,
+	);
+	try {
+		function Sheet() {
+			return <RequestSheet state={useRequest(request)} />;
+		}
+		page.render(<Sheet />);
+		const { screen, user } = page;
+		await screen.findByText(card.question);
+		assert.ok(!screen.queryByText("Other question"));
+		const person = { ...viewer, machineOwner: false, firstRole: null, roleCount: 0 };
+		page.behavior.setPiPeople([{ ...person, owner: false }]);
+		await waitFor(() => assert.ok(!screen.queryByText(card.question)));
+		page.behavior.setPiPeople([person]);
+		const answer = "Tokyo";
+		await user.type(await screen.findByRole("textbox", { name: "Answer" }), answer);
+		const act = { name: "Review reply" };
+		await user.click(screen.getByRole("button", act));
+		const confirm = within(await screen.findByRole("dialog"));
+		await confirm.findByText(answer);
+		assert.equal(replies.length, 0);
+		await user.click(confirm.getByRole("button", act));
+		await screen.findByText("This request has closed.");
+		assert.deepEqual(replies, [{ ...target, id: card.id, choice: "clarify", answer }]);
+		view.outcome = { request, kind: "closed", why: "withdrawn", at: ids.epochMs(Date.now()) };
+		view.canAnswer = false;
+		view.canWithdraw = false;
+		revision.set("2");
+		await screen.findByText("Closed");
+		assert.ok(!screen.queryByText(frame.title));
+		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(context);
+	}
+});

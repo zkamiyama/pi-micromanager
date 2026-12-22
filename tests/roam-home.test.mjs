@@ -1,0 +1,289 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { digest } from "../dist/automation/quality.js";
+import { questions } from "../dist/automation/report-projection.js";
+import { roamDashboard } from "../studio/roam.mjs";
+import { fixture, scope, step, wait } from "./helpers/roam-node.mjs";
+
+function reply({ revision, generation, cards }, choice, fields) {
+  return { ...scope, revision, generation, id: cards[0].id, choice, ...fields };
+}
+
+test("Roam replies share the original Studio approval and durable decision across a restart", async (t) => {
+  const x = await fixture(t);
+  const current = () => wait(async () =>
+    (await x.flow()).approvals[0]?.token && x.call("home.cards", scope));
+  const first = await current();
+  const card = first.cards[0];
+  assert.equal(first.total, 2);
+  assert.equal(card.kind, "permission");
+  assert.equal(card.approval.action, "git.commit");
+  assert.ok(card.approval.target);
+  assert.match(card.requirements, /Support tabs[\s\S]+No publication/);
+  assert.deepEqual(card.criteria.slice(0, step.criteria.length), step.criteria);
+  assert.match(card.criteria.at(-1), /No out-of-scope changes/);
+  assert.deepEqual(card.options.map((o) => o.id), ["approved", "rejected"]);
+  assert.equal(card.planner, "faux/faux-1");
+  assert.doesNotMatch(JSON.stringify(first), /history|session|token|sqlite/);
+
+  await x.pause();
+  const paused = await current();
+  assert.equal(paused.enabled, false);
+  assert.notEqual(first.generation, paused.generation);
+  assert.equal(paused.cards[0].key, card.key);
+  assert.notEqual(paused.cards[0].id, card.id);
+  const decision = reply(paused, "rejected");
+  for (const change of [{ choice: "extend" }, { choice: "select/a" }, { answer: "extra" },
+    { taskId: "step-2" }, { generation: -1 }, { id: "invalid" }, { project: "other" }])
+    assert.equal((await x.rpc("home.reply", { ...decision, ...change })).ok, false);
+  for (const change of [{ generation: first.generation }, { revision: paused.revision + 1 },
+    { id: card.id }, { id: card.key }, { choice: "resume" }])
+    assert.deepEqual(await x.call("home.reply", { ...decision, ...change }), { status: "stale" });
+
+  assert.deepEqual(await x.call("home.reply", decision), { status: "accepted" });
+  await x.restart();
+  const stopped = await wait(async () => {
+    const r = await x.rpc("home.cards", scope);
+    return r.ok && JSON.parse(r.value).cards[0]?.kind === "recovery" && JSON.parse(r.value);
+  });
+  assert.deepEqual(stopped.cards[0].options, []);
+  assert.equal(stopped.complete, false);
+  for (const choice of ["approved", "rejected"])
+    assert.deepEqual(await x.call("home.reply", { ...decision, choice }), { status: "stale" });
+  const data = (await x.engine.execute("overview", { activity: {} })).projects[0].tasks[0];
+  assert.equal(data.declinedStep, "step-1");
+  assert.equal(data.home.history.length, 1);
+  assert.equal(data.enabled, false);
+});
+
+test("Only an explicit question consults the original Home. Polls and recommendations never decide", async (t) => {
+  const calls = [];
+  const gate = Promise.withResolvers();
+  let message = "Review the tests before approving.";
+  const x = await fixture(t, {
+    getModel: (provider, id) => ({ provider, id, input: ["text"] }),
+    async completeSimple(model, turn) {
+      calls.push({ model, tool: turn.tools[0].name, input: JSON.parse(turn.messages[0].content) });
+      await gate.promise;
+      if (!message) throw Error("private failure");
+      return { role: "assistant", provider: model.provider, model: model.id, stopReason: "stop",
+        content: [{ type: "text", text: JSON.stringify({ message, recommend: "approved" }) }] };
+    },
+  });
+  const frame = await wait(async () => (await x.flow()).approvals[0]?.token && x.call("home.cards", scope));
+  const ref = { ...scope, id: frame.cards[0].id, revision: frame.revision,
+    generation: frame.generation, requestId: randomUUID() };
+  const discussion = ["Owner: What is the next step?", "Home: Review the scope."];
+  const ask = (extra) => x.call("home.ask", { ...ref, text: "What are the risks?", discussion, ...extra });
+  const poll = () => x.call("home.advice", ref);
+  assert.deepEqual(await poll(), { status: "unavailable" });
+  assert.equal((await x.rpc("home.advice", { ...ref, text: "Do it" })).ok, false);
+  assert.equal((await x.rpc("home.ask", { ...ref, text: "Do it", discussion, choice: "approved" })).ok, false);
+  for (const input of [{ text: "" }, { text: "a ".repeat(501) }, { discussion: ["Bearer abc"] },
+    { text: "api_key=never-send" }, { discussion: Array(5).fill("line") }])
+    assert.deepEqual(await ask(input), { status: "withheld" });
+  for (const input of [{ id: frame.cards[0].key }, { generation: ref.generation + 1 }, { revision: ref.revision + 1 }])
+    assert.deepEqual(await ask(input), { status: "stale" });
+  assert.equal(calls.length, 0);
+  try {
+    const pending = { status: "pending" };
+    assert.deepEqual(await Promise.all([ask(), ask()]), [pending, pending]);
+    await wait(() => calls.length);
+    assert.deepEqual(await poll(), pending);
+    assert.deepEqual(await ask({ text: "Other question" }), { status: "stale" });
+    assert.deepEqual(await ask({ requestId: randomUUID() }), { status: "unavailable" });
+  } finally { gate.resolve(); }
+  await x.dashboard.owner.drain();
+  const answer = { status: "answered", message, recommend: "approved" };
+  assert.deepEqual(await poll(), answer);
+  assert.deepEqual(await ask(), answer);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].tool, "home_update");
+  assert.equal(calls[0].input.ownerReply, "What are the risks?");
+  assert.equal(calls[0].input.supervisorUpdate.operation, "git.commit");
+  assert.deepEqual(calls[0].input.discussion, discussion);
+  assert.equal(calls[0].model.id, "faux-1");
+  assert.equal((await x.call("home.cards", scope)).cards[0].id, ref.id);
+
+  for (const [response, status] of [["Bearer never-send", "withheld"], ["", "unavailable"]]) {
+    message = response;
+    const requestId = randomUUID();
+    assert.deepEqual(await ask({ requestId }), { status: "pending" });
+    await x.dashboard.owner.drain();
+    assert.deepEqual(await x.call("home.advice", { ...ref, requestId }), { status });
+    assert.deepEqual(await ask({ requestId }), { status });
+  }
+  assert.equal(calls.length, 3);
+  await x.call("home.reply", reply(frame, "rejected"));
+  assert.deepEqual(await poll(), { status: "stale" });
+  assert.deepEqual(await ask(), { status: "stale" });
+  assert.equal(calls.length, 3);
+});
+
+// Use the host's question projection. Supply only the public workspace commands
+// so a test cannot accidentally depend on a native session or its transcript.
+async function scenario() {
+  const spec = { id: "step", kind: "implementation", title: "Timeout", description: "Verify units",
+    acceptanceCriteria: ["Define the unit"], dependsOn: [] };
+  const task = { spec, status: "running", attempts: 1, qcRounds: 0 };
+  const workflow = { definition: { id: scope.workflowId, title: "Timeout", tasks: [spec], maxQcRounds: 2 },
+    tasks: { step: task }, revision: 1, amendments: [] };
+  const auto = { generation: 1, enabled: true, status: "", config: { maxAttempts: 3 } };
+  const state = { workflow, auto, approvals: [], inputs: [] };
+  const decisions = [];
+  const calls = {
+    execute(op, i) {
+      if (op === "overview") {
+        assert.deepEqual(i, { activity: {} });
+        const { revision } = workflow, { generation, enabled } = auto;
+        const posts = (state.posts ?? questions(state)).map((p) => ({
+          ...p, id: digest(JSON.stringify([revision, generation, p])), revision, generation,
+          previousAnswer: "private answer", planner: state.planner ?? "faux/faux-1",
+        }));
+        const data = { workflow, generation, enabled, approvals: state.approvals, runs: state.runs,
+          publication: state.publication, home: { posts, request: "private prompt" } };
+        return { projects: [{ id: scope.project, tasks: [data] }] };
+      }
+      assert.equal(op, "home.decide");
+      decisions.push(i);
+      if (state.lost) throw Error("private error");
+      return { recorded: true, choice: i.choice };
+    },
+    async node(op, i) {
+      assert.equal(op, "node.info");
+      assert.deepEqual(i, { ...scope, taskId: spec.id, revision: workflow.revision, generation: auto.generation });
+      return state.review;
+    },
+  };
+  const dashboard = roamDashboard(calls, "workspace", () => {});
+  const { instance } = await dashboard.snapshot();
+  const call = async (op, payload) => {
+    const result = await dashboard.owner.request({ op, instance, payload: JSON.stringify(payload) });
+    assert.ok(result.ok, result.error);
+    return JSON.parse(result.value);
+  };
+  return { state, task, auto, decisions, read: () => call("home.cards", scope), send: (i) => call("home.reply", i) };
+}
+
+test("Clarifications follow a parked question, reject changed inputs and never echo private history", async () => {
+  const { state, read, send, decisions } = await scenario();
+  const q = { id: "input", runId: "run", taskId: "step", question: "Which units?", category: "missing",
+    impact: "Timeout", alternative: "Use seconds", evidence: "Read README", criterion: 1 };
+  state.inputs = [q];
+  state.runs = [{ taskId: "step", runId: "run", phase: "running", sessionId: "private session", inputState: "waiting" }];
+  const first = await read();
+  assert.equal(first.running, 0);
+  assert.doesNotMatch(JSON.stringify(first), /private|previousAnswer|session/);
+  assert.equal(first.cards[0].question, q.question);
+  assert.equal(first.cards[0].options[0].id, "clarify");
+  const request = reply(first, "clarify", { answer: "minutes" });
+  for (const answer of [" ", "Bearer abc", "a ".repeat(351), 1])
+    assert.deepEqual(await send({ ...request, answer }), { status: "withheld" });
+  state.workflow.revision++;
+  assert.equal((await read()).cards[0].key, first.cards[0].key);
+  assert.deepEqual(await send(request), { status: "stale" });
+  const before = await read();
+  q.id = "new-input";
+  const next = await read();
+  assert.notEqual(next.cards[0].key, before.cards[0].key);
+  assert.deepEqual(await send(reply(before, "clarify", { answer: "minutes" })), { status: "stale" });
+  assert.equal(decisions.length, 0);
+  assert.deepEqual(await send(reply(next, "clarify", { answer: " seconds " })), { status: "accepted" });
+  assert.deepEqual(decisions, [{ ...scope, id: next.cards[0].id, choice: "clarify", answer: "seconds" }]);
+  state.lost = true;
+  assert.deepEqual(await send(reply(next, "clarify", { answer: "minutes" })), { status: "unconfirmed" });
+  q.evidence = "api_key=never-send";
+  const blocked = await read();
+  assert.doesNotMatch(JSON.stringify(blocked), /never-send/);
+  assert.deepEqual(blocked.cards[0].options, []);
+});
+
+test("Integration requires a readable local target and the original review", async () => {
+  const { state, task, read, send, decisions } = await scenario();
+  const target = JSON.stringify(["next", "workspace", "a".repeat(40), "mm/1234567890abcdef/wk-review-0/next"]);
+  const approval = { workflowId: scope.workflowId, taskId: "step", target, id: "ask", state: "pending",
+    action: "git.integrate", headSha: "b".repeat(40), runId: "qc-step" };
+  state.approvals = [approval];
+  const first = await read();
+  assert.equal(first.cards[0].approval.target, target);
+  assert.equal(first.cards[0].approval.headSha, approval.headSha);
+  const approve = reply(first, "approved");
+  state.publication = true;
+  assert.deepEqual(await send(approve), { status: "stale" });
+  state.publication = false;
+  approval.target = JSON.stringify(["next", "api_key=never-send", "a".repeat(40), "branch"]);
+  const hidden = await read();
+  assert.deepEqual(hidden.cards[0].options, []);
+  assert.doesNotMatch(JSON.stringify(hidden), /never-send/);
+  assert.equal(decisions.length, 0);
+  approval.target = target;
+  state.posts = questions(state);
+  task.spec.acceptanceCriteria.push("New condition");
+  assert.deepEqual(await send(approve), { status: "stale" });
+  task.spec.acceptanceCriteria.pop();
+  assert.deepEqual(await send(approve), { status: "accepted" });
+});
+
+test("Large conversations omit whole questions and cannot answer a missing card", async () => {
+  const { state, read, send, decisions } = await scenario();
+  const post = (i) => ({ kind: "clarification", taskId: "step", title: "Timeout", question: "Units?",
+    advice: "日".repeat(2400), inputId: "input-" + i, runId: "run-" + i,
+    options: [{ id: "clarify", label: "Answer" }] });
+  state.posts = [post(32)];
+  const last = await read();
+  state.posts = Array.from({ length: 33 }, (_, i) => post(i));
+  const partial = await read();
+  assert.equal(partial.truncated, true);
+  assert.ok(partial.cards.length > 0 && partial.cards.length < 32);
+  assert.ok(partial.cards.every((c) => c.advice.length === 2400));
+  assert.deepEqual(await send(reply(last, "clarify", { answer: "seconds" })), { status: "stale" });
+  assert.equal(decisions.length, 0);
+});
+
+test("Only a verified diagnosis or an eligible paused retry receives an action", async () => {
+  const { state, auto, task, read, send } = await scenario();
+  auto.enabled = false;
+  task.status = "needs_human";
+  task.cascade = { limit: 1, ceiling: 3 };
+  state.canExtend = true;
+  const retry = await read();
+  assert.ok(retry.cards[0].options.some((o) => o.id === "continue"));
+  assert.deepEqual(await send(reply(retry, "continue")), { status: "accepted" });
+  auto.enabled = true;
+  assert.deepEqual((await read()).cards[0].options, []);
+  task.status = "held";
+  const summary = "Verified. ".repeat(90) + "Final caveat.";
+  state.posts = [{ kind: "intervention", taskId: "step", title: "Timeout", question: "Release?",
+    advice: "Check the result", amendment: "case", report: { summary: summary.slice(0, 750) },
+    options: [{ id: "accept_pass", label: "Accept" }, { id: "extend", label: "Extend" }] }];
+  state.review = { actions: ["extend", "accept_pass"], amendment: { id: "case", instruction: "Check", summary } };
+  const held = await read();
+  assert.equal(held.cards[0].report, summary);
+  assert.deepEqual(held.cards[0].options.map((o) => o.id), ["accept_pass"]);
+  state.review.actions = [];
+  assert.deepEqual(await send(reply(held, "accept_pass")), { status: "stale" });
+});
+
+test("Progress alone never implies completion. The host's verified result reaches the owner.", async () => {
+  const { state, auto, task, read } = await scenario();
+  state.runs = [{ taskId: "step", runId: "run", phase: "running" }];
+  assert.equal((await read()).running, 1);
+  state.runs = [];
+  const qc = { runId: "qc-step", headSha: "a".repeat(40), attempt: 1, verdict: "pass" };
+  Object.assign(task, { status: "passed", lastQc: qc });
+  const running = await read();
+  assert.equal(running.passed, 1);
+  assert.equal(running.complete, false);
+  assert.deepEqual(running.cards, []);
+  auto.enabled = false;
+  auto.status = "Paused by operator";
+  const paused = await read();
+  assert.equal(paused.complete, false);
+  assert.equal(paused.cards[0].options[0].id, "resume");
+  state.results = [{ taskId: "step", ...qc, summary: "private diagnostic" }];
+  const completed = await read();
+  assert.equal(completed.complete, true);
+  assert.deepEqual(completed.cards[0].results, [{ taskId: "step", headSha: qc.headSha, summary: "[withheld]" }]);
+  assert.deepEqual(completed.cards[0].options, []);
+});

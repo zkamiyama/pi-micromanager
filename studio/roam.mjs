@@ -206,7 +206,7 @@ export function roamDashboard(engine, mode, notify) {
     notify();
     return "ok";
   }
-  const owner = workspace ? ownerOperations(engine, instance, notify) : undefined;
+  const owner = workspace ? ownerOperations(engine, instance, notify, projectFlow) : undefined;
   return { snapshot: async () => (await read()).snapshot, command, owner,
     activity: () => activityReader(engine, mode, instance) };
 }

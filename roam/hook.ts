@@ -59,6 +59,7 @@ export function useDashboard(): DashboardProps {
 		return {
 			status,
 			call,
+			links: status === "ready" && feed?.status === "ready" ? feed.links : undefined,
 			snapshot: status === "ready" && feed?.status === "ready" ? feed.snapshot : null,
 			pending,
 			send: async (command) => {

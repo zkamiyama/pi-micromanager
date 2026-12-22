@@ -559,7 +559,9 @@ function Controls({
 			)}
 			{info && !active.length && (step.status === "waiting" || step.status === "queued") && (
 				<div className={styles.muted}>
-					{ja ? "回答は Studio の Home で確認してください。" : "Check the pending answer in Studio Home."}
+					{ja
+						? "発注元の会話、または Studio の Home から回答してください。"
+						: "Answer in the original conversation or Studio Home."}
 				</div>
 			)}
 			{editor?.actions.includes("investigate") && (

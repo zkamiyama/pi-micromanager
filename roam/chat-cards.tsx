@@ -1,0 +1,513 @@
+// Conversation entries and personal requests resolve a live, owner-only
+// projection. The transcript is neither an authorization nor model input.
+import { Button, Notice, TextArea } from "@earendil-works/elanor-react";
+import { ConfirmSheet, plugin, SheetFrame, useMessages, usePageSlot, useSheet } from "@earendil-works/pi-roam/v1/web";
+import type { ComposerButtonProps, EntryRendererProps } from "@earendil-works/pi-roam/v1/web/transcript";
+import { useEffect, useRef, useState } from "react";
+import styles from "./chat-cards.module.css";
+import { originOf, ReturnSource } from "./chat-goal.tsx";
+import { Discussion } from "./discussion.tsx";
+import type { HomeCard, HomeCards, HomeReceipt } from "./home-api.ts";
+import { useDashboard } from "./hook.ts";
+import toast from "./launch.module.css";
+import { activity, destination, openCard, openWorkspace, scope, selection, view } from "./launch.tsx";
+import { messages } from "./messages.ts";
+import { mmPlugin } from "./plugin.ts";
+import type { ReturnLink } from "./return-link.ts";
+import type { DashboardProps, Flow } from "./wire.ts";
+import type { WorkspaceCall } from "./workspace-api.ts";
+
+const drafts = plugin(mmPlugin.name).pageSlot<string>("home-answer", { initial: "" });
+
+export function ChatEntry({ entry, committed, session, conversation }: EntryRendererProps<{ receipt: string }>) {
+	const { links } = useDashboard();
+	if (!committed || typeof entry.data?.receipt !== "string") return null;
+	const targets = links?.filter(
+		(l) => l.receipt === entry.data.receipt && l.origin.session === session && l.origin.conversation === conversation,
+	);
+	if (!targets?.length) return null;
+	return (
+		<div data-mm-home="transcript">
+			{targets.map((l) => (
+				<ChatCard key={l.binding} binding={l.binding} />
+			))}
+		</div>
+	);
+}
+
+export function ReturnBar(props: ComposerButtonProps) {
+	const origin = originOf(props.where);
+	const { links } = useDashboard();
+	const { t } = useMessages(messages);
+	const ja = t("locale") === "ja";
+	const { open, close, isOpen } = useSheet();
+	const targets =
+		links?.filter(
+			({ origin: o }) =>
+				o.workspace === origin.workspace && o.session === origin.session && o.conversation === origin.conversation,
+		) ?? [];
+	const count = targets.reduce((n, l) => n + l.attention, 0);
+	const label = ja ? "この会話の案件" : "Conversation goals";
+	return (
+		<>
+			<ReturnSource {...props} />
+			{targets.length > 0 && (
+				<>
+					<Button
+						type="button"
+						hierarchy="tertiary"
+						density="compact"
+						data-mm-home="open"
+						aria-haspopup="dialog"
+						onClick={() => open("goals")}
+					>
+						{ja ? "案件" : "Goals"} {targets.length}
+						{count > 0 && (
+							<strong>
+								{" "}
+								· {ja ? "要対応" : "Needs attention"} {count}
+							</strong>
+						)}
+					</Button>
+					{isOpen("goals") && (
+						<SheetFrame title={label} onClose={close}>
+							{targets.map((l) => (
+								<ChatCard key={l.binding} binding={l.binding} onNavigate={close} />
+							))}
+						</SheetFrame>
+					)}
+				</>
+			)}
+		</>
+	);
+}
+
+// Keep request delivery active across app switches. Only announce actual
+// transitions. Opening an old conversation should not replay all reports.
+export function Monitor() {
+	const { links, snapshot } = useDashboard();
+	const { t } = useMessages(messages);
+	const ja = t("locale") === "ja";
+	const [launch] = usePageSlot(activity);
+	const { open, isOpen, close } = useSheet();
+	const previous = useRef<Map<string, ReturnLink> | undefined>(undefined);
+	const [report, show] = useState("");
+	const [requested, select] = usePageSlot(openCard);
+	useEffect(() => {
+		if (requested) open("goal-card", { ended: () => select("") });
+	}, [requested, open, select]);
+	useEffect(() => {
+		if (!snapshot) {
+			previous.current = undefined;
+			show("");
+			return;
+		}
+		const next = new Map<string, ReturnLink>();
+		for (const l of links ?? []) {
+			const before = previous.current?.get(l.binding);
+			if (before && ((l.complete && !before.complete) || l.attention > before.attention)) show(l.binding);
+			next.set(l.binding, l);
+		}
+		previous.current = next;
+	}, [links, snapshot]);
+	const link = links?.find((l) => l.binding === report && (l.complete || l.attention));
+	if (requested && isOpen("goal-card"))
+		return (
+			<SheetFrame title={ja ? "案件" : "Goal"} onClose={close}>
+				<ChatCard binding={requested} onNavigate={close} />
+			</SheetFrame>
+		);
+	if (!link) return null;
+	const title = link.complete ? (ja ? "完了報告" : "Completion report") : ja ? "要対応" : "Needs attention";
+	if (launch) return null;
+	return (
+		<div className={toast.toast} data-mm-home={link.complete ? "complete" : "attention"}>
+			<Notice.Root live semantic="information" onClose={() => show("")}>
+				<Notice.Icon />
+				<Notice.Title>
+					{title} · {link.project}
+				</Notice.Title>
+				<Notice.Actions>
+					<Notice.Action
+						onClick={() => {
+							select(link.binding);
+							show("");
+						}}
+					>
+						{link.complete ? (ja ? "報告を見る" : "View report") : ja ? "確認する" : "Review"}
+					</Notice.Action>
+				</Notice.Actions>
+				<Notice.Close aria-label={ja ? "閉じる" : "Dismiss"} />
+			</Notice.Root>
+		</div>
+	);
+}
+
+type CardProps = { binding: string; decision?: string; onNavigate?: () => void };
+export function ChatCard(props: CardProps) {
+	const { links, snapshot, call, send } = useDashboard();
+	const link = links?.find((l) => l.binding === props.binding);
+	const flow = snapshot?.flows.find((f) => f.project === link?.project && f.id === link?.workflowId);
+	if (!link || !snapshot || !flow || !call) return null;
+	return (
+		<LiveCard
+			key={JSON.stringify([snapshot.instance, link.binding])}
+			{...props}
+			instance={snapshot.instance}
+			link={link}
+			flow={flow}
+			call={call}
+			send={send}
+		/>
+	);
+}
+type Review = { card: HomeCard; choice: string; label: string; answer?: string };
+function LiveCard({
+	link,
+	instance,
+	decision,
+	flow,
+	call,
+	send,
+	onNavigate,
+}: CardProps & { link: ReturnLink; instance: string; flow: Flow; call: WorkspaceCall; send: DashboardProps["send"] }) {
+	const { t } = useMessages(messages);
+	const ja = t("locale") === "ja";
+	const [, choose] = usePageSlot(selection, instance);
+	const [, setProject] = usePageSlot(scope, instance);
+	const [, setView] = usePageSlot(view);
+	const { project, workflowId, stamp } = link;
+	const [result, set] = useState<{ stamp: string; frame: HomeCards | null }>();
+	const [refresh, reload] = useState(0);
+	const token = stamp + refresh;
+	const [check, reviewAction] = useState<{ stamp: string; review: Review | "pause" }>();
+	const review = check?.stamp === stamp ? check.review : undefined;
+	const ask = (review?: Review | "pause") => reviewAction(review ? { stamp, review } : undefined);
+	const [status, note] = useState<HomeReceipt["status"]>();
+	const [busy, lock] = useState(false);
+	const running = useRef(false);
+	useEffect(() => {
+		let gone = false;
+		const read = async () => {
+			try {
+				const data = await call("home.cards", { project, workflowId });
+				if (!gone)
+					set({ stamp: token, frame: data.project === project && data.workflowId === workflowId ? data : null });
+			} catch {
+				if (!gone) set({ stamp: token, frame: null });
+			}
+		};
+		void read();
+		return () => {
+			gone = true;
+		};
+	}, [call, project, workflowId, token]);
+	const frame = result?.stamp === token ? result.frame : undefined;
+	const current =
+		frame && frame.revision === flow.revision && frame.generation === flow.generation ? frame : undefined;
+	const cards = current?.cards.filter((c) => !decision || c.key === decision) ?? [];
+	const selected = review === "pause" ? undefined : review;
+	const valid =
+		current &&
+		(review === "pause"
+			? flow.canPause
+			: cards.some((c) => c.id === selected?.card.id && c.options.some((o) => o.id === selected?.choice)));
+	const submit = async () => {
+		if (!current || !review || !valid || running.current) return;
+		running.current = true;
+		lock(true);
+		ask(undefined);
+		note(undefined);
+		const { revision, generation } = current;
+		const target = { project, workflowId, revision, generation };
+		try {
+			if (review === "pause") {
+				const outcome = await send({ ...target, instance, action: "pause" });
+				note(outcome === "ok" ? "accepted" : outcome === "stale" ? "stale" : "unconfirmed");
+			} else {
+				const { card, choice, answer } = review;
+				const receipt = await call("home.reply", {
+					...target,
+					id: card.id,
+					choice,
+					...(answer !== undefined && { answer }),
+				});
+				note(receipt.status);
+			}
+		} catch {
+			note("unconfirmed");
+		} finally {
+			running.current = false;
+			lock(false);
+			set(undefined);
+			reload((n) => n + 1);
+		}
+	};
+	const pause = ja ? "新しい作業を一時停止" : "Pause new work";
+	const action = selected?.label ?? pause;
+	const feedback = {
+		accepted: ja ? "反映しました" : "Recorded",
+		withheld: ja ? "回答を送信できません。内容を確認してください。" : "Check your answer before sending.",
+		stale: ja
+			? "状況が変わりました。最新の依頼を確認してください。"
+			: "The request changed. Review the current state.",
+		unconfirmed: ja
+			? "反映を確認できません。再送する前に状態を確認してください。"
+			: "Unconfirmed. Check the current state before retrying.",
+	};
+	return (
+		<section data-mm-home="card" className={styles.card}>
+			<div className={styles.row}>
+				<span className={styles.meta}>
+					<strong>Home</strong> · {project}
+				</span>
+				<Button
+					type="button"
+					hierarchy="tertiary"
+					density="compact"
+					data-mm-home="dag"
+					onClick={() => {
+						choose(destination(project, workflowId));
+						setProject(project);
+						setView("dag");
+						onNavigate?.();
+						openWorkspace();
+					}}
+				>
+					{ja ? "DAG を開く" : "Open DAG"}
+				</Button>
+			</div>
+			<strong>{flow.title}</strong>
+			<div className={styles.row}>
+				<span className={styles.meta}>
+					{link.complete
+						? ja
+							? "完了"
+							: "Complete"
+						: flow.scheduling === "paused"
+							? ja
+								? "一時停止中"
+								: "Paused"
+							: link.attention
+								? ja
+									? "要対応"
+									: "Needs attention"
+								: ja
+									? "進行中"
+									: "In progress"}{" "}
+					· QC {current?.passed ?? flow.steps.filter((s) => s.qc?.verdict === "pass").length}/
+					{current?.total ?? flow.steps.filter((s) => s.qcEligible !== false).length}
+					{current && current.running > 0 && ` · ${ja ? "実行中" : "Running"} ${current.running}`}
+				</span>
+				{!decision && flow.canPause && !link.complete && (
+					<Button
+						hierarchy="tertiary"
+						density="compact"
+						data-mm-home="pause"
+						disabled={!current || busy}
+						onClick={() => ask("pause")}
+					>
+						{pause}
+					</Button>
+				)}
+			</div>
+			{!decision &&
+				flow.steps
+					.filter((s) => s.active)
+					.map((s) => (
+						<div key={s.id} className={styles.meta}>
+							{ja ? "作業中" : "In progress"} · {s.title}
+						</div>
+					))}
+			{status && <output>{feedback[status]}</output>}
+			{frame === null ? (
+				<Button onClick={() => reload((n) => n + 1)}>{ja ? "再読み込み" : "Reload"}</Button>
+			) : !current ? (
+				<span className={styles.meta}>{ja ? "更新中…" : "Updating…"}</span>
+			) : decision && !cards.length ? (
+				<span>{ja ? "この依頼は終了しました" : "This request has closed."}</span>
+			) : null}
+			{current &&
+				cards.map((card) => (
+					<Question
+						key={card.key}
+						call={call}
+						frame={current}
+						card={card}
+						instance={instance}
+						binding={link.binding}
+						busy={busy}
+						ja={ja}
+						ask={ask}
+					/>
+				))}
+			{current?.truncated && (
+				<small>
+					{ja ? "ほかの依頼は Studio の Home で確認できます。" : "See Studio Home for remaining requests."}
+				</small>
+			)}
+			{review && valid && (
+				<ConfirmSheet
+					title={action}
+					act={action}
+					danger={["rejected", "close_failed", "reset-all"].includes(selected?.choice ?? "")}
+					text={
+						selected
+							? selected.card.question
+							: ja
+								? "実行中の作業は続きます。"
+								: "Work already in progress will continue."
+					}
+					onClose={() => ask(undefined)}
+					onConfirm={submit}
+				>
+					<div className={styles.content}>
+						<strong>
+							{project} / {flow.title}
+						</strong>
+						<div>
+							{workflowId} · {t("revision", flow.revision)}
+						</div>
+						{selected && (
+							<>
+								<strong>{selected.card.title}</strong>
+								<Facts card={selected.card} />
+								<div>{selected.answer}</div>
+							</>
+						)}
+					</div>
+				</ConfirmSheet>
+			)}
+		</section>
+	);
+}
+
+function Facts({ card: c }: { card: HomeCard }) {
+	return (
+		<>
+			{c.approval && (
+				<div className={styles.target}>
+					<code>
+						{c.approval.action} · {c.approval.runId}
+						{"\n"}
+						{c.approval.target}
+						{c.approval.headSha && `\n${c.approval.headSha}`}
+					</code>
+				</div>
+			)}
+			{c.requirements && <div>{c.requirements}</div>}
+			{c.criteria?.length ? (
+				<ul>
+					{c.criteria.map((s) => (
+						<li key={s}>{s}</li>
+					))}
+				</ul>
+			) : null}
+			{c.report && <div>{c.report}</div>}
+			{c.results?.map((r) => (
+				<div key={r.taskId}>
+					<strong>{r.taskId}</strong> · {r.summary}
+					<br />
+					<code>{r.headSha}</code>
+				</div>
+			))}
+		</>
+	);
+}
+function Question({
+	card: c,
+	call,
+	frame,
+	instance,
+	binding,
+	busy,
+	ja,
+	ask,
+}: {
+	card: HomeCard;
+	call: WorkspaceCall;
+	frame: HomeCards;
+	instance: string;
+	binding: string;
+	busy: boolean;
+	ja: boolean;
+	ask: (v: Review) => void;
+}) {
+	const [answer, edit] = usePageSlot(drafts, JSON.stringify([instance, binding, c.key]));
+	const clarify = c.options.some((o) => o.id === "clarify");
+	const commit = c.approval?.action === "git.commit";
+	const labels: Record<string, string> = {
+		approved: commit ? "今回の編集とコミットを許可" : "このコミットの統合を許可",
+		rejected: "今回は拒否",
+		clarify: "回答を確認",
+		resume: "作業を再開",
+		accept_pass: "合格を採用",
+		rework: "手直しを依頼",
+		close_failed: "再試行せず診断を終了",
+	};
+	const local = ja && commit;
+	return (
+		<div className={styles.content} data-mm-kind={c.kind}>
+			{c.title && <strong>{c.title}</strong>}
+			<div>{local ? "今回の作業で編集とコミットを許可しますか？" : c.question}</div>
+			<Facts card={c} />
+			{c.advice && (
+				<div className={styles.meta}>
+					{local
+						? "作業範囲と合格条件を確認してください。モデルの呼び出しには料金がかかる場合があります。"
+						: c.advice}
+				</div>
+			)}
+			{c.blockedCount ? (
+				<div>
+					{ja ? "この回答を待っている工程" : "Blocked steps"} · {c.blockedCount}
+				</div>
+			) : null}
+			{clarify && (
+				<TextArea
+					rows={2}
+					disabled={busy}
+					maxLength={700}
+					data-mm-home="answer"
+					aria-label={ja ? "回答" : "Answer"}
+					value={answer}
+					onValueChange={edit}
+				/>
+			)}
+			<div className={styles.actions}>
+				{c.options.map((o) => {
+					const label = ja ? (labels[o.id] ?? o.label) : o.label;
+					return (
+						<Button
+							type="button"
+							key={o.id}
+							hierarchy={o.id === "rejected" || o.id === "close_failed" ? "secondary" : "primary"}
+							density="compact"
+							data-mm-reply={o.id}
+							disabled={busy || (o.id === "clarify" && !answer.trim())}
+							onClick={() => ask({ card: c, choice: o.id, label, ...(o.id === "clarify" && { answer }) })}
+						>
+							{label}
+						</Button>
+					);
+				})}
+			</div>
+			{c.planner && (
+				<Discussion
+					card={c}
+					frame={frame}
+					instance={instance}
+					binding={binding}
+					call={call}
+					ja={ja}
+					disabled={busy}
+				/>
+			)}
+			{!c.options.length && c.kind !== "complete" && (
+				<small>
+					{ja ? "詳細な確認は Studio の Home で行ってください。" : "Open Studio Home for a full review."}
+				</small>
+			)}
+		</div>
+	);
+}

@@ -1,8 +1,10 @@
 // The browser has no access to arbitrary Studio methods, URLs or credentials.
 import { lit, obj, oneOf, type Static, str, union } from "@earendil-works/pi-roam/v1";
 import type { DagApi } from "./dag-api.ts";
+import type { HomeApi } from "./home-api.ts";
 import type { KnowledgeApi } from "./knowledge-api.ts";
 import type { NodeApi } from "./node-api.ts";
+import type { Origin } from "./return-link.ts";
 import type { RolesApi } from "./roles-api.ts";
 
 export interface GoalContext {
@@ -30,6 +32,7 @@ export type Progress =
 	| { phase: "review"; ticket: string; tasks: Task[]; message: string; updatesHome?: string }
 	| { phase: "complete"; results: Destination[] };
 export interface GoalInput {
+	replyTo?: Origin;
 	project: string;
 	text: string;
 	requestId: string;
@@ -47,7 +50,7 @@ interface GoalsApi {
 	"goal.status": [{ requestId: string }, Progress];
 	"goal.start": [{ requestId: string; ticket: string; steps: PlanStep[][]; homeUpdates: boolean }, Progress];
 }
-export type WorkspaceApi = GoalsApi & KnowledgeApi & RolesApi & DagApi & NodeApi;
+export type WorkspaceApi = GoalsApi & HomeApi & KnowledgeApi & RolesApi & DagApi & NodeApi;
 export type WorkspaceCall = <K extends keyof WorkspaceApi>(
 	op: K,
 	input: WorkspaceApi[K][0],
@@ -59,6 +62,10 @@ export const Work = obj({
 		"goal.submit",
 		"goal.status",
 		"goal.start",
+		"home.cards",
+		"home.reply",
+		"home.ask",
+		"home.advice",
 		"knowledge.list",
 		"knowledge.preview",
 		"knowledge.save",

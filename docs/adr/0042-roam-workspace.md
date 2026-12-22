@@ -33,6 +33,18 @@ Home updates follow the saved launch preference. The goal sheet discloses the re
 
 As of 1.2.1, Studio marks every Roam goal submission as a planning request. The host sets the intent separately from the original text and includes it in the durable request claim. A separate Home model summarizes context for Planner. Only regular Home chat asks it whether to delegate. The planner proposes a fresh DAG within the reviewed scope. An empty proposal leaves the draft available and starts no work.
 
+### Return to the original conversation
+
+Dashboard version 5 adds owner-specific return links. The composer supplies the workspace, session and conversation. An answer footer uses the sole composer in its own command scope. An ambiguous source stays unbound. A start screen has a workspace but no conversation. Roam keeps that distinction even if the user opens another chat during planning.
+
+Before submission, the server binds the launch UUID to the signed-in person and source in a local Pi table. It strips the address from the Studio request. For each visible destination it verifies the durable launch receipt, project and workflow ID. Replacing Studio invalidates cached matches. An owner page hold drives synchronization while any Roam app is open. Reopening a page recovers pending requests from Studio.
+
+The session worker accepts only the server principal. It commits one display entry with the opaque receipt to the exact Durable conversation. A deterministic submission ID makes redelivery safe. The entry starts no turn and supplies no model input. The renderer checks both the original conversation and the owner's current links before resolving any details. A missing worker leaves the composer shortcut and personal Inbox available.
+
+The same card serves the transcript, the goal sheet and native Inbox. Personal reminders carry opaque identifiers and a category. A stable key identifies a question across scheduling changes. Only the current post ID, workflow revision and scheduling generation can authorize a decision. Dismissing the reminder leaves the underlying request open. Studio rechecks the full review and records the answer through its existing Home path. Completion requires the host's verified report.
+
+An explicit question uses `home.ask` with a fresh request ID and up to four recent discussion lines. The original Home model can explain or recommend. Polling `home.advice` reads the pending call without replaying it. Advice jobs expire in memory after 15 minutes. Suggestions never submit a decision. Discussion drafts live only on the page.
+
 ## Permissions and recovery
 
 The local bridge accepts only named workspace operations and checks the Studio instance before dispatch. The workspace server validates the fields for each operation. Memory and evidence are fetched only on demand, outside the live dashboard. All owners of the connected Pi can now read all project notes and search execution evidence, change models and start paid work. Enable this only for a private trusted account.
@@ -50,4 +62,4 @@ Home's durable SQLite claim and the per-project ledgers remain authoritative. Th
 
 ## Verification
 
-The same Lean models cover the underlying Home launch claim, role policy, memory, evidence and launch receipts. Studio's browser and Roam now use the same receipt validator. The contracts job compares Roam outcomes against the generated cases. The real Roam browser tests exercise the running host, owner sign-in, a two-repository workspace and a scripted planner. They do not establish live provider or external relay behavior.
+The same Lean models cover the underlying Home launch claim, role policy, memory, evidence and launch receipts. Studio's browser and Roam now use the same receipt validator. The contracts job compares Roam outcomes against the generated cases. The real Roam browser tests exercise the running host, owner sign-in, a two-repository workspace and scripted model responses. They verify original-chat delivery after reload, explicit consultation, approval, withdrawal from Inbox and navigation to the matching graph. They do not establish live provider or external relay behavior.

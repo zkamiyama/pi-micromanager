@@ -6,6 +6,7 @@ import type { Evidence, Recall } from "./knowledge-api.ts";
 import { activity, draft, handoff, state, submitted } from "./launch.tsx";
 
 import { mmPlugin } from "./plugin.ts";
+import type { Origin } from "./return-link.ts";
 import type { GoalContext, PlanStep, Progress, WorkspaceCall } from "./workspace-api.ts";
 
 type Props = {
@@ -17,6 +18,7 @@ type Props = {
 	detach: () => void;
 	onSubmitted?: () => void;
 	secondary?: ReactNode;
+	replyTo?: Origin | undefined;
 };
 
 const manualChoice = plugin(mmPlugin.name).pageSlot<boolean>("manual-review", { initial: false });
@@ -54,7 +56,7 @@ function HomeUpdates({
 	);
 }
 
-export function Goal({ project, instance, call, ja, evidence, detach, onSubmitted, secondary }: Props) {
+export function Goal({ project, instance, call, ja, evidence, detach, onSubmitted, secondary, replyTo }: Props) {
 	const [id, remember] = usePageSlot(activity);
 	const [result, update] = usePageSlot(state, instance + id);
 	const [text, write] = usePageSlot(draft, JSON.stringify([instance, project]));
@@ -119,6 +121,7 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 		remember(requestId);
 		try {
 			const receipt = call("goal.submit", {
+				...(replyTo && { replyTo }),
 				requestId,
 				project,
 				text: words,
@@ -271,6 +274,17 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 						{ja ? "外す" : "Remove"}
 					</Button>
 				</Stack>
+			)}
+			{replyTo && (
+				<span className={styles.caption}>
+					{replyTo.session
+						? ja
+							? "この会話で進捗を確認し、承認や質問に回答できます。"
+							: "Follow progress and respond to requests in this conversation."
+						: ja
+							? "進捗はこの開始画面、承認や質問は受信トレイからも確認できます。"
+							: "Follow progress here and respond to requests in Inbox."}
+				</span>
 			)}
 			{context && !context.autoStart && (
 				<span>

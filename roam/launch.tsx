@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import styles from "./launch.module.css";
 import { messages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
+import type { ReturnLink } from "./return-link.ts";
 import type { Progress, WorkspaceCall } from "./workspace-api.ts";
 
 const web = plugin(mmPlugin.name);
@@ -29,7 +30,19 @@ export const attachment = web.pageSlot<
 >("evidence", { initial: undefined });
 export const openWorkspace = () => navigate(homePath([], mmPlugin.app("app")));
 
-export function Tracker({ id, call, instance }: { id: string; call: WorkspaceCall; instance: string }) {
+export const openCard = web.pageSlot<string>("open-home-card", { initial: "" });
+export function Tracker({
+	id,
+	call,
+	instance,
+	links,
+}: {
+	id: string;
+	call: WorkspaceCall;
+	instance: string;
+	links?: ReturnLink[] | undefined;
+}) {
+	const [, show] = usePageSlot(openCard);
 	const [seen, hide] = useState(false);
 	const [result, update] = usePageSlot(state, instance + id);
 	const [source, sent] = usePageSlot(submitted, instance);
@@ -88,50 +101,66 @@ export function Tracker({ id, call, instance }: { id: string; call: WorkspaceCal
 	if (complete && rows.length)
 		return (
 			<div className={styles.toast} data-mm-notice="complete">
-				{rows.map((r) => (
-					<Notice.Root
-						key={JSON.stringify([r.project, r.workflowId])}
-						live
-						semantic={r.started ? "information" : "warning"}
-						onClose={dismiss}
-					>
-						<Notice.Icon />
-						<Notice.Title>
-							{r.started
-								? ja
-									? "実行を開始しました"
-									: "Started"
-								: r.existing
+				{rows.map((r) => {
+					const link = links?.find(
+						(l) => l.receipt === id && l.project === r.project && l.workflowId === r.workflowId,
+					);
+					return (
+						<Notice.Root
+							key={JSON.stringify([r.project, r.workflowId])}
+							live
+							semantic={r.started ? "information" : "warning"}
+							onClose={dismiss}
+						>
+							<Notice.Icon />
+							<Notice.Title>
+								{r.started
 									? ja
-										? "既存の DAG"
-										: "Existing DAG"
-									: ja
-										? "開始できませんでした"
-										: "Did not start"}{" "}
-							· {r.project}
-							{rows.length > 1 ? ` · ${r.workflowId.slice(-6)}` : ""}
-						</Notice.Title>
-						<Notice.Actions>
-							<Notice.Action
-								data-mm-open={r.workflowId}
-								onClick={() => {
-									if (r.started || r.existing) {
-										choose(destination(r.project, r.workflowId));
-										setProject(r.project);
-										setView("dag");
-									} else setView("overview");
-									dismiss();
-									openWorkspace();
-								}}
-							>
-								{r.started || r.existing ? (ja ? "DAG を開く" : "Open DAG") : ja ? "全案件" : "Overview"}
-							</Notice.Action>
-						</Notice.Actions>
-						<Notice.Close
-							aria-label={rows.length > 1 ? (ja ? "通知をすべて閉じる" : "Dismiss all") : dismissLabel}
-						/>
-					</Notice.Root>
-				))}
+										? "実行を開始しました"
+										: "Started"
+									: r.existing
+										? ja
+											? "既存の DAG"
+											: "Existing DAG"
+										: ja
+											? "開始できませんでした"
+											: "Did not start"}{" "}
+								· {r.project}
+								{rows.length > 1 ? ` · ${r.workflowId.slice(-6)}` : ""}
+							</Notice.Title>
+							<Notice.Actions>
+								{link && (
+									<Notice.Action
+										data-mm-open-card={link.workflowId}
+										onClick={() => {
+											dismiss();
+											show(link.binding);
+										}}
+									>
+										{link.attention ? (ja ? "要対応" : "Review request") : ja ? "案件を見る" : "View goal"}
+									</Notice.Action>
+								)}
+								<Notice.Action
+									data-mm-open={r.workflowId}
+									onClick={() => {
+										if (r.started || r.existing) {
+											choose(destination(r.project, r.workflowId));
+											setProject(r.project);
+											setView("dag");
+										} else setView("overview");
+										dismiss();
+										openWorkspace();
+									}}
+								>
+									{r.started || r.existing ? (ja ? "DAG を開く" : "Open DAG") : ja ? "全案件" : "Overview"}
+								</Notice.Action>
+							</Notice.Actions>
+							<Notice.Close
+								aria-label={rows.length > 1 ? (ja ? "通知をすべて閉じる" : "Dismiss all") : dismissLabel}
+							/>
+						</Notice.Root>
+					);
+				})}
 			</div>
 		);
 	return (
