@@ -42,7 +42,8 @@ test("Roam replaces rolling deltas in one DAG without replaying history or leaki
   events.push(event(1, "tool_started", "read"), event(2, "tool_finished", "read finished"),
     event(3, "message_completed", "Bearer hidden"), event(4, "message_completed", "Assistant message committed"),
     event(5, "thinking_delta", "hidden reasoning"), event(6, "tool_started", "bash cat file"),
-    event(7, "message_completed", "other task", "wrong"), event(8, "error", "private diagnostic"));
+    event(7, "message_completed", "other task", "wrong"), event(8, "error", "private diagnostic"),
+    { ...event(9, "tool_started", "write"), at: Number.MAX_SAFE_INTEGER });
   const first = await read(scope);
   const prior = [{ kind: "tool_started", text: "read", at: t0 + 1 },
     { kind: "tool_finished", text: "read", at: t0 + 2 }];
@@ -52,7 +53,7 @@ test("Roam replaces rolling deltas in one DAG without replaying history or leaki
   assert.deepEqual((await read(scope)).rows[0].entries.map(e => e.text), ["read", "read", run.latestText]);
   assert.equal(history.length, 1);
   run.latestKind = "message_completed";
-  events.push(event(9, run.latestKind, run.latestText));
+  events.push(event(10, run.latestKind, run.latestText));
   const finished = await read(scope);
   assert.equal(finished.rows[0].entries.at(-1).kind, "message_completed");
   assert.equal(finished.rows[0].entries.filter(e => e.text === run.latestText).length, 1);

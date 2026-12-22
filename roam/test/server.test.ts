@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { checkValue, BACKGROUND_CONTEXT as context, type PiRoamPrincipal, until } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { ids, owner, person, refused, testPlugin, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
-import { Activity, type Batch } from "../activity.ts";
+import { Activity, Batch } from "../activity.ts";
 import { Dashboard } from "../contract.ts";
 import { Command, Snapshot } from "../wire.ts";
 
@@ -190,6 +190,11 @@ it("publishes whole activity frames, withdraws malformed data and closes an idle
 		],
 	};
 	const frame = Buffer.from(`${JSON.stringify(batch)}\n`);
+	assert.ok(
+		checkValue(Batch, {
+			rows: [{ ...batch.rows[0], entries: [{ kind: "tool_started", text: "read", at: Number.MAX_SAFE_INTEGER }] }],
+		}),
+	);
 	const split = frame.indexOf("請") + 1;
 	assert.ok(split > 0);
 	const streams: ServerResponse[] = [];

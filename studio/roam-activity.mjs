@@ -18,7 +18,7 @@ const suffix = { tool_started: "", tool_finished: " finished", error: " failed" 
 const visible = (s) => typeof s === "string" && !s.includes("[withheld]") && publicText(s, 512) === s;
 
 function entry({ kind, text, at }) {
-  if (!version(at) || typeof text !== "string") return;
+  if (!version(at) || at > 8_640_000_000_000_000 || typeof text !== "string") return;
   if (kind === "message_completed" || kind === "message_delta") {
     if (text === "Assistant message committed" || !visible(text)) return;
     // On a fresh subscription either runtime may already have clipped a

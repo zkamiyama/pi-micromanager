@@ -10,7 +10,8 @@ export type Scope = Static<typeof Scope>;
 const entry = obj({
 	kind: oneOf("message_delta", "message_completed", "tool_started", "tool_finished", "error"),
 	text: str({ max: 512 }),
-	at: count,
+	// A safe integer can still be outside the range of JavaScript Date.
+	at: int({ min: 0, max: 8_640_000_000_000_000 }),
 });
 const row = obj({
 	taskId: id,
