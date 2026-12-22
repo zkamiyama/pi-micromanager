@@ -64,7 +64,11 @@ The original conversation gets a Home card for each destination. Return to **Goa
 
 ### Inspect or change the plan
 
-Use **Open DAG** on the notification or Home card when you need the graph. Active steps show public text and tool activity. Swipe left on the graph or press **→** to enlarge the next running step. Swipe right or press **←** to go back. The diagonal arrows (**Fit graph**) restore the full view. Select a step to see its checks or [guide the worker](../roam/README.md#intervene-in-a-step). **Edit DAG** lets you preview and apply changes to eligible future steps.
+Use **Open DAG** on the notification or Home card when you need the graph. Active steps show public text and tool activity.
+
+Swipe left on the graph or press **→** to focus the next running step. The card expands and the text stays the same size. Swipe right or press **←** to go back. The diagonal arrows (**Fit graph**) restore the full view.
+
+Select a step to see its checks or [guide the worker](../roam/README.md#intervene-in-a-step). **Edit DAG** lets you preview and apply changes to eligible future steps.
 
 | New goal in Coding | Running workflow in dark mode |
 | --- | --- |

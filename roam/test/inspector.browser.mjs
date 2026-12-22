@@ -440,18 +440,42 @@ test("An owner approves in the original Coding chat and steers the worker on des
 			await b.settled("[data-mm-board]");
 			await capture("roam-workflow");
 			await b.size({ ...DESKTOP, width: 1280, height: 820 });
+		}
+		await b.settled("[data-mm-graph]");
+		const logSize = () =>
+			b.evaluate(`(() => {
+				const text = document.querySelector('${card}[data-mm-event=message_completed] bdi').firstChild;
+				const range = document.createRange();
+				range.setStart(text, 0);
+				range.setEnd(text, 1);
+				const {width, height} = range.getBoundingClientRect();
+				return [width, height];
+			})()`);
+		const normal = await logSize();
+		const checkFocusedLog = async (name) => {
 			await click("[data-mm-focus=next]");
 			await has('[data-mm-graph][data-focus="step-1"]');
 			await b.settled("[data-mm-graph]");
-			await capture("roam-focused");
+			const focused = await logSize();
+			assert.ok(
+				focused.every((size, axis) => size > 0 && Math.abs(size - normal[axis]) < 0.5),
+				`Log glyph changed from ${normal} to ${focused} px`,
+			);
+			if (process.env.MM_ROAM_SHOTS) console.log(name, "Log glyph (px)", normal, focused);
+			const log = await b.box(`${card}[data-mm-event=message_completed] bdi`);
+			const button = await b.box(`${card}button`);
+			assert.ok(log.y >= button.y && log.y + log.height <= button.y + button.height, "Activity must be visible");
+			await capture(name);
 			await click("[data-mm-focus=fit]");
 			await b.settled("[data-mm-graph]");
-			await b.colorScheme("dark");
-		}
+		};
+		await checkFocusedLog("roam-focused");
+		if (process.env.MM_ROAM_SHOTS) await b.colorScheme("dark");
 		await b.size({ ...PHONE, width: 320, height: 720 });
 		await capture("roam-compact");
 		await b.size(PHONE);
 		await capture("roam-dark-phone");
+		await checkFocusedLog("roam-focused-phone");
 		assert.equal(await direction(), "column");
 		await click('[data-mm-step="step-1"] button');
 		await has("[role=dialog] [data-mm-node=message]");

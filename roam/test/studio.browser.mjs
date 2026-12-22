@@ -130,11 +130,36 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 		await browser.click("[data-mm-focus=fit]");
 		await focused();
 	};
+	// A parent transform changes painted text without changing computed fontSize.
+	// Measure one glyph per label so a wider card can wrap the text differently.
+	const glyphs = (id) =>
+		browser.evaluate(`(() => {
+		const button = document.querySelector('[data-mm-step="${id}"] button');
+		const [identity, status] = button.firstElementChild.children;
+		return [button.querySelector("strong").firstChild, identity.firstElementChild.firstChild, status.lastChild].map(text => {
+			const range = document.createRange();
+			range.setStart(text, 0);
+			range.setEnd(text, 1);
+			const {width, height} = range.getBoundingClientRect();
+			return [width, height];
+		});
+	})()`);
+	const sameTextSize = async (id, expected) => {
+		const actual = await glyphs(id);
+		for (const [i, label] of ["title", "step number", "status"].entries()) {
+			assert.ok(
+				actual[i].every((size, axis) => size > 0 && Math.abs(size - expected[i][axis]) < 0.5),
+				`${id} ${label} changed from ${expected[i]} to ${actual[i]} px`,
+			);
+		}
+	};
 	await focused();
 	const card = "[data-mm-step=ui] button";
 	const before = await browser.box(card);
+	const desktopText = await glyphs("ui");
 	await arrow("ArrowRight");
 	await focused("ui");
+	await sameTextSize("ui", desktopText);
 	const after = await browser.box(card);
 	const center = await browser.evaluate(`(() => {
 		const graph = document.querySelector("[data-mm-graph]");
@@ -149,6 +174,7 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 	assert.ok(after.width > before.width + 1, "Desktop focus should enlarge the card");
 	assert.ok(Math.abs(after.width / before.width - after.height / before.height) < 0.01, "Focus stretched the card");
 	await overview();
+	await sameTextSize("ui", desktopText);
 	assert.ok(Math.abs((await browser.box(card)).width - before.width) < 1, "Fit should reset the zoom");
 
 	// A normal Studio operation must reach Roam without a reload. The Studio bearer stays in this test process.
@@ -174,10 +200,16 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 	await focused("api");
 	await arrow("ArrowRight");
 	await focused("ui");
+	await sameTextSize("ui", desktopText);
 	await arrow("ArrowLeft");
 	await focused("api");
 	await overview();
 	await browser.size(PHONE);
+	await focused();
+	const phoneText = await glyphs("api");
+	const phoneCard = "[data-mm-step=api] button";
+	const phoneBefore = await browser.box(phoneCard);
+	if (process.env.MM_ROAM_SHOTS) await browser.screenshot(join(process.env.MM_ROAM_SHOTS, "roam-before-phone.png"));
 	const swipe = async (forward) => {
 		await browser.evaluate('document.querySelector("[data-mm-graph]").scrollIntoView({ block: "center" })');
 		const { x, y, width, height } = await browser.box(graph);
@@ -186,11 +218,16 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 	};
 	await swipe(true);
 	await focused("api");
+	await sameTextSize("api", phoneText);
+	assert.ok((await browser.box(phoneCard)).width > phoneBefore.width + 1, "Phone focus should enlarge the card");
+	if (process.env.MM_ROAM_SHOTS) await browser.screenshot(join(process.env.MM_ROAM_SHOTS, "roam-focus-phone.png"));
 	await swipe(true);
 	await focused("ui");
 	await swipe(false);
 	await focused("api");
+	await sameTextSize("api", phoneText);
 	await overview();
+	await sameTextSize("api", phoneText);
 	await studio.close();
 	studio = undefined;
 	await has('[data-mm-dashboard="offline"]');

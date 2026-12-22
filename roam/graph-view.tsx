@@ -1,5 +1,5 @@
-// Fit the actual board, including its wires and live output. All coordinates
-// below are in the unscaled board, even while the previous view is moving.
+// Use board coordinates even during motion. Only a whole-graph overview
+// may shrink the board. Focus enlarges the card's box and reflows its text.
 import { IconButton } from "@earendil-works/elanor-react";
 import { ChevronLeftIcon, ChevronRightIcon, createPortal, OpenInFullIcon } from "@earendil-works/pi-roam/v1/web";
 import {
@@ -15,7 +15,7 @@ import styles from "./app.module.css";
 
 type Box = { x: number; y: number; width: number; height: number };
 type Geometry = { width: number; height: number; bounds: Map<string, Box> };
-type Position = { mode: "focus"; id: string } | { mode: "fit" } | { mode: "natural" };
+type Position = { mode: "focus"; id: string; slotHeight: number | undefined } | { mode: "fit" } | { mode: "natural" };
 
 function frameBoard(graph: HTMLElement, board: HTMLElement, layout: Geometry, focus?: Box) {
 	const dashboard = graph.closest<HTMLElement>("[data-mm-dashboard]");
@@ -38,9 +38,14 @@ function frameBoard(graph: HTMLElement, board: HTMLElement, layout: Geometry, fo
 	graph.style.height = `${visible + 2}px`;
 	graph.scrollLeft = 0;
 	graph.scrollTop = 0;
-	const x = width / 2 - target.x * scale;
-	const y = visible / 2 - target.y * scale;
-	board.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+	if (focus) {
+		board.style.setProperty("--focus-width", `${focus.width * scale}px`);
+		board.style.setProperty("--focus-height", `${focus.height * scale}px`);
+	}
+	const zoom = focus ? 1 : scale;
+	const x = width / 2 - target.x * zoom;
+	const y = visible / 2 - target.y * zoom;
+	board.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
 }
 
 export function useGraphView(
@@ -59,7 +64,11 @@ export function useGraphView(
 		setView((current) => {
 			const index = current.mode === "focus" ? active.indexOf(current.id) : -1;
 			const start = index < 0 ? (delta > 0 ? -1 : 0) : index;
-			return { mode: "focus", id: active[(start + delta + active.length) % active.length] };
+			const id = active[(start + delta + active.length) % active.length];
+			if (current.mode === "focus" && id === current.id) return current;
+			// Snapshot the slot once before reflow. Feeding a transformed DOM
+			// measurement back to ResizeObserver can shrink it a fraction per frame.
+			return { mode: "focus", id, slotHeight: layout?.bounds.get(id)?.height };
 		});
 	};
 	// When the run ends, leave the user at the graph instead of switching
@@ -197,6 +206,10 @@ export function useGraphView(
 		controls: host ? createPortal(buttons, host) : buttons,
 		props: {
 			ref: graph,
+			style:
+				view.mode === "focus" && view.slotHeight
+					? ({ "--slot-height": `${view.slotHeight}px` } as React.CSSProperties)
+					: undefined,
 			tabIndex: 0,
 			"data-mm-graph": view.mode,
 			"data-focus": id,

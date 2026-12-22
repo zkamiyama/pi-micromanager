@@ -6,6 +6,7 @@ import type { Row } from "./activity.ts";
 import styles from "./app.module.css";
 import { CardLog } from "./card-log.tsx";
 import { useGraphView } from "./graph-view.tsx";
+import { criterion, requirements } from "./home-copy.ts";
 import { useUiMessages } from "./messages.ts";
 import type { Step } from "./wire.ts";
 
@@ -32,6 +33,14 @@ function nodeStatus(step: Step, logs: Row[], approval: boolean) {
 	const live = step.status === "running" || !!step.active || logs.some((r) => r.live);
 	if (!live) return step.status;
 	return step.role === "qc" || logs.some((r) => r.live && r.seat === "qc") ? "checking" : "running";
+}
+
+function focusedDescription(step: Step, ja: boolean) {
+	if (!step.description) return step.brief;
+	const lines = step.description.split("\n");
+	// Studio prefixes a generated scope with the goal and step title, both already visible.
+	const scope = lines[1] === step.title && lines[2] === step.brief && step.brief ? lines.slice(2) : lines;
+	return requirements(scope.map((line) => criterion(line, ja)).join("\n"), ja);
 }
 
 function Node({
@@ -66,6 +75,8 @@ function Node({
 					: "QC running"
 				: t("status", status);
 	const running = step.active && (status === "running" || status === "checking");
+	const focused = focus === step.id;
+	const description = focused && focusedDescription(step, ja);
 	return (
 		<div
 			data-mm-step={step.id}
@@ -86,7 +97,7 @@ function Node({
 					</span>
 				</span>
 				<strong>{step.title}</strong>
-				{step.brief && (
+				{!focused && step.brief && (
 					<span className={styles.brief} title={step.brief}>
 						{step.brief}
 					</span>
@@ -97,6 +108,7 @@ function Node({
 				{!!running && !logs.length && (
 					<span className={styles.muted}>{ja ? "実行状況を確認中…" : "Checking activity…"}</span>
 				)}
+				{description && <span className={styles.brief}>{description}</span>}
 				<span className={styles.line}>
 					<span className={styles.meta}>
 						{step.attempts > 0 && (
@@ -221,7 +233,7 @@ function animateChanges(board: HTMLElement, before: Layout, after: Layout) {
 	// a live activity update will read an in-flight position as the new layout.
 	for (const card of board.querySelectorAll<HTMLButtonElement>("[data-mm-step] > button")) {
 		const id = card.parentElement?.dataset.mmStep;
-		if (!id) continue;
+		if (!id || id === board.parentElement?.dataset.focus) continue;
 		const a = before.bounds.get(id);
 		const b = after.bounds.get(id);
 		if (!b?.width || !b.height) continue;

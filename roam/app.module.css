@@ -504,6 +504,51 @@
 .board {
 	transform-origin: 0 0;
 }
+/* The slot keeps the wires and the rest of the graph in place. Resize the
+   button independently so text, icons, and pointer targets stay at 1:1. */
+.graph[data-focus] .step:not([inert]) {
+	position: relative;
+	z-index: 1;
+	block-size: var(--slot-height);
+}
+.graph[data-focus] .step:not([inert]) > .open {
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	translate: -50% -50%;
+	box-sizing: border-box;
+	inline-size: var(--focus-width);
+	block-size: var(--focus-height);
+	overflow: auto;
+	/* This scroll container is also the start of a swipe between steps. */
+	touch-action: pan-y pinch-zoom;
+	overscroll-behavior: contain;
+}
+.graph[data-focus] .step:not([inert]) > .open > * {
+	flex-shrink: 0;
+}
+.graph[data-focus] .step:not([inert]) .brief {
+	display: block;
+	white-space: pre-line;
+}
+.graph[data-focus] .step:not([inert]) .record > span {
+	max-block-size: none;
+}
+@container (width >= 42rem) {
+	.graph[data-focus] .step:not([inert]) > .open {
+		padding: 1.25rem;
+		gap: 0.6rem;
+	}
+	.graph[data-focus] .step:not([inert]) .log {
+		padding-block: 0.65rem;
+	}
+}
+@keyframes expandCard {
+	from {
+		inline-size: 100%;
+		block-size: 100%;
+	}
+}
 .graph[data-focus] .step[inert],
 .graph[data-focus] .edges {
 	opacity: 0.16;
@@ -511,6 +556,9 @@
 @media (prefers-reduced-motion: no-preference) {
 	.board {
 		transition: transform 240ms cubic-bezier(0.2, 0.75, 0.25, 1);
+	}
+	.graph[data-focus] .step:not([inert]) > .open {
+		animation: expandCard 240ms cubic-bezier(0.2, 0.75, 0.25, 1);
 	}
 	.step,
 	.edges {

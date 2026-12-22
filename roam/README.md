@@ -70,9 +70,11 @@ On a narrow screen, **Overview**, **New goal** and **Memory & search** appear as
 
 On the graph, swipe left or press **→** to focus the next running step. Swipe right or press **←** to go back. You can also use the chevrons beside **Fit graph**. For keyboard navigation, Tab into the graph or point at it with no text field selected.
 
-The graph centers each step and scales it proportionally to fit. With multiple active steps, the counter shows your position. Navigation wraps around, includes running QC and skips steps waiting for a decision. When the focused step stops, the graph returns to the full view.
+The graph centers the card and enlarges it while keeping its proportions and the original text size. Live activity appears above the step description. Scroll inside the card to read longer output.
 
-![The same invoice worker centered in the graph, with its live output enlarged and adjacent steps dimmed](../docs/images/roam-focused.png)
+With multiple active steps, the counter shows your position. Navigation wraps around, includes running QC and skips steps waiting for a decision. When the focused step stops, the graph returns to the full view.
+
+![The invoice worker centered in the graph with its live output above the requirements and adjacent steps dimmed](../docs/images/roam-focused.png)
 
 Choose **Fit graph** (the diagonal arrows) or press **Esc** while focused to see the whole workflow. Tapping the enlarged card or pressing **Enter** opens the step details. Focusing a step leaves the agent running.
 
