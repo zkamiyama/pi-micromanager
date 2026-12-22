@@ -70,7 +70,7 @@ try {
   await click("調査を計画");
   await click("テスト合格");
   await click("QC 合格");
-  for (const title of ["原因を調査", "Synthesize independent diagnoses"]) {
+  for (const title of ["原因を調査", "調査結果をまとめる"]) {
     await p
       .getByRole("heading", { name: title, exact: true, level: 3 })
       .click();
@@ -89,11 +89,29 @@ try {
     .waitFor();
   await p.reload();
   await p.locator(".taskcard").first().waitFor();
-  for (const width of [390, 768]) {
+  // The server keeps investigation tasks across reloads. The offline demo resets.
+  const taskCount = await p.locator(".taskcard").count();
+  for (const width of [320, 390, 768]) {
     await p.setViewportSize({ width, height: 820 });
     for (const tab of ["作業", "DAG", "レビュー", "履歴"]) {
       await click(tab);
       await p.waitForTimeout(300);
+      if (tab === "DAG") {
+        const controls = p.locator(".react-flow__controls");
+        await controls.getByRole("button", { name: "全体を表示" }).waitFor();
+        assert.deepEqual(await controls.locator("button svg").evaluateAll(
+          (icons) => icons.map((icon) => icon.getBoundingClientRect().width >= 10),
+        ), [true, true, true]);
+        await p.waitForFunction((expected) => {
+          const frame = document.querySelector(".graph").getBoundingClientRect();
+          const nodes = Array.from(document.querySelectorAll(".react-flow__node"));
+          return nodes.length === expected && nodes.every((node) => {
+            const box = node.getBoundingClientRect();
+            return box.left >= frame.left && box.right <= frame.right &&
+              box.top >= frame.top && box.bottom <= frame.bottom;
+          });
+        }, taskCount);
+      }
       assert.equal(
         await p.evaluate(() => document.documentElement.scrollWidth),
         width,

@@ -263,6 +263,21 @@ try {
     .waitFor({ timeout: 18000 });
   await button("Open DAG").click();
   await p.locator("#cell0").waitFor();
+  if (!live) {
+    const timing = p.locator("#cell0 .edit select");
+    const original = await timing.inputValue();
+    await p.selectOption("#lang", "ja");
+    assert.equal(await timing.inputValue(), original);
+    assert.equal(await timing.locator("option").first().textContent(), "今すぐ");
+    assert.equal(await p.locator("#fit").getAttribute("aria-label"), "全体を表示");
+    await p.locator("#cell0").getByRole("button", { name: "検証結果" }).click();
+    await p.locator("#auditBody").getByText("未実行", {exact:true}).waitFor();
+    await p.click("#auditClose");
+    await p.selectOption("#lang", "en");
+    assert.equal(await timing.inputValue(), original);
+    assert.equal(await timing.locator("option").first().textContent(), "Now");
+    assert.equal(await p.locator("#fit").getAttribute("aria-label"), "Fit graph");
+  }
   await p.click("#cell0 [aria-label=Quality]");
   await p.locator("#auditBody").getByText("No run yet").waitFor();
   await p.click("#auditClose");

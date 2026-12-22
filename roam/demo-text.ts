@@ -6,6 +6,7 @@ const example = new Map([
 	["Wrap long addresses", "住所の折り返しを実装"],
 	["Adjust print preview", "印刷プレビューを調整"],
 	["Test long addresses", "長い住所の回帰テスト"],
+	["Synthesize independent diagnoses", "調査結果をまとめる"],
 	[
 		"Use a consistent format for postal codes, addresses and building names.",
 		"郵便番号・住所・建物名を共通の形式にします。",

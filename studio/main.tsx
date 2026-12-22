@@ -236,6 +236,8 @@ const useStudio = () =>
 function App() {
   const ui = useCopy();
   const { page, task, selection, notice, busy, online, expanded, blank } = useUI();
+  // A translator can return an empty string while a request is pending.
+  const statusMessage = typeof notice === "function" ? notice(ui) : notice;
   const unassignedDraft = useUnassigned();
   const recovery = useRecovery();
   const outstanding = useRecord<QuickAttempt>(quickSlot);
@@ -558,9 +560,9 @@ function App() {
             {q.error.message}
           </aside>
         )}
-        {notice && (
+        {statusMessage && (
           <aside role="status">
-            {typeof notice === "function" ? notice(ui) : notice}
+            {statusMessage}
             <button
               className="right"
               title={ui("Close", "閉じる")}
@@ -1439,10 +1441,16 @@ function Timeline({ items }: { items: WorkflowJournal["events"] }) {
     </div>
   );
 }
+const narrowGraph = window.matchMedia("(max-width: 760px)");
+function observeGraphWidth(update: () => void) {
+  narrowGraph.addEventListener("change", update);
+  return () => narrowGraph.removeEventListener("change", update);
+}
 function Graph({ tasks }: { tasks: TaskState[] }) {
   const ui = useCopy();
   const { inspect } = useStudio();
   const [graph, list] = useState(true);
+  const vertical = React.useSyncExternalStore(observeGraphWidth, () => narrowGraph.matches);
   const { nodes, edges } = useMemo(() => {
     const depths = new Map<string, number>(),
       rows: number[] = [];
@@ -1463,9 +1471,9 @@ function Graph({ tasks }: { tasks: TaskState[] }) {
       rows[x] = y + 1;
       return {
         id: t.spec.id,
-        position: { x: x * 274, y: y * 155 },
-        sourcePosition: Position.Right,
-        targetPosition: Position.Left,
+        position: vertical ? { x: y * 238, y: x * 150 } : { x: x * 274, y: y * 155 },
+        sourcePosition: vertical ? Position.Bottom : Position.Right,
+        targetPosition: vertical ? Position.Top : Position.Left,
         data: {
           label: (
             <div>
@@ -1489,7 +1497,7 @@ function Graph({ tasks }: { tasks: TaskState[] }) {
         })),
       ),
     };
-  }, [tasks]);
+  }, [tasks, vertical]);
   return (
     <>
       <div className="line toolbar">
@@ -1501,7 +1509,15 @@ function Graph({ tasks }: { tasks: TaskState[] }) {
       {graph ? (
         <div className="graph">
           <ReactFlow
+            key={vertical ? "vertical" : "horizontal"}
             fitView
+            minZoom={0.25}
+            ariaLabelConfig={{
+              "controls.ariaLabel": ui("Graph controls", "グラフの操作"),
+              "controls.zoomIn.ariaLabel": ui("Zoom in", "拡大"),
+              "controls.zoomOut.ariaLabel": ui("Zoom out", "縮小"),
+              "controls.fitView.ariaLabel": ui("Fit graph", "全体を表示"),
+            }}
             nodes={nodes}
             edges={edges}
             nodesConnectable={false}

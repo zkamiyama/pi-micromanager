@@ -240,12 +240,19 @@ await check("an edited goal needs a new confirmation and identity", async (p) =>
   const goal = p.getByPlaceholder("例　請求書に配送先の住所を追加");
   const start = button(p, "計画して実行");
   const attempts = [];
-  await p.route("**/api/auto.quick.start", (route) => {
+  const release = Promise.withResolvers();
+  await p.route("**/api/auto.quick.start", async (route) => {
     attempts.push(route.request().postDataJSON());
+    await release.promise;
     return route.abort();
   });
   await goal.fill("first");
-  await start.click();
+  try {
+    await Promise.all([p.waitForRequest("**/api/auto.quick.start"), start.click()]);
+    assert.equal(await status(p).count(), 0, "No empty receipt while the request is in flight");
+  } finally {
+    release.resolve();
+  }
   await status(p).waitFor();
   await goal.fill("changed");
   p.removeAllListeners("dialog");

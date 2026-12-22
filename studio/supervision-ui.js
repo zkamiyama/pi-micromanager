@@ -1,4 +1,20 @@
 // Shares the authenticated transport and inspector with the workspace.
+Object.assign(actionLabels, {
+  "Search": "検索", "Attach search to Home": "検索結果を Home に添付",
+  "Open attempt": "試行の詳細", "Open QC": "QC を開く",
+  "Ask Home": "Home に依頼", "Ask Supervisor": "監督役に依頼",
+  "Preview alternatives": "比較案を確認", "Add step": "工程を追加",
+  "Discard step": "工程を破棄", "Preview edits": "変更内容を確認",
+  "Back to edit": "編集に戻る", "Discard preview": "変更案を破棄",
+  "Apply changes": "変更を適用", "Review DAG": "DAG を確認",
+});
+
+// Only localize known evidence labels. Leave summaries and citations verbatim.
+function evidenceHeader(row, sha) {
+  const labels = { qc: "QC", implementation: "実装", pass: "合格", fail: "不合格", inconclusive: "判定保留" };
+  const label = (key) => Object.hasOwn(labels, key) ? ui(key, labels[key]) : key;
+  return [label(row.kind), label(row.outcome), ui("attempt ", "試行 ") + row.attempt, sha].join(" · ");
+}
 function field(box, label, tag = "input", value = "", hint = "") {
   const input = element(element(box, "label", label), tag, "");
   input.value = value;
@@ -19,13 +35,13 @@ function showChecks(box, row) {
     p.className = c.verdict === "pass" ? "passText" : "notice";
   }
   if (row.counterexample)
-    element(box, "p", "Challenge · " + row.counterexample);
+    element(box, "p", ui("Challenge · ", "反例 · ") + row.counterexample);
 }
 function showExcerpt(box, excerpt) {
   for (const row of excerpt) {
     const item = element(box, "article", "");
     element(item, "b", [row.project, row.workflowId, row.taskId, row.runId].join(" / "));
-    element(item, "p", [row.kind, row.outcome, "attempt " + row.attempt, row.headSha].join(" · "));
+    element(item, "p", evidenceHeader(row, row.headSha));
     element(item, "p", row.summary);
     if (row.failures?.length) element(item, "p", row.failures.join(" · "));
     showChecks(item, row);
@@ -34,22 +50,25 @@ function showExcerpt(box, excerpt) {
 function findEvidence(initial = "") {
   $("auditRefresh").onclick = () => findEvidence(initial);
   return readAudit(
-    "Search evidence",
+    ui("Search evidence", "根拠を検索"),
     () => null,
     () => {
       const panel = element(body, "div", "", "planWork");
       element(
         panel,
         "p",
-        "Search sealed QC findings and failed checks in this workspace. This search runs locally.",
+        ui(
+          "Search sealed QC findings and failed checks in this workspace. This search runs locally.",
+          "このワークスペースの確定済みの QC 結果と、失敗したチェックを端末内で検索します。",
+        ),
       );
       const line = element(panel, "div", "", "fields");
       const query = field(
         line,
-        "Search terms",
+        ui("Search terms", "検索語"),
         "input",
         initial,
-        "Project, file, failure, task or run ID",
+        ui("Project, file, failure, task or run ID", "案件、ファイル、不具合、工程、実行 ID"),
       );
       query.oninput = () => {
         results.replaceChildren();
@@ -73,11 +92,11 @@ function findEvidence(initial = "") {
             "h3",
             rows.length
               ? more
-                ? "Latest 30 matches"
+                ? ui("Latest 30 matches", "最新の30件")
                 : rows.length === 1
-                  ? "1 match"
-                  : rows.length + " matches"
-              : "No matching sealed evidence",
+                  ? ui("1 match", "1件")
+                  : rows.length + ui(" matches", "件")
+              : ui("No matching sealed evidence", "該当する確定済みの根拠はありません"),
           );
           if (rows.length) {
             const attach = element(results, "div", "");
@@ -123,17 +142,7 @@ function findEvidence(initial = "") {
               "b",
               r.project + " / " + r.workflowId + " / " + r.taskId,
             );
-            element(
-              card,
-              "p",
-              r.kind +
-                " · " +
-                r.outcome +
-                " · attempt " +
-                r.attempt +
-                " · " +
-                r.headSha.slice(0, 12),
-            );
+            element(card, "p", evidenceHeader(r, r.headSha.slice(0, 12)));
             element(card, "div", r.summary);
             if (r.failures?.length) element(card, "p", r.failures.join(" · "));
             showChecks(card, r);
@@ -183,13 +192,13 @@ function manageDag(s) {
   if (!s) return;
   $("auditRefresh").onclick = () => manageDag(s);
   return readAudit(
-    "Manage DAG",
+    ui("Manage DAG", "DAG を管理"),
     () => api("dag.info", target(s)),
     (info) => {
       const panel = element(body, "div", "", "planWork");
       const { revision, generation } = info;
       const scope = { ...target(s), revision, generation };
-      const select = field(panel, "Workflow", "select");
+      const select = field(panel, ui("Workflow", "ワークフロー"), "select");
       for (const entry of MicromanagerRenderer.availableWorkflows(scopes, snapshot.projects))
         select.add(new Option(entry.key + " · " + entry.title, entry.key));
       select.value = s.key;
@@ -201,13 +210,13 @@ function manageDag(s) {
       element(
         panel,
         "p",
-        "Revision " +
+        ui("Revision ", "改訂 ") +
           revision +
           " · " +
-          (info.enabled ? "Scheduling on" : "Scheduling paused") +
+          (info.enabled ? ui("Scheduling on", "自動実行中") : ui("Scheduling paused", "自動実行を一時停止中")) +
           " · " +
           info.remaining +
-          " free worktrees",
+          ui(" free worktrees", "件の作業用ツリーが利用可能"),
       );
       const controls = element(panel, "div", "");
       // All editing paths share this dialog. Only the fields belonging to
@@ -266,9 +275,9 @@ function manageDag(s) {
         element(
           controls,
           "h3",
-          "Alternatives · " +
+          ui("Alternatives · ", "比較案 · ") +
             group.target +
-            (decision ? " · " + decision.id + " selected" : ""),
+            (decision ? " · " + decision.id + ui(" selected", " を選択済み") : ""),
         );
         if (decision)
           element(controls, "p", decision.source + " · " + decision.reason);
@@ -282,7 +291,7 @@ function manageDag(s) {
             () => manual({kind: "cancel_comparison", target: group.target, reason}));
         }
         const grid = element(controls, "div", "", "variants");
-        const reason = decision ? null : field(controls, "Selection reason", "textarea");
+        const reason = decision ? null : field(controls, ui("Selection reason", "選択理由"), "textarea");
         if (reason) watchLength(reason, 750);
         for (const candidate of group.candidates) {
           const card = element(grid, "article", "");
@@ -294,25 +303,25 @@ function manageDag(s) {
             card,
             "p",
             attempts +
-              (attempts === 1 ? " attempt" : " attempts") +
+              ui(attempts === 1 ? " attempt" : " attempts", "回試行") +
               (qc
                 ? " · QC " + qc.verdict + " · " + qc.headSha.slice(0, 12)
                 : ""),
           );
           if (candidate.verified)
-            element(card, "div", "Verified tests and QC", "passText");
+            element(card, "div", ui("Verified tests and QC", "テストと QC に合格"), "passText");
           const { requests, estimatedUsd } = candidate.usage;
           element(
             card,
             "p",
             (requests === null
-              ? "Unknown usage"
-              : requests +
-                (requests === 1 ? " model request" : " model requests")) +
+              ? ui("Unknown usage", "利用量不明")
+              : ui(requests + (requests === 1 ? " model request" : " model requests"),
+                   "モデル呼び出し " + requests + "回")) +
               " · " +
               (estimatedUsd === null
-                ? "Price unavailable"
-                : "Est. $" + estimatedUsd.toFixed(4)),
+                ? ui("Price unavailable", "料金不明")
+                : ui("Est. $", "概算 $") + estimatedUsd.toFixed(4)),
           );
           if (summary) element(card, "div", summary);
           showChecks(card, candidate);
@@ -325,7 +334,7 @@ function manageDag(s) {
           else {
             const choose = action(
               card,
-              "Select " + id,
+              ui("Select " + id, id + " を選択"),
               () =>
                 manual({
                   kind: "adopt",
@@ -373,7 +382,7 @@ function manageDag(s) {
       }
       const steps = section(
         controls,
-        "Current steps · " + info.tasks.length,
+        ui("Current steps · ", "現在の工程 · ") + info.tasks.length,
         true,
       );
       for (const t of info.tasks)
@@ -383,31 +392,34 @@ function manageDag(s) {
           t.title +
             " · " +
             t.status +
-            (t.after.length ? "\nAfter " + t.after.join(", ") : "") +
+            (t.after.length ? ui("\nAfter ", "\n前提工程 ") + t.after.join(", ") : "") +
             "\n" +
-            (t.blocked || "Editable"),
+            (t.blocked || ui("Editable", "編集可能")),
           t.blocked ? "" : "pass",
         );
       if (!info.barrier) {
-        const ask = section(controls, "Ask for a change", true);
+        const ask = section(controls, ui("Ask for a change", "変更を依頼"), true);
         const text = field(
           ask,
-          "Request",
+          ui("Request", "依頼内容"),
           "textarea",
           "",
-          "Split a step, adjust dependencies or compare approaches…",
+          ui("Split a step, adjust dependencies or compare approaches…", "工程の分割、依存関係の調整、複数案の比較など…"),
         );
         const query = field(
           ask,
-          "Search across projects (optional)",
+          ui("Search across projects (optional)", "案件を横断して検索（任意）"),
           "input",
           "",
-          "Include up to six matching evidence summaries",
+          ui("Include up to six matching evidence summaries", "該当する根拠の要約を最大6件添付"),
         );
         element(
           ask,
           "p",
-          "The selected provider receives this request, DAG details and requested evidence. Calls may incur charges. Review the result before applying it.",
+          ui(
+            "The selected provider receives this request, DAG details and requested evidence. Calls may incur charges. Review the result before applying it.",
+            "依頼内容、DAG の詳細、指定した根拠を選択中のプロバイダーに送ります。料金がかかる場合があります。変更案を確認してから適用してください。",
+          ),
         );
         const review = action(ask, ui("Preview evidence", "根拠をプレビュー"), async () => {
           const q = query.value.trim();
@@ -471,24 +483,24 @@ function manageDag(s) {
             (info.homePlanner ||
               snapshot.homePlanner ||
               modelLabel(info.planner)) +
-            "   /   Supervisor · " +
+            ui("   /   Supervisor · ", "   /   監督役 · ") +
             (info.supervisor
               ? modelLabel(info.supervisor)
-              : "Off for this workflow"),
+              : ui("Off for this workflow", "このワークフローでは無効")),
         );
         if (editable.length && info.remaining > 0) {
-          const compare = section(controls, "Start parallel alternatives");
-          const task = field(compare, "Unstarted step", "select");
+          const compare = section(controls, ui("Start parallel alternatives", "複数の案を並行して比較"));
+          const task = field(compare, ui("Unstarted step", "未着手の工程"), "select");
           for (const t of editable)
             task.add(new Option(t.id + " · " + t.title, t.id));
           const approaches = field(
             compare,
-            "Approaches · one per line",
+            ui("Approaches · one per line", "比較する案（1行に1件）"),
             "textarea",
             "",
-            "First approach\nSecond approach",
+            ui("First approach\nSecond approach", "案1\n案2"),
           );
-          const reason = field(compare, "Comparison reason", "textarea");
+          const reason = field(compare, ui("Comparison reason", "比較の理由"), "textarea");
           watchLength(reason, 750);
           const explanation = element(compare, "p", "", "notice");
           explanation.setAttribute("role", "status");
@@ -519,7 +531,7 @@ function manageDag(s) {
           validateComparison();
         }
         manualEditor(
-          section(controls, "Edit steps manually"),
+          section(controls, ui("Edit steps manually", "工程を手動で編集")),
           editable,
           manual,
           info,
@@ -529,23 +541,23 @@ function manageDag(s) {
       if (info.changes.length) {
         const history = section(
           controls,
-          "Change history · " + info.changes.length,
+          ui("Change history · ", "変更履歴 · ") + info.changes.length,
         );
         for (const c of [...info.changes].reverse()) {
           const entry = section(
             history,
-            "Revision " + c.revision + " · " + c.source + " · " + c.reason,
+            ui("Revision ", "改訂 ") + c.revision + " · " + c.source + " · " + c.reason,
           );
           for (const side of ["before", "after"])
             for (const t of c[side])
               fact(
                 entry,
-                side,
+                side === "before" ? ui("before", "変更前") : ui("after", "変更後"),
                 t.id +
                   " · " +
                   t.title +
-                  "\nAfter " +
-                  (t.dependsOn.map((d) => d.taskId).join(", ") || "none"),
+                  ui("\nAfter ", "\n前提工程 ") +
+                  (t.dependsOn.map((d) => d.taskId).join(", ") || ui("none", "なし")),
               );
         }
       }
@@ -561,7 +573,10 @@ function manualEditor(box, editable, preview, info) {
   element(
     box,
     "p",
-    "List prerequisite IDs separated by commas. To split a step, remove it, add its replacements and update the affected dependencies together.",
+    ui(
+      "List prerequisite IDs separated by commas. To split a step, remove it, add its replacements and update the affected dependencies together.",
+      "前提工程の ID は半角カンマで区切ります。工程を分割するには、元の工程を削除し、代わりの工程を追加して、関連する依存関係も一緒に更新してください。",
+    ),
   );
   const ids = (input) =>
     input.value
@@ -570,10 +585,10 @@ function manualEditor(box, editable, preview, info) {
       .filter(Boolean);
   const existing = editable.map((t) => {
     const line = element(box, "div", "", "fields");
-    const after = field(line, t.id + " · after", "input", t.after.join(", "));
-    const keep = field(line, t.id + " · action", "select");
-    keep.add(new Option("Keep", "keep"));
-    keep.add(new Option("Remove", "remove"));
+    const after = field(line, t.id + ui(" · after", " · 前提工程"), "input", t.after.join(", "));
+    const keep = field(line, t.id + ui(" · action", " · 操作"), "select");
+    keep.add(new Option(ui("Keep", "維持"), "keep"));
+    keep.add(new Option(ui("Remove", "削除"), "remove"));
     keep.onchange = () => {
       after.disabled = keep.value === "remove";
     };
@@ -585,13 +600,13 @@ function manualEditor(box, editable, preview, info) {
   const add = action(box, "Add step", () => {
     const card = element(additions, "article", "");
     const row = element(card, "div", "", "fields");
-    const id = field(row, "New ID", "input", "", "lowercase-id"),
-      title = field(row, "Title", "textarea"),
-      after = field(row, "After IDs");
-    const requirements = field(card, "Requirements", "textarea"),
-      constraints = field(card, "Constraints", "textarea"),
-      nonGoals = field(card, "Out of scope", "textarea"),
-      criteria = field(card, "Criteria · 2–6 lines", "textarea");
+    const id = field(row, ui("New ID", "新しい工程 ID"), "input", "", "lowercase-id"),
+      title = field(row, ui("Title", "タイトル"), "textarea"),
+      after = field(row, ui("After IDs", "前提工程の ID"));
+    const requirements = field(card, ui("Requirements", "要件"), "textarea"),
+      constraints = field(card, ui("Constraints", "制約"), "textarea"),
+      nonGoals = field(card, ui("Out of scope", "対象外"), "textarea"),
+      criteria = field(card, ui("Criteria · 2–6 lines", "受入条件（2〜6行）"), "textarea");
     const warning = element(row, "small", "");
     warning.id = "id-warning-" + ++serial;
     warning.setAttribute("role", "status");
@@ -621,7 +636,7 @@ function manualEditor(box, editable, preview, info) {
     updatePreview();
     id.focus();
   });
-  const reason = field(box, "Reason for change", "textarea");
+  const reason = field(box, ui("Reason for change", "変更理由"), "textarea");
   watchLength(reason, 750, false, true);
   const status = element(box, "p", "", "notice");
   status.setAttribute("role", "status");
@@ -677,22 +692,28 @@ function manualEditor(box, editable, preview, info) {
 
 function renderChange(view, result, s, back, original = [], editor) {
   const { change, contest, ticket } = result;
-  element(view, "h3", "Review changes · " + change.source);
+  element(view, "h3", ui("Review changes · ", "変更内容を確認 · ") + change.source);
   element(view, "p", change.reason);
   if (contest) {
     if (contest.winner) {
       const w = contest.winner;
-      fact(view, "Adopt", w.id + " · " + w.runId + "\n" + w.headSha, "pass");
+      fact(view, ui("Adopt", "採用"), w.id + " · " + w.runId + "\n" + w.headSha, "pass");
       element(
         view,
         "p",
-        "Only the selected commit can reach dependent steps. Git integration retains its own approval.",
+        ui(
+          "Only the selected commit can reach dependent steps. Git integration retains its own approval.",
+          "後続の工程には選択したコミットだけを引き継ぎます。Git への統合には別途承認が必要です。",
+        ),
       );
     } else {
       element(
         view,
         "p",
-        "Each approach uses a separate worktree with the same requirements and independent QC. Two writers can run at once. Extra calls may incur charges.",
+        ui(
+          "Each approach uses a separate worktree with the same requirements and independent QC. Two writers can run at once. Extra calls may incur charges.",
+          "各案を同じ要件で別々の作業用ツリーに実装し、個別に QC を行います。実装は2件まで並行できます。追加の呼び出しには料金がかかる場合があります。",
+        ),
         "notice",
       );
       for (const c of contest.candidates) fact(view, c.id, c.approach);
@@ -702,24 +723,24 @@ function renderChange(view, result, s, back, original = [], editor) {
     (x) => !change.after.some((y) => y.id === x.id),
   )) {
     const card = element(view, "article", "", "removed");
-    element(card, "b", "Remove · " + old.id + " · " + old.title);
+    element(card, "b", ui("Remove · ", "削除 · ") + old.id + " · " + old.title);
     element(card, "p", old.description);
   }
   for (const spec of change.after) {
     const old = change.before.find((x) => x.id === spec.id);
     const deps = (t) =>
       t.dependsOn.map((d) => d.taskId + " (" + d.gate + ")").join(", ") ||
-      "none";
+      ui("none", "なし");
     const card = element(view, "article", "", "edited");
     element(
       card,
       "b",
-      (old ? "Keep" : "Add") + " · " + spec.id + " · " + spec.title,
+      (old ? ui("Keep", "維持") : ui("Add", "追加")) + " · " + spec.id + " · " + spec.title,
     );
     element(
       card,
       "p",
-      "Depends on · " +
+      ui("Depends on · ", "前提工程 · ") +
         (old && deps(old) !== deps(spec) ? deps(old) + " → " : "") +
         deps(spec),
     );
@@ -741,8 +762,8 @@ function renderChange(view, result, s, back, original = [], editor) {
     bar,
     "p",
     result.enabled
-      ? "Scheduling will continue under the current profile. Check new approval requests."
-      : "Scheduling will remain paused. You can resume from Home.",
+      ? ui("Scheduling will continue under the current profile. Check new approval requests.", "現在の設定で自動実行を続けます。新しい承認依頼を確認してください。")
+      : ui("Scheduling will remain paused. You can resume from Home.", "自動実行は一時停止のままです。Home から再開できます。"),
   );
   const leave = action(bar, back ? "Back to edit" : "Discard preview", () => {
     if (back) back();
@@ -777,11 +798,11 @@ function renderChange(view, result, s, back, original = [], editor) {
       view.replaceChildren();
       const receipt = fact(
         view,
-        "Saved",
-        "Revision " +
+        ui("Saved", "保存済み"),
+        ui("Revision ", "改訂 ") +
           saved.revision +
           " · " +
-          (saved.enabled ? "Scheduling on" : "Scheduling paused"),
+          (saved.enabled ? ui("Scheduling on", "自動実行中") : ui("Scheduling paused", "自動実行を一時停止中")),
         "pass",
       );
       receipt.setAttribute("role", "status");

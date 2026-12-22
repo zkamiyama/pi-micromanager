@@ -100,6 +100,12 @@ function permissionCopy(s, p) {
       question: "この案の診断を終了しますか？",
       advice: "この案は試行回数の上限に達しました。診断を終了しても結果は残ります。続けるには、検証に合格した別の案を選んでください。",
     };
+  if (p.kind === "complete" && p.question === "All selected steps passed verification and independent QC.")
+    return {
+      question: "すべての対象工程が検証と独立した QC に合格しました。",
+      advice: p.advice === "These are local results. Review the commits before publishing."
+        ? "結果はローカルに保存されています。公開前にコミットを確認してください。" : p.advice,
+    };
   if (p.approval) {
     const commit = p.approval.action === "git.commit";
     const question = commit
@@ -315,6 +321,14 @@ function routeHomeChoice(text, hasAttachment = false) {
   });
   return true;
 }
+// Keep the label separate from the editor so changing language preserves typed replies.
+function homeField(body, en, ja) {
+  const input = field(body, en, "textarea");
+  const label = document.createElement("span");
+  label.textContent = en;
+  input.parentElement.firstChild.replaceWith(localize(label, ja));
+  return localize(input, ja, "ariaLabel");
+}
 function homeReply(row) {
   const { s, post, body } = row;
   const sectionBox = element(body, "div", "", "reply");
@@ -515,7 +529,10 @@ function homeCard(s, post) {
         element(
           card,
           "div",
-          c.headSha.slice(0, 12) + " · " + c.attempts + " attempt(s)",
+          c.headSha.slice(0, 12) + " · " + ui(
+            c.attempts + (c.attempts === 1 ? " attempt" : " attempts"),
+            "試行 " + c.attempts + " 回",
+          ),
         );
       if (c.summary) card.append(richMessage(c.summary, s.project));
       showChecks(card, c);
@@ -526,7 +543,7 @@ function homeCard(s, post) {
         );
     }
     if (post.options.length) {
-      row.reason = field(body, "Why choose this implementation?", "textarea");
+      row.reason = homeField(body, "Why choose this implementation?", "この実装を選ぶ理由");
       row.validReason = watchLength(row.reason, 750);
     }
   }
@@ -549,7 +566,8 @@ function homeCard(s, post) {
   if(post.kind==="clarification"){
     for(const criterion of post.criteria??[])if(criterion)element(body,"p",criterion);
     localize(element(body,"small","The answer goes to this step and its subsequent implementation and QC runs. Do not enter credentials. Use model settings for sign-in."), "回答はこの工程と、その後の実装と QC に送られます。認証情報は入力せず、モデル設定からログインしてください。");
-    row.input=field(body,"Clarify "+s.key+" · "+post.taskId,"textarea");
+    const address = s.key + " · " + post.taskId;
+    row.input = homeField(body, "Clarify " + address, "質問に回答 · " + address);
     row.fitsAnswer=watchLength(row.input, 700);
     if (post.previousAnswer) {
       const review = action(buttons, "Review previous answer", () => {
@@ -667,11 +685,11 @@ function renderHomeUpdates() {
         if (post.brief) updateAdvice(row.advice, post.brief, post.options, s);
         else if (post.unavailable)
           row.advice.textContent =
-            "Home advice unavailable. The verified choices remain available.";
+            ui("Home advice unavailable. The verified choices remain available.", "Home の助言を取得できません。確認済みの選択肢は引き続き使えます。");
         const review = post.id + "/" + post.adviceId;
         if (post.automatic && !homeSeen.has(review)) {
           homeSeen.add(review);
-          row.advice.textContent = "Home is reviewing this update…";
+          row.advice.textContent = ui("Home is reviewing this update…", "Home が変更内容を確認中…");
           api("home.brief", { ...target(s), id: post.id })
             .then((r) => {
               if (row.post.adviceId === post.adviceId && r.message)
@@ -680,7 +698,7 @@ function renderHomeUpdates() {
             .catch(() => {
               if (row.post.adviceId !== post.adviceId || row.post.brief) return;
               row.advice.textContent =
-                "Home advice unavailable. Review the local choices.";
+                ui("Home advice unavailable. Review the local choices.", "Home の助言を取得できません。画面の選択肢を確認してください。");
             });
         }
       }
@@ -691,7 +709,8 @@ function renderHomeUpdates() {
   for (const row of pending) {
     row.matches = pending.filter(r => r.post.question === row.post.question);
     row.group.hidden = row.matches.length < 2;
-    row.group.textContent = "Review shared answer (" + row.matches.length + " steps)";
+    row.group.textContent = ui("Review shared answer (" + row.matches.length + " steps)",
+      row.matches.length + " 工程への一括回答を確認");
   }
   for (const [batch, group] of batches) {
     const home = group[0].data.home;
@@ -700,24 +719,15 @@ function renderHomeUpdates() {
     live.add(id);
     if (!homeRows.has(id)) {
       const body = hubMessage(home.request || "Batch " + batch);
-      element(
-        body,
-        "b",
-        "All " +
-          home.total +
-          " assignments passed verification and independent QC.",
-      );
+      localize(element(body, "b", "All " + home.total + " assignments passed verification and independent QC."),
+        "全 " + home.total + " 件が検証と独立した QC に合格しました。");
       element(
         body,
         "p",
         group.map((s) => s.key + " · " + s.data.home.goal).join("\n"),
       );
-      element(
-        body,
-        "small",
-        "Local results only. Review the selected commits before publishing.",
-        "muted",
-      );
+      localize(element(body, "small", "Local results only. Review the selected commits before publishing.", "muted"),
+        "結果はローカルに保存されています。公開前に対象コミットを確認してください。");
       homeRows.set(id, { body, post: { options: [] } });
     }
   }

@@ -518,6 +518,13 @@ pre {
 .graph h4 {
   margin: 8px 0;
 }
+/* The app's button padding otherwise consumes the entire React Flow icon. */
+.graph .react-flow__controls-button {
+  width: 34px;
+  height: 34px;
+  padding: 5px;
+  border-radius: 0;
+}
 .react-flow__node-default {
   border: 1px solid #aca5d3 !important;
   border-radius: 10px !important;

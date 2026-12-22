@@ -196,7 +196,7 @@ function show(t, d, buttons = []) {
 function links(j) {
   return [
     [
-      "Node list",
+      ui("Node list", "ノード一覧"),
       () => {
         go(0, j);
         $("tasks")
@@ -204,8 +204,8 @@ function links(j) {
           ?.scrollIntoView({ block: "nearest" });
       },
     ],
-    ["Open node", () => go(1, j)],
-    ...(j === 0 ? [["Review", () => go(3)]] : []),
+    [ui("Open node", "ノードを開く"), () => go(1, j)],
+    ...(j === 0 ? [[ui("Review", "レビュー"), () => go(3)]] : []),
   ];
 }
 function detail(j) {
@@ -265,6 +265,8 @@ function rows() {
       })
       .join("") +
     "</div>";
+  const headers = ["ID", "担当", "役割", "ノード", "状態", "更新", "試行"];
+  $("workspace").querySelectorAll(".cols span").forEach((el, i) => localize(el, headers[i]));
 }
 function feed(keep = false) {
   const el = $("events"),
@@ -302,7 +304,7 @@ function feed(keep = false) {
             (d ? d + "s" : "—") +
             "</small></span></button>",
       )
-      .join("") || '<div class="empty">No matching events</div>';
+      .join("") || '<div class="empty">' + ui("No matching events", "該当する履歴はありません") + '</div>';
   el.scrollTop = hold ? old : el.scrollHeight;
   highlight();
 }
@@ -358,7 +360,7 @@ function miniLine(j, m) {
     "</time><span>" +
     (m.tool ? '<span class="tool">' + icon(m.tool, 12) + "</span>" : "") +
     (m.who !== j
-      ? "<strong>" + (m.who < 0 ? "You" : names[m.who]) + "</strong>"
+      ? "<strong>" + (m.who < 0 ? ui("You", "あなた") : names[m.who]) + "</strong>"
       : "") +
     esc(m.text) +
     "</span></div>"
@@ -372,9 +374,9 @@ function message(m) {
     '">' +
     (i < 0 ? icon("user-round", 19) : agent(i)) +
     '<div><div class="flex"><b>' +
-    (i < 0 ? "You" : names[i]) +
+    (i < 0 ? ui("You", "あなた") : names[i]) +
     '</b><span class="muted">' +
-    (i < 0 ? "Owner" : roles[i]) +
+    (i < 0 ? ui("Owner", "オーナー") : roles[i]) +
     "</span><time>" +
     m.at +
     "</time></div><p>" +
@@ -388,7 +390,7 @@ function notifyMini(j) {
   const b = $("unread" + j);
   if (b) {
     b.hidden = !unseen[j];
-    b.textContent = "↓ new " + (unseen[j] || 0);
+    b.textContent = ui("↓ new ", "↓ 新着 ") + (unseen[j] || 0);
   }
 }
 function follow(j) {
@@ -403,7 +405,7 @@ function motion() {
     $("motion").innerHTML = icon(playing ? "pause" : "play", 13);
     $("motion").classList.toggle("off", !playing);
     $("motion").hidden = !!active.data.declinedStep;
-    $("editDag").textContent = active.data.declinedStep ? reviewPlanLabel() : "Edit DAG";
+    $("editDag").textContent = active.data.declinedStep ? reviewPlanLabel() : ui("Edit DAG", "DAG を編集");
     $("motion").setAttribute("aria-label", scheduleVerb(playing));
     const change = active.scheduling;
     $("motion").disabled = !!change || !canToggle(active.data) || !!active.data.declinedStep;
@@ -534,7 +536,7 @@ function node(j) {
     names[a] +
     '" placeholder="Message ' +
     names[a] +
-    '"></textarea><select aria-label="Timing"><option>Now</option><option>Next</option></select><button type="submit" aria-label="Send to ' +
+    '"></textarea><select aria-label="Timing"><option value="Now">Now</option><option value="Next">Next</option></select><button type="submit" aria-label="Send to ' +
     names[a] +
     '">' +
     icon("arrow-up") +
@@ -555,7 +557,7 @@ function neighbors(j) {
   return (
     (prev.length ? "← " + prev.map((n) => link(n, "prev")).join("") : "") +
       (next.length ? " → " + next.map((n) => link(n, "next")).join("") : "") ||
-    "No dependencies"
+    ui("No dependencies", "依存関係なし")
   );
 }
 function saveScroll() {
@@ -588,6 +590,7 @@ function graph() {
     drawn.map(node).join("") +
     "</div></div>";
   const g = $("graph");
+  graphLabels($("workspace"));
   const manage = action(g.previousElementSibling, "Edit DAG", () =>
     manageDag(active),
   );
@@ -1292,9 +1295,13 @@ function full(j) {
     '</button></div><div class="list" id="focusLog"></div><button class="purple" id="focusMore" hidden>↓ New messages</button>' +
     '<form id="focusCompose"><textarea id="focusInput" rows="3" placeholder="Message ' +
     names[a] +
-    '…" aria-label="Message"></textarea><div class="flex"><select id="focusTiming" aria-label="Timing"><option>Now</option><option>Next</option></select><small id="focusDraft" role="status"></small><span class="grow"></span><small class="key">Shift + Enter ↵</small><button class="primary" id="focusSend">' +
+    '…" aria-label="Message"></textarea><div class="flex"><select id="focusTiming" aria-label="Timing"><option value="Now">Now</option><option value="Next">Next</option></select><small id="focusDraft" role="status"></small><span class="grow"></span><small class="key">Shift + Enter ↵</small><button class="primary" id="focusSend">' +
     icon("send-horizontal") +
-    " Send</button></div></form></section>";
+    ' <span>Send</span></button></div></form></section>';
+  graphLabels(overlay);
+  localize($("focusSearch"), "会話内を検索", "placeholder");
+  localize($("focusMore"), "↓ 新着メッセージ");
+  localize($("focusSend").querySelector("span"), "送信");
   $("focusPick").replaceChildren(
     ...drawn.map(
       (k) => new Option(id(k) + " · " + names[k] + " / " + jobs[k], k),
@@ -1673,15 +1680,46 @@ function localize(el, ja, property = "textContent") {
   update();
   return el;
 }
+// Bind labels when the graph is drawn so a language change never rebuilds
+// a live composer or changes the value of its delivery timing.
+const graphControlLabels = new Map(Object.entries({
+  "Free layout": "自由配置", "Grid layout": "整列", "Reset layout": "配置をリセット",
+  "Zoom in": "拡大", "Zoom out": "縮小", "Fit graph": "全体を表示", Activity: "操作履歴",
+  "Select or move node": "ノードを選択または移動", Quality: "検証結果", "Maximize node": "ノードを最大化",
+  "Expand conversation": "会話を広げる", Timing: "送信タイミング", "Restore node": "元の大きさに戻す",
+  Node: "ノード", Find: "検索", Latest: "最新のメッセージ", Search: "検索語",
+  Previous: "前の結果", Next: "次の結果", "Close search": "検索を閉じる", Message: "メッセージ",
+}));
+function graphLabels(root) {
+  for (const el of root.querySelectorAll("[aria-label]")) {
+    const label = el.getAttribute("aria-label");
+    const ja = graphControlLabels.get(label);
+    if (ja) localize(el, ja, "ariaLabel");
+    else if (label.startsWith("Message Agent ")) localize(el, label.slice(8) + " に指示", "ariaLabel");
+    else if (label.startsWith("Send to Agent ")) localize(el, label.slice(8) + " に送信", "ariaLabel");
+    else if (label.startsWith("Expand Agent ")) localize(el, label.slice(7) + " の会話を広げる", "ariaLabel");
+    else if (label.endsWith(" log")) localize(el, label.slice(0, -4) + " の履歴", "ariaLabel");
+  }
+  for (const el of root.querySelectorAll("textarea[placeholder]"))
+    localize(el, el.placeholder.replace(/^Message /, "").replace(/…$/, "") + " に指示", "placeholder");
+  for (const select of root.querySelectorAll(".edit select, #focusTiming")) {
+    localize(select.options[0], "今すぐ");
+    localize(select.options[1], "次回");
+  }
+}
 const workspaceTitle = () => ui("Workspace · Micromanager Studio", "ワークスペース · Micromanager Studio");
 function applyLanguage() {
   if (activeHome()) document.title = workspaceTitle();
+  if (!current) $("hubContext").textContent = ui("All projects", "すべての案件");
   document.documentElement.lang = $("lang").value;
   for (const el of document.querySelectorAll("[data-studio-label]"))
     for (const update of translatedNodes.get(el) ?? []) update();
   renderInbox();
 }
 for (const [selector, ja] of Object.entries({
+  "#filter option:first-child": "全イベント", "#filter option:last-child": "重要のみ",
+  ".feed .cols span:first-child": "時刻", ".feed .cols span:nth-child(3)": "担当",
+  ".feed .cols span.num": "所要時間",
   "#draftLabel": "下書き", "#draftTitle": "ワークスペースの下書き",
   "#draftDialog > p:first-of-type": "Home への依頼、ノードへのメッセージ、実行前の計画をこの端末に保存できます。オーナー権限のある人は誰でも読めるため、機密情報は入力しないでください。",
   "#draftDialog > p.muted": "メッセージは元の案件やノードに復元されます。送信や実行は自動で行われません。開始前に現在の設定を確認してください。",
@@ -1689,7 +1727,7 @@ for (const [selector, ja] of Object.entries({
   "#draftDays option[value='1']": "1日", "#draftDays option[value='7']": "7日",
   "#draftDays option[value='30']": "30日",
   "#manual": "手動作成", "#hubForm .type": "送信先の案件", "#inbox .head b": "受信箱（全案件）",
-  "#piTitle": "モデルとアカウント", "#piModels": "担当別のモデル", "#piAccounts": "Pi アカウント",
+  "#piTitle": "モデルとアカウント", "#piModels": "役割別モデル", "#piAccounts": "Pi アカウント",
   "#piReset": "設定をリセット", "#piSave": "モデルを保存", "#piOAuth": "プロバイダーにログイン",
   "#piStoreKey": "キーを保存", "#piCancel": "ログインを中止", "#piContinue": "続ける",
   "#piBrowse summary": "利用可能な Pi モデルを探す", "#piUse": "アカウントを表示",
@@ -1705,12 +1743,19 @@ for (const [id, ja] of Object.entries({
   label.textContent = text.textContent;
   text.replaceWith(localize(label, ja));
 }
+localize(document.querySelector(".feed .cols .flex span"), "操作履歴");
 localize($("diagnostics"), "診断", "title");
 localize(hubInput, "相談や依頼を入力。改行は Shift + Enter", "placeholder");
 localize($("piFind"), "モデル名", "placeholder");
 for (const [selector, label] of Object.entries({
   "#hubChat": "Home の会話", "#diagnostics": "診断", "#manageDag": "DAG を管理",
   "#drafts": "下書き", "#draftClose": "下書きを閉じる", "#revisions": "品質履歴",
+  "#home": "ワークスペース", "#task": "タスク", "#focusView": "ノードの詳細",
+  "#pick": "エージェント", "#filter": "履歴の絞り込み", "#size": "表示密度",
+  "#panel": "操作履歴", "#closeFeed": "履歴を閉じる", "#pending": "承認待ち",
+  "#tabs button:first-child": "ノード一覧", "#tabs button:nth-child(3)": "レビュー",
+  "#mobile": "操作履歴", 'button[data-action="closeDialog()"]': "閉じる",
+  "#piEntry": "workspace.json に追加するモデル設定",
   "#lang": "表示言語", "#project": "案件", "#hubInput": "相談・依頼", "#hubForm .primary": "送信",
   "#piSettings": "モデルとアカウント", "#piClose": "設定を閉じる", "#manual": "手動作成",
   "#toggleInbox": "受信箱（全案件）", "#closeInbox": "会話に戻る",
@@ -1718,10 +1763,10 @@ for (const [selector, label] of Object.entries({
 document.documentElement.lang = $("lang").value;
 $("lang").addEventListener("change", applyLanguage);
 const actionLabels = {
-  "Review plan": "計画を確認", "Retry save": "保存を再試行", "Delete": "削除",
+  "Edit DAG": "DAG を編集", "Review plan": "計画を確認", "Retry save": "保存を再試行", "Delete": "削除",
   "Start": "作業を開始", "Cancel": "キャンセル", "Reply to Home": "Home に質問",
   "Inspect step": "工程を確認", "View graph": "作業グラフを見る", "Open DAG": "作業グラフを開く",
-  "Close reply": "返信を閉じる",
+  "Close reply": "返信を閉じる", "Read QC": "QC を確認", "Search across projects": "案件を横断検索",
   "Send reply": "返信を送る", "Ask Home to revise DAG": "Home に計画の修正を依頼",
   "Ask Supervisor to revise DAG": "監督役に計画の修正を依頼",
 };
@@ -2018,7 +2063,7 @@ function review() {
   el.className = "review";
   el.replaceChildren();
   for (const a of pending(active.data)) approval(el, active, a);
-  if (!el.children.length) packet(el, active.project, "No pending approvals");
+  if (!el.children.length) packet(el, active.project, ui("No pending approvals", "承認待ちはありません"));
 }
 function displayStatus(t) {
   if (t.starting) return ui("Starting workflow…", "起動準備中…");
@@ -2413,7 +2458,7 @@ function syncGraph(fresh) {
           coords[j] = c[j];
     } catch {}
     $("pick").replaceChildren(
-      new Option("All agents", -1),
+      localize(new Option("All agents", -1), "すべての担当"),
       ...jobs.map((_, j) => new Option(names[j], j)),
     );
     go(2, 0);
@@ -3157,7 +3202,7 @@ function renderDrafts() {
       : kind === "home"
         ? "Home · " + (id || ui("All projects", "すべての案件"))
         : key.slice(5).replaceAll("/", " · ");
-    const row = packet(list, label, new Date(d.at).toLocaleString());
+    const row = packet(list, label, new Date(d.at).toLocaleString(ui("en-US", "ja-JP")));
     if (value)
       element(
         row,
@@ -3451,7 +3496,7 @@ function choices() {
     ...snapshot.projects.map((p) => new Option(p.id, p.id)),
   );
   $("project").value = current;
-  $("hubContext").textContent = current || "All projects";
+  $("hubContext").textContent = current || ui("All projects", "すべての案件");
   const list = MicromanagerRenderer.availableWorkflows(scopes, snapshot.projects, current);
   $("task").replaceChildren(
     ...list.map((s) => new Option(s.title + " · " + s.code, s.code)),
@@ -4614,6 +4659,9 @@ function modelLabel(m) {
 }
 const failures = (n) => n + (n === 1 ? " failure" : " failures");
 function recoveryLimit(attempts, supervisorAfter) {
+  if ($("lang").value === "ja")
+    return "工程ごとに最大 " + attempts + " 回試行します。追加の呼び出しには料金がかかる場合があります。" +
+      (attempts <= supervisorAfter ? "試行上限に達すると、助言を受けても再試行できません。" : "");
   return (
     "Up to " +
     attempts +
@@ -4627,6 +4675,14 @@ function recoveryLimit(attempts, supervisorAfter) {
 function recoveryText(p) {
   if (!p.recovery) return "";
   const { architectAfter = 3, supervisorAfter = 5, supervisor, cascade } = p.recovery;
+  if ($("lang").value === "ja") {
+    const architect = "失敗 " + architectAfter + " 回で設計役に相談 · " + modelLabel(p.models.architect);
+    if (cascade) return architect + "\n独立した監査の順序 · " + cascade.map(modelLabel).join(" → ") +
+      "\n" + (architectAfter + cascade.length + 1) + " 回失敗するとオーナーに確認します。試行上限は通算 " +
+      p.maxAttempts + " 回です。監査には料金がかかる場合があります。\n進捗が止まった場合の DAG 監督 · " + modelLabel(supervisor);
+    return architect + "\n失敗 " + supervisorAfter + " 回または引き継ぎの停滞時に DAG 監督が確認 · " +
+      modelLabel(supervisor) + "\n" + recoveryLimit(p.maxAttempts, supervisorAfter);
+  }
   if(cascade) return "Architect after " + failures(architectAfter) + " · " + modelLabel(p.models.architect) +
     "\nIndependent audits · " + cascade.map(modelLabel).join(" → ") +
     "\nOwner review after " + (architectAfter + cascade.length + 1) + " unsuccessful attempts. Lifetime limit " + p.maxAttempts +
@@ -4646,7 +4702,7 @@ function recoveryText(p) {
 }
 function profileText(p) {
   return (
-    "Dev " +
+    ui("Dev ", "実装 ") +
     modelLabel(p.models.implementer) +
     "    QC " +
     modelLabel(p.models.qc) +
@@ -4684,7 +4740,7 @@ async function readAudit(title, load, display) {
   hideTip();
   $("auditTitle").textContent = title;
   picker.hidden = true;
-  body.textContent = "Loading…";
+  body.textContent = ui("Loading…", "読み込み中…");
   if (!audit.open) audit.showModal();
   try {
     const value = await load();
@@ -4695,42 +4751,45 @@ async function readAudit(title, load, display) {
     if (auditEpoch === epoch) body.textContent = e.message;
   }
 }
+localize(picker, "試行", "ariaLabel");
+localize($("auditRefresh"), "更新", "ariaLabel");
+localize($("auditClose"), "閉じる", "ariaLabel");
 function recoveryPanel(s, spec, v, reload) {
   const history = v.recoveryHistory ?? [];
   if (!history.length && !v.recovery) return;
   const panel = section(
     body,
-    "Recovery · " + history.length + " recent events",
+    ui("Recovery · " + history.length + " recent events", "復旧 · 直近 " + history.length + "件"),
     history.length > 0,
   );
-  if (v.recovery) fact(panel, "Policy", recoveryText(v));
+  if (v.recovery) fact(panel, ui("Policy", "復旧方針"), recoveryText(v));
   const outcomes = v.recoveryOutcomes;
   if (outcomes?.intervened) {
-    const group = section(panel, "Workflow outcomes after intervention");
+    const group = section(panel, ui("Workflow outcomes after intervention", "介入後の結果"));
     fact(
       group,
-      "Steps",
+      ui("Steps", "工程"),
       [
-        outcomes.intervened + " with intervention",
-        outcomes.verifiedPassed + " later passed verified QC",
-        outcomes.held + " held",
-        outcomes.needsHuman + " need review",
-        outcomes.pending + " pending",
-        outcomes.unknown + " unknown",
+        ui(outcomes.intervened + " with intervention", "介入 " + outcomes.intervened + "件"),
+        ui(outcomes.verifiedPassed + " later passed verified QC", "介入後に検証済み QC に合格 " + outcomes.verifiedPassed + "件"),
+        ui(outcomes.held + " held", "保留 " + outcomes.held + "件"),
+        ui(outcomes.needsHuman + " need review", "要確認 " + outcomes.needsHuman + "件"),
+        ui(outcomes.pending + " pending", "待機中 " + outcomes.pending + "件"),
+        ui(outcomes.unknown + " unknown", "不明 " + outcomes.unknown + "件"),
       ].join(" · "),
     );
     fact(
       group,
-      "Handoffs",
+      ui("Handoffs", "引き継ぎ"),
       [
-        outcomes.qcAcknowledged + " with QC acknowledgment",
-        outcomes.reportRecovered + " with a recovered report",
+        ui(outcomes.qcAcknowledged + " with QC acknowledgment", "QC が受領 " + outcomes.qcAcknowledged + "件"),
+        ui(outcomes.reportRecovered + " with a recovered report", "報告を復元 " + outcomes.reportRecovered + "件"),
       ].join(" · "),
     );
     element(
       group,
       "p",
-      "Each step counts once per measure. A later pass does not establish what caused it.",
+      ui("Each step counts once per measure. A later pass does not establish what caused it.", "各項目で同じ工程は1回だけ数えます。介入後の合格が介入の効果とは限りません。"),
       "muted",
     );
   }
@@ -4750,7 +4809,7 @@ function recoveryPanel(s, spec, v, reload) {
         element(
           controls,
           "span",
-          "Scheduling changed. Refresh before intervening.",
+          ui("Scheduling changed. Refresh before intervening.", "自動実行の状態が変わりました。更新してから介入してください。"),
           "err",
         );
         return;
@@ -4760,32 +4819,32 @@ function recoveryPanel(s, spec, v, reload) {
     });
   }
   if (v.runs.some((r) => r.phase === "running")) {
-    action(controls, "Open live chat", () => {
+    action(controls, ui("Open live chat", "実行中のチャットを開く"), () => {
       if (active !== s) return;
       const index = specs.findIndex(x => x.id === spec.id);
-      if (index < 0) throw Error("This step is no longer available.");
+      if (index < 0) throw Error(ui("This step is no longer available.", "この工程は利用できなくなりました。"));
       audit.close();
       full(index);
       $("focusInput")?.focus();
     });
   }
   const roles = {
-    host: "Host",
-    architect: "Architect",
-    supervisor: "DAG Supervisor",
+    host: ui("Host", "ホスト"),
+    architect: ui("Architect", "設計"),
+    supervisor: ui("DAG Supervisor", "DAG 監督"),
   };
   const labels = {
-    nudge: "Reminder",
-    review: "Review",
-    advise: "Advice",
-    pause: "Paused",
-    failed: "Failed",
-    stale: "Discarded",
-    wait: "Observation window",
-    progress: "Activity resumed",
-    recovered: "Report recovered",
-    qc_ack: "QC accepted handoff",
-    recheck: "Recheck",
+    nudge: ui("Reminder", "リマインド"),
+    review: ui("Review", "確認"),
+    advise: ui("Advice", "助言"),
+    pause: ui("Paused", "一時停止"),
+    failed: ui("Failed", "失敗"),
+    stale: ui("Discarded", "破棄"),
+    wait: ui("Observation window", "経過観察中"),
+    progress: ui("Activity resumed", "作業再開"),
+    recovered: ui("Report recovered", "報告を復元"),
+    qc_ack: ui("QC accepted handoff", "QC が引き継ぎを受領"),
+    recheck: ui("Recheck", "再確認"),
   };
   for (const e of history) {
     // Report delivery and acknowledgments carry no verdict.
@@ -4802,6 +4861,14 @@ function recoveryPanel(s, spec, v, reload) {
     );
   }
 }
+// Translate status labels only. Keep run IDs, reports and recorded inputs intact.
+const auditTerms = new Map(Object.entries({
+  planner: "計画", implementer: "実装", qc: "QC", architect: "設計",
+  reserved: "予約済み", created: "作成済み", connected: "接続済み", configured: "設定済み",
+  running: "実行中", settled: "終了", sealed: "確定済み", failed: "失敗", blocked: "保留", uncertain: "状態不明",
+  pending: "待機中", pass: "合格", fail: "不合格", inconclusive: "判定不能",
+}));
+const auditTerm = value => ui(value, auditTerms.get(value) ?? value);
 function inspect(j, runId, s = active, spec = specs[j], selectedRun = runId) {
   // A run belongs to a step identity, independent of graph and picker order.
   const reload = () => inspect(j, runId, s, spec, selectedRun);
@@ -4810,15 +4877,15 @@ function inspect(j, runId, s = active, spec = specs[j], selectedRun = runId) {
     spec.id + " · " + spec.title,
     () => api("inspect", { ...target(s), taskId: spec.id }),
     (v) => {
-      if (v.spec.id !== spec.id) throw Error("The selected step changed. Reopen it.");
+      if (v.spec.id !== spec.id) throw Error(ui("The selected step changed. Reopen it.", "工程が変わりました。開き直してください。"));
       spec = v.spec;
       const runs = v.runs;
       if (selectedRun && !runs.some(r => r.id === selectedRun &&
           (selectedRun !== runId || r.phase === "sealed")))
-        throw Error("The selected attempt is no longer available.");
+        throw Error(ui("The selected attempt is no longer available.", "選んだ試行は利用できなくなりました。"));
       picker.replaceChildren(
         ...runs.map(
-          (r) => new Option(r.seat + " · " + r.id + " · " + r.phase, r.id),
+          (r) => new Option(auditTerm(r.seat) + " · " + r.id + " · " + auditTerm(r.phase), r.id),
         ),
       );
       if (selectedRun) picker.value = selectedRun;
@@ -4829,42 +4896,42 @@ function inspect(j, runId, s = active, spec = specs[j], selectedRun = runId) {
         const r = runs.find((x) => x.id === picker.value),
           c = r?.contract,
           report = r?.report;
-        fact(body, "Scope", s.project + " / " + s.code + " / " + spec.id);
-        if (r) fact(body, "Model", modelLabel(r.model) + "   ·   " + r.phase);
+        fact(body, ui("Scope", "対象"), s.project + " / " + s.code + " / " + spec.id);
+        if (r) fact(body, ui("Model", "モデル"), modelLabel(r.model) + "   ·   " + auditTerm(r.phase));
         else if (v.models)
           fact(
             body,
-            "Models",
-            "Dev " +
+            ui("Models", "使用モデル"),
+            ui("Dev ", "実装 ") +
               modelLabel(v.models.implementer) +
               "   QC " +
               modelLabel(v.models.qc),
           );
-        if (v.version) fact(body, "Profile", profileText(v).split("\n").at(-1));
+        if (v.version) fact(body, ui("Profile", "プロファイル"), profileText(v).split("\n").at(-1));
         if (!runId && j >= 0) recoveryPanel(s, spec, v, reload);
         if (r?.action?.headSha || r?.sha)
-          fact(body, "Commit", r.action?.headSha || r.sha);
+          fact(body, ui("Commit", "コミット"), r.action?.headSha || r.sha);
         const criteria = section(
           body,
-          "Criteria · " + (spec.acceptanceCriteria?.length ?? 0),
+          ui("Criteria · ", "合格条件 · ") + (spec.acceptanceCriteria?.length ?? 0),
           true,
         );
         spec.acceptanceCriteria?.forEach((x, i) => {
           const f = report?.checks?.find((a) => a.id === i + 1);
           fact(
             criteria,
-            i + 1 + " · " + (f?.verdict || "pending"),
+            i + 1 + " · " + auditTerm(f?.verdict || "pending"),
             x + (f ? "\n" + f.file + ":" + f.line + "  " + f.evidence : ""),
             f?.verdict,
           );
         });
         if (report)
-          fact(criteria, "Challenge", report.counterexample || report.summary);
-        const ev = section(body, "Evidence", true);
+          fact(criteria, ui("Challenge", "反例の検討"), report.counterexample || report.summary);
+        const ev = section(body, ui("Evidence", "検証記録"), true);
         if (c?.testFile)
           fact(
             ev,
-            "Regression",
+            ui("Regression", "回帰テスト"),
             c.testFile + (r.red ? "\nRED · " + r.red : ""),
           );
         const evidence = r?.evidence?.text;
@@ -4873,16 +4940,16 @@ function inspect(j, runId, s = active, spec = specs[j], selectedRun = runId) {
             [
               "red",
               "RED",
-              "Failure reproduced",
-              "Missing or changed regression test",
+              ui("Failure reproduced", "不具合を再現"),
+              ui("Missing or changed regression test", "回帰テストが見つからないか変更されています"),
             ],
-            ["green", "GREEN", "Same test passed", "Focused test did not pass"],
-            ["suite", "Suite", "Passed", "Failed"],
+            ["green", "GREEN", ui("Same test passed", "同じテストに合格"), ui("Focused test did not pass", "対象テストに合格しませんでした")],
+            ["suite", ui("Suite", "テスト一式"), ui("Passed", "合格"), ui("Failed", "不合格")],
             [
               "lean",
               "Lean 4",
-              "Type and axioms checked",
-              "Proof did not satisfy the obligation",
+              ui("Type and axioms checked", "型と公理を確認済み"),
+              ui("Proof did not satisfy the obligation", "証明が要件を満たしていません"),
             ],
           ]) {
             const value = r.verification[k];
@@ -4893,30 +4960,30 @@ function inspect(j, runId, s = active, spec = specs[j], selectedRun = runId) {
         if (report)
           fact(
             ev,
-            "Model",
-            report.verdict + " · " + report.summary,
+            ui("Model", "モデル"),
+            auditTerm(report.verdict) + " · " + report.summary,
             report.verdict,
           );
         if (r?.phase === "sealed" && r.action?.verdict)
-          fact(ev, "Final", r.action.verdict, r.action.verdict);
+          fact(ev, ui("Final", "最終判定"), auditTerm(r.action.verdict), r.action.verdict);
         else if (
           r?.phase === "sealed" &&
           r.action?.type === "implementation_finished"
         )
           fact(
             ev,
-            "Next",
-            r.action.testsPassed ? "Independent QC" : "Rework required",
+            ui("Next", "次の工程"),
+            r.action.testsPassed ? ui("Independent QC", "独立した QC") : ui("Rework required", "修正が必要です"),
             r.action.testsPassed ? "pass" : "fail",
           );
         if (evidence)
           element(
-            section(ev, "Host receipt"),
+            section(ev, ui("Host receipt", "ホストの検証記録")),
             "pre",
             evidence + "\n" + r.evidence.ref,
           );
-        else fact(ev, "Host", r ? "No sealed evidence" : "No run yet");
-        const context = section(body, "Context", !r);
+        else fact(ev, ui("Host", "ホスト"), r ? ui("No sealed evidence", "確定済みの検証記録がありません") : ui("No run yet", "未実行"));
+        const context = section(body, ui("Context", "背景と依存関係"), !r);
         element(context, "pre", spec.description || spec.title);
         for (const dep of spec.dependsOn || [])
           fact(
@@ -4925,23 +4992,23 @@ function inspect(j, runId, s = active, spec = specs[j], selectedRun = runId) {
             dep.gate +
               " · " +
               (s.data?.workflow.tasks[dep.taskId]?.lastQc?.headSha ||
-                "pending"),
+                auditTerm("pending")),
           );
         if (r) {
           const instructions = section(
             body,
-            "Instructions · " + (c?.version?.slice(0, 12) || "legacy"),
+            ui("Instructions · ", "指示 · ") + (c?.version?.slice(0, 12) || ui("legacy", "旧版")),
           );
           element(
             instructions,
             "pre",
             c?.instructions ||
-              "Fixed instructions were not archived for this run.",
+              ui("Fixed instructions were not archived for this run.", "この試行の固定指示は保存されていません。"),
           );
           element(
-            section(body, "Initial input"),
+            section(body, ui("Initial input", "初回入力")),
             "pre",
-            r.prompt || "Unavailable",
+            r.prompt || ui("Unavailable", "取得できません"),
           );
         }
       }
@@ -4956,32 +5023,32 @@ function inspect(j, runId, s = active, spec = specs[j], selectedRun = runId) {
 $("revisions").onclick = () => {
   $("auditRefresh").onclick = $("revisions").onclick;
   readAudit(
-    "Quality history",
+    ui("Quality history", "品質履歴"),
     () => api("metrics"),
     ({ rows }) => {
       element(
         body,
         "p",
-        "All sealed implementation and QC attempts by project and profile. Each retry counts separately. QC includes inconclusive reviews. Rates are hidden when outcomes are missing.",
+        ui("All sealed implementation and QC attempts by project and profile. Each retry counts separately. QC includes inconclusive reviews. Rates are hidden when outcomes are missing.", "確定した実装と QC の試行を案件・プロファイル別に集計します。再試行は別々に数え、QC には判定不能の結果も含めます。記録に欠けがある場合は合格率を表示しません。"),
       );
       if (!rows.length)
-        fact(body, "History", "No sealed implementation or QC attempts yet.");
+        fact(body, ui("History", "履歴"), ui("No sealed implementation or QC attempts yet.", "確定済みの実装・QC の試行はまだありません。"));
       for (const r of rows) {
         const group = section(
           body,
           r.project +
             " · " +
-            (r.version?.slice(0, 12) ?? "Profile unavailable"),
+            (r.version?.slice(0, 12) ?? ui("Profile unavailable", "プロファイル不明")),
           true,
         );
         if (!r.version) {
           fact(
             group,
-            "Excluded",
-            r.attempts +
-              " writer runs · " +
-              r.reviews +
-              " reviewer runs without a matching profile",
+            ui("Excluded", "集計対象外"),
+            ui(
+              r.attempts + " writer runs · " + r.reviews + " reviewer runs without a matching profile",
+              "対応するプロファイルなし · 実装 " + r.attempts + "件 · QC " + r.reviews + "件",
+            ),
             "fail",
           );
           continue;
@@ -4990,20 +5057,20 @@ $("revisions").onclick = () => {
         const missing = r.missingTests + r.missingReviews;
         fact(
           group,
-          "Evidence",
-          total - missing + " / " + total + " sealed outcomes matched",
+          ui("Evidence", "検証記録"),
+          total - missing + " / " + total + ui(" sealed outcomes matched", "件の確定結果を照合済み"),
           missing ? "fail" : "",
         );
         const rate = (passed, count, unknown) => {
           if (!count) return "—";
           const fraction = passed + " / " + count;
           return unknown
-            ? fraction + " confirmed passes · " + unknown + " unknown"
+            ? ui(fraction + " confirmed passes · " + unknown + " unknown", "合格 " + fraction + " · 不明 " + unknown + "件")
             : Math.round((100 * passed) / count) + "%  ·  " + fraction;
         };
-        fact(group, "Tests", rate(r.green, r.attempts, r.missingTests));
-        fact(group, "QC pass", rate(r.passed, r.reviews, r.missingReviews));
-        fact(group, "Inconclusive", r.inconclusive);
+        fact(group, ui("Tests", "テスト"), rate(r.green, r.attempts, r.missingTests));
+        fact(group, ui("QC pass", "QC 合格率"), rate(r.passed, r.reviews, r.missingReviews));
+        fact(group, ui("Inconclusive", "判定不能"), r.inconclusive);
       }
     },
   );
@@ -5022,6 +5089,10 @@ $("revisions").onclick = () => {
     architect: "Architect",
     supervisor: "DAG Supervisor",
   };
+  const roleLabel = (role) => ui(labels[role], {
+    home: "相談窓口（Home）", planner: "計画（Planner）", implementer: "実装", qc: "品質確認（QC）",
+    architect: "設計", supervisor: "DAG 監督",
+  }[role]);
   const auth = (input) => api("pi.auth", input);
   let data,
     project,
@@ -5134,7 +5205,7 @@ $("revisions").onclick = () => {
     );
   }
   function renderRoles() {
-    const projectNames = data.projectRoles.map((role) => labels[role]);
+    const projectNames = data.projectRoles.map(roleLabel);
     let source = "Using the owner's workspace configuration.";
     if (project) {
       source = projectNames.length
@@ -5177,7 +5248,7 @@ $("revisions").onclick = () => {
     };
     $("piRows").replaceChildren();
     let suggest = data.suggestSupervisor;
-    for (const [role, name] of Object.entries(labels)) {
+    for (const role of Object.keys(labels)) {
       const row = document.createElement("div"),
         label = document.createElement("label"),
         select = document.createElement("select"),
@@ -5185,7 +5256,7 @@ $("revisions").onclick = () => {
       row.className = "piLine";
       status.id = "piState-" + role;
       select.id = label.htmlFor = "pi-" + role;
-      label.textContent = ui(name, { home: "相談窓口（Home）", planner: "計画（Planner）", implementer: "実装", qc: "品質確認（QC）", architect: "設計", supervisor: "DAG 監督" }[role]);
+      label.textContent = roleLabel(role);
       if(role==="home")select.add(new Option(ui("Same as Planner", "Planner と同じ"),"off"));
       if (role === "supervisor") select.add(new Option(ui("Off", "オフ"), "off"));
       if (["implementer", "qc", "architect", "supervisor"].includes(role))
@@ -5316,10 +5387,13 @@ $("revisions").onclick = () => {
       : JSON.stringify({ provider: source.value, model }, null, 2);
     $("piUse").hidden = !allowed || !account(source.value);
     $("piHint").textContent = !model
-      ? "No matching models."
+      ? ui("No matching models.", "一致するモデルがありません。")
       : allowed
-        ? "Allowed in this workspace."
-        : "To allow this model, append this entry to models in your private workspace.json and restart Studio. Changing the list resets saved role choices.";
+        ? ui("Allowed in this workspace.", "このワークスペースで使用できます。")
+        : ui(
+          "Add this entry to models in your private workspace.json and restart Studio. Changing the list resets saved role choices.",
+          "このモデルを使うには、非公開の workspace.json の models に以下の設定を追加し、Studio を再起動してください。一覧を変えると、保存した役割別モデルの設定がリセットされます。",
+        );
   }
   function candidates() {
     const ids =
@@ -5336,7 +5410,7 @@ $("revisions").onclick = () => {
   browse.ontoggle = async () => {
     if (!browse.open) return;
     try {
-      $("piHint").textContent = "Loading local catalog…";
+      $("piHint").textContent = ui("Loading local catalog…", "端末内のモデル一覧を読み込み中…");
       catalog ??= await api("pi.catalog");
       source.replaceChildren(
         ...catalog.map(
@@ -5349,7 +5423,7 @@ $("revisions").onclick = () => {
       find.value = "";
       candidates();
     } catch {
-      $("piHint").textContent = "Local Pi catalog unavailable.";
+      $("piHint").textContent = ui("Local Pi catalog unavailable.", "端末内の Pi モデル一覧を読み込めません。");
     }
   };
   source.onchange = () => {
@@ -5410,7 +5484,7 @@ $("revisions").onclick = () => {
       if (url.protocol !== "https:" || url.username || url.password)
         throw Error();
       $("piLink").href = url.href;
-      $("piLink").textContent = "Open " + url.host + " to sign in ↗";
+      $("piLink").textContent = ui("Open " + url.host + " to sign in ↗", url.host + " でログイン ↗");
       $("piLink").hidden = false;
     }
     if (result.code) {
@@ -5450,9 +5524,10 @@ $("revisions").onclick = () => {
       if (account(input.provider)?.stored) {
         if (
           !confirm(
-            "Replace saved credentials for " +
-              input.provider +
-              " across projects?",
+            ui(
+              "Replace saved credentials for " + input.provider + " across projects?",
+              "全案件で使用する " + input.provider + " の認証情報を置き換えますか？",
+            ),
           )
         )
           return;
