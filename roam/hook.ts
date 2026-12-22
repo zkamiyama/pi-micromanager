@@ -19,11 +19,11 @@ export function useDashboard(): DashboardProps {
 	const { run, pending } = useAction(held);
 	const feed = held?.data.feed;
 	const sender = held?.plain.send;
-	const active = useRef<AbortController | undefined>(undefined);
+	const active = useRef<{ sender: typeof sender; signal: AbortSignal } | undefined>(undefined);
 	useLayoutEffect(() => {
 		if (!sender) return;
 		const controller = new AbortController();
-		active.current = controller;
+		active.current = { sender, signal: controller.signal };
 		return () => {
 			active.current = undefined;
 			controller.abort();
@@ -43,7 +43,7 @@ export function useDashboard(): DashboardProps {
 			snapshot: status === "ready" && feed?.status === "ready" ? feed.snapshot : null,
 			pending,
 			send: async (command) => {
-				const signal = active.current?.signal;
+				const signal = active.current?.sender === sender ? active.current?.signal : undefined;
 				if (!sender || !signal || status !== "ready" || pending) return "denied";
 				const result = await run((ctx) => sender(command, withAbortSignal(signal, ctx)));
 				return result.kind === "done" ? result.value : "unknown";

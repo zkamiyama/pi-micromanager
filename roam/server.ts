@@ -47,7 +47,11 @@ export default defineFacet((host) => {
 						const current = feed.value;
 						if (lifetime?.aborted || ctx.abortSignal?.aborted || current.status !== "ready") return "denied";
 						if (command.instance !== current.snapshot.instance) return "stale";
-						const result = await send(home, command, ctx.abortSignal);
+						const signal =
+							lifetime && ctx.abortSignal
+								? AbortSignal.any([lifetime, ctx.abortSignal])
+								: (lifetime ?? ctx.abortSignal);
+						const result = await send(home, command, signal);
 						if (!lifetime?.aborted) await refresh();
 						return result;
 					} finally {

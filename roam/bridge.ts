@@ -26,9 +26,14 @@ async function read<T>(response: IncomingMessage, schema: Schema<T>): Promise<T>
 }
 
 async function exchange<T>(home: string, schema: Schema<T>, body?: string, abort?: AbortSignal): Promise<T> {
-	const directory = join(home, ".config", "pi-micromanager");
+	const config = join(home, ".config");
+	const directory = join(config, "pi-micromanager");
 	const socketPath = join(directory, "roam.sock");
 	const uid = process.getuid?.();
+	if (uid === undefined || Buffer.byteLength(socketPath) > 107) throw Error("Unsupported Studio socket");
+	const parent = await lstat(config);
+	if (!parent.isDirectory() || parent.uid !== uid || (parent.mode & 0o022) !== 0)
+		throw Error("Unsafe config directory");
 	const folder = await lstat(directory);
 	if (!folder.isDirectory() || folder.uid !== uid || (folder.mode & 0o077) !== 0)
 		throw Error("Unsafe Studio directory");
