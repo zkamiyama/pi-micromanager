@@ -112,6 +112,7 @@ try {
       { times: 1 },
     );
     const pending = p.waitForRequest("**/api/drafts.put");
+    p.once("dialog", (dialog) => dialog.accept());
     await p.getByRole("button", { name: "Delete", exact: true }).click();
     assert.equal((await pending).postDataJSON().value, null);
     await p.click("#draftClose");
@@ -121,6 +122,7 @@ try {
     assert.equal(await p.inputValue("#hubInput"), "New text during deletion");
     await p.click("#drafts");
     await p.getByText("New text during deletion", { exact: true }).waitFor();
+    p.once("dialog", (dialog) => dialog.accept());
     await p.getByRole("button", { name: "Delete", exact: true }).click();
     await p.getByText("No saved drafts yet.").waitFor();
     await p.click("#draftClose");
@@ -442,8 +444,11 @@ try {
     assert(await p.locator("#piReset").isHidden());
     await p.click("#piClose");
     await p.click("#drafts");
+    const approveDeletion = dialog => dialog.accept();
+    p.on("dialog", approveDeletion);
     await p.selectOption("#draftDays", "0");
     await p.locator('#drafts[data-state="off"]').waitFor();
+    p.off("dialog", approveDeletion);
     await p.reload();
     await p.locator('#drafts[data-state="off"]').waitFor();
     await p.click("#backDAG");

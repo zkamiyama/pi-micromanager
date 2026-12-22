@@ -214,8 +214,11 @@ test("A Home draft expires even when no one opens Drafts before Send", async (t)
   });
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
-  await call("drafts.settings", { days: 1 });
+  const { retentionVersion } = await call("drafts.settings", {
+    days: 1, reviewed: [], retentionVersion: (await call("drafts.list")).retentionVersion,
+  });
   const { version } = await call("drafts.put", {
+    retentionVersion,
     key: "home/",
     value: { text: task.goal },
     version: null,
@@ -235,10 +238,12 @@ test("Start checks the saved plan at first admission, including concurrent edits
   const { call } = await setup(t);
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
-  await call("drafts.settings", { days: 1 });
+  const { retentionVersion } = await call("drafts.settings", {
+    days: 1, reviewed: [], retentionVersion: (await call("drafts.list")).retentionVersion,
+  });
   const key = "plan/proof";
   const save = async (version = null, value = { tasks: [task] }) =>
-    (await call("drafts.put", { key, version, value })).version;
+    (await call("drafts.put", { key, version, value, retentionVersion })).version;
   const start = (planVersion, input = task) =>
     call("launch", {
       batch: "proof",

@@ -29,16 +29,26 @@ async function check(line) {
   const open = () =>
     draftStore({ state: dir, projects: {} }, () => false, batches.submitted);
   let drafts = open();
+  let retentionVersion;
   const key = "home/",
     text = "check a file",
     save = (version) =>
-      drafts.execute("drafts.put", { key, version, value: { text } }).version;
+      drafts.execute("drafts.put", {
+        key,
+        version,
+        retentionVersion,
+        value: { text },
+      }).version;
   const id = crypto.randomUUID(),
     contender = same === "true" ? id : crypto.randomUUID();
   const wait = Promise.withResolvers();
   let calls = 0;
   try {
-    drafts.execute("drafts.settings", { days: 7 });
+    retentionVersion = drafts.execute("drafts.settings", {
+      days: 7,
+      reviewed: [],
+      retentionVersion: drafts.execute("drafts.list", {}).retentionVersion,
+    }).retentionVersion;
     const version = save(null);
     const tag = drafts.source(key, version);
     const plans = [

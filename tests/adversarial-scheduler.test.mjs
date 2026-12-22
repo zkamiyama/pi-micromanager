@@ -9,6 +9,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {newWorkflow,applyAction} from "../dist/core/workflow.js";
 import {WorkflowStore} from "../dist/core/store.js";
+import {MissingCompletion} from "../dist/runtime/completion.js";
 import {AgentRegistry} from "../dist/runtime/registry.js";
 import {AutopilotLedger} from "../dist/automation/ledger.js";
 import {AutopilotEngine,planNext} from "../dist/automation/engine.js";
@@ -781,4 +782,152 @@ test("Automatic stop seals a valid sibling planner before reporting a missing pr
    assert.match(x.status().status,/structured intervention plan/);
    assert.equal(x.launches.length,2);
  }finally{x.close();}
+});
+
+for (const fault of ["interrupted", "reportless", "missing-proof"]) {
+  for (const control of ["automatic stop", "running"]) {
+    test(control + " keeps a late sibling result across restart (" + fault + ")", async t => {
+      const x = harness(defOf([impl("alpha"), impl("beta")]));
+      t.after(() => x.close());
+      for (let n = 0; n < 4; n++) await x.tick();
+      const qcFault = fault === "reportless";
+      if (qcFault) {
+        x.settle("impl-alpha-1");
+        await x.tick();
+        await x.tick();
+      }
+      const problem = (qcFault ? "qc" : "impl") + "-alpha-1";
+      x.registry.record(x.run(problem), {
+        kind: "agent_settled", sequence: 1, at: Date.now(),
+        text: fault === "interrupted" ? "Agent interrupted" : "Agent settled",
+      });
+      if (control === "automatic stop")
+        x.ledger.setStatus("p", "o", "stress", false, "Automatic stop", true);
+      let checks = 0;
+      const port = {
+        assertCompleted(b) {
+          if (b.runId === problem && fault === "missing-proof") throw new MissingCompletion(b.runId,"Unconfirmed completion");
+        },
+        async verify(b) {
+          assert.equal(b.runId, "impl-beta-1");
+          checks++;
+          return {headSha: sha("beta", 1), clean: true, testsPassed: true, details: "verified"};
+        },
+        async launch() {assert.fail("No new run allowed");},
+      };
+      const first = new AutopilotEngine(x.store, x.registry, x.ledger, port);
+      await first.tick(x.status());
+      await first.stop();
+      const stopped = x.status();
+      assert.equal(stopped.enabled, false);
+      assert.equal(stopped.settling, true, "Keep polling the admitted sibling");
+      const reopened = new AutopilotLedger(join(x.dir,"ledger.sqlite"));
+      const engine = new AutopilotEngine(x.store, x.registry, reopened, port);
+      t.after(async () => {await engine.stop(); reopened.close();});
+      await engine.tick(x.status());
+      x.settle("impl-beta-1");
+      for (let i = 0; i < 4; i++) await engine.tick(x.status());
+      assert.equal(x.run("impl-beta-1").phase, "sealed");
+      assert.equal(x.wf().tasks.beta.status, "awaiting_qc");
+      assert.equal(x.run(problem).phase, "settled");
+      assert.equal(x.ledger.evidence(x.run(problem)), undefined);
+      assert.equal(x.wf().tasks.alpha.status, qcFault ? "awaiting_qc" : "running");
+      assert.equal(x.status().enabled, false);
+      assert.equal(x.status().settling, undefined);
+      assert.equal(x.status().generation, stopped.generation);
+      assert.match(x.status().status, fault === "interrupted" ? /interrupted/ :
+        qcFault ? /structured qc report/ : /Unconfirmed completion/);
+      assert.equal(checks, 1);
+    });
+  }
+}
+
+test("A missing planner report closes admission but keeps watching its running writer", async t => {
+  const x = harness(defOf([impl("alpha")]));
+  t.after(() => x.close());
+  x.act({type:"request_intervention", interventionId:"inspect", targetTaskId:"alpha",
+    afterQcRunId:"next", instruction:"Review alpha"});
+  for (let i=0; i<3; i++) await x.tick();
+  x.registry.record(x.run("plan-inspect"), {kind:"agent_settled", sequence:1, at:Date.now(), text:"Agent settled"});
+  await x.tick();
+  assert.equal(x.status().enabled, false);
+  assert.equal(x.status().settling, true);
+  x.settle("impl-alpha-1");
+  await x.tick();
+  await x.tick();
+  assert.equal(x.run("impl-alpha-1").phase, "sealed");
+  assert.equal(x.run("plan-inspect").phase, "settled");
+  assert.equal(x.wf().tasks.alpha.status, "awaiting_qc");
+  assert.equal(x.wf().amendments[0].status, "planning");
+  assert.equal(x.status().settling, undefined);
+  assert.match(x.status().status, /structured intervention plan/);
+  assert.equal(x.launches.length, 2);
+});
+
+test("An explicit Pause during a missing review check fences the next sibling", async t => {
+  const x = harness(defOf([impl("alpha"),impl("beta")]));
+  t.after(() => x.close());
+  for(let i=0;i<4;i++) await x.tick();
+  x.settle("impl-alpha-1");
+  await x.tick();
+  await x.tick();
+  x.ledger.setStatus("p","o","stress",false,"Automatic stop",true);
+  x.settle("impl-beta-1");
+  x.settle("qc-alpha-1","implementation");
+  const all=x.registry.listWorkflow.bind(x.registry);
+  x.registry.listWorkflow=(...args)=>all(...args).sort((a,b)=>b.runId.localeCompare(a.runId));
+  let checks=0;
+  const engine=new AutopilotEngine(x.store,x.registry,x.ledger,{
+    async recoverReport(){x.ledger.setStatus("p","o","stress",false,"Paused by operator");},
+    async verify(){checks++;throw Error("Must not verify after an operator pause");},
+  });
+  await engine.tick(x.status());
+  await engine.stop();
+  assert.equal(checks,0);
+  assert.equal(x.status().status,"Paused by operator");
+  assert.equal(x.run("impl-beta-1").phase,"settled");
+  assert.equal(x.wf().tasks.beta.status,"running");
+  x.ledger.setStatus("p","o","stress",true,"Explicit Start");
+  for(let i=0;i<3;i++) await x.tick();
+  assert.equal(x.run("impl-beta-1").phase,"sealed");
+  assert.equal(x.wf().tasks.beta.status,"awaiting_qc");
+  assert.equal(x.run("qc-alpha-1").phase,"settled");
+  assert.equal(x.status().enabled,false);
+});
+
+for (const planner of [true, false]) {
+  test("An unexpected " + (planner ? "planner" : "worker") + " proof read error is a hard stop", async t => {
+    const x = harness(defOf([impl("alpha"),impl("beta")]));
+    t.after(() => x.close());
+    if (planner) x.act({type:"request_intervention", interventionId:"inspect", targetTaskId:"alpha",
+      afterQcRunId:"next", instruction:"Review alpha"});
+    for (let i=0; i<5 && !x.run("impl-beta-1"); i++) await x.tick();
+    const failed = planner ? "plan-inspect" : "impl-alpha-1";
+    x.settle(failed, planner ? "planning" : "implementation");
+    x.ledger.setStatus("p","o","stress",false,"Automatic stop",true);
+    const engine = new AutopilotEngine(x.store,x.registry,x.ledger,{
+      assertCompleted(){throw Error("Storage unavailable");},
+    });
+    await engine.tick(x.status());
+    await engine.stop();
+    assert.match(x.status().status,/Storage unavailable/);
+    assert.equal(x.status().settling, undefined);
+    assert.equal(x.run(failed).phase, "settled");
+    assert.equal(x.run("impl-beta-1").phase, "running");
+  });
+}
+
+test("A parked question cannot keep an automatic stop polling indefinitely", async t => {
+  const x = harness(defOf([impl("alpha"),impl("beta")]),undefined,b=>b.taskId==="beta");
+  t.after(() => x.close());
+  for (let i=0; i<4; i++) await x.tick();
+  x.ledger.setStatus("p","o","stress",false,"Automatic stop",true);
+  x.settle("impl-alpha-1");
+  await x.tick();
+  await x.tick();
+  assert.equal(x.run("impl-alpha-1").phase,"sealed");
+  assert.equal(x.run("impl-beta-1").phase,"running");
+  assert.equal(x.status().settling,undefined);
+  assert.equal(x.status().enabled,false);
+  assert.equal(x.status().status,"Automatic stop");
 });

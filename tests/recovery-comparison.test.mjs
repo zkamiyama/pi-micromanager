@@ -162,3 +162,35 @@ for (const compare of [false, true]) test("QC failures allow only budgeted recov
   assert.throws(() => act({type: "resolve_cascade", taskId: "a", decision: "continue"}), {code: "budget_exhausted"});
   assert.equal(g.tasks.b.status, "blocked");
 });
+
+test("Home offers an authorized retry even while a separate task stays paused", async () => {
+  const tasks = def.tasks.map(t => ({...t, dependsOn: []}));
+  let g = newWorkflow({...def, tasks}, time);
+  const act = a => (g = applyAction(g, a, time));
+  for (const taskId of ["a", "b"]) {
+    for (let i = 1; i <= cascade.limit; i++) {
+      act({type: "start", taskId, cascade});
+      act({type: "implementation_finished", taskId, testsPassed: false,
+        headSha: "a".repeat(40), criteriaRevision: i});
+    }
+  }
+  const record = {generation: 1, enabled: false, workflowId: "demo",
+    projectId: "p", orchestraWorkspaceId: "o", config, status: "Cascade exhausted for a. Owner review required."};
+  const sup = new Supervision({
+    store: {get: () => g}, ledger: {get: () => record},
+    permissions: {list: () => []}, supervisor: {status: r => r},
+    agents: {listWorkflow: () => [], hasUnsealedAutomatedRun: () => false},
+  });
+  const posts = async () => questions(await sup.reportSnapshot("p","o","demo"));
+  const resume = posts => posts.filter(p => p.options.some(o => o.id === "resume"));
+  assert.equal(resume(await posts()).length, 0);
+  act({type:"resolve_cascade", taskId:"b", decision:"reset-qc"});
+  for (const rethink of [false, true]) {
+    if (rethink) act({type:"resolve_cascade", taskId:"a", decision:"rethink"});
+    const current = await posts();
+    assert.deepEqual(resume(current).map(p => p.taskId), ["b"]);
+    assert.ok(current.some(p => p.taskId === "a" && p.kind === "intervention"));
+    assert.equal(planNext(g, [], config).taskId, "b");
+    assert.equal(g.tasks.a.status, "needs_human");
+  }
+});

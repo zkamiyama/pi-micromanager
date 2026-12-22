@@ -22,8 +22,11 @@ export async function observeLaunch(actions) {
         const save = ["rewrite", "cancel", "failedSave"].includes(action);
         if (save !== saving) {
           await p.click("#drafts");
+          const allow = dialog => dialog.accept();
+          p.on("dialog", allow);
           await p.selectOption("#draftDays", save ? "7" : "0");
           await p.waitForSelector("#draftDays:enabled");
+          p.off("dialog", allow);
           await p.click("#draftClose");
           saving = save;
         }

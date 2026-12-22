@@ -613,12 +613,19 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             const workflow=store.get(p,o,workflowId);
             const configured=ledger.get(p,o,workflowId);
             if(!configured)throw new WorkflowError("not_configured","Configure Autopilot first");
+            // An intervention or retry changes the graph without changing
+            // the scheduling generation. Bind the whole preflight to both.
+            const assertStartCurrent=(record:AutopilotRecord)=>{
+              ledger.assertCurrent(record,false);
+              if(store.get(p,o,workflowId).revision!==workflow.revision)
+                throw Error("Workflow changed. Review the current steps before starting.");
+            };
             validateExecutionPlan(workflow,configured.config);
             if(declinedStep(configured,permissions.list(p,o,workflowId,true)))
               throw Error("A declined attempt requires a reviewed plan change before restarting this DAG");
             if(bootstrap)await bootstrap;
             requireScheduler();
-            ledger.assertCurrent(configured,false);
+            assertStartCurrent(configured);
             const fresh=ledger.get(p,o,workflowId);
             if(fresh?.enabled)return fresh;
             const manual=agents.listWorkflow(p,o,workflowId).some(b=>
@@ -647,8 +654,8 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
               const needsFinal=ready.config.finalization?.workspaceId==="auto";
               if(missing.length||needsFinal){
                 for(const task of missing){
-                  ledger.assertCurrent(ready,false);
-                  const plan=await provisioner.ensure(p,o,workflowId,task.spec.id,projectRoot,()=>ledger.assertCurrent(ready,false));
+                  assertStartCurrent(ready);
+                  const plan=await provisioner.ensure(p,o,workflowId,task.spec.id,projectRoot,()=>assertStartCurrent(ready));
                   workspacesByTask[task.spec.id]=await resolveManagedGitWorkspace(
                     workspaces,p,plan.path);
                 }
@@ -659,14 +666,14 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
                 }
                 let finalization=ready.config.finalization;
                 if(needsFinal&&finalization){
-                  ledger.assertCurrent(ready,false);
+                  assertStartCurrent(ready);
                   const plan=await provisioner.ensure(p,o,workflowId,
-                    "mm-final-integration",projectRoot,()=>ledger.assertCurrent(ready,false));
+                    "mm-final-integration",projectRoot,()=>assertStartCurrent(ready));
                   finalization={...finalization,workspaceId:
                     await resolveManagedGitWorkspace(workspaces,p,plan.path)};
                 }
                 // Persist all host-validated identities before ANY Pi Session.
-                ledger.assertCurrent(ready,false);
+                assertStartCurrent(ready);
                 ready=ledger.save(p,o,workflowId,{
                   ...ready.config,workspaces:workspacesByTask,
                   ...(finalization?{finalization}:{}),
@@ -709,10 +716,10 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
               if(Object.values(ready.config.reviewWorkspaces??{}).includes(finalId))
                 throw new Error("Final Worktree cannot share a QC Workspace");
             }
-            ledger.assertCurrent(ready,false);
+            assertStartCurrent(ready);
             await reconcileWorkflow(ready);
             requireScheduler();
-            ledger.assertCurrent(ready,false);
+            assertStartCurrent(ready);
             if(!ledger.setProgress(ready,true,
               "Autopilot running; managed Worktrees retained, PR merge gated by QC and policy"))
               throw new Error("Autopilot admission changed while starting");

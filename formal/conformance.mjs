@@ -75,3 +75,5 @@ await import("./held-evidence.mjs");
 await import("./planner-settlement.mjs");
 await import("./role-selection.mjs");
 await import("./diagnostic-consent.mjs");
+await import("./draft-retention.mjs");
+await import("./parallel-recovery.mjs");

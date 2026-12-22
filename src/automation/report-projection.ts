@@ -253,14 +253,15 @@ export function questions(state: ReportSnapshot): Question[] {
   }
   if (posts.length && !stoppedCandidates.size) return posts;
   const live = Object.values(g.tasks).filter((t) => !sidelined(g, t.spec.id));
-  // Approving one alternative releases only that attempt. Its stopped peers
-  // must not hide the separate start decision.
+  // A retry permit belongs to one step, even outside comparisons. A stopped
+  // sibling still needs its own permit and cannot hide the Start decision.
+  const stopped = live.some(t => t.status === "needs_human");
   const retry = live.find(t => t.status === "ready" && t.cascade?.permit === t.attempts + 1 &&
-    contestFor(g, t.spec.id) && budget(t.spec.id).canRetry);
+    (stopped || contestFor(g, t.spec.id)) && budget(t.spec.id).canRetry);
   const blockedResume = /^(Implementation permission denied|Automatic dependent Git integration denied)|exceeded .* attempts|manual reconciliation/i.test(auto.status);
   if (retry && !posts.some(p => p.options.length) && !auto.enabled && state.canExtend && !blockedResume)
     include("paused", retry.spec.id, "A retry is authorized. Resume scheduling?",
-      "Starting can incur charges for all eligible steps. Other stopped alternatives stay paused.", [resume]);
+      "Starting can incur charges for all eligible steps. Other stopped steps stay paused.", [resume]);
   for (const t of live) {
     if (stoppedCandidates.size && !stoppedCandidates.has(t.spec.id)) continue;
     if (t.status !== "held" && t.status !== "needs_human") continue;
