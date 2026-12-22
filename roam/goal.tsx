@@ -1,9 +1,9 @@
 import { Button, Card, Field, Heading, Input, Stack, TextArea } from "@earendil-works/elanor-react";
-import { CheckRow, plugin, RowList, usePageSlot } from "@earendil-works/pi-roam/v1/web";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { CheckRow, plugin, RowList, slotOf, useHost, usePageSlot, useScreenId } from "@earendil-works/pi-roam/v1/web";
+import { type ReactNode, useEffect, useState } from "react";
 import styles from "./app.module.css";
 import type { Evidence, Recall } from "./knowledge-api.ts";
-import { activity, draft, handoff, state, submitted } from "./launch.tsx";
+import { activity, draft, handoff, inFlight, originKey, scope, state, submitted, transferred } from "./launch.tsx";
 
 import { mmPlugin } from "./plugin.ts";
 import type { Origin } from "./return-link.ts";
@@ -19,7 +19,7 @@ type Props = {
 	onSubmitted?: () => void;
 	secondary?: ReactNode;
 	replyTo?: Origin | undefined;
-	inline?: boolean;
+	surface?: "inline" | "sheet" | "workspace";
 };
 
 const manualChoice = plugin(mmPlugin.name).pageSlot<boolean>("manual-review", { initial: false });
@@ -67,24 +67,32 @@ export function Goal({
 	onSubmitted,
 	secondary,
 	replyTo,
-	inline,
+	surface = "workspace",
 }: Props) {
+	const inline = surface === "inline";
 	const [id, remember] = usePageSlot(activity);
 	const [result, update] = usePageSlot(state, instance + id);
-	const draftKey = JSON.stringify(inline ? [instance, project, replyTo] : [instance, project]);
+	// Both entry points in a conversation edit the same goal. A different
+	// conversation or an independent workspace visit must have its own draft.
+	const origin = originKey(replyTo);
+	const draftKey = JSON.stringify(origin ? [instance, project, origin] : [instance, project]);
 	const [text, write] = usePageSlot(draft, draftKey);
-	const [, sent] = usePageSlot(submitted, instance);
-	const [answer, consume] = usePageSlot(handoff);
+	const [source, sent] = usePageSlot(submitted, instance);
+	const [, setProject] = usePageSlot(scope, instance);
+	const [, restore] = usePageSlot(transferred);
+	const screen = useScreenId();
+	const [offer, consume] = usePageSlot(handoff);
+	const answer = offer?.origin === origin ? offer.text : undefined;
 	const [context, route] = useState<GoalContext>();
 	const [manual, setManual] = usePageSlot(manualChoice, JSON.stringify([instance, project]));
 	const [declined, decline] = usePageSlot(declinedUpdates, JSON.stringify([instance, project]));
 	const [preview, show] = useState<Preview>();
 	const [error, report] = useState(false);
 
-	const busy = useRef(false);
+	const host = useHost();
 	const autoStart = !!context?.autoStart && !manual;
 	const homeUpdates = !inline && context?.autoFollow === true && !declined;
-	const waiting = !!id && (!result || result.phase === "planning" || result.phase === "starting");
+	const waiting = !!id && inFlight(result);
 	const words = text.trim();
 	const issue = ja
 		? "案件の設定やメモを確認できません。再読み込みしてください。"
@@ -126,10 +134,9 @@ export function Goal({
 	const ready =
 		!!context && !!words && words.length <= 3000 && (!project || recall) && (!evidence || attached) && !error && !id;
 	const submit = async () => {
-		if (!ready || !context || busy.current) return;
-		busy.current = true;
+		if (!ready || !context || slotOf(host, activity).read()) return;
 		const requestId = crypto.randomUUID();
-		sent({ project, text, requestId, draftKey });
+		sent({ project, text, requestId, draftKey, ...(replyTo && { replyTo }) });
 		detach();
 		remember(requestId);
 		try {
@@ -149,21 +156,41 @@ export function Goal({
 			await receipt;
 		} catch {
 			// The page hold will look up this ID even if the write acknowledgement was lost.
-		} finally {
-			busy.current = false;
 		}
 	};
-	const clear = () => remember("");
+	const clear = () => remember((current) => (current === id ? "" : current));
+	const revisit = () => {
+		if (surface === "workspace" && source?.requestId === id) {
+			setProject(source.project);
+			if (source.replyTo) restore({ instance, screen, project: source.project, replyTo: source.replyTo });
+		}
+		clear();
+	};
+	if (
+		id &&
+		surface !== "workspace" &&
+		(result?.phase === "review" || result?.phase === "answer") &&
+		(source?.requestId !== id || source.draftKey !== draftKey)
+	) {
+		return (
+			<Stack gap="medium" align="stretch">
+				<output>
+					{ja ? "前の目標を Micromanager で確認してください。" : "Review the previous goal in Micromanager."}
+				</output>
+				{secondary}
+			</Stack>
+		);
+	}
 	if (id && result?.phase === "review") {
 		return (
 			<Review
 				key={id}
 				result={result}
 				ja={ja}
-				cancel={clear}
+				cancel={revisit}
 				start={async (steps, updates) => {
-					if (busy.current) return;
-					busy.current = true;
+					if (slotOf(host, activity).read() !== id || slotOf(host, state, instance + id).read() !== result) return;
+					update({ phase: "dispatching" });
 					try {
 						const receipt = call("goal.start", {
 							requestId: id,
@@ -173,11 +200,10 @@ export function Goal({
 						});
 						onSubmitted?.();
 						await receipt;
-						update({ phase: "starting" });
 					} catch {
-						update({ phase: "unknown" });
+						// The tracker resolves this request by ID even if the acknowledgement was lost.
 					} finally {
-						busy.current = false;
+						update({ phase: "starting" });
 					}
 				}}
 			/>
@@ -192,7 +218,7 @@ export function Goal({
 						: "No Task Graph generated. No work started."}
 				</Heading>
 				<div className={styles.description}>{result.message}</div>
-				<Button data-mm-goal="revise" onClick={clear}>
+				<Button data-mm-goal="revise" onClick={revisit}>
 					{ja ? "目標を見直す" : "Revise goal"}
 				</Button>
 			</Stack>
@@ -209,12 +235,12 @@ export function Goal({
 								data-mm-goal="import"
 								onClick={() => {
 									write(text ? `${text}\n${answer}` : answer);
-									consume("");
+									consume(undefined);
 								}}
 							>
 								{text ? (ja ? "追記" : "Append") : ja ? "目標に使う" : "Use as goal"}
 							</Button>
-							<Button hierarchy="tertiary" onClick={() => consume("")}>
+							<Button hierarchy="tertiary" onClick={() => consume(undefined)}>
 								{ja ? "使わない" : "Dismiss"}
 							</Button>
 						</Stack>
@@ -227,11 +253,11 @@ export function Goal({
 					data-mm-goal="text"
 					rows={inline ? 2 : 5}
 					onKeyDown={(event) => {
-						if (inline && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-							event.preventDefault();
-							event.stopPropagation();
-							void submit();
-						}
+						if (!inline || event.key !== "Enter") return;
+						event.stopPropagation();
+						if (event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+						event.preventDefault();
+						if (!event.repeat) void submit();
 					}}
 					value={text}
 					disabled={waiting}

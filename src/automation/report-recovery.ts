@@ -4,6 +4,7 @@ import {internalRunId} from "../core/identifiers.js";
 import type {WorkflowStore} from "../core/store.js";
 import type {WorkflowInstance} from "../core/workflow.js";
 import type {AgentBinding,AgentRegistry} from "../runtime/registry.js";
+import {MissingCompletion,wasInterrupted} from "../runtime/completion.js";
 import type {LaunchJob} from "./engine.js";
 import type {AutopilotLedger} from "./ledger.js";
 import {digest} from "./quality.js";
@@ -11,19 +12,24 @@ import {digest} from "./quality.js";
 // Separate from impl-, qc-, task- and plan-, including for maximal-length Task IDs.
 export const recoveryRunId=(original:string)=>"recheck-"+digest(original).slice(0,48);
 export const missingQc="missing-qc";
-export function assertDurableReview(binding:AgentBinding):void{
+export function isDurableReview(binding:AgentBinding):boolean{
   const {projectId,orchestraWorkspaceId,workflowId,runId}=binding;
-  if(binding.sessionId!=="durable:"+digest(JSON.stringify([projectId,orchestraWorkspaceId,workflowId,runId])))
+  return binding.sessionId==="durable:"+digest(JSON.stringify([projectId,orchestraWorkspaceId,workflowId,runId]));
+}
+export function assertDurableReview(binding:AgentBinding):void{
+  if(!isDurableReview(binding))
     throw Error("QC handoff requires the exact scoped Durable session");
 }
 
 export function assertReviewIdentity(binding:AgentBinding,job:LaunchJob):void{
-  if(!binding.requestId.startsWith("auto:")||binding.seat!=="qc"||job.kind!=="qc"||
-    !binding.sessionId||binding.abortRequested||
-    (binding.latestKind==="agent_settled"&&binding.latestText==="Agent interrupted"))
-    throw Error("Automatic QC requires an uninterrupted Durable review");
+  if(!binding.requestId.startsWith("auto:")||binding.seat!=="qc"||job.kind!=="qc"||!binding.sessionId)
+    throw Error("Automatic QC requires a bound reviewer");
   for(const k of ["projectId","orchestraWorkspaceId","workflowId","taskId","workspaceId","runId","seat"] as const)
     if(binding[k]!==job[k])throw Error("QC identity differs from the frozen Run");
+  // Preserve the hard stop for identity errors. An interrupted reviewer
+  // has no result, but other already admitted runs can still finish.
+  if(wasInterrupted(binding))
+    throw new MissingCompletion(binding.runId,"Run "+binding.runId+" was interrupted, not completed");
 }
 
 /** Reuse the exact launch contract without any previous model response or read receipts. */
@@ -67,7 +73,7 @@ export function acknowledgeQc(ledger:AutopilotLedger,store:WorkflowStore,agents:
   const task=current.tasks[binding.taskId],pending=task?.pendingWork;
   if(task?.status!=="awaiting_qc"||task.spec.kind!=="implementation"||!pending||
     !["running","settled"].includes(binding.phase)||!binding.sessionId||
-    binding.abortRequested||binding.latestKind==="agent_settled"&&binding.latestText==="Agent interrupted")return;
+    wasInterrupted(binding))return;
   const original=internalRunId("qc",binding.taskId,pending.attempt);
   if(binding.runId!==original&&binding.runId!==recoveryRunId(original))return;
   const job=ledger.launchFor(binding);

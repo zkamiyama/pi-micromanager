@@ -6,7 +6,7 @@ import { pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { useEffect } from "react";
 import { Goal } from "../goal.tsx";
-import { activity, state } from "../launch.tsx";
+import { activity, state, Tracker } from "../launch.tsx";
 import type { PlanStep, WorkspaceCall } from "../workspace-api.ts";
 
 it("keeps the draft when changing language, localizes the invalid field and accepts Japanese separators", async () => {
@@ -63,6 +63,90 @@ it("keeps the draft when changing language, localizes the invalid field and acce
 		);
 		assert.deepEqual(page.errors, []);
 	} finally {
+		await page.close(context);
+	}
+});
+
+it("keeps a reviewed launch locked across remounts and checks a lost acknowledgement without replaying", async () => {
+	const page = await pageStandIns({ builtIns: ["things", "preferences"] }, context);
+	const ack = Promise.withResolvers<void>();
+	try {
+		const { user, screen } = page;
+		let starts = 0;
+		let reads = 0;
+		const call = (async (op: string, input: { requestId: string }) => {
+			if (op === "goal.context") return {};
+			assert.equal(input.requestId, "receipt");
+			if (op === "goal.start") {
+				starts++;
+				await ack.promise;
+				throw Error("Acknowledgement lost");
+			}
+			assert.equal(op, "goal.status");
+			reads++;
+			return {
+				phase: "complete",
+				results: [{ project: "site", workflowId: "work", started: true, existing: false }],
+			};
+		}) as WorkspaceCall;
+		function Scene({ visit }: { visit: number }) {
+			const [id, launch] = usePageSlot(activity);
+			const [, review] = usePageSlot(state, "studioreceipt");
+			useEffect(() => {
+				launch("receipt");
+				review({
+					phase: "review",
+					message: "Plan",
+					ticket: "review",
+					tasks: [
+						{
+							project: "site",
+							goal: "Fix site",
+							create: false,
+							steps: [
+								{
+									title: "Build",
+									requirements: "Report",
+									constraints: "Local",
+									nonGoals: "Publishing",
+									criteria: ["Offline", "Read only"],
+									after: [],
+								},
+							],
+						},
+					],
+				});
+			}, [launch, review]);
+			return (
+				<>
+					{id && <Tracker id={id} instance="studio" call={call} />}
+					<Goal
+						key={visit}
+						instance="studio"
+						project="site"
+						call={call}
+						ja={false}
+						evidence={undefined}
+						detach={() => {}}
+					/>
+				</>
+			);
+		}
+		page.render(<Scene visit={1} />);
+		await user.click(await screen.findByRole("button", { name: "Run Task Graph" }));
+		page.render(<Scene visit={2} />);
+		assert.ok(!screen.queryByRole("button", { name: "Run Task Graph" }));
+		assert.equal(starts, 1);
+		await screen.findByText("Starting…");
+		await new Promise((resolve) => setTimeout(resolve, 650));
+		assert.equal(reads, 0);
+		ack.resolve();
+		await screen.findByRole("button", { name: "Open Task Graph" }, { timeout: 4000 });
+		assert.equal(starts, 1);
+		assert.equal(reads, 1);
+		assert.deepEqual(page.errors, []);
+	} finally {
+		ack.resolve();
 		await page.close(context);
 	}
 });

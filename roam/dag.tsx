@@ -4,7 +4,7 @@ import { Button, Card, Field, Heading, Input, Notice, Stack, TextArea } from "@e
 import { CheckRow, ConfirmSheet, plugin, RowList, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef, useState } from "react";
 import styles from "./dag.module.css";
-import type { DagInfo, DagReceipt, DagScope, Review, Revision } from "./dag-api.ts";
+import type { DagInfo, DagScope, Review, Revision } from "./dag-api.ts";
 import { criterion, requirements } from "./home-copy.ts";
 import { mmPlugin } from "./plugin.ts";
 import type { Flow } from "./wire.ts";
@@ -31,17 +31,41 @@ type Draft = {
 	addition?: Addition;
 	removed?: boolean;
 };
-// Retain unsent edits in the current Pi tab, scoped to one graph version.
-// The preview, its authority to apply, and Studio responses never enter storage.
-const drafts = plugin(mmPlugin.name).pageSlot<{ steps: Draft[]; reason: string } | undefined>("dag-edits", {
-	initial: undefined,
-});
+// Keep the owner's text and submission state for this workflow in the tab.
+// The original version stays attached. Never restore a preview or its ticket.
+type Edits = { steps: Draft[]; reason: string };
+type SavedEdit = { revision: number; generation: number } & (
+	| { phase: "draft" | "applying" | "uncertain"; edits: Edits }
+	| { phase: "saved"; receipt: { revision: number; enabled: boolean } }
+);
+const drafts = plugin(mmPlugin.name).pageSlot<SavedEdit | undefined>("dag-session", { initial: undefined });
 type Stage =
 	| { phase: "loading" | "failed" }
 	| { phase: "editing"; info: DagInfo }
-	| { phase: "review"; info: DagInfo; preview: Review }
-	| { phase: "saved"; receipt: DagReceipt }
-	| { phase: "uncertain" };
+	| { phase: "review"; info: DagInfo; preview: Review };
+
+function Recovery({ steps, reason, ja }: Edits & { ja: boolean }) {
+	const fields = steps.map(({ id, title, removed, after, addition }) =>
+		[
+			`${id} · ${title}${removed ? (ja ? "（削除予定）" : " (remove)") : ""}`,
+			`${ja ? "前提工程" : "Prerequisites"} · ${after.join(", ") || (ja ? "なし" : "None")}`,
+			...(addition
+				? [
+						`${ja ? "要件" : "Requirements"} · ${addition.requirements}`,
+						`${ja ? "制約" : "Constraints"} · ${addition.constraints}`,
+						`${ja ? "対象外" : "Out of scope"} · ${addition.nonGoals}`,
+						`${ja ? "合格条件" : "Acceptance criteria"}\n${addition.criteria}`,
+					]
+				: []),
+		].join("\n"),
+	);
+	return (
+		<Field.Root>
+			<Field.Label>{ja ? "編集内容の控え" : "Copy of your edits"}</Field.Label>
+			<TextArea readOnly rows={8} value={[reason, ...fields].join("\n\n")} />
+		</Field.Root>
+	);
+}
 
 function patch(info: DagInfo, steps: Draft[], reason: string) {
 	const change: Revision = { reason, add: [], remove: [], rewire: [] };
@@ -265,31 +289,37 @@ export function DagEditor(props: Props) {
 }
 
 function Session({ instance, flow, call, ja, onClose }: Props) {
+	const [stored, remember] = usePageSlot(drafts, JSON.stringify([instance, flow.project, flow.id]));
 	const [scope] = useState<DagScope>(() => ({
 		project: flow.project,
 		workflowId: flow.id,
-		revision: flow.revision,
-		generation: flow.generation ?? -1,
+		revision: stored?.revision ?? flow.revision,
+		generation: stored?.generation ?? flow.generation ?? -1,
 	}));
-	const [stage, setStage] = useState<Stage>({ phase: "loading" });
-	const [draft, save] = usePageSlot(drafts, JSON.stringify([instance, scope]));
+	const { revision, generation } = scope;
+	const [editor, setStage] = useState<Stage>({ phase: "loading" });
+	const stage = stored && stored.phase !== "draft" ? stored : editor;
+	const draft = stored && "edits" in stored ? stored.edits : undefined;
+	const save = (edits: Edits) => remember({ phase: "draft", revision, generation, edits });
 	const active = stage.phase === "editing" || stage.phase === "review";
 	const info = active ? stage.info : undefined;
 	const steps: Draft[] = draft?.steps ?? info?.tasks ?? [];
 	const reason = draft?.reason ?? "";
 	const clear = () => {
-		save(undefined);
+		remember(undefined);
 		onClose();
 	};
 	const [warning, setWarning] = useState(false);
 	const [discard, setDiscard] = useState(false);
-	const [busy, setBusy] = useState(false);
+	const [previewing, setPreviewing] = useState(false);
+	const busy = previewing || stage.phase === "applying";
 	const sending = useRef(false);
 	const data = useRef(call);
 	const top = useRef<HTMLDivElement>(null);
+	const changed = generation !== flow.generation || revision !== flow.revision;
+	const needsInfo = !changed && (!stored || stored.phase === "draft");
 	const stale =
-		scope.generation !== flow.generation ||
-		scope.revision !== flow.revision ||
+		changed ||
 		!!(info && draft && info.tasks.some((row) => row.locked !== draft.steps.find((t) => t.id === row.id)?.locked));
 
 	// A feed update may replace the caller. Never reset the owner's draft on refresh.
@@ -297,6 +327,7 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 		data.current = call;
 	}, [call]);
 	useEffect(() => {
+		if (!needsInfo) return;
 		let live = true;
 		data.current("dag.info", scope).then(
 			(info) => {
@@ -310,7 +341,7 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 		return () => {
 			live = false;
 		};
-	}, [scope]);
+	}, [scope, needsInfo]);
 	useEffect(() => {
 		if (stage.phase === "review" || stage.phase === "saved" || stage.phase === "uncertain") top.current?.focus();
 	}, [stage.phase]);
@@ -320,6 +351,8 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 		draft &&
 		(!change || reason || steps.some((t) => t.addition) || change.remove.length || change.rewire.length)
 	);
+	const recovery =
+		draft && !busy && (stale || info?.barrier || stage.phase === "failed" || stage.phase === "uncertain");
 	const invalid =
 		change && info && change.add.length > info.remaining
 			? ja
@@ -355,25 +388,28 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 	const submit = async () => {
 		if (!active || !change || stale || invalid || sending.current || discard) return;
 		sending.current = true;
-		setBusy(true);
 		setWarning(false);
 		try {
 			if (stage.phase === "editing") {
+				setPreviewing(true);
 				const preview = await call("dag.preview", { ...scope, change });
 				setStage({ phase: "review", info: stage.info, preview });
 			} else {
-				save(undefined);
+				setStage({ phase: "loading" }); // Retire the one-use ticket before dispatch.
+				remember({ phase: "applying", revision, generation, edits: { steps, reason } });
 				const receipt = await call("dag.apply", { ...scope, ticket: stage.preview.ticket });
-				setStage(
-					receipt.revision === stage.preview.revision ? { phase: "saved", receipt } : { phase: "uncertain" },
+				remember(
+					receipt.revision === stage.preview.revision
+						? { phase: "saved", revision, generation, receipt }
+						: { phase: "uncertain", revision, generation, edits: { steps, reason } },
 				);
 			}
 		} catch {
-			if (stage.phase === "review") setStage({ phase: "uncertain" });
+			if (stage.phase === "review") remember({ phase: "uncertain", revision, generation, edits: { steps, reason } });
 			else setWarning(true);
 		} finally {
 			sending.current = false;
-			setBusy(false);
+			setPreviewing(false);
 		}
 	};
 	return (
@@ -390,15 +426,15 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 				<span className={styles.caption}>
 					{scope.project} / {scope.workflowId} · {ja ? "変更前のリビジョン" : "Original revision"} {scope.revision}
 				</span>
-				{stage.phase === "loading" && <output>{ja ? "工程を確認中…" : "Checking steps…"}</output>}
-				{stage.phase === "failed" && (
+				{stage.phase === "loading" && !stale && <output>{ja ? "工程を確認中…" : "Checking steps…"}</output>}
+				{stage.phase === "failed" && !stale && (
 					<div role="alert">
 						{ja
 							? "編集できません。最新のタスクグラフを開き直してください。"
 							: "Editing unavailable. Reopen from the current Task Graph."}
 					</div>
 				)}
-				{active && stale && !busy && (
+				{(active || stage.phase === "loading" || stage.phase === "failed") && stale && !busy && (
 					<div role="alert">
 						{ja
 							? "タスクグラフまたは実行状態が変わりました。最新のタスクグラフから開き直してください。"
@@ -412,7 +448,7 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 							: "Editing is locked during an intervention or final integration."}
 					</div>
 				)}
-				{stage.phase === "editing" && !stage.info.barrier && (
+				{stage.phase === "editing" && !stage.info.barrier && !stale && (
 					<fieldset disabled={busy || stale}>
 						<Stack align="stretch" gap="medium">
 							<div>
@@ -515,6 +551,7 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 						</Button>
 					</>
 				)}
+				{stage.phase === "applying" && <output>{ja ? "変更を保存中…" : "Saving changes…"}</output>}
 				{stage.phase === "saved" && (
 					<output>
 						{ja
@@ -522,11 +559,11 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 							: `Saved revision ${stage.receipt.revision}. `}
 						{stage.receipt.enabled
 							? ja
-								? "自動実行は有効です。"
-								: "Scheduling is on."
+								? "保存時点では自動実行が有効でした。"
+								: "Scheduling was on when saved."
 							: ja
-								? "自動実行は一時停止中です。"
-								: "Scheduling is paused."}
+								? "保存時点では自動実行が一時停止中でした。"
+								: "Scheduling was paused when saved."}
 					</output>
 				)}
 				{stage.phase === "uncertain" && (
@@ -536,17 +573,38 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 							: "Save not confirmed. Check the current Task Graph before making another edit."}
 					</div>
 				)}
+				{recovery && (
+					<>
+						<div className={styles.caption}>
+							{ja
+								? "グラフに戻っても、このタブに控えが残ります。新たに編集するには、必要な内容をコピーしてから控えを破棄してください。"
+								: "This tab keeps your edits when you return to the graph. Copy what you need, then discard this copy to start a new edit."}
+						</div>
+						<Recovery {...draft} ja={ja} />
+						<Button hierarchy="tertiary" onClick={() => setDiscard(true)}>
+							{ja ? "控えを破棄" : "Discard copy"}
+						</Button>
+					</>
+				)}
 				<Button
 					hierarchy="secondary"
 					data-mm-dag="close"
 					disabled={busy}
-					onClick={() => (dirty ? setDiscard(true) : clear())}
+					onClick={() => (recovery ? onClose() : dirty ? setDiscard(true) : clear())}
 				>
 					{ja ? "タスクグラフに戻る" : "Back to Task Graph"}
 				</Button>
 				{discard && (
 					<ConfirmSheet
-						title={ja ? "未保存の変更を破棄しますか？" : "Discard unsaved edits?"}
+						title={
+							recovery
+								? ja
+									? "編集内容の控えを破棄しますか？"
+									: "Discard the copy of your edits?"
+								: ja
+									? "未保存の変更を破棄しますか？"
+									: "Discard unsaved edits?"
+						}
 						text={`${scope.project} / ${scope.workflowId}`}
 						act={ja ? "破棄" : "Discard"}
 						danger

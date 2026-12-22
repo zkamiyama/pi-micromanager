@@ -4,6 +4,7 @@ import { ownerOperations } from "./roam-workspace.mjs";
 import { activityReader } from "./roam-activity.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { publicText } from "../dist/automation/public-evidence.js";
+import { contestFor } from "../dist/core/future-plan.js";
 import { managedBranch } from "../dist/core/identifiers.js";
 import { overviewRows } from "../packages/renderer/overview.js";
 import { workflowActivity } from "../packages/renderer/workspace-state.js";
@@ -69,18 +70,23 @@ function projectFlow(instance, project, data, workspace, questions) {
     steps: [],
     approvals: [],
   };
-  const hidden = new Set();
+  const subjects = new Map();
   const order = new Set([...definition.tasks.map(t => t.id), ...Object.keys(workflow.tasks)]);
   for (const id of order) {
     if (archived.has(id)) continue;
     const task = workflow.tasks[id];
     if (!task) continue;
     const { spec, lastQc } = task;
-    const approach = posts.find((p) => p.approval && p.taskId === id)?.approach;
+    const approach = contestFor(workflow, id)?.candidates.find((c) => c.id === id)?.approach;
     const description = [approach, spec.description, ...(spec.acceptanceCriteria ?? [])]
       .filter(Boolean).map((s) => publicText(s, 4000)).join("\n");
     const title = publicText(spec.title);
-    if (description.includes(withheld) || title === withheld) hidden.add(id);
+    // A Home question can be older than the workflow returned by the same poll.
+    // Bind both views to all the terms the owner can actually review.
+    const criteria = spec.acceptanceCriteria ?? [];
+    if (!description.includes(withheld) && !title.includes(withheld) && title === spec.title &&
+        description === [approach, spec.description, ...criteria].filter(Boolean).join("\n"))
+      subjects.set(id, { title, approach, requirements: spec.description, criteria });
     const verdict = current.get(id);
     const runs = live.get(id) ?? [];
     const lines = spec.description?.split("\n") ?? [];
@@ -89,7 +95,7 @@ function projectFlow(instance, project, data, workspace, questions) {
     const brief = lines[1] === spec.title && lines[2] ? lines[2] : spec.acceptanceCriteria?.[0] || lines[0];
     flow.steps.push({
       id, title, role: runs[0]?.seat ?? spec.role, active: runs.length,
-      ...(brief && !hidden.has(id) && brief !== title && { brief: publicText(brief, 240) }),
+      ...(brief && subjects.has(id) && brief !== title && { brief: publicText(brief, 240) }),
       ...(current.has(id) ? { qcBudget: task.qcBudget ?? definition.maxQcRounds } : { qcEligible: false }),
       status: pausedTasks.get(id) ?? task.status,
       dependsOn: spec.dependsOn.map((d) => d.taskId),
@@ -103,7 +109,11 @@ function projectFlow(instance, project, data, workspace, questions) {
     const { id, taskId, action, headSha, runId } = a;
     const target = destination(a);
     const item = { id, taskId, action, headSha, runId, target };
-    const post = posts.find((p) => p.kind === "permission" &&
+    const subject = subjects.get(taskId);
+    const post = subject && posts.find((p) => p.kind === "permission" &&
+      p.title === subject.title && p.approach === subject.approach &&
+      p.requirements === subject.requirements &&
+      JSON.stringify(p.criteria ?? []) === JSON.stringify(subject.criteria) &&
       p.revision === revision && p.generation === generation && p.taskId === taskId &&
       p.approval?.id === id && p.approval.action === action && p.approval.target === target &&
       p.approval.runId === runId && p.approval.headSha === headSha &&
@@ -112,10 +122,10 @@ function projectFlow(instance, project, data, workspace, questions) {
     // identifies the original Home question, even across a pause and resume.
     if (controls && !publication && target !== withheld && target === a.target &&
         project !== withheld && flow.title !== withheld && flow.title === definition.title &&
-        !hidden.has(taskId) && Object.hasOwn(workflow.tasks, taskId) &&
-        (!workspace || post)) {
+        subject && Object.hasOwn(workflow.tasks, taskId) &&
+        (!workspace || (post && !data.home?.reconciling))) {
       item.token = createHash("sha256").update(JSON.stringify(
-        [instance, project, flow.id, revision, generation, item, post?.id],
+        [instance, project, flow.id, flow.title, revision, generation, subject, item, post?.id],
       )).digest("hex");
       questions.set(item.token, { id, question: post?.id });
     }

@@ -338,7 +338,7 @@ function LiveCard({
 				<Button onClick={() => reload((n) => n + 1)}>{ja ? "再読み込み" : "Reload"}</Button>
 			) : !current ? (
 				<span className={styles.meta}>{ja ? "更新中…" : "Updating…"}</span>
-			) : decision && !cards.length ? (
+			) : decision && !cards.length && !current.truncated ? (
 				<span>{ja ? "この依頼は終了しました" : "This request has closed."}</span>
 			) : null}
 			{current &&

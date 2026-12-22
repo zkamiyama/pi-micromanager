@@ -425,7 +425,12 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
         installDiagnosis(instance, a);
         message = "Sol plan registered for " + a.id + "; diagnosis ready after QC barrier";
       } else {
-        invariant(["ready", "running", "awaiting_qc"].includes(t.status),
+        // A host check can stop a cascade before QC while this planner is
+        // running. Keep the request armed for the next actual review. Only
+        // the owner can grant a retry, even if the planner finishes first.
+        const stoppedBeforeQc = t.status === "needs_human" && t.cascade &&
+          t.attempts >= t.cascade.limit && !t.pendingWork && t.lastQc?.attempt !== t.attempts;
+        invariant(stoppedBeforeQc || ["ready", "running", "awaiting_qc"].includes(t.status),
           "invalid_transition", "Intervention target is no longer active");
         a.status = "armed";
         message = "Sol plan registered for " + a.id + "; awaiting QC " + a.afterQcRunId;

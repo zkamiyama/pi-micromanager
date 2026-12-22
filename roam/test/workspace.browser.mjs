@@ -203,6 +203,13 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	await click("[data-mm-action=pause]");
 	await click("[data-things-confirm-go]");
 	await has("[data-mm-action=resume]");
+	// A pending request must not hide the pause when the owner leaves the graph.
+	await click("[data-mm-view=overview]");
+	await has("[data-mm-flow]");
+	const summary = await browser.evaluate('document.querySelector("[data-mm-flow]").textContent');
+	assert.match(summary, /Approvals 1.*Scheduling paused/);
+	await click("[data-mm-flow]");
+	await has("[data-mm-action=resume]");
 	await click("[data-mm-action=edit]");
 	await click("[data-mm-dag=add]");
 	for (const [name, value] of Object.entries({

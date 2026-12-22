@@ -163,3 +163,27 @@ evidence from recent attempts, with QC before host checks for each attempt.
 Dependency summaries use the space left in the four excerpts. The
 [writer tests](../../tests/autopilot-engine.test.mjs) check that a tied or
 backwards clock cannot displace the latest findings.
+
+## Interventions during recovery in Pi Roam
+
+A writer can fail the host checks before QC and reach the cascade stop
+while the intervention planner is still running. The host records a valid
+late plan and keeps it armed for the requested review. The owner still
+decides whether to retry. The planner cannot spend another attempt or
+attach the investigation to a previous verdict. An explicit Pause still
+defers settlement until Start.
+
+If a reviewer finishes without a report, the host can launch one read-only
+replacement. An owner can steer, follow up with or stop that reviewer from
+the task inspector. The run must match the current attempt and its scoped
+Durable session. The replacement cannot receive answers to an earlier
+reviewer's questions. Interrupting it leaves QC unresolved. Other admitted
+runs can still record their results during the automatic stop.
+
+[RoamIntervention.lean](../../formal/RoamIntervention.lean) models live
+controls, answers and both orders of the host check and planner response.
+The [adapter](../../formal/roam-intervention.mjs) compares the model with
+the dispatcher and workflow actions. The SQLite restart tests in
+[adversarial scheduling](../../tests/adversarial-scheduler.test.mjs) and
+[review recovery](../../tests/report-recovery.test.mjs) use scripted
+responses. The model does not verify storage or provider behavior.

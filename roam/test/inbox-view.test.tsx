@@ -102,6 +102,7 @@ it("uses the original chat form to answer just the selected Inbox question throu
 			},
 		],
 	};
+	const projection = standInValue<Feed>(feed);
 	const replies: HomeReply[] = [];
 	const forbidden = async (): Promise<never> => {
 		throw Error("Unexpected native action");
@@ -116,8 +117,8 @@ it("uses the original chat form to answer just the selected Inbox question throu
 					serve: (host) => {
 						host.serve(
 							Dashboard,
-							() => ({
-								feed: constant(feed),
+							(_p, _o, _a, self) => ({
+								feed: projection.watch(self),
 								send: forbidden,
 								work: async ({ op, payload }) => {
 									if (op === "home.cards") {
@@ -165,6 +166,19 @@ it("uses the original chat form to answer just the selected Inbox question throu
 		page.behavior.setPiPeople([{ ...person, owner: false }]);
 		await waitFor(() => assert.ok(!screen.queryByText(card.question)));
 		page.behavior.setPiPeople([person]);
+		const all = frame.cards;
+		const change = (truncated: boolean) => {
+			frame.truncated = truncated;
+			frame.cards = truncated ? all.slice(1) : all;
+			if (feed.status !== "ready") throw Error("No projection");
+			projection.set({ ...feed, links: feed.links?.map((link) => ({ ...link, stamp: truncated ? "b" : "c" })) });
+		};
+		change(true);
+		await screen.findByText(/See Studio Home/);
+		assert.ok(!screen.queryByText("This request has closed."));
+		assert.equal(screen.queryByRole("button", { name: "Review reply" }), null);
+		change(false);
+		await screen.findByText(card.question);
 		const answer = "Tokyo";
 		await user.type(await screen.findByRole("textbox", { name: "Answer" }), answer);
 		const act = { name: "Review reply" };

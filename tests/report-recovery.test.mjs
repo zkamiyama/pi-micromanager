@@ -275,3 +275,41 @@ test("A valid Durable identity from a different Run cannot acknowledge a lost re
   assert.throws(()=>acknowledgeQc(x.ledger,x.store,x.registry,x.wf(),wrong),/exact scoped Durable/);
   assert.equal(x.ledger.qualityReceipt(x.run(review),"qc-ack"),undefined);
 });
+
+test("Stopping a replacement reviewer still records the independently running writer's result", async t=>{
+  const x=await setup(t);
+  x.settle(review);
+  await x.tick();
+  assert.equal(x.run(repeat).phase,"running");
+  // Add a second admitted branch after the recheck, so this fixture keeps
+  // the original workflow's missing-report sequence unchanged.
+  const taskId="sibling",runId="impl-sibling-1";
+  const previous=x.state();
+  x.ledger.save(...scope,{...previous.config,maxConcurrentRuns:2,
+    workspaces:{...previous.config.workspaces,sibling:"separate"}},previous.generation);
+  x.ledger.setStatus(...scope,true,"running");
+  x.store.act(...scope,x.wf().revision,"add-sibling",{type:"revise_future",source:"home",
+    plan:{add:[{id:taskId,title:"Sibling",requirements:"Do independent work",criteria:["Test"],after:[]}],
+      rewire:[],remove:[],reason:"Independent task"}});
+  x.store.act(...scope,x.wf().revision,"reserve-writer",{type:"start",taskId});
+  const worker={projectId:"p",orchestraWorkspaceId:"o",workflowId:"wf",taskId,workspaceId:"separate",
+    runId,seat:"implementer",requestId:"auto:sibling"};
+  x.registry.reserve(worker);
+  x.registry.update(x.registry.assign(worker,"durable:"+digest(JSON.stringify([...scope,runId]))),"running");
+  x.registry.requestAbort(x.run(repeat));
+  x.settle(repeat,"pass");
+  await x.tick();
+  assert.equal(x.state().enabled,false);
+  assert.equal(x.state().settling,true,x.state().status);
+  x.settle(runId);
+  await x.restart();
+  for(let i=0;i<3;i++)await x.tick();
+  assert.equal(x.run(runId).phase,"sealed");
+  assert.equal(x.wf().tasks.sibling.status,"awaiting_qc");
+  assert.equal(x.wf().tasks.api.lastQc,undefined);
+  assert.equal(x.wf().tasks.api.qcRounds,0);
+  assert.equal(x.state().enabled,false);
+  assert.equal(x.state().settling,undefined);
+  assert.match(x.state().status,/interrupted/);
+  assert.equal(x.launches.length,3);
+});

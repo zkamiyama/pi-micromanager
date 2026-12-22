@@ -7,16 +7,16 @@ import { pageStandIns, standInValue } from "@earendil-works/pi-roam/v1/testing/p
 import { CommandScope } from "@earendil-works/pi-roam/v1/web";
 import { useRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import type { ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { waitFor } from "@testing-library/dom";
+import { fireEvent, waitFor } from "@testing-library/dom";
 import { Dashboard as Desk } from "../app.tsx";
 import { ReturnBar } from "../chat-cards.tsx";
-import { ComposerGoal, Foot, NewGoal } from "../chat-goal.tsx";
+import { ComposerGoal, Foot, NewGoal, originOf } from "../chat-goal.tsx";
 import { Dashboard, type Feed } from "../contract.ts";
 import { useDashboard } from "../hook.ts";
 import web from "../web.tsx";
 import type { GoalInput } from "../workspace-api.ts";
 
-function chatPage(requests: GoalInput[]) {
+function chatPage(requests: GoalInput[], noPlan = false) {
 	const viewer = { person: ids.person("lea"), name: "Lea", owner: true };
 	const feed = standInValue<Feed>({
 		status: "ready",
@@ -62,7 +62,8 @@ function chatPage(requests: GoalInput[]) {
 											requests.push(JSON.parse(payload));
 											return ok({ phase: "planning" });
 										case "goal.status":
-											assert.equal(JSON.parse(payload).requestId, requests[0].requestId);
+											assert.equal(JSON.parse(payload).requestId, requests.at(-1)?.requestId);
+											if (noPlan) return ok({ phase: "answer", message: "What should I build?" });
 											return ok({
 												phase: "complete",
 												results: [{ project: "app", workflowId: "report", started: true, existing: false }],
@@ -213,7 +214,11 @@ it("routes answers through the clicked pane on a phone, never through a parent o
 function TransferScene() {
 	const route = useRoute();
 	const dashboard = useDashboard();
-	return route.kind === "home" && route.app ? <Desk {...dashboard} /> : <ComposerGoal {...where("7")} />;
+	return route.kind === "home" && route.app ? (
+		<Desk {...dashboard} />
+	) : (
+		<NewGoal answer="Pending import" source={originOf(where("7").where)} />
+	);
 }
 
 it("retains the origin when transferring to the workspace and drops it after leaving the draft", async () => {
@@ -221,15 +226,20 @@ it("retains the origin when transferring to the workspace and drops it after lea
 	try {
 		const { screen, user } = page;
 		page.render(<TransferScene />);
-		await user.click(await screen.findByRole("button", { name: "New goal" }));
+		await user.click(await screen.findByRole("button", { name: "Use answer as goal" }));
+		await screen.findByText("Pending import");
 		await screen.findByText(follow);
+		await user.type(await screen.findByRole("textbox"), "Private project notes");
 		await user.click(await screen.findByRole("button", { name: "Open Micromanager" }));
 		await screen.findByRole("tab", { name: /^(Task Graph|Graph)$/ });
 		await screen.findByText(follow);
+		assert.equal((screen.getByRole("textbox") as HTMLTextAreaElement).value, "Private project notes");
+		await screen.findByText("Pending import");
 		await user.click(screen.getByRole("tab", { name: /^(Task Graph|Graph)$/ }));
 		await user.click(screen.getByRole("tab", { name: "New goal" }));
-		await screen.findByRole("textbox");
-		assert.equal(screen.queryByText(follow), null);
+		assert.equal(((await screen.findByRole("textbox")) as HTMLTextAreaElement).value, "");
+		assert.ok(!screen.queryByText("Pending import"));
+		assert.ok(!screen.queryByText(follow));
 		assert.deepEqual(page.errors, []);
 	} finally {
 		await page.close(context);
@@ -253,14 +263,99 @@ it("keeps DAG drafts in their own conversation and submits directly without a sh
 		await user.type(await screen.findByRole("textbox"), "Build an invoice");
 		const send = await screen.findByRole("button", { name: "Plan and run" });
 		await waitFor(() => assert.equal((send as HTMLButtonElement).disabled, false), { timeout: 4000 });
+		const field = screen.getByRole("textbox");
+		for (const modifiers of [{ isComposing: true }, { keyCode: 229 }, { repeat: true }, { shiftKey: true }]) {
+			fireEvent.keyDown(field, { key: "Enter", ...modifiers });
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			assert.ok(field.isConnected, JSON.stringify(modifiers));
+			assert.ok(!send.hasAttribute("disabled"));
+		}
 		assert.equal(requests.length, 0);
-		assert.equal(screen.queryByRole("dialog"), null);
-		await user.click(send);
+		assert.ok(!screen.queryByRole("dialog"));
+		await user.keyboard("{Enter}");
 		await waitFor(() => assert.equal(requests.length, 1));
 		assert.equal(requests[0].project, "app");
 		assert.equal(requests[0].autoStart, true);
 		assert.deepEqual(requests[0].replyTo, where("4").where);
 		assert.equal(page.history.url, chat);
+	} finally {
+		await page.close(context);
+	}
+});
+
+it("keeps each sheet draft in its own conversation when returning to the same project", async () => {
+	const requests: GoalInput[] = [];
+	const page = await chatPage(requests);
+	try {
+		const { screen, user } = page;
+		for (const [id, expected, append] of [
+			["1", "", "Invoice"],
+			["2", "", "Report"],
+			["1", "Invoice", ""],
+			["2", "Report", ""],
+		]) {
+			page.render(<ComposerGoal {...where(id)} />);
+			await user.click(await screen.findByRole("button", { name: "New goal" }));
+			const field = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+			assert.equal(field.value, expected);
+			if (append) await user.type(field, append);
+			page.back();
+			await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
+		}
+		assert.deepEqual(requests, []);
+		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(context);
+	}
+});
+
+it("revises a planless inline goal with its project, text and conversation intact", async () => {
+	const requests: GoalInput[] = [];
+	const page = await chatPage(requests, true);
+	function Scene() {
+		const route = useRoute();
+		const dashboard = useDashboard();
+		return route.kind === "home" && route.app ? (
+			<Desk {...dashboard} />
+		) : (
+			<CommandScope>
+				<ReturnBar {...where("4")} />
+				<ComposerGoal {...where("5")} />
+			</CommandScope>
+		);
+	}
+	try {
+		const { screen, user } = page;
+		page.render(<Scene />);
+		await user.click(await screen.findByRole("button", { name: "DAG" }));
+		await user.click(await screen.findByText("DAG project"));
+		await user.click(await screen.findByText("web"));
+		await user.type(await screen.findByRole("textbox"), "Build an invoice");
+		const send = await screen.findByRole("button", { name: "Plan and run" });
+		await waitFor(() => assert.equal((send as HTMLButtonElement).disabled, false), { timeout: 4000 });
+		await user.click(send);
+		await screen.findByRole("button", { name: "Open" }, { timeout: 4000 });
+		await user.click(screen.getByRole("button", { name: "New goal" }));
+		await screen.findByRole("dialog");
+		assert.ok(!screen.queryByText("What should I build?"));
+		page.back();
+		await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
+		await user.click(screen.getByRole("button", { name: "Open" }));
+		await user.click(await screen.findByRole("button", { name: "Revise goal" }));
+		const field = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+		assert.equal(field.value, "Build an invoice");
+		await screen.findByText(follow);
+		assert.equal(requests.length, 1);
+		await user.type(field, " PDF");
+		const retry = await screen.findByRole("button", { name: "Plan and run" });
+		await waitFor(() => assert.equal((retry as HTMLButtonElement).disabled, false), { timeout: 4000 });
+		await user.click(retry);
+		await waitFor(() => assert.equal(requests.length, 2));
+		assert.equal(requests[1].project, "web");
+		assert.equal(requests[1].text, "Build an invoice PDF");
+		assert.deepEqual(requests[1].replyTo, where("4").where);
+		assert.notEqual(requests[1].requestId, requests[0].requestId);
+		assert.deepEqual(page.errors, []);
 	} finally {
 		await page.close(context);
 	}

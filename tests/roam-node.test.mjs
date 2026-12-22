@@ -197,3 +197,44 @@ test("An old session, different attempt, queued answer or lost receipt never sil
   assert.equal(sent[0].sessionId, "old");
   assert.equal(sent[0].runId, worker.runId);
 });
+
+test("A replacement QC accepts owner controls for its own attempt but cannot receive the original reviewer's answer", async () => {
+  const { recoveryRunId } = await import("../dist/automation/report-recovery.js");
+  const { currentInputRun } = await import("../dist/automation/engine.js");
+  const at = { project: "alpha", workflowId: "review", taskId: "root", revision: 1, generation: 2 };
+  const runId = recoveryRunId("qc-root-1");
+  const reviewer = { workflowId: "review", taskId: "root", runId, projectId: "alpha", orchestraWorkspaceId: "studio",
+    sessionId: "durable:" + digest(JSON.stringify(["alpha", "studio", "review", runId])),
+    phase: "running", seat: "qc", requestId: "auto:replacement", model: "review", provider: "faux" };
+  const task = { spec: { id: "root", kind: "implementation", title: "Read invoices" },
+    status: "awaiting_qc", attempts: 1, qcRounds: 0, pendingWork: { attempt: 1, headSha: "a".repeat(40), criteriaRevision: 1 } };
+  const workflow = { definition: { id: "review", title: "TSV", maxQcRounds: 3 }, revision: 1,
+    tasks: { root: task }, amendments: [] };
+  const sent = [];
+  const host = {
+    async request(op, input) {
+      if (op === "agents.list") return [reviewer];
+      if (op === "auto.report.state") return { workflow, auto: { generation: 2, enabled: true }, approvals: [] };
+      if (op === "agents.history") return [];
+      assert.equal(op, "agents.command");
+      sent.push(input);
+      return { status: "ok", requestId: input.requestId };
+    },
+    async inspect() { return { spec: task.spec, generation: 2, runs: [{ ...reviewer, id: runId }] }; },
+  };
+  const node = nodeOperations(new Map([["alpha", host]]), { present: () => ({ posts: [] }) }, () => false, () => {});
+  const info = await node("node.info", at);
+  assert.equal(currentInputRun(workflow, reviewer), false);
+  assert.ok(info.actions.includes("abort"));
+  const target = info.runs[0].target;
+  assert.ok(target);
+  const send = action => node("node.act", { ...at, action, target, requestId: randomUUID(),
+    ...(action !== "abort" && { text: "Check tabs" }) });
+  for (const action of ["steer", "followUp", "abort"]) assert.equal((await send(action)).status, "accepted");
+  assert.ok(sent.every(r => r.sessionId === reviewer.sessionId && r.runId === runId));
+  task.attempts++;
+  task.pendingWork.attempt++;
+  assert.equal((await send("abort")).status, "stale");
+  assert.equal((await node("node.info", at)).runs[0].target, undefined);
+  assert.equal(sent.length, 3);
+});

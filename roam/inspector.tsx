@@ -39,11 +39,9 @@ type Props = {
 type Intent = NodeAction["action"];
 const web = plugin(mmPlugin.name);
 type Draft = { text: string; target: string; mode: "steer" | "followUp" };
-// Keep the command identity across an explicit retry, including a mode or
-// text change that is subsequently undone. Never persist the body on disk.
-const lastAttempt = web.pageSlot<(Draft & { requestId: string }) | undefined>("instruction-attempt", {
-	initial: undefined,
-});
+// An intervening send must not give an unresolved instruction a new ID.
+// Keep only unresolved requests in page memory, never on disk.
+const attempts = web.pageSlot<(Draft & { requestId: string })[]>("instruction-retries", { initial: [] });
 const draft = web.pageSlot<Draft | undefined>("instruction", { initial: undefined });
 const question = web.pageSlot<string>("investigation", { initial: "" });
 type Result = { sent?: Draft; action: Intent; status: NodeReceipt["status"] | "sending"; requestId: string };
@@ -117,9 +115,13 @@ function Details({ step, flow, instance, call, activity }: Props) {
 		() => (generation === null ? undefined : { project, workflowId, taskId: step.id, revision, generation }),
 		[project, workflowId, step.id, revision, generation],
 	);
-	const [snapshot, update] = useState<{ scope: NodeScope; info?: NodeInfo }>();
+	// A run can park, resume or stop without changing the DAG revision.
+	// Invalidate permissions immediately while checking the new activity.
+	const activityKey = useMemo(() => [step.status, step.active, step.role], [step.status, step.active, step.role]);
+	const [snapshot, update] = useState<{ scope: NodeScope; activityKey: typeof activityKey; info?: NodeInfo }>();
 	const [tick, reload] = useState(0);
-	const info = snapshot?.scope === scope ? snapshot?.info : undefined;
+	const current = snapshot?.scope === scope && snapshot?.activityKey === activityKey;
+	const info = current ? snapshot.info : undefined;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: manual refresh restarts the poll immediately
 	useEffect(() => {
 		if (!call || !scope) return;
@@ -128,9 +130,9 @@ function Details({ step, flow, instance, call, activity }: Props) {
 		const poll = async () => {
 			try {
 				const data = await call("node.info", scope);
-				if (!done) update({ scope, info: data });
+				if (!done) update({ scope, activityKey, info: data });
 			} catch {
-				if (!done) update({ scope });
+				if (!done) update({ scope, activityKey });
 			}
 			if (!done) timer = setTimeout(poll, 3000);
 		};
@@ -139,8 +141,8 @@ function Details({ step, flow, instance, call, activity }: Props) {
 			done = true;
 			clearTimeout(timer);
 		};
-	}, [scope, call, tick]);
-	const failed = call && scope && snapshot?.scope === scope && !info;
+	}, [scope, activityKey, call, tick]);
+	const failed = call && scope && current && !info;
 	return (
 		<div className={styles.body} data-mm-node="details">
 			<div className={styles.controls}>
@@ -304,7 +306,7 @@ function Controls({
 }) {
 	const { t } = useUiMessages();
 	const [message, write] = usePageSlot(draft, id);
-	const [previous, keep] = usePageSlot(lastAttempt, id);
+	const [previous, keep] = usePageSlot(attempts, id);
 	const [instruction, edit] = usePageSlot(question, id);
 	const [receipt, report] = usePageSlot(result, id);
 	const [review, ask] = useState<NodeRequest>();
@@ -334,47 +336,49 @@ function Controls({
 		if (lock.current || busy || !valid(r)) return;
 		lock.current = true;
 		const { action, requestId } = r;
-		if (action === "steer" || action === "followUp")
-			keep({ requestId, target: r.target, mode: action, text: r.text });
 		report({ action, requestId, status: "sending" });
+		let status: NodeReceipt["status"] = "unconfirmed";
 		try {
 			const ack = await call("node.act", r);
-			const status = ack.requestId === requestId ? ack.status : "unconfirmed";
-			report({
-				action,
-				requestId,
-				status,
-				...(status === "accepted" &&
-					(action === "steer" || action === "followUp") && {
-						sent: { mode: action, text: r.text, target: r.target },
-					}),
-			});
-			if (status === "accepted") {
-				if (action === "steer" || action === "followUp") {
-					keep(undefined);
-					write((old) => (old?.target === r.target && old.text === r.text ? undefined : old));
-				}
-				if (action === "investigate") {
-					edit((old) => (old === r.text ? "" : old));
-					expand(false);
-				}
-			}
+			if (ack.requestId === requestId) status = ack.status;
 		} catch {
-			report({ action, requestId, status: "unconfirmed" });
-		} finally {
-			lock.current = false;
-			ask(undefined);
-			reload();
+			// Losing an acknowledgement cannot establish either success or failure.
 		}
+		if (action === "steer" || action === "followUp") {
+			if (status === "unconfirmed")
+				keep((old) =>
+					old.some((x) => x.requestId === requestId)
+						? old
+						: [...old, { requestId, target: r.target, mode: action, text: r.text }],
+				);
+			if (status === "accepted") {
+				keep((old) => old.filter((x) => x.requestId !== requestId));
+				write((old) => (old?.target === r.target && old.text === r.text && old.mode === action ? undefined : old));
+			}
+		} else if (action === "investigate" && status === "accepted") {
+			edit((old) => (old === r.text ? "" : old));
+			expand(false);
+		}
+		report({
+			action,
+			requestId,
+			status,
+			...(status === "accepted" &&
+				(action === "steer" || action === "followUp") && {
+					sent: { mode: action, text: r.text, target: r.target },
+				}),
+		});
+		lock.current = false;
+		ask(undefined);
+		reload();
 	};
 	const start = (op: NodeAction) => {
 		if (lock.current || busy) return;
 		const retry =
-			(op.action === "steer" || op.action === "followUp") &&
-			previous?.target === op.target &&
-			previous.mode === op.action &&
-			previous.text === op.text;
-		const request = { ...scope, ...op, requestId: retry ? previous.requestId : crypto.randomUUID() };
+			op.action === "steer" || op.action === "followUp"
+				? previous.find((x) => x.target === op.target && x.mode === op.action && x.text === op.text)
+				: undefined;
+		const request = { ...scope, ...op, requestId: retry?.requestId ?? crypto.randomUUID() };
 		if (op.action === "steer" || op.action === "followUp") void send(request);
 		else ask(request);
 	};
@@ -459,7 +463,7 @@ function Controls({
 					)}
 				</output>
 			)}
-			{info && current && !run && (
+			{info && current && !run && step.status !== "queued" && step.status !== "waiting" && (
 				<div role="alert">
 					{ja
 						? "実行が切り替わりました。この下書きは元の実行にのみ送信できます。"
@@ -559,7 +563,14 @@ function Controls({
 					)}
 				</>
 			)}
-			{info && !active.length && (step.status === "waiting" || step.status === "queued") && (
+			{info && !active.length && step.status === "queued" && (
+				<div className={styles.muted}>
+					{ja
+						? "回答を記録しました。工程の再開を待っています。"
+						: "Answer recorded. Waiting for this step to resume."}
+				</div>
+			)}
+			{info && !active.length && step.status === "waiting" && (
 				<div className={styles.muted}>
 					{ja
 						? "依頼したチャットか Studio の Home で回答してください。"
