@@ -194,7 +194,14 @@ export interface Contest {
     revision: number;
   };
 }
+/** Cancellation restores the untouched task, never a winner or its result. */
+export function canCancelComparison(g: WorkflowInstance, c: Contest) {
+  return !planBarrier(g) && !c.winner &&
+    c.candidates.every(({id}) => editable(g.tasks[id])) &&
+    (g.retiredTaskIds?.length ?? 0) + c.candidates.length - 1 <= 512;
+}
 export type PlanAction =
+  | { type: "cancel_comparison"; source: "home"; target: string; reason: string }
   | { type: "revise_future"; source: PlanSource; plan: FuturePlan }
   | {
       type: "compare_future";
@@ -306,6 +313,20 @@ export function changeContest(
   const barrier = planBarrier(g);
   ensure(!barrier, barrier ?? "");
   ids([a.target]);
+  if (a.type === "cancel_comparison") {
+    shape(a, ["type", "source", "target", "reason"]);
+    ensure(a.source === "home", "owner review required");
+    const contest = g.contests?.find((c) => c.target === a.target);
+    ensure(contest && canCancelComparison(g, contest), "only an untouched comparison can be cancelled");
+    const before = contest.candidates.map(({id}) => g.tasks[id]!.spec);
+    const removed = new Set(contest.candidates.map(({id}) => id).filter(id => id !== a.target));
+    for (const id of removed) delete g.tasks[id];
+    g.retiredTaskIds = [...(g.retiredTaskIds ?? []), ...removed];
+    g.definition.tasks = g.definition.tasks.filter(t => !removed.has(t.id));
+    g.contests = g.contests!.filter(c => c !== contest);
+    note(g, a.source, a.reason, before, [g.tasks[a.target]!.spec]);
+    return "Owner cancelled unstarted comparison for " + a.target + ". " + a.reason;
+  }
   if (a.type === "compare_future") {
     shape(a, [
       "type",
@@ -340,10 +361,17 @@ export function changeContest(
         new Set(a.approaches.map((x) => x.trim())).size === a.approaches.length,
       "provide two or three distinct approaches",
     );
-    const candidates = a.approaches.map((approach, i) => ({
-      id: i ? a.target + "-alt-" + (i + 1) : a.target,
-      approach,
-    }));
+    let index = 2;
+    const candidates = a.approaches.map((approach, i) => {
+      if (!i) return { id: a.target, approach };
+      // A cancelled worktree keeps its identity and historical decisions.
+      let id: string;
+      do {
+        const suffix = "-alt-" + index++;
+        id = a.target.slice(0, 64 - suffix.length) + suffix;
+      } while (g.retiredTaskIds?.includes(id) || Object.hasOwn(g.tasks, id));
+      return { id, approach };
+    });
     ids(candidates.map((x) => x.id));
     const after = [original.spec];
     for (const { id } of candidates.slice(1)) {

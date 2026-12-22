@@ -59,6 +59,8 @@ export interface AutopilotConfig {
 }
 export interface AutopilotRecord {
   projectId:string; orchestraWorkspaceId:string; workflowId:string;
+  /** Close already-admitted work after a refusal or exhausted cascade. */
+  settling?:true;
   enabled:boolean; status:string; updatedAt:string; config:AutopilotConfig;
   /** Monotone operator control/configuration generation, independent of progress text. */
   generation:number;
@@ -256,6 +258,8 @@ export class AutopilotLedger {
     `);
     this.recovery=new RecoveryLog(this.db);
     const columns=this.db.prepare("PRAGMA table_info(autopilots)").all() as {name:string}[];
+    if(!columns.some(c=>c.name==="settling"))
+      this.db.exec("ALTER TABLE autopilots ADD COLUMN settling INTEGER NOT NULL DEFAULT 0");
     if(!columns.some(c=>c.name==="generation"))
       this.db.exec("ALTER TABLE autopilots ADD COLUMN generation INTEGER NOT NULL DEFAULT 0");
   }
@@ -277,7 +281,7 @@ export class AutopilotLedger {
     const saved=this.db.prepare(`INSERT INTO autopilots(scope,workflow_id,config_json,enabled,status,updated_at)
       VALUES(?,?,?,0,'Configured. Start explicitly.',?)
       ON CONFLICT(scope,workflow_id) DO UPDATE SET config_json=excluded.config_json,
-      enabled=0,status='Configuration changed; explicit restart required',updated_at=excluded.updated_at,
+      enabled=0,settling=0,status='Configuration changed; explicit restart required',updated_at=excluded.updated_at,
       generation=autopilots.generation+1
       WHERE ? IS NULL OR autopilots.generation=?`)
       .run(scope,workflowId,JSON.stringify(config),at,expectedGeneration??null,expectedGeneration??null);
@@ -292,11 +296,11 @@ export class AutopilotLedger {
   }
   get(projectId:string,workspaceId:string,workflowId:string):AutopilotRecord|undefined {
     const scope=automationScope(projectId,workspaceId);
-    const row=this.db.prepare(`SELECT config_json,enabled,status,updated_at,generation FROM autopilots
+    const row=this.db.prepare(`SELECT config_json,enabled,settling,status,updated_at,generation FROM autopilots
       WHERE scope=? AND workflow_id=?`).get(scope,workflowId) as
-      {config_json:string;enabled:number;status:string;updated_at:string;generation:number}|undefined;
+      {config_json:string;enabled:number;settling:number;status:string;updated_at:string;generation:number}|undefined;
     return row?{projectId,orchestraWorkspaceId:workspaceId,workflowId,
-      enabled:row.enabled===1,status:row.status,updatedAt:row.updated_at,generation:row.generation,
+      enabled:row.enabled===1,...(row.settling?{settling:true as const}:{}),status:row.status,updatedAt:row.updated_at,generation:row.generation,
       config:this.persisted(JSON.parse(row.config_json))}:undefined;
   }
   /** Scheduler inventory, unlike the bounded UI list: every enabled workflow. */
@@ -311,15 +315,15 @@ export class AutopilotLedger {
         enabled:false,status:row.status,updatedAt:row.updated_at,generation:row.generation};
     });
   }
-  listEnabled():AutopilotRecord[]{
+  listEnabled(includeSettling=false):AutopilotRecord[]{
     const rows=this.db.prepare(`SELECT scope,workflow_id,config_json,enabled,status,updated_at,generation
-      FROM autopilots WHERE enabled=1 ORDER BY updated_at ASC`).all() as
+      FROM autopilots WHERE enabled=1 OR (settling=1 AND ?=1) ORDER BY updated_at ASC`).all(includeSettling?1:0) as
       {scope:string;workflow_id:string;config_json:string;enabled:number;status:string;updated_at:string;generation:number}[];
     return rows.map(row=>{
       const [projectId,orchestraWorkspaceId]=JSON.parse(row.scope) as [string,string];
       return {projectId,orchestraWorkspaceId,workflowId:row.workflow_id,
         config:this.persisted(JSON.parse(row.config_json)),
-        enabled:true,status:row.status,updatedAt:row.updated_at,generation:row.generation};
+        enabled:row.enabled===1,...(!row.enabled?{settling:true as const}:{}),status:row.status,updatedAt:row.updated_at,generation:row.generation};
     });
   }
   list():AutopilotRecord[]{
@@ -334,20 +338,20 @@ export class AutopilotLedger {
         enabled:row.enabled===1,status:row.status,updatedAt:row.updated_at,generation:row.generation};
     });
   }
-  setStatus(projectId:string,workspaceId:string,workflowId:string,enabled:boolean,status:string):void {
+  setStatus(projectId:string,workspaceId:string,workflowId:string,enabled:boolean,status:string,settling=false):void {
     str(status,1000);
-    const result=this.db.prepare(`UPDATE autopilots SET enabled=?,status=?,updated_at=?,generation=generation+1
-      WHERE scope=? AND workflow_id=?`).run(enabled?1:0,status,new Date().toISOString(),
+    const result=this.db.prepare(`UPDATE autopilots SET enabled=?,settling=?,status=?,updated_at=?,generation=generation+1
+      WHERE scope=? AND workflow_id=?`).run(enabled?1:0,!enabled&&settling?1:0,status,new Date().toISOString(),
       automationScope(projectId,workspaceId),workflowId);
     if(result.changes!==1)throw new Error("Configure the workflow before starting");
   }
   /** A progress update cannot resurrect a paused/reconfigured Workflow. */
-  setProgress(record:AutopilotRecord,enabled:boolean,status:string):boolean {
+  setProgress(record:AutopilotRecord,enabled:boolean,status:string,settling=false):boolean {
     str(status,1000);
-    const result=this.db.prepare(`UPDATE autopilots SET enabled=?,status=?,updated_at=?,
+    const result=this.db.prepare(`UPDATE autopilots SET enabled=?,settling=?,status=?,updated_at=?,
       generation=generation+CASE WHEN enabled<>? THEN 1 ELSE 0 END
       WHERE scope=? AND workflow_id=? AND generation=?`).run(
-        enabled?1:0,status,new Date().toISOString(),enabled?1:0,
+        enabled?1:0,!enabled&&settling?1:0,status,new Date().toISOString(),enabled?1:0,
         automationScope(record.projectId,record.orchestraWorkspaceId),
         record.workflowId,record.generation);
     return result.changes===1;
@@ -391,7 +395,7 @@ export class AutopilotLedger {
     if(this.qualityReceipt(binding,stage))return false;
     this.db.exec("BEGIN IMMEDIATE");
     try{
-      if(!this.setProgress(record,false,"Inconclusive QC for "+binding.taskId+"; inspect evidence before resuming"))
+      if(!this.setProgress(record,false,"Inconclusive QC for "+binding.taskId+"; inspect evidence before resuming",!!record.settling))
         throw new StaleControlError();
       this.recordQuality(binding,stage,String(record.generation));
       this.db.exec("COMMIT");

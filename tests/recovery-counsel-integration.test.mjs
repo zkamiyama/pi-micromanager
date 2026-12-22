@@ -22,7 +22,7 @@ const early = {architectAfter:1,supervisorAfter:2};
 
 // Exercise real workflow, permission and recovery transactions. The advisor
 // transport, worker execution and host checks use deterministic fixtures.
-function fixture(t,{thresholds=early,permission="allow",quality,compare=false}={}) {
+function fixture(t,{thresholds=early,permission="allow",quality,compare=false,parallel=false}={}) {
   const dir = mkdtempSync(join(tmpdir(),"mm-rework-integration-"));
   let store, agents, ledger, permissions, supervisor, engine;
   const x = {calls:[], jobs:[], pass:false};
@@ -77,21 +77,23 @@ function fixture(t,{thresholds=early,permission="allow",quality,compare=false}={
   store.create(ids[0],ids[1],{
     id:ids[2],title:"Release",maxQcRounds:6,
     permissions:{actions:{"git.commit":permission}},
-    maxParallelByRole:{implementer:1,reviewer:1,planner:1,architect:1},
+    maxParallelByRole:{implementer:parallel?2:1,reviewer:1,planner:1,architect:1},
     tasks:[{id:"api",title:"Implement endpoint",kind:"implementation",role:"implementer",dependsOn:[],
-      ...(quality?{acceptanceCriteria:["Working interface","Observed invalid input"]}:{})}],
+      ...(quality?{acceptanceCriteria:["Working interface","Observed invalid input"]}:{})},
+      ...(parallel?[{id:"ui",title:"Independent client",kind:"implementation",role:"implementer",dependsOn:[]}]:[])],
   });
   ledger.save(...ids,{
     ...(quality?{quality}:{}),
     ...(compare?{convergenceMode:"parallel",workspaces:{api:"linked","api-alt-2":"linked-b"}}:{workspaces:{api:"linked"}}),
+    ...(parallel?{convergenceMode:"parallel",maxConcurrentRuns:2,workspaces:{api:"linked",ui:"linked-b"}}:{}),
     test:{file:"node",args:["--test"]}, maxAttempts:6,
     models:{implementer:model("writer"),qc:model("reviewer"),architect:model("senior"),planner:model("planner")},
     recovery:{supervisor:model("monitor"),...thresholds},
   });
   const resume = () => ledger.setStatus(...ids,true,"Started by operator");
   resume();
-  async function settle(verdict,phase="sealed") {
-    const {runId,kind}=x.jobs.at(-1);
+  async function settle(verdict,phase="sealed",job=x.jobs.at(-1)) {
+    const {runId,kind}=job;
     const b=agents.getRun(...ids,runId);
     assert.equal(b.phase,"running",status().status);
     assert.equal(kind,verdict?"qc":"implementation");
@@ -105,6 +107,8 @@ function fixture(t,{thresholds=early,permission="allow",quality,compare=false}={
   }
   return Object.assign(x,{
     graph,task,status,tick,history,pending,resume,settle,
+    reconfigure:config=>ledger.save(...ids,config,status().generation),
+    scheduled:()=>ledger.listEnabled(true),
     act:(id,action)=>store.act(...ids,graph().revision,id,action),
     snapshot:()=>new Supervision({store,ledger,agents,supervisor,permissions,
       durable:{usage:()=>({requests:1}),waiting:()=>false}}).reportSnapshot(...ids),
@@ -388,4 +392,73 @@ test("Ten failed writers expose one owner-controlled retry per alternative, with
   const stopped=questions(await x.snapshot()).filter(p=>p.kind==="intervention");
   assert.deepEqual(stopped[0].options.map(o=>o.id),["rethink"]);
   assert.equal(stopped[1].options.length,4);
+});
+
+
+test("An owner resume after an Architect pause remains valid at the next cascade tier",async t=>{
+  const x=fixture(t,studio);
+  for(let n=0;n<3;n++)await qcAttempt(x,"fail");
+  x.respond=()=>JSON.stringify({action:"pause",advice:"Inspect the environment first"});
+  await x.tick();
+  assert.equal(x.status().enabled,false);
+  assert.equal(x.history()[0].event,"pause");
+  delete x.respond;
+  await x.restart();x.resume();
+  await qcAttempt(x,"fail");
+  await x.restart();await x.tick();
+  assert.equal(x.status().enabled,true,x.status().status);
+  assert.equal(x.pending()[0].runId,"impl-api-5");
+  assert.equal(x.calls.length,4);
+  assert.equal(x.history().filter(e=>e.event==="resume").length,1);
+  assert.match(x.jobs.find(j=>j.runId==="impl-api-4").prompt,/Host recovery notice/);
+  assert.doesNotMatch(x.calls[2].prompt,/Host recovery notice|Inspect the environment/);
+  assert.match(x.calls[3].prompt,/Host recovery notice/);
+  assert.doesNotMatch(x.calls[3].prompt,/Inspect the environment/);
+  await qcAttempt(x,"pass");
+  assert.equal(x.task().status,"passed");
+});
+
+test("A future step and its new checkout cannot recharge a settled Architect consultation",async t=>{
+  const x=fixture(t,studio);
+  for(let n=0;n<3;n++)await qcAttempt(x,"fail");
+  await x.tick();
+  const first=x.pending()[0];
+  assert.equal(first.runId,"impl-api-4");
+  assert.equal(x.calls.length,1);
+  x.pause();
+  x.act("add-docs",{type:"revise_future",source:"home",plan:{
+    reason:"Document the endpoint afterwards",remove:[],rewire:[],
+    add:[{id:"docs",title:"Document",requirements:"Describe endpoint",criteria:["Clear","Accurate"],after:["api"]}],
+  }});
+  const config=x.status().config;
+  x.reconfigure({...config,workspaces:{...config.workspaces,docs:"linked-docs"}});
+  await x.restart();x.resume();await x.tick();
+  assert.equal(x.calls.length,1);
+  assert.equal(x.pending()[0].runId,first.runId);
+  assert.notEqual(x.pending()[0].id,first.id,"A prior permission still cannot transfer between revisions");
+});
+
+test("At a cascade stop, a parallel worker can finish without admitting QC or another session",async t=>{
+  const x=fixture(t,{thresholds:{...early,cascade:[model("audit")]},parallel:true});
+  for(let i=0;i<4;i++)await x.tick();
+  assert.deepEqual(x.jobs.map(j=>j.runId),["impl-api-1","impl-ui-1"]);
+  await x.settle(undefined,"sealed",x.jobs[0]);
+  await x.fail();await x.fail();await x.tick();
+  assert.equal(x.task().status,"needs_human");
+  assert.equal(x.status().enabled,false);
+  assert.equal(x.scheduled()[0].settling,true);
+  assert.equal((await x.snapshot()).canExtend,false);
+  const count=x.jobs.length,consultations=x.calls.length;
+  await x.restart();
+  x.pass=true;
+  await x.settle(undefined,"sealed",x.jobs[1]);
+  await x.tick();
+  assert.equal(x.status().enabled,false);
+  assert.equal(x.scheduled().length,0);
+  assert.equal(x.graph().tasks.ui.status,"awaiting_qc");
+  assert.equal(x.jobs.length,count);
+  assert.equal(x.calls.length,consultations);
+  const snap=await x.snapshot();
+  assert.equal(snap.canExtend,true);
+  assert.ok(questions(snap)[0].options.some(q=>q.id==="continue"));
 });

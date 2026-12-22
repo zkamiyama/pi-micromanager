@@ -349,12 +349,12 @@ export class AutopilotEngine {
   }
   private async runTick(record:AutopilotRecord):Promise<void>{
     const key=this.key(record);
-    if(this.busy.has(key)||!record.enabled)return;
+    if(this.busy.has(key)||(!record.enabled&&!record.settling))return;
     this.busy.add(key);
     let admitted=record;
     try {
       const enabled=this.ledger.get(record.projectId,record.orchestraWorkspaceId,record.workflowId);
-      if(!enabled?.enabled)return;
+      if(!enabled||(!enabled.enabled&&!enabled.settling)||enabled.generation!==record.generation)return;
       admitted=enabled;
       if(this.stopping)return;
       await this.step(enabled);
@@ -431,6 +431,14 @@ export class AutopilotEngine {
       if(b.seat==="qc"&&b.requestId.startsWith("auto:")&&["running","settled"].includes(b.phase))
         acknowledgeQc(this.ledger,this.workflow,this.agents,current,b);
     }
+    // Paused ticks can collect already-admitted results, never launch a
+    // planner, retry, advisor, new QC, convergence or publication.
+    if(!record.enabled){
+      if(!await this.settle(record,current,known,parked)&&
+        !this.agents.hasUnsealedAutomatedRun(p,o,workflowId))
+        this.ledger.setProgress(record,false,record.status);
+      return;
+    }
     // Resolve the planner's typed proposal, even when the human QC hold was
     // armed before the QC completed.
     let cancelledPlannerRunning=false;
@@ -506,25 +514,7 @@ export class AutopilotEngine {
         workspaceId:o,model:roles.planner,prompt});
       return;
     }
-    // Finalize only *settled* Sessions with independently captured evidence.
-    for(const binding of known.filter(b=>b.phase==="settled"&&b.requestId.startsWith("auto:"))){
-      const task=current.tasks[binding.taskId];
-      if(!task)continue;
-      const kind=binding.seat==="qc"&&task.spec.kind==="implementation"?"qc":kindOf(task);
-      const desired=expectedRunId(task);
-      if(binding.runId!==desired)continue; // Historical settled Run, not current attempt.
-      if(kind==="qc"&&task.status==="awaiting_qc"&&record.config.recovery&&
-        (!this.ledger.report(binding)||this.ledger.evidence(binding)?.kind===missingQc)){
-        if(await this.reinspect(record,current,task,binding,known,parked))return;
-        continue;
-      }
-      if(kind==="implementation"&&task.status==="running"||
-        kind==="qc"&&task.status==="awaiting_qc"||
-        (kind==="diagnosis"||kind==="synthesis")&&task.status==="running"){
-        await this.finalize(record,current,task,binding,kind);
-        return;
-      }
-    }
+    if(await this.settle(record,current,known,parked))return;
     // Never silently try to recreate an already reserved, unknown or interrupted Run.
     for(const binding of known){
       const task=current.tasks[binding.taskId];
@@ -551,7 +541,7 @@ export class AutopilotEngine {
       }
       if(decision==="denied"){
         this.ledger.setProgress(record,false,
-          "Automatic dependent Git integration denied by Workflow policy; manual reconciliation required");
+          "Automatic dependent Git integration denied by Workflow policy; manual reconciliation required",true);
         return;
       }
       if(decision==="waiting"){
@@ -814,7 +804,7 @@ export class AutopilotEngine {
     const exhaustedQc=Object.values(current.tasks).find(t=>t.status==="needs_human"&&!contestFor(current,t.spec.id));
     if(exhaustedQc){
       if(exhaustedQc.cascade&&exhaustedQc.attempts>=exhaustedQc.cascade.limit){
-        this.ledger.setProgress(record,false,"Cascade exhausted for "+exhaustedQc.spec.id+". Owner review required.");
+        this.ledger.setProgress(record,false,"Cascade exhausted for "+exhaustedQc.spec.id+". Owner review required.",true);
         return;
       }
       this.ledger.setProgress(record,false,"QC budget exhausted for "+exhaustedQc.spec.id+
@@ -861,6 +851,30 @@ export class AutopilotEngine {
       }
     }
   }
+  private async settle(record:AutopilotRecord,current:WorkflowInstance,known:AgentBinding[],parked:Set<string>):Promise<boolean>{
+    // Finalize only *settled* Sessions with independently captured evidence.
+    for(const binding of known.filter(b=>b.phase==="settled"&&b.requestId.startsWith("auto:"))){
+      const task=current.tasks[binding.taskId];
+      if(!task)continue;
+      const kind=binding.seat==="qc"&&task.spec.kind==="implementation"?"qc":kindOf(task);
+      const desired=expectedRunId(task);
+      if(binding.runId!==desired)continue; // Historical settled Run, not current attempt.
+      if(kind==="qc"&&task.status==="awaiting_qc"&&record.config.recovery&&
+        (!this.ledger.report(binding)||this.ledger.evidence(binding)?.kind===missingQc)){
+        if(!record.enabled&&!known.some(b=>b.runId===recoveryRunId(binding.runId)))
+          throw Error("QC report missing for "+binding.taskId+". Review before resuming read-only QC.");
+        if(await this.reinspect(record,current,task,binding,known,parked))return true;
+        continue;
+      }
+      if(kind==="implementation"&&task.status==="running"||
+        kind==="qc"&&task.status==="awaiting_qc"||
+        (kind==="diagnosis"||kind==="synthesis")&&task.status==="running"){
+        await this.finalize(record,current,task,binding,kind);
+        return true;
+      }
+    }
+    return false;
+  }
   /** A completed Durable input is final. Only the independent, read-only QC
    * can be repeated, once, for this exact pending implementation. */
   private async reinspect(record:AutopilotRecord,current:WorkflowInstance,task:TaskState,
@@ -891,8 +905,8 @@ export class AutopilotEngine {
     assertRecoveryJob(this.ledger,current,source,this.ledger.launchFor(retry));
     this.port.assertCompleted(retry);
     if(!this.ledger.report(retry)){
-      this.ledger.assertCurrent(record);
-      await this.port.exhaustedReport?.(record,current,task.spec.id,retry.runId);
+      this.ledger.assertCurrent(record,record.enabled);
+      if(record.enabled)await this.port.exhaustedReport?.(record,current,task.spec.id,retry.runId);
       throw Error("QC report still missing after read-only reinspection of "+task.spec.id+"; human review required");
     }
     await this.finalize(record,current,task,retry,"qc");
@@ -937,7 +951,7 @@ export class AutopilotEngine {
     binding:AgentBinding,kind:JobKind):Promise<void>{
     try { this.port.assertCompleted?.(binding); }
     catch(error){
-      if(record.config.recovery&&!binding.abortRequested&&(kind==="implementation"||kind==="qc"))
+      if(record.enabled&&record.config.recovery&&!binding.abortRequested&&(kind==="implementation"||kind==="qc"))
         await this.port.anomaly?.(record,current,"uncertain-run",binding.taskId,binding.runId);
       throw error;
     }
@@ -954,7 +968,7 @@ export class AutopilotEngine {
     const verifyOutcome=async(expected?:string)=>{
       try { return await this.port.verify(binding,record.config,expected); }
       catch(error){
-        if(!this.stopping&&record.config.recovery)
+        if(!this.stopping&&record.enabled&&record.config.recovery)
           await this.port.anomaly?.(record,current,"verification-error",binding.taskId,binding.runId);
         throw error;
       }
@@ -966,7 +980,7 @@ export class AutopilotEngine {
     let action:WorkflowAction,details:string,terminal=false;
     if(kind==="implementation"){
       const verify=await verifyOutcome();
-      if(!verify.clean&&record.config.recovery)
+      if(!verify.clean&&record.enabled&&record.config.recovery)
         await this.port.anomaly?.(record,current,"dirty-worktree",binding.taskId,binding.runId);
       if(!verify.clean)throw new Error("Uncommitted files in "+binding.runId+"; manual reconciliation required");
       terminal=verify.testsCompleted===true;
@@ -976,7 +990,7 @@ export class AutopilotEngine {
     }else if(kind==="qc"){
       const pending=task.pendingWork!;
       const verify=await verifyOutcome(pending.headSha);
-      if((!verify.clean||verify.headSha!==pending.headSha)&&record.config.recovery)
+      if((!verify.clean||verify.headSha!==pending.headSha)&&record.enabled&&record.config.recovery)
         await this.port.anomaly?.(record,current,"snapshot-mismatch",binding.taskId,binding.runId);
       if(!verify.clean||verify.headSha!==pending.headSha)
         throw new Error("QC snapshot changed; no verdict can be finalized");
@@ -1020,12 +1034,21 @@ export class AutopilotEngine {
     }
     if(this.stopping)return;
     const evidence=this.ledger.sealEvidence(binding,kind,prepared.details);
-    this.act(record,current,prepared.action,"auto:complete:"+binding.runId);
+    // A refusal may arrive during this verification. Only the immediate
+    // settling generation may take the finished result. Reconfiguration,
+    // explicit Pause and Start remain hard fences, including during restart.
+    const latest=this.ledger.get(p,o,w);
+    const completion=latest?.settling&&record.enabled&&latest.generation===record.generation+1?latest:record;
+    if(!completion.enabled){
+      if(!completion.settling)throw new StaleControlError();
+      this.ledger.assertCurrent(completion,false);
+      this.workflow.act(p,o,w,current.revision,"auto:complete:"+binding.runId,prepared.action);
+    }else this.act(record,current,prepared.action,"auto:complete:"+binding.runId);
     // Seal the settled Pi Run only AFTER authoritative workflow/evidence persist.
     const sealed=this.agents.seal(p,o,binding.sessionId!,evidence.ref);
     this.sealReportSource(sealed);
     if(record.config.quality&&prepared.action.type==="qc_finalized"&&prepared.action.verdict==="inconclusive")
-      this.ledger.pauseInconclusiveOnce(record,sealed);
+      this.ledger.pauseInconclusiveOnce(completion,sealed);
     this.port.onTransition?.(sealed);
   }
 }

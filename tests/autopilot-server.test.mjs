@@ -811,11 +811,11 @@ test("One command automatically turns a settled Sol plan into an isolated, QC-ga
    assert.equal(host.sessions.size,0,"Configuration does not create any Pi Session");
    assert.equal(host.createdWorktrees.size,0);
    const goal=await host.request("auto.quick.start",{
-     requestId:quickRequestId,goal:"Add a verified endpoint to the repository and merge it",
+     expectedProfileVersion:setup.profileVersion,requestId:quickRequestId,goal:"Add a verified endpoint to the repository and merge it",
    });
    assert.match(goal.workflowId,/^quick-[0-9a-f]{16}$/);
    assert.equal((await host.request("auto.quick.start",{
-     requestId:quickRequestId,goal:"Add a verified endpoint to the repository and merge it",
+     expectedProfileVersion:setup.profileVersion,requestId:quickRequestId,goal:"Add a verified endpoint to the repository and merge it",
    })).workflowId,goal.workflowId);
    const planner=await eventually(()=>[...host.sessions.values()].find(s=>
      s.commands.some(c=>c.type==="configure"&&c.job?.runId===goal.runId)&&
@@ -875,9 +875,9 @@ test("One-command project profile is frozen and auto-start can be cancelled duri
  const host=fakeHost();
  try{
    await host.activate();
-   await host.request("auto.quick.configure",quickProfile("ask"));
+   const setup=await host.request("auto.quick.configure",quickProfile("ask"));
    const goal=await host.request("auto.quick.start",{
-     requestId:quickRequestId,goal:"Only plan this goal unless I cancel",
+     expectedProfileVersion:setup.profileVersion,requestId:quickRequestId,goal:"Only plan this goal unless I cancel",
    });
    const planner=await eventually(()=>[...host.sessions.values()].find(s=>
      s.commands.some(c=>c.type==="configure"&&c.job?.runId===goal.runId)&&
@@ -903,9 +903,9 @@ test("One-command restores the same Pi planning Session after daemon restart",as
  let closed=false;
  try{
    await before.activate();
-   await before.request("auto.quick.configure",quickProfile("ask"));
+   const setup=await before.request("auto.quick.configure",quickProfile("ask"));
    const goal=await before.request("auto.quick.start",{
-     requestId:quickRequestId,goal:"Implement a small tested endpoint",
+     expectedProfileVersion:setup.profileVersion,requestId:quickRequestId,goal:"Implement a small tested endpoint",
    });
    const planner=await eventually(()=>[...before.sessions.values()].find(s=>
      s.commands.some(c=>c.type==="configure"&&c.job?.runId===goal.runId)&&
@@ -937,9 +937,9 @@ test("A missing structured plan stops before any code or Git mutation",async()=>
  const host=fakeHost();
  try{
    await host.activate();
-   await host.request("auto.quick.configure",quickProfile());
+   const setup=await host.request("auto.quick.configure",quickProfile());
    const goal=await host.request("auto.quick.start",{
-     requestId:quickRequestId,goal:"Build a task",
+     expectedProfileVersion:setup.profileVersion,requestId:quickRequestId,goal:"Build a task",
    });
    const planner=await eventually(()=>[...host.sessions.values()].find(s=>
      s.commands.some(c=>c.type==="configure"&&c.job?.runId===goal.runId)&&
@@ -964,9 +964,9 @@ test("One-command refuses a competing Workflow already running in the same Works
    await host.request("auto.configure",{workflowId:"wf",config});
    const started=await host.request("auto.start",{workflowId:"wf"});
    assert.equal(started.enabled,true);
-   await host.request("auto.quick.configure",quickProfile());
+   const setup=await host.request("auto.quick.configure",quickProfile());
    await assert.rejects(host.request("auto.quick.start",{
-     requestId:quickRequestId,goal:"Risky competing DAG",
+     expectedProfileVersion:setup.profileVersion,requestId:quickRequestId,goal:"Risky competing DAG",
    }),/Another Autopilot is running/);
    assert.equal((await host.request("auto.quick.status",null)).goals.length,0);
  }finally{await host.cleanup();}
@@ -1147,5 +1147,55 @@ test("A stale Studio recovery inspector cannot resume or pause a different contr
     await assert.rejects(host.request("auto.pause",stale),/generation changed/);
     assert.equal((await host.request("auto.status",stale)).generation,paused.generation);
     assert.equal(host.sessions.size,0);
+  }finally{await host.cleanup();}
+});
+
+for(const parallel of [false,true])test("Standalone one-command refusal retires the goal "+
+  (parallel?"only after admitted work seals":"without starting code"),async()=>{
+  const host=fakeHost();
+  try{
+    await host.activate();
+    const profile=quickProfile();
+    profile.permissions.actions["git.commit"]="ask";
+    profile.config.maxConcurrentRuns=2;
+    profile.config.convergenceMode="parallel";
+    const {profileVersion}=await host.request("auto.quick.configure",profile);
+    const request={expectedProfileVersion:profileVersion,requestId:quickRequestId,goal:"Build two endpoints"};
+    const next={...request,requestId:"a22bb553-9309-492f-8cc2-22fd00444cb1",goal:"Build a different endpoint"};
+    const {workflowId,runId}=await host.request("auto.quick.start",request);
+    const sessionFor=id=>eventually(()=>[...host.sessions.values()].find(s=>
+      s.commands.some(c=>c.type==="configure"&&c.job?.runId===id)&&
+      s.commands.some(c=>c.type==="message")),15000);
+    const planner=await sessionFor(runId);
+    planner.finish({kind:"workflow_plan",runId,summary:"Two independent endpoints",
+      definition:!parallel?definition:{...definition,maxParallelByRole:{...definition.maxParallelByRole,implementer:2},
+        tasks:[...definition.tasks,{...definition.tasks[0],id:"second",title:"Second API"}]},at:Date.now()});
+    const permission=()=>host.request("auto.permissions",{workflowId});
+    const pending=()=>eventually(async()=>(await permission()).approvals.find(a=>a.state==="pending"),15000);
+    const status=async()=>(await host.request("auto.quick.status",null)).goals[0].phase;
+    let refusal=await pending(),running;
+    if(parallel){
+      await host.request("auto.permission.decide",{workflowId,approvalId:refusal.id,decision:"approved"});
+      running=await sessionFor(refusal.runId);
+      refusal=await pending();
+    }else{
+      await host.request("auto.pause",{workflowId});
+      await eventually(async()=>await status()==="paused");
+      await assert.rejects(host.request("auto.quick.start",next),/active or paused/);
+      await host.request("auto.start",{workflowId});
+      refusal=await pending();
+    }
+    await host.request("auto.permission.decide",{workflowId,approvalId:refusal.id,decision:"rejected"});
+    assert.equal((await permission()).declinedStep,refusal.taskId);
+    if(running){
+      await eventually(async()=>await status()==="paused");
+      await assert.rejects(host.request("auto.quick.start",next),/active or paused/);
+      running.finish();
+    }
+    await eventually(async()=>await status()==="needs_attention",15000);
+    assert.equal(host.sessions.size,parallel?2:1,"no additional implementation or QC admitted");
+    await assert.rejects(host.request("auto.start",{workflowId}),/declined attempt/);
+    assert.equal((await host.request("auto.quick.start",request)).phase,"needs_attention");
+    assert.notEqual((await host.request("auto.quick.start",next)).workflowId,workflowId);
   }finally{await host.cleanup();}
 });

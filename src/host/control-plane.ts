@@ -1,4 +1,5 @@
 import {maySuggestSearch} from "../core/clarification.js";
+import {declinedStep} from "../automation/report-projection.js";
 import {WorkflowReports,type ReportPort,reportCommand} from "../automation/workflow-reports.js";
 import {productionPolicy} from "../security/policy.js";
 import {requireCleanGit} from "../automation/git.js";
@@ -21,7 +22,7 @@ import { AgentRegistry, type AgentBinding, type Reservation, type Seat } from ".
 import { PiSessionBridge } from "../runtime/session-bridge.js";
 import { type RuntimeActivity, type RuntimeControl } from "../runtime/protocol.js";
 import { AutopilotLedger, parseAutopilotConfig } from "../automation/ledger.js";
-import { QuickLaunchLedger, type QuickGoal } from "../automation/quick-launch.js";
+import { QuickLaunchLedger, quickProfileVersion, type QuickGoal } from "../automation/quick-launch.js";
 import {linearizeImplementationDag} from "../automation/dag-linearization.js";
 import {assertFinalizationCapacity,validateExecutionPlan} from "../automation/admission.js";
 import {newWorkflow} from "../core/workflow.js";
@@ -243,7 +244,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   function scheduleAutopilot(projectId:string,workspaceId:string,workflowId:string):void {
     if(host.lifetimeSignal.aborted||!automationReady)return;
     const cfg=ledger.get(projectId,workspaceId,workflowId);
-    if(cfg?.enabled&&autopilot)queueMicrotask(()=>{
+    if((cfg?.enabled||cfg?.settling)&&autopilot)queueMicrotask(()=>{
       if(!host.lifetimeSignal.aborted)void autopilot!.tick(cfg).then(()=>{
         reportChange(projectId,workspaceId,workflowId);
         scheduleLocalMaintenance(projectId,workspaceId,workflowId);
@@ -432,10 +433,10 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
     return flight;
   }
   async function restoreEnabledAutopilots():Promise<void>{
-    for(const cfg of ledger.listEnabled()){
+    for(const cfg of ledger.listEnabled(true)){
       try{
         await reconcileWorkflow(cfg);
-        if(cfg.config.recovery&&ledger.recovery.interrupted(cfg))
+        if(cfg.enabled&&cfg.config.recovery&&ledger.recovery.interrupted(cfg))
           ledger.setProgress(cfg,false,"Paused after interrupted recovery review. Inspect the original incident before resuming.");
       }
       catch(error){
@@ -603,6 +604,8 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             const configured=ledger.get(p,o,workflowId);
             if(!configured)throw new WorkflowError("not_configured","Configure Autopilot first");
             validateExecutionPlan(workflow,configured.config);
+            if(declinedStep(configured,permissions.list(p,o,workflowId,true)))
+              throw Error("A declined attempt requires a reviewed plan change before restarting this DAG");
             if(bootstrap)await bootstrap;
             ledger.assertCurrent(configured,false);
             const fresh=ledger.get(p,o,workflowId);
@@ -722,6 +725,16 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       const workflow=store.get(p,o,current.workflowId);
       const completed=Object.values(workflow.tasks).every(t=>
         t.status==="integrated"||t.status==="done");
+      // Standalone Studio cannot review a plan change. Once all admitted
+      // work has closed, retire only the one-command receipt. The declined
+      // attempt and the restart fence stay attached to the original DAG.
+      if(!completed&&!plans&&config&&!config.settling&&
+        !agents.hasUnsealedWorkflow(p,o,current.workflowId)&&
+        declinedStep(config,permissions.list(p,o,current.workflowId,true))){
+        quick.phase(p,o,current.requestId,"needs_attention",
+          "Implementation declined. This DAG stays paused. Start a new goal to continue.");
+        return;
+      }
       quick.phase(p,o,current.requestId,completed?"finished":"paused",
         completed?"GitHub merge / DAG complete":
           "Autopilot paused: "+(config?.status??"inspect the Workflow"));
@@ -816,6 +829,12 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
     if(quickFlights.has(key))return;
     const flight=advanceQuick(job).catch(error=>{
       const current=quick.find(job.projectId,job.orchestraWorkspaceId,job.requestId);
+      // A failed status read cannot establish that a running goal is safe
+      // to retire. Keep the slot and let the next scheduler poll retry.
+      if(current?.phase==="running"||current?.phase==="paused"){
+        host.logger.error("One-command status check failed; keeping the current reservation");
+        return;
+      }
       if(current&&current.phase!=="cancelled"&&current.phase!=="needs_attention"){
         quick.phase(job.projectId,job.orchestraWorkspaceId,job.requestId,
           "needs_attention","Paused safely: "+String(error).slice(0,610));
@@ -832,7 +851,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
         await reports?.restore();
         if(host.lifetimeSignal.aborted)return;
         // Validate persisted configuration before enabling a background timer.
-        const enabled=ledger.listEnabled();
+        const enabled=ledger.listEnabled(true);
         automationReady=true;
         if(localJournal)for(const cfg of ledger.listMaintenanceCandidates())
           scheduleLocalMaintenance(cfg.projectId,cfg.orchestraWorkspaceId,cfg.workflowId);
@@ -840,7 +859,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
           if(host.lifetimeSignal.aborted)return;
           try{
             void reports?.retry().catch(()=>host.logger.error("Workflow report retry deferred"));
-            for(const cfg of ledger.listEnabled())
+            for(const cfg of ledger.listEnabled(true))
               scheduleAutopilot(cfg.projectId,cfg.orchestraWorkspaceId,cfg.workflowId);
             for(const job of quick.pending())scheduleQuick(job);
           }catch(error){
@@ -924,7 +943,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             if(input.expectedGeneration!==undefined&&input.expectedGeneration!==ledger.get(p,o,workflowId)?.generation)
               throw Error("Scheduling changed. Review the latest Home question.");
             const action=object(input.action) as unknown as WorkflowAction;
-            if(["revise_future","compare_future","adopt_future"].includes(action.type))
+            if(["revise_future","compare_future","adopt_future","cancel_comparison"].includes(action.type))
               throw Error("Use the reviewed Studio plan operation");
             const running=ledger.get(p,o,workflowId)?.enabled===true;
             const automatedRuns=agents.hasAutomatedRun(p,o,workflowId);
@@ -956,11 +975,12 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
               const current=ledger.get(p,o,goal.workflowId);
               return {...goal,message:current?.status??goal.message};
             });
-            return j({profile:quick.profile(p,o),goals});
+            const profile=quick.profile(p,o);
+            return j({profile,profileVersion:profile && quickProfileVersion(profile),goals});
           }
           case "auto.quick.configure":{
             const profile=quick.saveProfile(p,o,object(ctx.input));
-            return j({profile,goals:quick.list(p,o)});
+            return j({profile,profileVersion:quickProfileVersion(profile),goals:quick.list(p,o)});
           }
           case "auto.quick.start":{
             const input=object(ctx.input),requestId=id(input.requestId);
@@ -970,7 +990,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             if(!quick.find(p,o,requestId)&&ledger.listEnabled().some(record=>
               record.projectId===p&&record.orchestraWorkspaceId===o))
               throw new Error("Another Autopilot is running in this project Workspace; pause or complete it first");
-            const goal=quick.begin(p,o,input.goal,requestId);
+            const goal=quick.begin(p,o,input.goal,requestId,input.expectedProfileVersion);
             scheduleQuick(goal);
             return j(goal);
           }
@@ -1081,7 +1101,9 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
           }
           case "auto.permissions":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
-            return j({approvals:permissions.list(p,o,workflowId),
+            const approvals=permissions.list(p,o,workflowId,true);
+            const declined=declinedStep(ledger.get(p,o,workflowId)??undefined,approvals);
+            return j({approvals,...(declined?{declinedStep:declined}:{}),
               publication:publisher.list(p,o,workflowId),
               convergence:convergence.list(p,o,workflowId)});
           }

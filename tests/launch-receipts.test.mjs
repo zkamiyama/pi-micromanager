@@ -102,3 +102,46 @@ test("Home claims an automatic request before planning and replays across restar
   assert.equal((await w.execute("overview", {})).projects[0].tasks.length, 1);
   assert.equal(calls, 3);
 });
+
+test("An interrupted planning revision is durable but confirmed outcomes release their claim", async (t) => {
+  const { batchStore } = await import("../studio/batches.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "draft-interrupted-"));
+  const gate = Promise.withResolvers();
+  let db = batchStore(dir);
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  let calls = 0;
+  const send = (revision, callback) =>
+    db.planOnce(
+      { requestId: crypto.randomUUID() },
+      () => {
+        calls++;
+        return callback();
+      },
+      revision,
+    );
+  const old = send("draft-a", () => gate.promise);
+  await Promise.resolve();
+  db.close();
+  db = batchStore(dir);
+  gate.reject(Error("shutting down"));
+  await assert.rejects(old, /shutting down/);
+  const idle = () => ({ tasks: [] });
+  await assert.rejects(send("draft-a", idle), /uncertain status/);
+  assert.throws(
+    () => db.admit("manual", [], [], () => "/", ["draft-a"]),
+    /uncertain status/,
+  );
+  assert.equal(calls, 1);
+  await assert.rejects(
+    send("draft-b", () => {
+      throw Error("model unavailable");
+    }),
+    /model unavailable/,
+  );
+  await send("draft-b", idle);
+  await send("draft-b", idle);
+  assert.equal(calls, 4);
+});

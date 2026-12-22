@@ -4,7 +4,7 @@ import { publicText } from "../dist/automation/public-evidence.js";
 
 const fields = ["diagnosis", "evidence", "uncertainty", "repair", "regression"];
 const tool = {
-  name: "home_update",
+  name: "diagnose_workspace",
   description: "Return advice only. Use short Git references.",
   parameters: {
     type: "object",
@@ -53,7 +53,7 @@ export function diagnosticHome(planner, consult) {
           p.payload,
           tool,
           instructions +
-            " Respond in the requested language. Use home_update once. Use at most 700 characters per field. Do not include private reasoning or commands.",
+            " Respond in the requested language. Use diagnose_workspace once. Use at most 700 characters per field. Do not include private reasoning or commands.",
           p.model,
         );
         if (

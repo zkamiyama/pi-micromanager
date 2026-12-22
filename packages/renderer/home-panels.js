@@ -132,6 +132,7 @@ function dataPanel(label, type, data, t) {
     for (const [key, title] of [
       ["workflows", "DAG"],
       ["running", t("稼働中", "Running")],
+      ["waiting", t("回答待ち", "Awaiting answer")],
       ["pending", t("承認待ち", "Approvals")],
       ["blocked", t("待機・保留", "Blocked")],
     ]) {
@@ -149,6 +150,7 @@ function dataPanel(label, type, data, t) {
     all ? t("案件", "Project") : "DAG",
     t("完了", "Done"),
     t("稼働", "Active"),
+    t("回答待ち", "Questions"),
     t("承認待ち", "Pending"),
     t("待機・保留", "Blocked"),
   ];
@@ -165,6 +167,7 @@ function dataPanel(label, type, data, t) {
             ),
         progress(r),
         node("span", r.running, r.running ? "mm-running" : ""),
+        node("span", r.waiting, r.waiting ? "mm-pending" : ""),
         node("span", r.pending, r.pending ? "mm-pending" : ""),
         r.blocked,
       ]),

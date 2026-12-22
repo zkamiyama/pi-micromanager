@@ -113,3 +113,7 @@ jobs:
           echo "MM_LEAN_ROOT=$RUNNER_TEMP/lean-4.19.0-linux" >> "$GITHUB_ENV"
       - run: npm run test:lean
       - run: npm run test:quality
+      - name: Check real browser observations against Lean owner expectations
+        run: |
+          npx --no-install playwright install --with-deps --only-shell chromium
+          npm run test:ux

@@ -9,6 +9,7 @@ import {WorkflowStore} from "../dist/core/store.js";
 import {AgentRegistry} from "../dist/runtime/registry.js";
 import {AutopilotLedger} from "../dist/automation/ledger.js";
 import {PermissionLedger} from "../dist/automation/permissions.js";
+import {AutopilotEngine} from "../dist/automation/engine.js";
 import {AutomaticIntegrator} from "../dist/automation/convergence.js";
 
 function git(cwd,...args){
@@ -229,6 +230,51 @@ test("Ask gates exact QC SHA + dependent Worktree baseline and survives restart"
     assert.equal(x.mergeCount,1);
     assert.equal(await x.tick(),"acted");
     assert.equal(x.workflows.get("p","o","flow").tasks.source.status,"integrated");
+  }finally{x.close();}
+});
+test("A declined integration fences an in-flight parallel tick before an unrelated worker starts",async()=>{
+  const x=fixture({policy:{actions:{"git.integrate":"ask"}}});
+  const scope=["p","o","flow"],status=()=>x.ledger.get(...scope),launches=[];
+  try{
+    const plan={reason:"Independent documentation",remove:[],rewire:[],
+      add:[{id:"docs",title:"Document",requirements:"Document usage",criteria:["Clear"],after:[]}]};
+    const next=x.workflows.act(...scope,x.workflows.get(...scope).revision,"add-docs",
+      {type:"revise_future",source:"home",plan});
+    x.workflows.act(...scope,next.revision,"reserve-docs",{type:"start",taskId:"docs"});
+    const config=status().config;
+    x.ledger.save(...scope,{...config,convergenceMode:"parallel",workspaces:{...config.workspaces,docs:"wt-docs"}});
+    x.ledger.setStatus(...scope,true,"Running");
+    let decision;
+    const engine=new AutopilotEngine(x.workflows,x.agents,x.ledger,{
+      async converge(r,g){
+        const result=await x.integrator.step(r,g);
+        if(result==="waiting"){
+          const [request]=x.permissions.list(...scope);
+          decision=x.permissions.decide("p","o",request.id,"rejected","flow");
+        }
+        return result;
+      },
+      blockedTargets:(r,g)=>x.integrator.blockedTargets(r,g),
+      async launch(job){launches.push(job.taskId);throw Error("Unexpected dispatch");},
+    });
+    const initial=status();
+    await engine.tick(initial);
+    assert.equal(decision?.action,"git.integrate");
+    assert.equal(decision.state,"rejected");
+    assert.deepEqual(launches,[]);
+    assert.equal(status().enabled,false);
+    assert.equal(status().settling,true);
+    assert.equal(status().generation,initial.generation+1);
+    assert.match(status().status,/Automatic dependent Git integration denied/);
+    // A later explicit resume still sees the original exact refusal.
+    x.ledger.setStatus(...scope,true,"Owner resumed");
+    await engine.tick(status());
+    assert.equal(status().enabled,false);
+    assert.equal(status().settling,true);
+    assert.deepEqual(launches,[]);
+    assert.equal(x.mergeCount,0);
+    assert.equal(git(x.children[0].path,"rev-parse","HEAD"),x.baseline);
+    await engine.stop();
   }finally{x.close();}
 });
 test("Deny does not touch a dependent checkout or create a human approval",async()=>{

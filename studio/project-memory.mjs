@@ -246,9 +246,9 @@ export function projectMemory(state, roots, hosts, encoder) {
   async function execute(op, i) {
     const { path, revision } = scope(i.project);
     if (op === "memory.preview") {
-      const text = typeof i.text === "string" ? i.text.trim() : "";
+      const text = i.text;
       requireValue(
-        text.length > 0 && text.length <= 3000,
+        typeof text === "string" && text.trim() && text.length <= 3000,
         "Use 1–3000 characters",
       );
       requireValue(typeof i.revision === "string", changed);

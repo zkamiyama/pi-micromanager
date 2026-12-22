@@ -85,7 +85,7 @@
 }
 .mm-board .mm-strip {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(108px, 100%), 1fr));
   background: #222637;
   border-radius: 7px;
   margin-block: 6px;
@@ -108,6 +108,7 @@
 .mm-board .mm-running {
   color: var(--run);
 }
+.mm-board .mm-waiting,
 .mm-board .mm-pending,
 .mm-board .mm-inconclusive {
   color: var(--wait);

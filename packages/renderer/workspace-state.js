@@ -1,0 +1,63 @@
+// A session can be alive while the worker has returned control to its owner.
+// Project only events from this workflow. A task ID alone is not a run ID.
+export function workflowActivity(data) {
+  const archived = new Set(data.workflow.retiredTaskIds);
+  for (const { candidates, winner } of data.workflow.contests ?? []) {
+    if (winner)
+      for (const { id } of candidates) if (winner.id !== id) archived.add(id);
+  }
+  const byQuestion = new Map();
+  for (const post of data.home?.posts ?? []) {
+    if (post.kind !== "clarification" || archived.has(post.taskId)) continue;
+    const identity = JSON.stringify([
+      post.taskId,
+      post.runId,
+      post.inputId,
+      post.question,
+    ]);
+    byQuestion.set(identity, post);
+  }
+  const questions = [...byQuestion.values()];
+  const waiting = new Set(questions.map((post) => post.runId).filter(Boolean));
+  const active = (data.runs ?? []).filter(
+    (r) =>
+      r.phase === "running" && !archived.has(r.taskId) && !waiting.has(r.runId),
+  );
+  return { archived, questions, waiting, active };
+}
+
+// The Important filter uses the immutable event kind, never today's DAG state.
+export function activityBadge(kind) {
+  if (kind === "error") return "error";
+  if (kind === "agent_settled" || kind === "model_changed") return "milestone";
+  return "routine";
+}
+
+// JS lengths use the same UTF-16 units as the server-side validators.
+export function excess(text, limit) {
+  return Math.max(0, text.length - limit);
+}
+
+// The plan parser drops empty lines and validates the remaining lines separately.
+export function criteriaIssue(text) {
+  const seen = new Set();
+  for (const [i, value] of text.split("\n").entries()) {
+    const key = value.trim().toLowerCase();
+    if (!key) continue;
+    if (value.length > 350) return { line: i + 1, excess: excess(value, 350) };
+    if (seen.has(key)) return { line: i + 1, duplicate: true };
+    seen.add(key);
+  }
+  return seen.size >= 2 && seen.size <= 6 ? null : { count: seen.size };
+}
+
+// An older snapshot can contain an editor state that is no longer listed.
+// Keep that state cached for drafts but never offer it as a current target.
+export function availableWorkflows(scopes, projects, selected) {
+  return projects.flatMap(({ id, tasks }) => {
+    if (selected !== undefined && id !== selected) return [];
+    return tasks
+      .map(({ workflow }) => scopes.get(id + "/" + workflow.definition.id))
+      .filter(Boolean);
+  });
+}

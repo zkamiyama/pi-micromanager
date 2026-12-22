@@ -8,6 +8,7 @@ function field(box, label, tag = "input", value = "", hint = "") {
 }
 function clearEvidence() {
   $("attachedQuery").value = "";
+  delete $("attachedQuery").dataset.digest;
   $("attachedQuery").hidden = true;
 }
 $("attachedQuery").onclick = clearEvidence;
@@ -46,15 +47,20 @@ function findEvidence(initial = "") {
         initial,
         "Project, file, failure, task or run ID",
       );
-      query.maxLength = 120;
+      query.oninput = () => {
+        results.replaceChildren();
+        const over = query.value.trim().length > 120;
+        query.setAttribute("aria-invalid", String(over));
+        if (over) results.textContent = ui("Use at most 120 characters.", "120文字以内で入力してください。");
+      };
       const results = element(panel, "div", "");
       const search = action(
         line,
         "Search",
         async () => {
           const q = query.value.trim();
-          if (!q) return;
-          const { rows, more } = await api("evidence.search", { query: q });
+          if (!q || q.length > 120) return;
+          const { rows, more, excerpt, evidenceDigest } = await api("evidence.search", { query: q });
           if (!results.isConnected || q !== query.value.trim()) return;
           results.replaceChildren();
           $("auditRefresh").onclick = () => findEvidence(q);
@@ -76,10 +82,21 @@ function findEvidence(initial = "") {
               "p",
               "Home can send up to six matching summaries and citations to the planning provider with your next request.",
             );
+            const details = element(attach, "details", "");
+            element(details, "summary", ui("Review the attachment", "送信する抜粋を確認"));
+            for (const row of excerpt) {
+              const item = element(details, "article", "");
+              element(item, "b", [row.project, row.workflowId, row.taskId, row.runId].join(" / "));
+              element(item, "p", [row.kind, row.outcome, "attempt " + row.attempt, row.headSha].join(" · "));
+              element(item, "p", row.summary);
+              if (row.failures?.length) element(item, "p", row.failures.join(" · "));
+              showChecks(item, row);
+            }
             action(attach, "Attach search to Home", () => {
               const button = $("attachedQuery");
               button.hidden = false;
               button.value = q;
+              button.dataset.digest = evidenceDigest;
               button.textContent = "Evidence · " + q + "   ×";
               audit.close();
               hubInput.focus();
@@ -121,9 +138,7 @@ function findEvidence(initial = "") {
 }
 $("findEvidence").onclick = () => findEvidence($("attachedQuery").value);
 $("manageDag").onclick = () =>
-  manageDag(
-    scopes.get(current + "/" + $("task").value) ?? scopes.values().next().value,
-  );
+  manageDag(scopes.get(current + "/" + $("task").value));
 function manageDag(s) {
   if (!s) return;
   $("auditRefresh").onclick = () => manageDag(s);
@@ -135,7 +150,7 @@ function manageDag(s) {
       const { revision, generation } = info;
       const scope = { ...target(s), revision, generation };
       const select = field(panel, "Workflow", "select");
-      for (const entry of scopes.values())
+      for (const entry of MicromanagerRenderer.availableWorkflows(scopes, snapshot.projects))
         select.add(new Option(entry.key + " · " + entry.title, entry.key));
       select.value = s.key;
       select.onchange = () => manageDag(scopes.get(select.value));
@@ -190,6 +205,15 @@ function manageDag(s) {
         );
         if (decision)
           element(controls, "p", decision.source + " · " + decision.reason);
+        if (group.cancellable) {
+          const ja = $("lang").value === "ja";
+          const reason = ja
+            ? "比較を取り消し、元の工程に戻します。作業は停止したままです。再開後に改めて編集許可を確認してください。"
+            : "Cancel the comparison and restore the original step. Scheduling stays paused. Review the new permission request after resuming.";
+          element(controls, "p", reason);
+          action(controls, ja ? group.target + " の比較取り消しを確認" : "Preview cancellation of " + group.target,
+            () => manual({kind: "cancel_comparison", target: group.target, reason}));
+        }
         const grid = element(controls, "div", "", "variants");
         const reason = decision ? null : field(controls, "Selection reason");
         for (const candidate of group.candidates) {

@@ -71,6 +71,16 @@ try {
         await p.screenshot({ path: process.env.SNAP + "/" + tab + ".png" });
     }
   }
+  await click("新規作成");
+  const goal = p.getByPlaceholder("例　請求書に配送先の住所を追加");
+  const long = "条".repeat(160) + "個人情報は含めない";
+  await goal.fill(long);
+  assert.equal(await goal.inputValue(), long);
+  await p.getByRole("alert").filter({ hasText: "160文字以内" }).waitFor();
+  const create = p.getByRole("button", { name: "デモタスクを作成" });
+  assert(await create.isDisabled());
+  await goal.fill("短い目標");
+  assert(await create.isEnabled());
   assert.deepEqual(errors, []);
   console.log("Studio browser journey passed");
 } finally {

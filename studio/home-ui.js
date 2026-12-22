@@ -131,6 +131,7 @@ function subjectOf(s, p) {
     a?.target,
     a && a.headSha !== "pre-commit" ? a.headSha : "",
     p.headSha,
+    p.approach && ui("Approach · ", "実装方法 · ") + p.approach,
     p.requirements,
     ...(p.criteria ?? []),
     copy?.advice ?? p.advice,
@@ -239,7 +240,7 @@ function homeReply(row) {
   sectionBox.hidden = true;
   const prompt = element(sectionBox, "textarea", "");
   prompt.setAttribute("aria-label", "Reply to Home for " + s.key);
-  prompt.maxLength = 1000;
+  const fitsReply = watchLength(prompt, 1000);
   prompt.placeholder = "Ask about the tradeoffs or type a decision…";
   localize(prompt, "リスクや選択肢について質問するか、判断を入力…", "placeholder");
   localize(prompt, s.key + " の Home に返信", "ariaLabel");
@@ -259,6 +260,7 @@ function homeReply(row) {
     controls,
     "Send reply",
     async () => {
+      if (!fitsReply()) return prompt.focus();
       const text = prompt.value.trim();
       if (!text) return;
       const option = homeChoice(post, text);
@@ -301,6 +303,7 @@ function homeReply(row) {
           ? "Ask Home to revise DAG"
           : "Ask Supervisor to revise DAG",
         async () => {
+          if (!fitsReply()) return prompt.focus();
           const result = await api("home.change", {
             ...target(s),
             id: row.post.id,
@@ -322,7 +325,7 @@ function homeReply(row) {
 }
 function clarifySteps(row, recipients) {
   const answer=row.input.value.trim();
-  if(!answer) return row.input.focus();
+  if(!answer || !row.fitsAnswer()) return row.input.focus();
   const targets = recipients.map(r => ({ r, id: r.post.id }));
   const scope=recipients.map(r=>r.s.key+" · "+r.post.taskId+" · "+r.post.title).join("\n");
   show("Send clarification?",scope+"\n"+row.post.question+"\n"+answer+
@@ -375,7 +378,9 @@ function homeCard(s, post) {
       "p",
       a.target + (a.headSha === "pre-commit" ? "" : "\n" + a.headSha),
     );
-    element(details, "p", post.requirements);
+    if (post.approach)
+      localize(element(details, "p", "Approach · " + post.approach), "実装方法 · " + post.approach);
+    element(details, "p", post.requirements).style.whiteSpace = "pre-wrap";
     for (const c of post.criteria ?? []) element(details, "div", "• " + c);
   }
   if (post.verdict)
@@ -425,8 +430,8 @@ function homeCard(s, post) {
     for(const criterion of post.criteria??[])if(criterion)element(body,"p",criterion);
     localize(element(body,"small","The answer goes to this step and its subsequent implementation and QC runs. Do not enter credentials. Use model settings for sign-in."), "回答はこの工程と、その後の実装と QC に送られます。認証情報は入力せず、モデル設定からログインしてください。");
     row.input=field(body,"Clarify "+s.key+" · "+post.taskId,"textarea");
-    row.input.maxLength=700;
-    if(post.previousAnswer)action(buttons,"Review previous answer",()=>{row.input.value=post.previousAnswer;row.input.focus();});
+    row.fitsAnswer=watchLength(row.input, 700);
+    if(post.previousAnswer)action(buttons,"Review previous answer",()=>{row.input.value=post.previousAnswer;row.fitsAnswer();row.input.focus();});
     action(buttons,"Search across projects",()=>findEvidence(post.question.slice(0,120)));
     row.group=action(buttons,"Answer matching steps",()=>clarifySteps(row,row.matches));
     row.group.hidden=true;

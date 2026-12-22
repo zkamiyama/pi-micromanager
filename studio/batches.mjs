@@ -41,11 +41,42 @@ export function batchStore(state) {
       pending TEXT, configured INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS incomplete ON batches(id) WHERE pending IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS planning_drafts (
+      fingerprint TEXT PRIMARY KEY, request TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS submitted_drafts (
+      fingerprint TEXT PRIMARY KEY, batch TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS home_requests (
       id TEXT PRIMARY KEY, signature TEXT NOT NULL, receipt TEXT
     );
   `);
   const active = new Map();
+  let closed = false;
+  const planning = db.prepare(
+    "SELECT request FROM planning_drafts WHERE fingerprint=?",
+  );
+  const release = db.prepare(
+    "DELETE FROM planning_drafts WHERE fingerprint=? AND request=?",
+  );
+  function conflict(request) {
+    return Error(
+      active.has(request)
+        ? "Draft already being planned. Check the inbox for the result."
+        : "Draft already submitted with uncertain status. Check the inbox before editing and saving a new request.",
+    );
+  }
+  function atomic(fn) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = fn();
+      db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
   const find = db.prepare("SELECT * FROM home_requests WHERE id=?");
   function receipt(id) {
     const row = find.get(requestId(id));
@@ -69,11 +100,18 @@ export function batchStore(state) {
   const confirm = db.prepare(`UPDATE batches SET configured=configured | ?,
     pending=CASE WHEN (configured | ?) = ? THEN NULL ELSE pending END WHERE id=?`);
   return {
-    close: () => db.close(),
+    close: () => {
+      closed = true;
+      db.close();
+    },
     receipt,
+    submitted: (fingerprint) =>
+      !!db
+        .prepare("SELECT 1 FROM submitted_drafts WHERE fingerprint=?")
+        .get(fingerprint),
     // Claim the ID in a committed write before either model can be called.
     // A crash leaves a durable claim. Never guess that it is safe to replan.
-    async planOnce(input, run) {
+    async planOnce(input, run, draft) {
       const id = requestId(input.requestId);
       const signature = digest(
         JSON.stringify(
@@ -82,11 +120,23 @@ export function batchStore(state) {
             .map((key) => [key, input[key]]),
         ),
       );
-      const inserted = db
-        .prepare(
-          "INSERT OR IGNORE INTO home_requests(id,signature) VALUES(?,?)",
-        )
-        .run(id, signature);
+      // Bind the revision and request atomically before dispatch. A racing
+      // tab can choose another request ID, even after an interrupted restart.
+      const inserted = atomic(() => {
+        const claim = db
+          .prepare(
+            "INSERT OR IGNORE INTO home_requests(id,signature) VALUES(?,?)",
+          )
+          .run(id, signature);
+        if (draft && claim.changes) {
+          const prior = planning.get(draft);
+          if (prior) throw conflict(prior.request);
+          db.prepare(
+            "INSERT INTO planning_drafts(fingerprint,request) VALUES(?,?)",
+          ).run(draft, id);
+        }
+        return claim;
+      });
       if (!inserted.changes) {
         if (find.get(id).signature !== signature)
           throw Error("Home request ID already used for different input.");
@@ -94,20 +144,30 @@ export function batchStore(state) {
       }
       const pending = Promise.resolve()
         .then(run)
-        .then((plan) => {
-          db.prepare("UPDATE home_requests SET receipt=? WHERE id=?").run(
-            JSON.stringify(planReceipt(plan)),
-            id,
-          );
-          return plan;
-        })
+        .then(
+          (plan) =>
+            atomic(() => {
+              db.prepare("UPDATE home_requests SET receipt=? WHERE id=?").run(
+                JSON.stringify(planReceipt(plan)),
+                id,
+              );
+              if (draft) release.run(draft, id);
+              return plan;
+            }),
+          (error) => {
+            // A known rejection permits correction. A closed store simulates
+            // interruption and must keep the original claim on disk.
+            if (draft && !closed) release.run(draft, id);
+            throw error;
+          },
+        )
         .finally(() => active.delete(id));
       active.set(id, pending);
       return pending;
     },
     // Record the approved request before touching the first project. Persist
     // only normalized task fields, never client-supplied extras or auth data.
-    admit(id, tasks, plans, rootFor) {
+    admit(id, tasks, plans, rootFor, sources = []) {
       const signature = digest(
         JSON.stringify(
           plans.map(({ project, def }) => [project, rootFor(project), def]),
@@ -129,9 +189,33 @@ export function batchStore(state) {
           goal: t.goal.trim(),
           steps: t.steps.map(normalizeStep),
         }));
-        db.prepare(
-          "INSERT INTO batches(id,signature,versions,pending) VALUES(?,?,?,?)",
-        ).run(id, signature, JSON.stringify(versions), JSON.stringify(pending));
+        // A second tab can use a different request ID for the same saved
+        // revision. Bind that revision to exactly one approved batch, even
+        // across a crash before the separate drafts store gets cleaned up.
+        atomic(() => {
+          for (const fingerprint of sources) {
+            const pending = planning.get(fingerprint);
+            if (pending && "b" + pending.request !== id)
+              throw conflict(pending.request);
+            const result = db
+              .prepare(
+                "INSERT OR IGNORE INTO submitted_drafts(fingerprint,batch) VALUES(?,?)",
+              )
+              .run(fingerprint, id);
+            if (!result.changes)
+              throw Error(
+                "Draft already submitted. Check the inbox for the original launch.",
+              );
+          }
+          db.prepare(
+            "INSERT INTO batches(id,signature,versions,pending) VALUES(?,?,?,?)",
+          ).run(
+            id,
+            signature,
+            JSON.stringify(versions),
+            JSON.stringify(pending),
+          );
+        });
       }
       const original = saved ? JSON.parse(saved.versions) : versions;
       return {

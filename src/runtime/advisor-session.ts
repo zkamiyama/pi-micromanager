@@ -7,7 +7,11 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import { Harness, createRegistry } from "@earendil-works/pi-durable";
+import {
+  Harness,
+  createRegistry,
+  ROOT_CONVERSATION_ID,
+} from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
@@ -15,6 +19,71 @@ import type { ModelProfile } from "../automation/ledger.js";
 import { classifyInputOutcomes } from "../security/run-safety.js";
 
 const busy = new Set<string>();
+function advisorPath(dir: string, id: string, channel: "supervisor" | "home") {
+  if (!/^[0-9a-f]{64}$/.test(id)) throw Error("Invalid supervisor identity");
+  const root = resolve(
+    dir,
+    channel === "home" ? "home-sessions" : "supervisor-sessions",
+  );
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  if (realpathSync(root) !== root || lstatSync(root).mode & 0o077)
+    throw Error("Unsafe supervisor state");
+  const path = join(root, id + ".sqlite");
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    const file = path + suffix;
+    if (existsSync(file)) {
+      const s = lstatSync(file);
+      if (!s.isFile() || s.nlink !== 1 || realpathSync(file) !== file)
+        throw Error("Unsafe supervisor file");
+    }
+  }
+  return path;
+}
+
+// Read only the visible text of recent Home turns. Do not open a Harness,
+// resume a submission, duplicate transcripts or expose tool inputs/reasoning.
+export async function recentHomeTurns(dir: string, id: string) {
+  const path = advisorPath(dir, id, "home");
+  if (!existsSync(path)) return [];
+  const storage = await openNodeSqliteStorage(path);
+  try {
+    const page = await storage.scanEntries(
+      { conversationId: ROOT_CONVERSATION_ID },
+      64,
+      undefined,
+      ctx,
+    );
+    const turns: { role: "user" | "assistant"; text: string }[] = [];
+    for (const entry of [...page.items].reverse()) {
+      for (const m of entry.model ?? []) {
+        try {
+          if (m.role === "user" && typeof m.content === "string") {
+            const { input } = JSON.parse(m.content);
+            const text = input?.request ?? input?.ownerReply;
+            if (typeof text === "string" && text.trim())
+              turns.push({ role: "user", text: text.slice(0, 3000) });
+          } else if (m.role === "assistant") {
+            const content = m.content
+              .filter((c) => c.type === "text")
+              .map((c) => c.text)
+              .join("")
+              .trim()
+              .replace(/^`{3}(?:json)?\s*|\s*`{3}$/g, "");
+            const { message } = JSON.parse(content);
+            if (typeof message === "string" && message.trim())
+              turns.push({ role: "assistant", text: message.slice(0, 3000) });
+          }
+        } catch {
+          // Skip unstructured messages and compaction records.
+        }
+      }
+    }
+    return turns.slice(-12);
+  } finally {
+    await storage.close(ctx);
+  }
+}
+
 export async function advisorTurn(
   dir: string,
   id: string,
@@ -25,24 +94,8 @@ export async function advisorTurn(
   signal: AbortSignal,
   channel: "supervisor" | "home" = "supervisor",
 ) {
-  if (!/^[0-9a-f]{64}$/.test(id)) throw Error("Invalid supervisor identity");
-  const root = resolve(
-    dir,
-    channel === "home" ? "home-sessions" : "supervisor-sessions",
-  );
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  if (realpathSync(root) !== root || lstatSync(root).mode & 0o077)
-    throw Error("Unsafe supervisor state");
-  const path = join(root, id + ".sqlite");
+  const path = advisorPath(dir, id, channel);
   if (busy.has(path)) throw Error("Supervisor busy");
-  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
-    const file = path + suffix;
-    if (existsSync(file)) {
-      const s = lstatSync(file);
-      if (!s.isFile() || s.nlink !== 1 || realpathSync(file) !== file)
-        throw Error("Unsafe supervisor file");
-    }
-  }
   busy.add(path);
   try {
     const harness = await Harness.open(

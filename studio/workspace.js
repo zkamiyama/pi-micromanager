@@ -111,7 +111,7 @@ const names = [],
     "9de7f6 5bb9c6",
     "ffeab1 e6b479",
   ],
-  states = ["ok", "run", "err", "wait", "idle", "idle", "run"],
+  states = ["ok", "run", "err", "wait", "idle", "idle", "run", "wait"],
   labels = [
     "Done",
     "Running",
@@ -120,6 +120,7 @@ const names = [],
     "Blocked",
     "Ready",
     "QC",
+    "Awaiting answer",
   ],
   glyph = [
     "circle-check",
@@ -129,6 +130,7 @@ const names = [],
     "clock-3",
     "clock-3",
     "shield-check",
+    "circle-pause",
   ];
 const agent = (i) =>
     '<span class="avatar" style="--a:#' +
@@ -144,7 +146,7 @@ const agent = (i) =>
     states[s] +
     '">' +
     icon(glyph[s], 13) +
-    labels[s] +
+    (s === 7 ? waitingLabel() : labels[s]) +
     "</span>",
   id = (i) => "#" + String(i + 1).padStart(2, "0"),
   stamp = (i) => new Date((52320 - i * 11) * 1000).toISOString().slice(11, 19),
@@ -211,7 +213,7 @@ function detail(j) {
       "　" +
       roles[j] +
       "　" +
-      labels[state(j)] +
+      (state(j) === 7 ? waitingLabel() : labels[state(j)]) +
       "　" +
       logs[j].at(-1).at +
       "\n\n" +
@@ -268,7 +270,7 @@ function feed(keep = false) {
     events
       .map(([j, s, g, t, d, a = j, at], i) =>
         (actor !== -1 && actor !== a) ||
-        ($("filter").selectedIndex && s < 2 && !events[i][7])
+        ($("filter").selectedIndex && !events[i][7])
           ? ""
           : '<button class="row" data-s="' +
             s +
@@ -313,7 +315,7 @@ function eventDetail(i) {
       id(j) +
       "　" +
       jobs[j] +
-      "\n\nStatus · " +
+      "\n\nCurrent status · " +
       reason(j),
     links(j),
   );
@@ -401,10 +403,12 @@ function motion() {
     $("editDag").textContent = active.data.declinedStep ? reviewPlanLabel() : "Edit DAG";
     $("motion").setAttribute("aria-label", scheduleVerb(playing));
     $("motion").disabled = !canToggle(active.data) || !!active.data.declinedStep;
-    const count = active.data.runs.filter((r) => r.phase === "running").length;
+    const { active: working, questions } = MicromanagerRenderer.workflowActivity(active.data);
     const label = $("lang").value === "ja"
-      ? (playing ? "新規開始オン" : "新規開始を停止中") + " · 実行中 " + count + " 件"
-      : (playing ? "Scheduling on" : "Scheduling paused") + " · " + count + " running";
+      ? (playing ? "新規開始オン" : "新規開始を停止中") + " · 実行中 " + working.length + " 件" +
+        (questions.length ? " · 回答待ち " + questions.length + " 件" : "")
+      : (playing ? "Scheduling on" : "Scheduling paused") + " · " + working.length + " running" +
+        (questions.length ? " · " + questions.length + " awaiting answer" : "");
     if ($("scheduleStatus").textContent !== label)
       $("scheduleStatus").textContent = label;
   }
@@ -464,7 +468,7 @@ function node(j) {
     states[s] +
     '">' +
     icon(glyph[s], 13) +
-    labels[s] +
+    (s === 7 ? waitingLabel() : labels[s]) +
     '</span></div><div class="title"><small>' +
     id(j) +
     '</small><b class="clip">' +
@@ -1543,7 +1547,9 @@ function hint(e) {
   hideTip();
   const key = Object.keys(tipMap).find((k) => el.matches(k)),
     english = el.getAttribute("aria-label") || el.textContent.trim();
-  const pair = key ? tipMap[key] : [words[english] || english, english];
+  const pair = el.id === "manageDag" && el.disabled
+    ? ["選択中の案件には作業計画がありません", "No DAG in the selected project"]
+    : key ? tipMap[key] : [words[english] || english, english];
   if (!pair[0]) return;
   hovered = el;
   timer = setTimeout(() => {
@@ -1598,6 +1604,10 @@ try {
 } catch {}
 $("lang").onchange = () => {
   if ($("motion")) motion();
+  if (snapshot) {
+    updateEditLabel();
+    if (active && !activeHome()) syncGraph(false);
+  }
   try {
     localStorage.setItem("studio-tip-language", $("lang").value);
   } catch {}
@@ -1611,6 +1621,7 @@ let serial = 100,
   returnToInbox,
   planForm = null;
 const ui = (en, ja) => $("lang").value === "ja" ? ja : en;
+const waitingLabel = () => ui("Awaiting answer", "回答待ち");
 // Bind only Studio-owned labels. Leave project data, model output and editable
 // values untouched, including during a language change on a live question.
 const translatedNodes = new WeakMap();
@@ -1921,7 +1932,7 @@ function review() {
   if (!el.children.length) packet(el, active.project, "No pending approvals");
 }
 function displayStatus(t) {
-  const running = t.runs.filter((r) => r.phase === "running");
+  const { active: running } = MicromanagerRenderer.workflowActivity(t);
   if (running.length)
     return running.map((r) => r.taskId + " · " + r.seat).join(", ");
   return t.status || "Ready";
@@ -1992,10 +2003,8 @@ function renderInbox() {
   );
   for (const s of listed) {
     const before = notifications.size;
-    const parked = new Set();
-    for (const post of s.data.home?.posts ?? []) {
-      if (post.kind !== "clarification") continue;
-      parked.add(post.runId);
+    const activity = MicromanagerRenderer.workflowActivity(s.data);
+    for (const post of activity.questions) {
       const key = clarificationKey(s, post);
       if (notifications.has(key)) continue;
       const box = packet(
@@ -2012,9 +2021,7 @@ function renderInbox() {
       attention(box, key);
       questions++;
     }
-    running += s.data.runs.filter(
-      (r) => r.phase === "running" && !parked.has(r.runId),
-    ).length;
+    running += activity.active.length;
     const permissions = pending(s.data);
     approvals += permissions.length;
     for (const a of permissions)
@@ -2212,9 +2219,11 @@ function syncGraph(fresh) {
   const indices = new Map(specs.map((x, j) => [x.id, j]));
   const index = (id) => indices.get(id) ?? -1;
   const awaiting = new Set(pending(t).map((a) => a.taskId));
+  const { waiting, active: working } = MicromanagerRenderer.workflowActivity(t);
   const latest = new Map();
   for (const run of t.runs)
-    if (!latest.has(run.taskId)) latest.set(run.taskId, run);
+    if (!latest.has(run.taskId) || (run.phase === "running" && latest.get(run.taskId).phase !== "running"))
+      latest.set(run.taskId, run);
   const level = [],
     levels = {};
   // A newly appended prerequisite can precede an earlier task.
@@ -2244,11 +2253,14 @@ function syncGraph(fresh) {
     initial[j] = [354 * col, 270 * row];
     const run = latest.get(x.id);
     const st = w.tasks[x.id].status;
-    stack[j] = awaiting.has(x.id)
+    const needsAnswer = run && waiting.has(run.runId);
+    stack[j] = needsAnswer
+      ? 7
+      : awaiting.has(x.id)
       ? 3
       : st === "awaiting_qc"
         ? 6
-        : run?.phase === "running"
+        : working.includes(run)
           ? 1
           : ["passed", "done", "integrated"].includes(st)
             ? 0
@@ -2259,7 +2271,7 @@ function syncGraph(fresh) {
                 : 4;
     // Diagnosis and synthesis nodes have no implementation criteria.
     const criteria = x.acceptanceCriteria ?? [];
-    summary[j] = st + " · " + (run?.latestText || criteria[0] || x.title);
+    summary[j] = (needsAnswer ? waitingLabel() : st) + " · " + (run?.latestText || criteria[0] || x.title);
     logs[j] = [
       {
         who: j,
@@ -2273,14 +2285,17 @@ function syncGraph(fresh) {
   for (const r of t.history) {
     const j = index(r.taskId);
     if (j < 0) continue;
+    const badge = MicromanagerRenderer.activityBadge(r.kind);
+    const failed = badge === "error";
     const at = new Date(r.at).toLocaleTimeString("en-GB"),
-      text = (r.seat === "qc" ? "QC · " : "") + String(r.text || r.kind);
+      text = (failed ? ui("Failed · ", "失敗 · ") : "") +
+        (r.seat === "qc" ? "QC · " : "") + String(r.text || r.kind);
     logs[j].push({
       who: /user|steer|followUp/i.test(r.kind) ? -1 : j,
       at,
       text,
     });
-    events.push([j, stack[j], "activity", text, 0, j, at]);
+    events.push([j, failed ? 2 : 0, failed ? "circle-x" : "activity", text, 0, j, at, badge !== "routine"]);
   }
   if (fresh) {
     coords = structuredClone(initial);
@@ -2424,6 +2439,7 @@ function flushDraft(d) {
       );
       d.version = result.version;
       d.error = "";
+      delete d.conflict;
       if (value === d.value) {
         if (!value) drafts.delete(key);
         break;
@@ -2432,8 +2448,16 @@ function flushDraft(d) {
       d.timer = null;
     }
   })()
-    .catch((e) => {
+    .catch(async (e) => {
       d.error = e.message;
+      if (/^Draft changed or expired/.test(d.error)) {
+        const data = await api("drafts.list").catch(() => null);
+        if (data) d.conflict = data.items.find((row) => row.key === d.key) ?? null;
+        d.error = ui(
+          "Draft changed. Compare both copies in Drafts before closing this tab.",
+          "下書きが変更されました。閉じる前に「下書き」で両方の文を比較してください。",
+        );
+      }
     })
     .finally(() => {
       d.pending = null;
@@ -2452,6 +2476,39 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pagehide", flushDrafts);
 // Native maxlength silently discards the tail of a paste, including constraints.
+function lengthHint(input, counter, limit, always = false, criteria = false) {
+  const n = input.value.length;
+  const excess = MicromanagerRenderer.excess(input.value, limit);
+  let label = excess ? ui("Shorten by " + excess, "あと" + excess + "文字削ってください") : "";
+  if (criteria && !label) {
+    const issue = MicromanagerRenderer.criteriaIssue(input.value);
+    if (issue?.excess) label = ui(
+      "Line " + issue.line + " · shorten by " + issue.excess,
+      issue.line + "行目をあと" + issue.excess + "文字削ってください",
+    );
+    else if (issue?.duplicate) label = ui(
+      "Line " + issue.line + " repeats a criterion", issue.line + "行目の合格条件が重複しています",
+    );
+    else if (issue) label = ui("Enter 2–6 checks on separate lines", "合格条件を1行ずつ、2～6件入力してください");
+  }
+  counter.textContent = (label ? label + " · " : "") + (always || excess ? n + "/" + limit : "");
+  counter.toggleAttribute("data-warning", !!label);
+  input.setAttribute("aria-invalid", String(!!label));
+  return !label;
+}
+function watchLength(input, limit, criteria = false) {
+  const warning = document.createElement("small");
+  warning.id = "length-" + ++serial;
+  warning.setAttribute("role", "status");
+  input.after(warning);
+  input.setAttribute("aria-describedby", warning.id);
+  const validate = () => lengthHint(input, warning, limit, false, criteria);
+  translatedNodes.set(warning, [validate]);
+  warning.dataset.studioLabel = "";
+  input.addEventListener("input", validate);
+  validate();
+  return validate;
+}
 function requestLength() {
   const n = hubInput.value.length;
   const ja = $("lang").value === "ja";
@@ -2473,6 +2530,9 @@ hubInput.oninput = () => {
   requestLength();
   return editDraft(homeKey, hubInput.value ? { text: hubInput.value } : null);
 };
+// A completed preview binds just this tab's next matching request. A later
+// index update or a concurrent edit cannot silently change the chosen notes.
+const memoryPreviews = new Map();
 // Memory editing stays outside chat, drafts and the activity feed.
 {
   const dialog = $("memoryDialog"),
@@ -2537,9 +2597,25 @@ hubInput.oninput = () => {
     function clearMatches() {
       previewVersion++;
       matches.replaceChildren();
-      check.disabled = !query.value.trim();
+      const over = query.value.length > 3000;
+      check.disabled = !query.value.trim() || over;
+      query.setAttribute("aria-invalid", String(over));
+      if (over) matches.textContent = t("Shorten to 3,000 characters to preview.", "3,000文字以内に短くすると確認できます。");
     }
     query.oninput = clearMatches;
+    query.onkeydown = (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        if (!check.disabled) check.click();
+      }
+    };
+    $("previewHome").textContent = t("Use Home draft", "Home の入力文を使用");
+    $("previewHome").disabled = !hubInput.value.trim();
+    $("previewHome").onclick = () => {
+      query.value = hubInput.value;
+      clearMatches();
+      query.focus();
+    };
     $("memoryPreviewForm").onsubmit = async (e) => {
       e.preventDefault();
       if (panel.disabled || check.disabled) return;
@@ -2547,10 +2623,11 @@ hubInput.oninput = () => {
       check.disabled = true;
       matches.textContent = t("Searching…", "検索中…");
       try {
-        const { hints, search } = await api("memory.preview", {
-          project, text: query.value.trim(), revision: data.revision,
+        const { hints, search, memoryDigest } = await api("memory.preview", {
+          project, text: query.value, revision: data.revision, bind: true,
         });
         if (!active() || version !== previewVersion) return;
+        memoryPreviews.set(project, { text: query.value, memoryDigest });
         $("memorySearchMode").textContent = searchModes[search];
         matches.textContent = hints.length ? "" : t("No matching notes.", "該当するメモはありません。");
         if (hints.length) {
@@ -2570,8 +2647,8 @@ hubInput.oninput = () => {
       (input.value === (editing?.text ?? "") && pin.checked === !!editing?.pinned) ||
       confirm(t("Discard unsaved changes?", "未保存の変更を破棄しますか？"));
     const update = () => {
-      $("memoryCount").textContent = input.value.length + "/360";
-      $("memorySave").disabled = !input.value.trim() || input.value.length > 360;
+      const valid = lengthHint(input, $("memoryCount"), 360, true);
+      $("memorySave").disabled = !valid || !input.value.trim();
     };
     function edit(note) {
       clearMatches();
@@ -2685,6 +2762,79 @@ hubInput.oninput = () => {
     void request("list");
   };
 }
+// A persisted revision is a single intent. Wait for the latest edit instead
+// of accidentally associating this submission with an earlier saved revision.
+async function savedRevision(key) {
+  if (!draftDays) return;
+  const draft = drafts.get(key);
+  if (!draft) return;
+  if (draft.timer || draft.pending) await flushDraft(draft);
+  if (draft.error) throw Error(draft.error);
+  return draft.version || undefined;
+}
+function forgetSubmitted(key) {
+  drafts.delete(key);
+  if (key === homeKey) {
+    hubInput.value = "";
+    requestLength();
+    clearEvidence();
+  }
+  draftStatus();
+}
+function compareDraft(row, d) {
+  const value = d.value;
+  const saved = d.conflict;
+  const display = (text, copy) => {
+    const label = element(row, "label", text);
+    const area = element(label, "textarea", "");
+    area.readOnly = true;
+    area.rows = 3;
+    area.value = copy?.text ?? (copy ? JSON.stringify(copy, null, 2) : "");
+    area.onclick = () => area.select();
+    return area;
+  };
+  const local = display(ui("This tab", "このタブ"), value);
+  if (saved) display(ui("Saved on host", "保存済み"), saved.value);
+  else element(row, "p", ui("There is no saved copy.", "保存済みの文はありません。"));
+  const buttons = element(row, "div", "", "actions");
+  action(buttons, ui("Copy this tab", "このタブの内容をコピー"), async () => {
+    local.focus();
+    local.select();
+    try {
+      await navigator.clipboard.writeText(local.value);
+      element(row, "p", ui("Copied.", "コピーしました。"));
+    } catch {
+      element(row, "p", ui("Copy the selected text now.", "選択中の文をコピーしてください。"));
+    }
+  });
+  if (saved && d.key.startsWith("home/"))
+    action(buttons, ui("Use saved copy", "保存済みの文を使用"), async () => {
+      if (!confirm(ui("Replace this tab’s text with the saved copy?", "このタブの入力を保存済みの文で置き換えますか？"))) return;
+      const host = await api("drafts.list");
+      const latest = host.items.find((item) => item.key === d.key);
+      if (d.value !== value || d.conflict !== saved) return renderDrafts();
+      if (latest?.version !== saved.version) {
+        d.conflict = latest ?? null;
+        return renderDrafts();
+      }
+      drafts.set(d.key, latest);
+      if (homeKey === d.key) {
+        hubInput.value = latest.value.text;
+        detachImage();
+        clearEvidence();
+        requestLength();
+      }
+      draftStatus();
+      renderDrafts();
+    });
+  if (value) action(buttons, ui("Save this version", "このタブの内容で保存"), async () => {
+    if (!confirm(ui("Save this copy instead of the host version?", "このタブの内容で保存済みの文を置き換えますか？"))) return;
+    if (d.value !== value || d.conflict !== saved) return renderDrafts();
+    d.version = saved?.version ?? null;
+    await flushDraft(d);
+    renderDrafts();
+  });
+}
 function renderDrafts() {
   const list = $("draftList");
   list.replaceChildren();
@@ -2712,14 +2862,23 @@ function renderDrafts() {
           : value.text,
       );
     if (d.error) element(row, "p", d.error, "danger");
+    if (d.error && "conflict" in d) {
+      compareDraft(row, d);
+      continue;
+    }
     const buttons = element(row, "div", "", "actions");
     if (plan && value)
       action(buttons, "Review plan", async () => {
         await refresh();
+        const target = value.project ?? value.tasks[0].project;
+        if (target !== current && snapshot.projects.some((p) => p.id === target)) {
+          clearEvidence();
+          current = target;
+          choices();
+        }
         $("draftDialog").close();
-        if (planPanels.has(key))
-          planPanels.get(key).scrollIntoView({ block: "nearest" });
-        else
+        showHome();
+        if (!planPanels.has(key))
           preview(
             {
               ...value,
@@ -2728,7 +2887,11 @@ function renderDrafts() {
             },
             true,
             id,
+            current,
           );
+        const panel = planPanels.get(key);
+        panel.querySelector("input")?.focus({ preventScroll: true });
+        panel.scrollIntoView({ block: "start" });
       });
     if (d.error)
       action(buttons, "Retry save", async () => {
@@ -2789,7 +2952,18 @@ $("draftDays").onchange = async (e) => {
     const data = await api("drafts.settings", { days });
     draftDays = data.days;
     if (enabling) {
-      await Promise.all(Array.from(drafts.values(), flushDraft));
+      // A preview created before opt-in needs the revision acknowledged
+      // for its exact source, not the Home text after subsequent editing.
+      const pending = [...drafts.values()];
+      await Promise.all(pending.filter((d) => !d.original).map(flushDraft));
+      await Promise.all(pending.filter((d) => d.original).map((d) => {
+        const source = drafts.get(d.original.key);
+        if (source?.version && source.value === d.original.value) {
+          d.original.version = source.version;
+          d.value.sourceVersion = source.version;
+        }
+        return flushDraft(d);
+      }));
       return;
     }
     for (const d of drafts.values()) {
@@ -2807,6 +2981,63 @@ $("draftDays").onchange = async (e) => {
 };
 
 const homeProfile = () => snapshot.profiles[current] ?? snapshot.defaultProfile;
+const historyButton = $("homeHistory"), chatDialog = $("chatDialog");
+function historyStatus() {
+  if (!snapshot) return;
+  const { chat, routing } = homeProfile();
+  historyButton.hidden = !chat || chat === "page";
+  historyButton.textContent = chat === "saved"
+    ? ui("Using chat history", "会話履歴を引き継ぎ中")
+    : ui("Chat history", "会話履歴");
+  if (chatDialog.open && (current !== chatDialog.dataset.project || routing !== chatDialog.dataset.route))
+    chatDialog.close();
+}
+$("lang").addEventListener("change", historyStatus);
+historyButton.onclick = async () => {
+  const project = current;
+  const { routing, home } = homeProfile();
+  const same = () => chatDialog.open && project === current && homeProfile().routing === routing;
+  chatDialog.dataset.project = project;
+  chatDialog.dataset.route = routing;
+  $("chatTitle").textContent = [ui("Recent conversation", "最近の会話"), project || ui("All projects", "全案件"), home.model].join(" · ");
+  $("chatHelp").textContent = ui(
+    "Home saves this chat on the host even with drafts off. Pi may resend previous turns to this model. Up to 12 recent messages are shown. Starting a new chat keeps old records, existing workflows and project notes.",
+    "下書きがオフでも会話はホストに保存されます。Pi は以前の会話をこのモデルに再送することがあります。直近のメッセージを最大12件表示します。新しい会話を始めても過去の記録、進行中の作業、案件のメモは残ります。",
+  );
+  const entries = $("chatTurns"), fresh = $("chatNew"), error = $("chatError");
+  entries.replaceChildren();
+  error.textContent = ui("Loading…", "読み込み中…");
+  fresh.textContent = ui("Start a new chat", "新しい会話を始める");
+  fresh.disabled = hubInput.readOnly;
+  fresh.onclick = async () => {
+    if (!same() || !confirm(ui("Start a new chat without previous turns?", "以前の会話を引き継がず、新しく始めますか？"))) return;
+    fresh.disabled = true;
+    try {
+      await api("home.new", { project, routing, confirm: true });
+      conversations.delete("home/" + project);
+      await refresh();
+      if (same()) chatDialog.close();
+    } catch (e) {
+      if (same()) error.textContent = e.message;
+    }
+  };
+  $("chatClose").ariaLabel = ui("Close history", "会話履歴を閉じる");
+  $("chatClose").onclick = () => chatDialog.close();
+  chatDialog.onclose = () => { if (!chatDialog.open) entries.replaceChildren(); };
+  chatDialog.showModal();
+  try {
+    const { turns } = await api("home.history", { project, routing });
+    if (!same()) return;
+    error.textContent = turns.length ? "" : ui("No recent messages.", "最近のメッセージはありません。");
+    for (const turn of turns) {
+      const item = element(entries, "article", "");
+      element(item, "b", turn.role === "user" ? ui("You", "あなた") : "Home");
+      element(item, "p", turn.text);
+    }
+  } catch (e) {
+    if (same()) error.textContent = e.message;
+  }
+};
 const overviewToggle = $("homeOverview"), homeDisplay = $("homeDisplay");
 function showOverview(show) {
   overviewToggle.setAttribute("aria-expanded", String(show));
@@ -2817,6 +3048,7 @@ function showOverview(show) {
 }
 overviewToggle.onclick = () => showOverview(!homeDisplay.childElementCount);
 function showHomeModel() {
+  historyStatus();
   if (previewTray.childElementCount && previewRoute !== imageRoute()) {
     previewTray.replaceChildren();
     detachImage();
@@ -2824,6 +3056,13 @@ function showHomeModel() {
   const { home, models } = homeProfile();
   $("model").textContent =
     home?.label ?? home?.model ?? snapshot.homePlanner ?? models.planner.model;
+}
+function updateEditLabel() {
+  const button = $("manageDag");
+  button.textContent = button.disabled ? ui("No DAG", "DAGなし") : ui("Edit DAG", "DAGを編集");
+  button.ariaLabel = button.disabled
+    ? ui("No DAG in the selected project", "選択中の案件には作業計画がありません")
+    : ui("Manage DAG", "DAGを編集");
 }
 function choices() {
   showHomeModel();
@@ -2840,7 +3079,7 @@ function choices() {
   );
   $("project").value = current;
   $("hubContext").textContent = current || "All projects";
-  const list = [...scopes.values()].filter((s) => s.project === current);
+  const list = MicromanagerRenderer.availableWorkflows(scopes, snapshot.projects, current);
   $("task").replaceChildren(
     ...list.map((s) => new Option(s.title + " · " + s.code, s.code)),
   );
@@ -2849,8 +3088,9 @@ function choices() {
   $("memory").hidden = !current;
   if ($("memoryDialog").open && $("memoryDialog").dataset.project !== current)
     $("memoryDialog").close();
-  $("manageDag").disabled = !scopes.size;
-  if (active?.project === current) $("task").value = active.code;
+  $("manageDag").disabled = !list.length;
+  updateEditLabel();
+  if (list.includes(active)) $("task").value = active.code;
 }
 function openScope(s) {
   if (!s) return;
@@ -3048,8 +3288,15 @@ document.addEventListener("click", (e) => {
             : Number(m[2]),
     );
 });
-async function submitHomePlan(input) {
-  if (!input.autoStart) return api("plan", input);
+async function submitHomePlan(input, selected) {
+  let submitted = false;
+  const submit = async (plan) => {
+    if (selected) plan.images = [await imageForSend(selected)];
+    submitted = true;
+    return api("plan", plan);
+  };
+  // Even if launch preferences or conversation history changed, check
+  // the original durable receipt before constructing a replacement request.
   // Keep unresolved submissions across reloads without copying draft text,
   // attachments or model replies into session storage.
   const source = JSON.stringify([input.current, input.text]);
@@ -3057,6 +3304,7 @@ async function submitHomePlan(input) {
   const key = "home-request/" + Array.from(new Uint8Array(hash),
     (byte) => byte.toString(16).padStart(2, "0")).join("");
   const previous = sessionStorage.getItem(key);
+  if (!previous && !input.autoStart) return submit(input);
   const requestId = previous || crypto.randomUUID();
   sessionStorage.setItem(key, requestId);
   const forget = () => {
@@ -3065,7 +3313,15 @@ async function submitHomePlan(input) {
   const ja = $("lang").value === "ja";
   let result;
   try {
-    result = await api("plan", { ...input, requestId });
+    if (previous) {
+      const receipt = await api("plan.receipt", { requestId });
+      if (receipt.received !== false) result = receipt;
+      else if (!input.autoStart) {
+        forget();
+        return submit(input);
+      }
+    }
+    if (!result) result = await submit({ ...input, requestId });
   } catch (error) {
     if (error.status === 403) throw error;
     if (error.status === 400) {
@@ -3082,16 +3338,20 @@ async function submitHomePlan(input) {
       throw Error(ja ? "受付状況を確認できません。同じ文を再送すると同じ依頼 ID で再試行します。"
                      : "Status unknown. Send the same text to retry with the same request ID.");
   }
-  forget();
+  // A second lookup can succeed after the first one failed. It still did
+  // not send this tab's text or attachment. Retain the ID until any retyped
+  // saved copy is gone, even if the browser loses the draft deletion.
+  if (submitted) forget();
   if (result.replayed && ja)
     result.message = result.launch
       ? "前の依頼の開始結果です。作業の追加はありません。"
       : "前の依頼は作業を開始せずに完了しました。";
-  return result;
+  return submitted ? result : { ...result, recovered: true, acknowledge: forget };
 }
-async function submitBatch(input, panel) {
+async function submitBatch(input, panel, original) {
   let response;
   try {
+    if (panel) input.planVersion = await savedRevision("plan/" + input.batch);
     response = await api(input.tasks ? "launch" : "launch.retry", input);
   } catch (error) {
     show(
@@ -3105,7 +3365,23 @@ async function submitBatch(input, panel) {
     const key = "plan/" + input.batch;
     panel.remove();
     planPanels.delete(key);
-    await editDraft(key, null);
+    forgetSubmitted(key);
+    if (original) {
+      const source = drafts.get(original.key);
+      // Keep a newer local edit, even when its wording happens to match.
+      if (source && source.value === original.value) forgetSubmitted(original.key);
+      else if (source && original.version) {
+        // If an edit arrived after the server retired this revision but
+        // before its reply, retry only against an absent row. A concurrent
+        // edit from another tab still triggers comparison rather than overwrite.
+        await source.pending;
+        if (draftDays && drafts.get(source.key) === source &&
+            source.value && source.version === original.version) {
+          source.version = null;
+          await flushDraft(source);
+        }
+      }
+    }
   }
   await showLaunch(response);
 }
@@ -3132,7 +3408,17 @@ async function showLaunch(response) {
   hubChat.scrollTop = hubChat.scrollHeight;
 }
 
-function preview(result, manual = false, restoredBatch, project, route) {
+function preview(result, manual = false, restoredBatch, project, route, original) {
+  const sourceProject = result.project ?? project;
+  if (result.sourceVersion) {
+    const key = "home/" + sourceProject;
+    const source = drafts.get(key);
+    original = {
+      key, version: result.sourceVersion,
+      value: source?.version === result.sourceVersion && !source.timer && !source.pending
+        ? source.value : undefined,
+    };
+  }
   // Keep editable plans accessible after changing models. Start revalidates
   // their own destination and policy independently of the chat route.
   const box = hubMessage(result.message, false, true, project, result.tasks.length ? undefined : route);
@@ -3142,6 +3428,7 @@ function preview(result, manual = false, restoredBatch, project, route) {
   const panel = document.createElement("div");
   planPanels.set(key, panel);
   box.append(panel);
+  const limits = [];
   const routes = result.tasks.map((t) => {
     const row = packet(panel, "Project", "");
     const name = document.createElement("input");
@@ -3158,7 +3445,7 @@ function preview(result, manual = false, restoredBatch, project, route) {
       const area = element(fieldLabel, "textarea", "");
       area.rows = lines;
       area.value = value;
-      area.maxLength = max;
+      limits.push(watchLength(area, max, label === "Criteria · one per line"));
       area.setAttribute("aria-label", label);
       localize(area, ja, "ariaLabel");
       return () => area.value.trim();
@@ -3235,6 +3522,8 @@ function preview(result, manual = false, restoredBatch, project, route) {
   // Only persist editable input. Restore always rebuilds the policy review.
   const savePlan = () =>
     editDraft(key, {
+      project: sourceProject,
+      ...(original?.version ? { sourceVersion: original.version } : {}),
       tasks: routes.map((f) => {
         const { project, goal, steps } = f();
         return { project, goal, steps };
@@ -3252,14 +3541,14 @@ function preview(result, manual = false, restoredBatch, project, route) {
         : `Let Home (${result.contact}) explain decisions and report results for this plan only. Updates share the saved request excerpt, goal and selected evidence with this provider and may incur charges.`,
     );
   }
-  panel.oninput = savePlan;
-  if (!restoredBatch) savePlan();
-  action(
+  const valid = () => limits.every((check) => check());
+  const start = action(
     panel,
     "Start",
     async () => {
+      if (!valid()) return;
       await refresh();
-      if (!panel.isConnected) return;
+      if (!panel.isConnected || !valid()) return;
       const tasks = routes.map((f) => f());
       const changed = tasks.filter(
         (t) =>
@@ -3298,8 +3587,9 @@ function preview(result, manual = false, restoredBatch, project, route) {
       panel.inert = true;
       try {
         await submitBatch(
-          { batch, tasks, origin: result.origin, follow: follow?.checked },
-          panel,
+          { batch, tasks, origin: result.origin, follow: follow?.checked,
+            ...(original?.version ? {sourceProject, sourceVersion: original.version} : {}) },
+          panel, original,
         );
       } finally {
         panel.inert = false;
@@ -3307,6 +3597,13 @@ function preview(result, manual = false, restoredBatch, project, route) {
     },
     true,
   );
+  start.disabled = !valid();
+  panel.oninput = () => {
+    start.disabled = !!panel.querySelector('textarea[aria-invalid="true"]');
+    savePlan();
+  };
+  if (!restoredBatch) savePlan();
+  if (original) drafts.get(key).original = original;
   action(panel, "Cancel", () => {
     panel.remove();
     planPanels.delete(key);
@@ -3314,9 +3611,17 @@ function preview(result, manual = false, restoredBatch, project, route) {
   });
   if (!box.parentElement.hidden) hubChat.scrollTop = hubChat.scrollHeight;
 }
-$("manual").onclick = () => {
+$("manual").onclick = async () => {
   const goal = hubInput.value.trim();
-  if (!goal || attachment || requestLength() > 2000) return hubInput.focus();
+  if (!goal || attachment || hubInput.readOnly || requestLength() > 2000) return hubInput.focus();
+  const key = homeKey, value = drafts.get(key)?.value;
+  let version;
+  try {
+    version = await savedRevision(key);
+  } catch (error) {
+    return show(ui("Check drafts", "下書きを確認してください"), error.message);
+  }
+  if (key !== homeKey || value !== drafts.get(key)?.value) return;
   preview(
     {
       message: ui("Review the target before starting.", "作業を始める前に対象を確認してください。"),
@@ -3342,7 +3647,7 @@ $("manual").onclick = () => {
         },
       ],
     },
-    true,
+    true, undefined, current, undefined, { key, value, version },
   );
 };
 const autoStart=$("autoStart"),autoFollow=$("autoFollow");
@@ -3376,6 +3681,10 @@ function updateImageStatus() {
     status.textContent = ja
       ? `送信時に「${file.name}」1件をメタデータごと Home（${recipient}）に送ります。本文を入力してください。`
       : `Send will share only “${file.name}”, including metadata, with Home (${recipient}). Enter a message.`;
+  } else if (previewTray.querySelector("[data-unconfirmed]")) {
+    status.textContent = ja
+      ? "画像の添付を外しました。前の画像はすでに Home に届いた可能性があります。もう一度送るには再度添付してください。"
+      : "Image detached. Home may have received the previous image. Attach it again to resend it.";
   } else {
     status.textContent = ja
       ? "端末内のプレビューのみ。モデルには見えません。"
@@ -3450,8 +3759,11 @@ async function imageForSend(selected) {
     reader.onerror = reader.onabort = () => reject(Error("Could not read the attachment."));
     reader.readAsDataURL(selected.file);
   });
-  if (selected !== attachment || imageRoute() !== previewRoute)
+  if (selected !== attachment || selected.attempted || imageRoute() !== previewRoute)
     throw Error("The destination or attachment changed. Review the request.");
+  // Consume the grant for this attempt. A malformed plan or lost reply can
+  // follow a successful upload, even if the browser never receives a receipt.
+  selected.attempted = true;
   return { type: "image", mimeType: selected.file.type, data };
 }
 let launchVersion, launchPending;
@@ -3512,6 +3824,8 @@ $("hubForm").onsubmit = async (e) => {
   const { routing } = homeProfile();
   const originProject = current;
   const attachedQuery = $("attachedQuery").value;
+  const evidenceDigest = $("attachedQuery").dataset.digest;
+  const memory = memoryPreviews.get(originProject);
   const conversation = conversations.get(key);
   const context = conversation && conversation.routing === routing ? conversation.turns : [];
   const selected = attachment;
@@ -3523,20 +3837,30 @@ $("hubForm").onsubmit = async (e) => {
   autoStart.disabled=autoFollow.disabled=true;
   const waiting = hubMessage(automatic ? ui("Planning and starting validated work…", "計画を作成し、確認が済んだ作業を開始しています…") : ui("Planning…", "計画を作成しています…"), false, false, originProject, routing);
   try {
+    const draftVersion = await savedRevision(key);
+    const source = drafts.get(key)?.value;
     const r = await submitHomePlan({
+      draftVersion,
       autoStart:automatic,follow:automatic&&autoFollow.checked,
-      ...(selected ? { images: [await imageForSend(selected)] } : {}),
       text,
       current: originProject,
       routing,
       context,
       query: attachedQuery,
-    });
-    if (selected) {
+      ...(evidenceDigest ? { evidenceDigest } : {}),
+      ...(memory?.text === text ? { memoryDigest: memory.memoryDigest } : {}),
+    }, selected);
+    if (r.recovered && (selected || attachedQuery)) {
+      if (selected && selected === attachment) detachImage();
+      element(sent, "small", ui("Only the previous receipt was checked. No new attachments were sent. Attach again to share.",
+        "前の受付結果だけを確認しました。新しい添付は送っていません。送信する場合はもう一度添付してください。"));
+    }
+    if (selected && !r.recovered) {
       element(sent, "small", ($("lang").value === "ja" ? "画像1件を送信 · " : "1 image sent · ") + selected.recipient);
       selected.row.remove();
       if (selected === attachment) detachImage();
     }
+    if (memory === memoryPreviews.get(originProject)) memoryPreviews.delete(originProject);
     conversations.set(key, {
       routing,
       turns: [
@@ -3549,15 +3873,31 @@ $("hubForm").onsubmit = async (e) => {
       hubMessage(r.message, false, true, originProject, routing);
       await showLaunch(r.launch);
     }else preview(r, false, undefined, originProject, routing);
-    if (key === homeKey) {
-      hubInput.value = "";
-      requestLength();
-      clearEvidence();
+    if (drafts.get(key)?.value === source) {
+      if (r.launch && !r.recovered) forgetSubmitted(key);
+      else {
+        if (key === homeKey) {
+          hubInput.value = "";
+          requestLength();
+          clearEvidence();
+        }
+        await editDraft(key, null);
+        const remaining = drafts.get(key);
+        if (r.recovered && remaining?.error) {
+          if (remaining.conflict === null && !remaining.value) forgetSubmitted(key);
+          else return;
+        }
+      }
     }
-    await editDraft(key, null);
+    r.acknowledge?.();
   } catch (e) {
     hubMessage(e.message, false, false, originProject, routing);
   } finally {
+    // The success path removes the row. Otherwise keep only the local preview.
+    if (selected?.attempted && selected === attachment) {
+      selected.row.dataset.unconfirmed = "";
+      detachImage();
+    }
     waiting.parentElement.remove();
     setLaunchAvailability();
     previewTray.inert = $("detachImage").disabled = $("localPreview").disabled = false;

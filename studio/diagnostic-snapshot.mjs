@@ -17,7 +17,7 @@ const sha = (x) =>
     : undefined;
 const role = (x) => choice(x, "home planner implementer qc reviewer architect host");
 const actions =
-  "start implementation_finished qc_finalized arm_diagnosis request_intervention plan_intervention cancel_amendment complete resume_after_diagnosis extend_qc_budget resolve_cascade integrate prepare_final_integration final_merge_confirmed revise_future compare_future adopt_future";
+  "start implementation_finished qc_finalized arm_diagnosis request_intervention plan_intervention cancel_amendment complete resume_after_diagnosis extend_qc_budget resolve_cascade integrate prepare_final_integration final_merge_confirmed revise_future compare_future adopt_future cancel_comparison";
 const time = (a, b) => (a.at ?? "").localeCompare(b.at ?? "");
 function testEvidence(details) {
   const host = details?.split(" privateDiagnostic=", 1)[0] ?? "";

@@ -47,6 +47,7 @@ export function homeDesk({
   roots,
   hosts,
   consult,
+  runTurn = (_model, _project, task) => task(),
   available,
   homeModel,
   notify,
@@ -62,6 +63,7 @@ export function homeDesk({
   db.exec(`CREATE TABLE IF NOT EXISTS routes (
     scope TEXT PRIMARY KEY, project TEXT, root TEXT, workflow TEXT, batch TEXT,
     goal TEXT, request TEXT, planner TEXT, automatic INTEGER, done INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS home_threads(scope TEXT PRIMARY KEY, active TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS advice (id TEXT PRIMARY KEY, scope TEXT, response TEXT);
     CREATE TABLE IF NOT EXISTS report_inbox(scope TEXT PRIMARY KEY,sequence INTEGER NOT NULL,payload TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS answers (id TEXT PRIMARY KEY, scope TEXT, at INTEGER, label TEXT, subject TEXT);
@@ -368,12 +370,16 @@ export function homeDesk({
       JSON.stringify(payload).length <= 32000,
       "Too much evidence for one Home call.",
     );
-    const result = await consult(
-      payload,
-      schema(options),
-      adviceInstructions,
-      planner,
-    );
+    const result = await runTurn(planner, i.project, async () => {
+      // Queueing is not admission. Revalidate the post before claiming a
+      // potentially paid call, so a restart cannot strand an unsent briefing.
+      const latest = await current(i, false, auto ? post.adviceId : undefined);
+      if (auto) {
+        requireValue(latest.post.automatic, stale);
+        db.prepare("INSERT INTO advice(id,scope) VALUES(?,?)").run(post.adviceId,scope);
+      }
+      return consult(payload, schema(options), adviceInstructions, planner);
+    });
     requireValue(
       result &&
         Object.keys(result).length === 2 &&
@@ -434,11 +440,6 @@ export function homeDesk({
         requireValue(
           post.automatic,
           "Automatic advice is off for this request.",
-        );
-        // Claim before contacting the provider. Never replay a lost paid call.
-        db.prepare("INSERT INTO advice(id,scope) VALUES(?,?)").run(
-          adviceId,
-          scope,
         );
       }
       const flight = advise(i, ctx, automatic)
@@ -501,8 +502,18 @@ export function homeDesk({
   }
   return {
     present,
+    thread(scope) {
+      return db.prepare("SELECT active FROM home_threads WHERE scope=?").get(scope)?.active;
+    },
+    newThread(scope) {
+      db.prepare("INSERT OR REPLACE INTO home_threads(scope,active) VALUES(?,?)")
+        .run(scope, hash(scope, randomUUID()));
+    },
     origin,
     prepare,
+    approvedGoal(project, w) {
+      return lookup(key(project, w))?.goal;
+    },
     planner(project, w) {
       const route = lookup(key(project, w));
       if (!route?.request) return;

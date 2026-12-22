@@ -10,7 +10,9 @@ Each private database name includes a digest of the project ID and canonical roo
 
 For new requests to a selected project's Pi Home, Studio segments Japanese words and normalizes case. Unpinned notes start at importance 8 with a 30-day half-life from the last edit. At 1 or below the note becomes inactive. Retrieval never reinforces it. Up to four pinned notes come first and bypass decay. Studio sends at most six notes in all.
 
-The provider receives an untrusted context block only on that turn. Pi Durable stores the original user message without this block. All-project requests, a separate Planner, the Antigravity CLI, workers, QC, supervisor advice and diagnostics receive no direct retrieval. Replies and handoff text can still convey information from notes. Saved notes cannot grant approval. If the notes change while planning, Studio rejects the in-flight result before launch.
+The provider receives an untrusted context block only on that turn. Pi Durable stores the original user message without this block. All-project requests, a separate Planner, the Antigravity CLI, workers, QC, supervisor advice and diagnostics receive no direct retrieval. Replies and handoff text can still convey information from notes. Saved notes cannot grant approval. Use the current Home text for a multiline preview. For the same project and text, the next send checks the reviewed note selection, even if no notes matched. If the notes change while planning, Studio rejects the in-flight result before launch.
+
+Evidence search keeps the query local. The owner can preview up to six public excerpts with up to two checks and three failures apiece. Matching fields take priority. A changed excerpt requires review before sending. Overlong search terms remain editable and must be shortened before searching.
 
 ## Local search by meaning
 

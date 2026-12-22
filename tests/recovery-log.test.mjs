@@ -1,4 +1,6 @@
 import test from "node:test";
+import {DatabaseSync} from "node:sqlite";
+import {digest} from "../dist/automation/quality.js";
 import assert from "node:assert/strict";
 import {AutopilotLedger} from "../dist/automation/ledger.js";
 import {mkdtempSync,rmSync} from "node:fs";
@@ -42,4 +44,34 @@ test("Reconfiguration cannot refund the three-call limit on a single fault",t=>{
   const i={role:"architect",taskId:"code",reason:"rework",failures:[]};
   for(let version=0;version<3;version++)log.claim({...record,config:{version}},graph,i);
   assert.throws(()=>log.claim(record,graph,i),/limit/);
+});
+
+
+test("Pre-upgrade recovery claims survive new unrelated worktrees and reject a different model",t=>{
+  const dir=mkdtempSync(join(tmpdir(),"rec-upgrade-")),file=join(dir,"ledger.sqlite");
+  const ids=["project","workspace","workflow"];
+  const profile={provider:"fixture",model:"writer"};
+  const config={workspaces:{a:"a-root",b:"b-root"},test:{file:"node",args:["--test"]},maxAttempts:5,
+    models:{architect:profile,implementer:profile,planner:profile,qc:profile}};
+  const incident={role:"architect",taskId:"a",failures:[{runId:"impl-a-1",attempt:1}],level:0,reason:"rework"};
+  let ledger=new AutopilotLedger(file);
+  t.after(()=>{ledger.close();rmSync(dir,{recursive:true,force:true});});
+  const before=ledger.save(...ids,config);
+  ledger.close();
+  const db=new DatabaseSync(file);
+  // Simulate the old receipt format, including the entire workspace map.
+  const scope=JSON.stringify(ids),oldId=digest(JSON.stringify([scope,before.config,incident]));
+  db.exec("DROP TABLE recovery_legacy_profiles");
+  db.prepare("INSERT INTO recovery_calls VALUES(?,?,?,?,?,?,?,?)")
+    .run(oldId,scope,"fault","progress","architect",before.generation,"pending","");
+  db.close();
+  ledger=new AutopilotLedger(file);
+  const add={...config,workspaces:{...config.workspaces,docs:"docs-root"}};
+  ledger.save(...ids,add);
+  ledger.close(); ledger=new AutopilotLedger(file);
+  const edited=ledger.get(...ids);
+  assert.equal(ledger.recovery.lookup(edited,incident).status,"pending");
+  assert.throws(()=>ledger.recovery.claim(edited,graph,incident),/already claimed/);
+  const changed=ledger.save(...ids,{...add,models:{...add.models,architect:{...profile,model:"alternate"}}});
+  assert.equal(ledger.recovery.lookup(changed,incident),undefined);
 });
