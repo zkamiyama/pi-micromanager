@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { demoHost } from "./demo.mjs";
 import { maxEncodedImage } from "./home-image.mjs";
 import { workspace } from "./workspace.mjs";
+import { standaloneRecovery } from "./standalone-recovery.mjs";
 import { localHost } from "./host.mjs";
 
 const allowed = new Set([
@@ -44,15 +45,17 @@ export async function openStudio(config, port = 0) {
   };
   const log = demo ? { record() {} } : recorder(config.state);
   const record = log.record;
-  let engine;
+  let engine, recovery;
   try {
     engine = multi
       ? await workspace(config, notify, undefined, record)
       : demo
         ? demoHost()
         : await localHost(config, notify, record);
+    if (!multi && !demo) recovery = standaloneRecovery(config);
   } catch (error) {
     record("startup.error", { error });
+    await engine?.close();
     throw error;
   }
   record("start");
@@ -83,6 +86,7 @@ export async function openStudio(config, port = 0) {
     clearInterval(timer);
     process.off("uncaughtExceptionMonitor", monitor);
     record("stop");
+    recovery?.close();
     await engine.close();
   });
   app.addHook("onRequest", async (req, res) => {
@@ -149,7 +153,7 @@ export async function openStudio(config, port = 0) {
         taskId: i?.taskId,
         runId: i?.runId,
       };
-      const noisy = ["overview", "snapshot", "diagnostics.event"].includes(op);
+      const noisy = ["overview", "snapshot", "diagnostics.event", "recovery.read", "recovery.write"].includes(op);
       if (!noisy) record("api.begin", event);
       res.header("x-studio-trace", context.getStore());
       let failed = false;
@@ -204,9 +208,11 @@ export async function openStudio(config, port = 0) {
           }
         }
         if (multi) return await engine.execute(op, i);
+        if (op === "recovery.read") return recovery?.read() ?? { enabled: false };
+        if (op === "recovery.write" && recovery) return recovery.write(i);
         if (op === "snapshot") {
           const workflows = await request("list", null),
-            quick = await request("auto.quick.status", null);
+            quick = await request("auto.quick.status", i.requestId && !demo ? { requestId: i.requestId } : null);
           const workflow = i.workflowId
             ? workflows.find((w) => w.definition.id === i.workflowId)
             : workflows[0];
@@ -307,6 +313,8 @@ export async function openStudio(config, port = 0) {
       }
     });
   app.post("/api/:op", (req, res) => operation(req, res));
+  if (recovery) app.post("/api/recovery.write", { bodyLimit: 1600000 },
+    (req, res) => operation(req, res, "recovery.write"));
   if (multi) app.post("/api/plan", { bodyLimit: 256000 + maxEncodedImage },
     (req, res) => operation(req, res, "plan"));
   const root = fileURLToPath(new URL("../dist/studio", import.meta.url));

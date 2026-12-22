@@ -39,7 +39,7 @@ See [browser races](../../tests/draft-policy.mjs), [storage tests](../../tests/w
 | Quick Start loses its reply. | The same trimmed goal and profile can reuse the pending request ID. A matching snapshot offers the recorded workflow. A changed intent requires confirmation of possible duplication. |
 | I open a task from Review by keyboard. | Focus lands in the selected task inspector unless I have moved elsewhere. |
 
-[Browser tests](../../tests/standalone-continuity.mjs) cover these cases. The unassigned editor and the last unresolved quick request live in page memory. After a reload, inspect existing goals before starting again. A manual change to the goal or profile can create a separate request.
+[Browser tests](../../tests/standalone-continuity.mjs) cover these cases. [Standalone restart recovery](0039-standalone-restart.md) now keeps saved edits and the unresolved quick request across browser restarts. A manual change to the goal or profile can create a separate request.
 
 ## State inventory
 

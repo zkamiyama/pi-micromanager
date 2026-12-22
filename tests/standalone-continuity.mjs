@@ -161,7 +161,7 @@ await check("an unrelated creation receipt cannot consume the submitted descript
 
 await check("a pending Sol proposal remains reserved after returning to New Task", async (p) => {
   await create(p, "first");
-  const ref = { draftWorkflowId: "draft-one", runId: "run-one" };
+  let ref;
   let stale = true;
   await p.route("**/api/auto.proposal", (r) => r.fulfill({ json: {
     ...ref, runId: stale ? "unrelated" : ref.runId, phase: "settled",
@@ -175,7 +175,12 @@ await check("a pending Sol proposal remains reserved after returning to New Task
     await button(p, "Journal").click();
     await button(p, newTask).click();
     await details.click();
-  }, (r) => r.fulfill({ json: ref }));
+  }, (r) => {
+    const { requestId } = r.request().postDataJSON();
+    assert(requestId);
+    ref = { requestId, draftWorkflowId: "draft-manual-" + requestId, runId: "goal-manual-" + requestId };
+    return r.fulfill({ json: ref });
+  });
   assert(await button(p, planner).isDisabled());
   await p.getByRole("alert").filter({ hasText: /計画/ }).waitFor();
   assert.equal(await p.getByText(/wrong project/).count(), 0);
@@ -189,7 +194,11 @@ await check("a pending Sol proposal remains reserved after returning to New Task
   await p.getByRole("alert").filter({ hasText: /計画/ }).waitFor();
   assert.equal(await p.getByText(/my plan/).count(), 0);
   assert(await button(p, "計画を採用").isDisabled());
+  const detached = p.waitForResponse((res) => res.url().endsWith("/api/recovery.write") &&
+    res.request().postDataJSON().changes.some((c) => c.key === '["plan"]' && c.value === null));
   await button(p, "表示を解除（実行は継続）").click();
+  assert((await detached).ok());
+  await button(p, planner).and(p.locator(":enabled")).waitFor();
   assert(await button(p, planner).isEnabled());
 });
 

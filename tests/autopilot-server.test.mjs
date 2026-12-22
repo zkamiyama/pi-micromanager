@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join,resolve } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {openControlPlane} from "../dist/host/secure-control.js";
+import {QuickLaunchLedger, quickProfileVersion} from "../dist/automation/quick-launch.js";
 import { CONTROL_CHANNEL, RECEIPT_CHANNEL, ACTIVITY_CHANNEL } from "../dist/runtime/protocol.js";
 import { REPORT_CHANNEL } from "../dist/automation/report.js";
 
@@ -313,6 +314,51 @@ test("Host bridge runs a configured one-shot implementer and QC, never autointeg
       "No automatic Git merge is performed");
   }finally{await host.cleanup();}
 });
+test("A lost Sol receipt is recovered by request ID before and after restart without a second prompt",async()=>{
+  const before=fakeHost();
+  let after;
+  const requestId=randomUUID();
+  const input={requestId,goal:"Draft a plan",...profile,runtime:"pi-web"};
+  try{
+    await before.activate();
+    await assert.rejects(before.request("auto.proposal",{requestId}),/Run not found/);
+    await assert.rejects(before.request("auto.propose",{...input,requestId:"invalid"}),/requestId/);
+    assert.equal(before.sessions.size,0);
+    const first=before.request("auto.propose",input);
+    const replay=before.request("auto.propose",input);
+    await assert.rejects(before.request("auto.propose",{...input,model:"changed"}),/different/);
+    const receipt=await first;
+    assert.deepEqual(await replay,receipt);
+    assert.equal(receipt.requestId,requestId);
+    assert.equal(before.sessions.size,1);
+    const session=before.sessions.get(receipt.sessionId);
+    assert.equal(session.commands.filter(c=>c.type==="message").length,1);
+    await before.cleanup(true);
+    after=fakeHost(before.shared);
+    await after.activate();
+    const observation=await after.request("auto.proposal",{requestId});
+    assert.equal(observation.requestId,requestId);
+    assert.equal(observation.draftWorkflowId,receipt.draftWorkflowId);
+    assert.equal(observation.runId,receipt.runId);
+    assert.equal(observation.canAccept,false);
+    await assert.rejects(after.request("auto.proposal",{...receipt,runId:"another"}),/mismatch/);
+    const retried=await after.request("auto.propose",input);
+    assert.equal(retried.sessionId,receipt.sessionId);
+    assert.equal(retried.runId,receipt.runId);
+    for(const change of [{goal:"New draft"},{model:"other"},{provider:"other"},{runtime:"durable"},{effort:"low"}])
+      await assert.rejects(after.request("auto.propose",{...input,...change}),/different/);
+    session.finish({kind:"workflow_plan",runId:receipt.runId,summary:"Plan",definition,at:Date.now()});
+    const approved=await after.request("auto.proposal",{requestId});
+    assert.equal(approved.canAccept,true);
+    await assert.rejects(after.request("auto.acceptProposal",{...approved,requestId:randomUUID()}),/mismatch/);
+    await after.request("auto.acceptProposal",approved);
+    assert.equal((await after.request("auto.propose",input)).runId,receipt.runId);
+    assert.equal(session.commands.filter(c=>c.type==="message").length,1);
+    assert.equal(after.sessions.size,1);
+    assert.equal((await after.request("list",null)).length,1);
+  }finally{await (after??before).cleanup();}
+});
+
 test("Read-only Sol goal report does not create or execute a DAG before explicit acceptance",async()=>{
   const host=fakeHost();
   try{
@@ -802,6 +848,36 @@ const quickProfile=(merge="allow")=>({
 });
 const quickRequestId="a22bb553-9309-492f-8cc2-22fd00444cb0";
 
+test("Standalone recovery can inspect an older exact quick receipt beyond the recent window without dispatch",async()=>{
+  const host=fakeHost();
+  const p="project",o="orchestra",requests=[];
+  try{
+    const ledger=new QuickLaunchLedger(join(host.shared.dir,"quick-launch.sqlite"));
+    let version;
+    try{
+      version=quickProfileVersion(ledger.saveProfile(p,o,quickProfile()));
+      for(let i=0;i<15;i++){
+        const requestId=randomUUID();
+        ledger.begin(p,o,"Same title",requestId,version);
+        requests.push(ledger.cancel(p,o,requestId));
+      }
+      ledger.saveProfile(p,o,quickProfile("ask"));
+    }finally{ledger.close();}
+    await host.activate();
+    const inspect=requestId=>host.request("auto.quick.status",{requestId});
+    const {goals}=await host.request("auto.quick.status",null);
+    assert.equal(goals.length,12);
+    const old=requests.find(r=>!goals.some(g=>g.requestId===r.requestId));
+    assert.deepEqual((await inspect(randomUUID())).goals,goals);
+    assert.deepEqual((await inspect(goals[0].requestId)).goals,goals);
+    assert.deepEqual((await inspect(old.requestId)).goals,[...goals,old]);
+    assert.deepEqual(await host.request("auto.quick.start",{requestId:old.requestId,
+      goal:old.goal,expectedProfileVersion:version}),old);
+    assert.equal(host.sessions.size,0);
+    assert.equal(host.createdWorktrees.size,0);
+  }finally{await host.cleanup();}
+});
+
 test("One command automatically turns a settled Sol plan into an isolated, QC-gated merged DAG",async()=>{
  const host=fakeHost();
  try{
@@ -826,6 +902,14 @@ test("One command automatically turns a settled Sol plan into an isolated, QC-ga
      permissions:{default:"deny",actions:{"github.pr.merge":"deny"}}};
    planner.finish({kind:"workflow_plan",runId:goal.runId,summary:"One endpoint Task",
      definition:malicious,at:Date.now()});
+   // Replay in the same turn as settlement. Only the scheduler may now
+   // accept the report and create the DAG, never an HTTP receipt retry.
+   const receipt=await host.request("auto.quick.start",{
+     expectedProfileVersion:setup.profileVersion,requestId:quickRequestId,goal:goal.goal,
+   });
+   assert.equal(receipt.workflowId,goal.workflowId);
+   assert.deepEqual(await host.request("list",null),[]);
+   assert.equal(planner.commands.filter(c=>c.type==="message").length,1);
    const started=await eventually(async()=>{
      const status=await host.request("auto.quick.status",null);
      return status.goals[0]?.phase==="running"?status.goals[0]:null;

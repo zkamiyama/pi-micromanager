@@ -4,7 +4,7 @@ Accepted for the experimental Studio entry point.
 
 ## Decision
 
-Run a browser client and a loopback Fastify server as a standalone application. The client owns navigation, task selection, panels and drafts. The server owns project selection, policy, credentials and execution. WebSocket notifications invalidate snapshots. Clients fetch current state after updates and poll to recover missed notifications.
+Run a browser client and a loopback Fastify server as a standalone application. The client owns navigation, task selection, panels and active edits. For single-project work, [the local host stores drafts and launch requests across restarts](0039-standalone-restart.md). The server owns project selection, policy, credentials and execution. WebSocket notifications invalidate snapshots. Clients fetch current state after updates and poll to recover missed notifications.
 
 [ADR 0032](0032-independent-studio.md) retires the PI WEB plugin. Studio supplies the local host directly and runs Pi Durable.
 

@@ -4,6 +4,7 @@ import "./agy-worker.test.mjs";
  // successful-isolation CI job on a host supporting real Linux namespaces.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {ModelRuntime} from '@earendil-works/pi-coding-agent';
@@ -114,8 +115,9 @@ test('#80 public server: explicit dispose fences a delayed provider without a pr
     const x=fixture();
     try{
       await x.activate();
-      const proposal=await x.peer('auto.propose',
-        {goal:'Local disposal drill',provider:'faux',model:'faux-1',runtime:'durable'});
+      const input={goal:'Local disposal drill',provider:'faux',model:'faux-1',runtime:'durable',requestId:randomUUID()};
+      const [proposal,retry]=await Promise.all([x.peer('auto.propose',input),x.peer('auto.propose',input)]);
+      assert.deepEqual(retry,proposal);
       const deadline=Date.now()+10000;
       while(faux.state.callCount<1&&Date.now()<deadline)
         await new Promise(resolve=>setTimeout(resolve,20));
@@ -133,6 +135,14 @@ test('#80 public server: explicit dispose fences a delayed provider without a pr
       await assert.rejects(x.peer('security.readiness',null),/stopp|ownership released|abort|owner/i);
       const successor=await acquireStateOwner(x.state);
       try{successor.assertHeld();}finally{await successor.release();}
+      await x.activate();
+      const observed=await x.peer('auto.proposal',{requestId:input.requestId});
+      assert.equal(observed.runId,proposal.runId);
+      assert.equal(observed.phase,'uncertain');
+      assert.equal(observed.canAccept,false);
+      assert.equal((await x.peer('auto.propose',input)).sessionId,proposal.sessionId);
+      assert.equal((await x.peer('agents.list',{view:'all'})).length,1);
+      assert.equal(faux.state.callCount,1,'Reopening an interrupted reservation cannot launch a second model call');
     }finally{await x.close();ModelRuntime.create=previous;}
   });
 

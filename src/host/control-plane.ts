@@ -9,7 +9,7 @@ import {LocalMaintenance} from "../automation/local-maintenance.js";
 import {LOCAL_IMAGE_MAX_BASE64} from "../automation/local-image.js";
 import {LocalJournal} from "../automation/local-journal.js";
 import {OwnedWorktreeRetention} from "../automation/owned-worktree-retention.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type {
   HostSessions, HostSessionEvents, WorkspaceResolver,
@@ -59,6 +59,25 @@ function nonempty(value:unknown,max=160):string {
   return value;
 }
 function id(value:unknown):string {return nonempty(value,128);}
+function proposalRequestId(input:Record<string,unknown>):string|undefined {
+  const value=input.requestId;
+  if(value===undefined)return;
+  if(typeof value!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value))
+    throw Error("A unique proposal requestId is required");
+  return value;
+}
+function proposalTarget(value:unknown,forAcceptance=false) {
+  const input=object(value),requestId=proposalRequestId(input);
+  // Resolving a lost receipt may use just the UUID. Approving a proposal
+  // still needs the explicit workflow and run the owner inspected.
+  const inferred=requestId&&!forAcceptance;
+  const draftWorkflowId=inferred&&input.draftWorkflowId===undefined?
+    "draft-manual-"+requestId:id(input.draftWorkflowId);
+  const runId=inferred&&input.runId===undefined?"goal-manual-"+requestId:id(input.runId);
+  if(requestId&&(draftWorkflowId!=="draft-manual-"+requestId||runId!=="goal-manual-"+requestId))
+    throw Error("Proposal identity mismatch");
+  return {draftWorkflowId,runId,requestId};
+}
 function role(value:unknown):Seat {
   if(value!=="planner"&&value!=="implementer"&&value!=="qc"&&value!=="architect")
     throw new WorkflowError("invalid_seat","Unknown run role");
@@ -136,6 +155,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   let automationReady=false;
   const recoveryFlights=new Map<string,Promise<void>>();
   const quickFlights=new Map<string,Promise<void>>();
+  const proposalFlights=new Map<string,{identity:string;result:ReturnType<typeof launchGoalProposal>}>();
   const startFlights=new Map<string,Promise<AutopilotRecord>>();
   const durable=new DurableRunHost({
     ownerInput:!!(options.reporting&&options.studioPlans),
@@ -517,7 +537,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   }
   async function launchGoalProposal(p:string,o:string,goal:string,
     provider:string,model:string,effort:string|undefined,
-    token:string,oneCommand:boolean,runtime:AgentRuntime="durable"){
+    token:string,oneCommand:boolean,runtime:AgentRuntime="durable",identity="auto:goal:"+token){
             const available=agents.list(p,o,"active").filter(b=>b.taskId==="goal"&&
               b.requestId.startsWith("auto:goal:"));
             if(available.length>=3)throw new Error("Resolve or accept previous goal proposals first");
@@ -540,7 +560,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
                 "A human will review the proposal and separately configure Worktrees/models.");
             const reservation:Reservation={
               projectId:p,orchestraWorkspaceId:o,workspaceId:o,workflowId:draftWorkflowId,
-              taskId:"goal",runId,seat:"planner",requestId:"auto:goal:"+token,
+              taskId:"goal",runId,seat:"planner",requestId:identity,
             };
             if(runtime==="durable"){
               const binding=await durable.launch({reservation,
@@ -592,6 +612,27 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             return {draftWorkflowId,runId,sessionId:created.sessionId,
               status:oneCommand?"Sol is planning; validated tasks will start automatically":
                 "Sol is preparing a read-only, human-reviewed DAG proposal"};
+  }
+
+  // The manual UUID owns one immutable registry reservation. Keep a digest
+  // instead of copying goal text into agent activity. Coalesce concurrent
+  // calls even during asynchronous workspace and sandbox preflight.
+  async function manualProposal(p:string,o:string,requestId:string,goal:string,
+    provider:string,model:string,effort:string|undefined,runtime:AgentRuntime){
+    const token="manual-"+requestId,key=JSON.stringify([p,o,requestId]);
+    const identity="auto:goal:"+token+":"+createHash("sha256")
+      .update(JSON.stringify([goal,provider,model,effort,runtime])).digest("hex");
+    const flight=proposalFlights.get(key);
+    const draftWorkflowId="draft-"+token,runId="goal-"+token;
+    const existing=agents.getRun(p,o,draftWorkflowId,runId);
+    if((flight&&flight.identity!==identity)||(existing&&existing.requestId!==identity))
+      throw Error("Proposal request ID reused with different input");
+    if(flight)return flight.result;
+    if(existing)return {draftWorkflowId,runId,sessionId:existing.sessionId,
+      status:"Existing Sol reservation. Check the original proposal status."};
+    const result=launchGoalProposal(p,o,goal,provider,model,effort,token,false,runtime,identity);
+    proposalFlights.set(key,{identity,result});
+    try{return await result;}finally{proposalFlights.delete(key);}
   }
 
   function startConfiguredAutopilot(p:string,o:string,workflowId:string,
@@ -992,7 +1033,13 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
 
 
           case "auto.quick.status":{
-            const goals=quick.list(p,o).map(goal=>{
+            const input=ctx.input==null?{}:object(ctx.input);
+            const recent=quick.list(p,o);
+            if(input.requestId!==undefined&&!recent.some(g=>g.requestId===input.requestId)){
+              const exact=quick.find(p,o,id(input.requestId));
+              if(exact)recent.push(exact);
+            }
+            const goals=recent.map(goal=>{
               if(goal.phase!=="running"&&goal.phase!=="paused")return goal;
               const current=ledger.get(p,o,goal.workflowId);
               return {...goal,message:current?.status??goal.message};
@@ -1017,11 +1064,14 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             // Retrying the exact accepted request is idempotent; starting a
             // different DAG while the same workspace runs another Autopilot
             // would race source Git/remote publication and is not allowed.
-            if(!quick.find(p,o,requestId)&&ledger.listEnabled().some(record=>
+            const existing=quick.find(p,o,requestId);
+            if(!existing&&ledger.listEnabled().some(record=>
               record.projectId===p&&record.orchestraWorkspaceId===o))
               throw new Error("Another Autopilot is running in this project Workspace; pause or complete it first");
             const goal=quick.begin(p,o,input.goal,requestId,input.expectedProfileVersion);
-            scheduleQuick(goal);
+            // Replays only return the validated receipt. Startup and the
+            // scheduler already advance outstanding reservations.
+            if(!existing)scheduleQuick(goal);
             return j(goal);
           }
           case "auto.quick.cancel":{
@@ -1042,16 +1092,18 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             if(goal.includes("\0"))throw new Error("Invalid goal input");
             const provider=nonempty(input.provider,120),model=nonempty(input.model,160);
             const effort=input.effort===undefined?undefined:nonempty(input.effort,32);
-            const token=randomUUID().replace(/-/g,"").slice(0,16);
             const runtime=input.runtime===undefined?"durable":input.runtime;
             if(runtime!=="durable"&&runtime!=="pi-web")
               throw new Error("Invalid goal runtime");
+            const requestId=proposalRequestId(input);
+            if(requestId)return j({requestId,...await manualProposal(p,o,requestId,
+              goal,provider,model,effort,runtime)});
+            const token=randomUUID().replace(/-/g,"").slice(0,16);
             return j(await launchGoalProposal(p,o,goal,provider,model,effort,
               token,false,runtime));
           }
           case "auto.proposal":{
-            const input=object(ctx.input),draftWorkflowId=id(input.draftWorkflowId);
-            const runId=id(input.runId);
+            const {draftWorkflowId,runId,requestId}=proposalTarget(ctx.input);
             let binding=agents.getRun(p,o,draftWorkflowId,runId);
             if(!binding||binding.taskId!=="goal"||!binding.requestId.startsWith("auto:goal:"))
               throw new Error("Goal proposal Run not found");
@@ -1094,7 +1146,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
               try{durable.assertProvedCompleted(binding);provedCompleted=true;}
               catch{/* A provisional report must never become an accepted proposal. */}
             }
-            return j({phase:binding.phase,runId,draftWorkflowId,
+            return j({phase:binding.phase,runId,draftWorkflowId,...(requestId?{requestId}:{}),
               proposal:report?.kind==="workflow_plan"?report.definition:null,
               summary:report?.kind==="workflow_plan"?report.summary:null,
               canAccept:provedCompleted&&binding.abortRequested!==1&&
@@ -1104,8 +1156,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
               ...(notice?{notice}:{})});
           }
           case "auto.acceptProposal":{
-            const input=object(ctx.input),draftWorkflowId=id(input.draftWorkflowId);
-            const runId=id(input.runId);
+            const {draftWorkflowId,runId}=proposalTarget(ctx.input,true);
             const binding=agents.getRun(p,o,draftWorkflowId,runId);
             if(!binding||binding.taskId!=="goal"||!binding.requestId.startsWith("auto:goal:")||
               (binding.phase!=="settled"&&binding.phase!=="sealed")||
