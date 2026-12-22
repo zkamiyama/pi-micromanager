@@ -11,7 +11,9 @@
 
 ### Step controls
 
-The composer contributes a control next to Send. Roam owns the attachment picker, sheet navigation and answer actions. The owner can launch a goal over Coding without switching apps. Selecting a DAG step opens a side panel on desktop or a Roam sheet on a narrow screen.
+The composer contributes a control next to Send. Roam owns the attachment picker, sheet navigation and answer actions. The owner can launch a goal over Coding without switching apps. Selecting a step opens a full-screen Elanor dialog on Roam's sheet history. The graph stays mounted so closing the dialog preserves the view.
+
+The graph matches steps by ID and connections by their endpoints within one workflow. A change to the dependency graph triggers motion unless the device requests reduced motion. Activity updates can resize a card without replaying that transition.
 
 Workspace API version 3 adds `node.info` and `node.act` for owners of a multi-project host, including workspaces with one configured project. The selected step can expose 24 recent runs, 40 activity entries from the latest four runs and 40 filenames from a sealed QC commit. The response excludes raw patches, session IDs, private prompts and tool payloads.
 

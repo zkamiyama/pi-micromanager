@@ -55,7 +55,9 @@ Keep this process running. All the following workspace operations work in Roam w
 
 Follow dependencies from left to right on a wide screen or from top to bottom on a narrow screen. Step numbers follow the plan order. Each active card can show the model, attempt, QC round, tool activity and the latest public text as it arrives. The graph shows up to three recent entries per run. A tool name shows what ran. Only a verified QC result counts toward the pass total. Investigation steps do not increase that total.
 
-Select a step on the DAG to open its details on the right or in a sheet on a phone. Check its criteria, model, recent activity and QC history. The latest available QC commit can include up to 40 changed filenames. Open Studio to review the patch.
+Gray cards are complete or waiting to run. You can still open them. Blue marks active work. Check the status label for requests that need your answer or approval. When a plan changes, the graph moves existing steps into place and draws new connections. Your device's reduced motion setting turns off the animation.
+
+Select a step to open its full-screen details. On a wide screen, you can guide the agent while reading requirements and run history alongside it. On a phone, scroll down for those details. Use the close button, Escape or Back to return to the graph. The latest available QC commit can include up to 40 changed filenames. Open Studio to review the patch.
 
 | Intent | What to do |
 |---|---|

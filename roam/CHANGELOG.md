@@ -11,7 +11,8 @@
 
 - Read the DAG left to right on desktop and top to bottom on narrow screens. Compact cards show requirements, attempts and QC rounds. QC counts exclude investigation steps.
 - New goals inherit Studio's Home update preference. You can opt out before submission or when reviewing a plan.
-- Overview, model settings and Home memory use Roam lists, pickers and sheets. The DAG opens beside step details on desktop and behind a sheet on phones.
+- Overview, model settings and Home memory use Roam lists, pickers and sheets.
+- Open step details full screen on desktop and phone. Completed and idle steps appear gray in both themes. The graph animates changes to steps and connections unless you prefer reduced motion.
 
 ## [1.2.1]
 

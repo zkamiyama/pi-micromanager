@@ -1,24 +1,24 @@
 // The inspector only reads the selected task. A re-render, a change of worker
 // or a reconnect never transfers an instruction to a different session.
-import { Button, IconButton, SegmentedControl, Stack, TextArea } from "@earendil-works/elanor-react";
+import { Button, IconButton, Modal, SegmentedControl, Stack, TextArea } from "@earendil-works/elanor-react";
 import {
 	ArrowUpwardIcon,
 	CallSplitIcon,
 	CloseIcon,
+	CommandScope,
 	ConfirmSheet,
 	HistoryIcon,
 	PickRow,
 	plugin,
 	RefreshIcon,
 	RowList,
-	RowSheet,
 	SmartToyIcon,
 	StopCircleIcon,
 	useMessages,
-	useNarrowViewport,
 	usePageSlot,
+	useSheet,
 } from "@earendil-works/pi-roam/v1/web";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Row } from "./activity.ts";
 import { CardLog } from "./card-log.tsx";
 import styles from "./inspector.module.css";
@@ -50,48 +50,61 @@ type Result = { sent?: Draft; action: Intent; status: NodeReceipt["status"] | "s
 const result = web.pageSlot<Result | undefined>("node-receipt", { initial: undefined });
 
 export function Inspector(props: Props) {
-	const { step, close } = props;
-	const narrow = useNarrowViewport();
+	const { step, flow, close } = props;
 	const { t } = useMessages(messages);
-	const end = useRef<HTMLButtonElement>(null);
+	const { open, isOpen, close: dismiss } = useSheet();
+	const popup = useRef<HTMLDivElement>(null);
+	// Roam owns Back and nested confirmations. Leave the selection in place
+	// until Elanor finishes closing, unless the sheet never opened.
+	const ended = useEffectEvent(() => {
+		if (!popup.current) close();
+	});
 	useEffect(() => {
-		if (!narrow) end.current?.focus({ preventScroll: true });
-	}, [narrow]);
-	const body = (
-		<Details key={JSON.stringify([props.instance, props.flow.project, props.flow.id, step.id])} {...props} />
-	);
-	if (narrow)
-		return (
-			<RowSheet
-				Icon={CallSplitIcon}
-				title={step.title}
-				line={`${t("status", step.status)} · ${step.id}`}
-				onClose={close}
-			>
-				{() => body}
-			</RowSheet>
-		);
+		open("inspect", { ended });
+	}, [open]);
 	return (
-		<aside className={styles.side} aria-label={step.title}>
-			<div className={styles.head}>
-				<div>
-					<div className={styles.muted}>
-						{t("status", step.status)} · {step.id}
-					</div>
-					<strong>{step.title}</strong>
-				</div>
-				<IconButton
-					ref={end}
-					hierarchy="tertiary"
-					data-mm-node="close"
-					aria-label={t("locale") === "ja" ? "詳細を閉じる" : "Close details"}
-					onClick={close}
-				>
-					<CloseIcon />
-				</IconButton>
-			</div>
-			{body}
-		</aside>
+		<Modal.Root
+			open={isOpen("inspect")}
+			onOpenChange={(shown) => {
+				if (!shown) dismiss();
+			}}
+			onOpenChangeComplete={(shown) => {
+				if (!shown) close();
+			}}
+		>
+			<Modal.Portal>
+				<Modal.Backdrop className={styles.backdrop} />
+				<Modal.Viewport className={styles.viewport}>
+					<Modal.Popup className={styles.popup} data-mm-node="inspector" ref={popup}>
+						<CommandScope modal>
+							<header className={styles.head}>
+								<div>
+									<div className={styles.muted}>
+										{flow.project} / {flow.title}
+									</div>
+									<Modal.Title>{step.title}</Modal.Title>
+									<Modal.Description className={styles.muted}>
+										{step.id} · {t("status", step.status)}
+									</Modal.Description>
+								</div>
+								<Modal.Close
+									render={
+										<IconButton
+											hierarchy="tertiary"
+											data-mm-node="close"
+											aria-label={t("locale") === "ja" ? "詳細を閉じる" : "Close details"}
+										/>
+									}
+								>
+									<CloseIcon />
+								</Modal.Close>
+							</header>
+							<Details key={JSON.stringify([props.instance, flow.project, flow.id, step.id])} {...props} />
+						</CommandScope>
+					</Modal.Popup>
+				</Modal.Viewport>
+			</Modal.Portal>
+		</Modal.Root>
 	);
 }
 
@@ -130,75 +143,81 @@ function Details({ step, flow, instance, call, activity }: Props) {
 	const failed = call && scope && snapshot?.scope === scope && !info;
 	return (
 		<div className={styles.body} data-mm-node="details">
-			<div className={styles.metrics}>
-				<span>{t("status", step.role)}</span>
-				<span>
-					{t("attempts")} {step.attempts}
-				</span>
-				<span>
-					QC {step.qcRounds}
-					{info && ` / ${info.qcBudget}`}
-				</span>
+			<div className={styles.controls}>
+				{failed ? (
+					<div role="alert">
+						{ja
+							? "最新の状態を確認できません。再接続を待っています。"
+							: "Cannot verify the current step. Reconnecting…"}
+					</div>
+				) : call && scope && !info ? (
+					<output>{ja ? "工程を確認中…" : "Checking step…"}</output>
+				) : null}
 				{call && scope && (
-					<IconButton
-						hierarchy="tertiary"
-						aria-label={ja ? "最新の状態を確認" : "Refresh details"}
-						onClick={() => reload((n) => n + 1)}
-					>
-						<RefreshIcon />
-					</IconButton>
+					<Controls
+						activity={activity}
+						id={key}
+						step={step}
+						info={info}
+						editor={snapshot?.scope.generation === generation ? snapshot?.info : undefined}
+						scope={scope}
+						call={call}
+						ja={ja}
+						reload={() => reload((n) => n + 1)}
+					/>
 				)}
 			</div>
-			{failed ? (
-				<div role="alert">
-					{ja
-						? "最新の状態を確認できません。再接続を待っています。"
-						: "Cannot verify the current step. Reconnecting…"}
-				</div>
-			) : call && scope && !info ? (
-				<output>{ja ? "工程を確認中…" : "Checking step…"}</output>
-			) : null}
-			{call && scope && (
-				<Controls
-					activity={activity}
-					id={key}
-					step={step}
-					info={info}
-					editor={snapshot?.scope.generation === generation ? snapshot?.info : undefined}
-					scope={scope}
-					call={call}
-					ja={ja}
-					reload={() => reload((n) => n + 1)}
-				/>
-			)}
-			{step.dependsOn.length > 0 && (
-				<div className={styles.muted}>
-					{t("needs")} · {step.dependsOn.join(", ")}
-				</div>
-			)}
-			{(info?.description || step.description || !!info?.criteria.length) && (
-				<details open={!info?.runs.some((r) => r.target)}>
-					<summary>{ja ? "要件と合格条件" : "Requirements and checks"}</summary>
-					<div className={styles.copy}>{info ? info.description : step.description}</div>
-					{!!info?.criteria.length && (
-						<ul>
-							{info.criteria.map((c, i) => (
-								<li key={String(i) + c}>{c}</li>
-							))}
-						</ul>
+			<div className={styles.facts}>
+				<div className={styles.checks}>
+					<div className={styles.metrics}>
+						<span>{t("status", step.role)}</span>
+						<span>
+							{t("attempts")} {step.attempts}
+						</span>
+						<span>
+							QC {step.qcRounds}
+							{info && ` / ${info.qcBudget}`}
+						</span>
+						{call && scope && (
+							<IconButton
+								hierarchy="tertiary"
+								aria-label={ja ? "最新の状態を確認" : "Refresh details"}
+								onClick={() => reload((n) => n + 1)}
+							>
+								<RefreshIcon />
+							</IconButton>
+						)}
+					</div>
+					{step.dependsOn.length > 0 && (
+						<div className={styles.muted}>
+							{t("needs")} · {step.dependsOn.join(", ")}
+						</div>
 					)}
-				</details>
-			)}
-			{step.qc && (
-				<div className={styles.evidence}>
-					<strong>
-						{t("lastQc")} · {t("status", step.qc.verdict)}
-					</strong>
-					<div>{step.qc.runId}</div>
-					<code>{step.qc.headSha}</code>
+					{(info?.description || step.description || !!info?.criteria.length) && (
+						<details open>
+							<summary>{ja ? "要件と合格条件" : "Requirements and checks"}</summary>
+							<div className={styles.copy}>{info ? info.description : step.description}</div>
+							{!!info?.criteria.length && (
+								<ul>
+									{info.criteria.map((c, i) => (
+										<li key={String(i) + c}>{c}</li>
+									))}
+								</ul>
+							)}
+						</details>
+					)}
+					{step.qc && (
+						<div className={styles.evidence}>
+							<strong>
+								{t("lastQc")} · {t("status", step.qc.verdict)}
+							</strong>
+							<div>{step.qc.runId}</div>
+							<code>{step.qc.headSha}</code>
+						</div>
+					)}
 				</div>
-			)}
-			{info && <History info={info} ja={ja} />}
+				{info && <History info={info} ja={ja} />}
+			</div>
 		</div>
 	);
 }

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, LocaleChoice } from "@earendil-works/pi-roam/v1";
 import { DESKTOP, openPage, owner, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { openStudio } from "../../studio/server.mjs";
 import { mmPlugin } from "../plugin.ts";
@@ -37,6 +37,9 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 	page = await openPage({ plugins: [plugin], as: owner, viewport: DESKTOP }, context);
 	const { browser, server } = page;
 	process.env.HOME = server.home;
+	await server.host.root(async (c) => (await c.get(LocaleChoice, {})).choose("ja", c), context, {
+		principal: page.as,
+	});
 	const start = () => openStudio({}, 0, { roam: true });
 	const has = (selector) => browser.wait(`document.querySelector(${JSON.stringify(selector)})`);
 	const fits = async () => {
@@ -50,8 +53,29 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 	await page.open(`/?app=${mmPlugin.app("app")}`);
 	await has('[data-mm-dashboard="ready"] [data-mm-step="api"][data-status="ready"]');
 	assert.equal(await browser.evaluate('document.querySelectorAll("[data-mm-step]").length'), 4);
+	const checkCards = async (scheme) => {
+		await browser.colorScheme(scheme);
+		await browser.settled("[data-mm-board]");
+		const [passed, ready, blocked, running] = await browser.evaluate(`
+			["schema","api","tests","ui"].map(id => {
+				const card = document.querySelector('[data-mm-step="'+id+'"] button');
+				return getComputedStyle(card).backgroundColor;
+			})`);
+		assert.equal(passed, blocked);
+		assert.equal(ready, blocked);
+		assert.notEqual(running, blocked);
+		if (process.env.MM_ROAM_SHOTS)
+			await browser.screenshot(join(process.env.MM_ROAM_SHOTS, `roam-${scheme}-states.png`));
+		return blocked;
+	};
+	const light = await checkCards("light");
+	assert.notEqual(await checkCards("dark"), light);
 	await browser.click('[data-mm-step="schema"] button');
 	await browser.wait('document.body.innerText.includes("demo-qc")');
+	await browser.settled("[data-mm-node=close]");
+	await browser.escape();
+	await browser.wait('!document.querySelector("[data-mm-node=inspector]")');
+	await browser.wait('document.activeElement.matches("[data-mm-step=schema] button")');
 	await fits();
 
 	// A normal Studio operation must reach Roam without a reload. The Studio bearer stays in this test process.

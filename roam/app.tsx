@@ -317,7 +317,7 @@ function Workflow({
 	);
 	const currentRows = watch && activityHold.kind === "ready" ? activityHold.held.data.latest?.rows : undefined;
 
-	const closePanel = () => select(undefined);
+	const closeInspector = () => select(undefined);
 	useEffect(() => {
 		if (outcome !== "ok") return;
 		const timeout = setTimeout(() => report(undefined), 4000);
@@ -413,7 +413,7 @@ function Workflow({
 							iconStart={<EditIcon />}
 							data-mm-action="edit"
 							onClick={() => {
-								closePanel();
+								closeInspector();
 								edit(true);
 							}}
 						>
@@ -484,29 +484,27 @@ function Workflow({
 							})}
 						</Stack>
 					)}
-					<div className={styles.panes}>
-						<Dependencies
-							activity={currentRows ?? []}
-							approvals={approvals}
-							steps={steps}
-							selected={chosen?.id}
-							onOpen={(step) => {
-								if (outcome === "ok") report(undefined);
-								select(step.id === selection ? undefined : step.id);
-							}}
+					<Dependencies
+						activity={currentRows ?? []}
+						approvals={approvals}
+						steps={steps}
+						selected={chosen?.id}
+						onOpen={(step) => {
+							if (outcome === "ok") report(undefined);
+							select(step.id);
+						}}
+					/>
+					{chosen && (
+						<Inspector
+							activity={currentRows?.filter((r) => r.taskId === chosen.id && r.live)}
+							key={chosen.id}
+							step={chosen}
+							flow={flow}
+							instance={instance}
+							call={available ? call : undefined}
+							close={closeInspector}
 						/>
-						{chosen && (
-							<Inspector
-								activity={currentRows?.filter((r) => r.taskId === chosen.id && r.live)}
-								key={chosen.id}
-								step={chosen}
-								flow={flow}
-								instance={instance}
-								call={available ? call : undefined}
-								close={closePanel}
-							/>
-						)}
-					</div>
+					)}
 				</>
 			)}
 			{review && current && (

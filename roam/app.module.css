@@ -124,17 +124,8 @@
 	overflow: auto;
 	padding: 0.25rem;
 }
-.panes {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr);
-	gap: var(--pad);
-	flex: 1;
-	align-items: start;
-}
-.panes:has(aside) {
-	grid-template-columns: minmax(0, 1fr) clamp(20rem, 31vw, 30rem);
-}
 .graph {
+	flex-shrink: 0;
 	position: relative;
 	min-inline-size: 0;
 	overflow: auto;
@@ -202,6 +193,26 @@
 .step {
 	min-inline-size: 0;
 }
+/* The card remains operable. Requests for a decision override the underlying task status. */
+.step:is(
+		[data-state="blocked"],
+		[data-state="ready"],
+		[data-state="awaiting_qc"],
+		[data-state="passed"],
+		[data-state="integrated"],
+		[data-state="done"]
+	) {
+	--card-fill: color-mix(in srgb, var(--semantic-color-text-primary) 10%, var(--semantic-color-background-canvas));
+	--card-ink: color-mix(in srgb, var(--semantic-color-text-primary) 28%, var(--semantic-color-text-secondary));
+	--card-line: color-mix(in srgb, var(--semantic-color-border-primary) 60%, var(--semantic-color-background-canvas));
+}
+.step:is([data-state="running"], [data-state="checking"]) {
+	--card-fill: color-mix(in srgb, var(--semantic-color-icon-information) 10%, var(--semantic-color-background-canvas));
+	--card-line: var(--semantic-color-icon-information);
+}
+.step:is([data-state="running"], [data-state="checking"]) .open {
+	box-shadow: inset 3px 0 var(--card-line);
+}
 .open {
 	display: flex;
 	flex-direction: column;
@@ -210,23 +221,30 @@
 	block-size: 100%;
 	padding: 0.45rem 0.625rem;
 	text-align: start;
-	border: 1px solid var(--semantic-color-border-primary);
-	background: var(--semantic-color-background-canvas);
+	border: 1px solid var(--card-line, var(--semantic-color-border-primary));
+	background: var(--card-fill, var(--semantic-color-background-canvas));
 	border-radius: var(--semantic-dimension-radius-medium);
 	font: inherit;
 	font-size: 0.9rem;
 	line-height: 1.35;
-	color: inherit;
+	color: var(--card-ink, var(--semantic-color-text-primary));
 	overflow-wrap: anywhere;
 	cursor: pointer;
 }
-.open:hover {
-	border-color: var(--semantic-color-icon-secondary);
+@media (prefers-reduced-motion: no-preference) {
+	.open {
+		transition:
+			background-color 160ms ease-out,
+			border-color 160ms ease-out,
+			color 160ms ease-out;
+	}
 }
-.open[aria-pressed="true"] {
+.open:hover {
+	border-color: var(--semantic-color-icon-information);
+}
+.open[aria-expanded="true"] {
 	border-color: var(--semantic-color-icon-information);
 	box-shadow: 0 0 0 1px var(--semantic-color-icon-information);
-	background: color-mix(in srgb, var(--semantic-color-icon-information) 6%, var(--semantic-color-background-canvas));
 }
 .open:focus-visible {
 	outline: 2px solid var(--semantic-color-focus-halo);
@@ -281,15 +299,11 @@
 	block-size: 0.43rem;
 	flex: none;
 }
-.badge[data-state="running"] .dot,
-.step:is([data-state="passed"], [data-state="done"], [data-state="integrated"]) .badge {
+.badge[data-state="running"] .dot {
 	color: var(--semantic-color-text-positive);
 }
-.step:is([data-state="running"], [data-state="checking"], [data-state="awaiting_qc"]) .badge {
+.step:is([data-state="running"], [data-state="checking"]) .badge {
 	color: var(--semantic-color-icon-information);
-}
-.step:is([data-state="running"], [data-state="checking"]) .open {
-	border-color: var(--semantic-color-icon-information);
 }
 .step:is([data-state="held"], [data-state="needs_human"], [data-state="waiting"], [data-state="approval"]) .badge {
 	color: var(--semantic-color-text-warning);
@@ -338,7 +352,7 @@
 }
 .record > span {
 	min-inline-size: 0;
-	color: var(--semantic-color-text-primary);
+	color: var(--card-ink, var(--semantic-color-text-primary));
 	white-space: pre-line;
 	max-block-size: 4.26em;
 	overflow: hidden;
@@ -403,9 +417,6 @@
 	}
 	.progress {
 		column-gap: 0.65rem;
-	}
-	.panes:has(aside) {
-		grid-template-columns: minmax(0, 1fr);
 	}
 }
 @container (width < 28rem) {

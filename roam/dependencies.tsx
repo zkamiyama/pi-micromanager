@@ -40,18 +40,19 @@ function Node({
 }) {
 	const { t } = useMessages(messages);
 	const ja = t("locale") === "ja";
-	const done = ["passed", "integrated", "done"].includes(step.status);
-	const paused = ["waiting", "queued", "stopping"].includes(step.status);
-	const live = logs.some((r) => r.live);
+	const paused = ["waiting", "queued", "stopping", "held", "needs_human"].includes(step.status);
+	const live = !!step.active || logs.some((r) => r.live);
+	const checking = (step.active && step.role === "qc") || logs.some((r) => r.live && r.seat === "qc");
 	const status = paused
 		? step.status
 		: approval
 			? "approval"
 			: live
-				? logs.some((r) => r.live && r.seat === "qc")
+				? checking
 					? "checking"
 					: "running"
 				: step.status;
+	const done = ["passed", "integrated", "done"].includes(status);
 	const label =
 		status === "approval"
 			? ja
@@ -65,7 +66,7 @@ function Node({
 	const running = step.active && !paused;
 	return (
 		<div data-mm-step={step.id} data-status={step.status} data-state={status} className={styles.step}>
-			<button type="button" aria-pressed={selected} onClick={open} className={styles.open}>
+			<button type="button" aria-haspopup="dialog" aria-expanded={selected} onClick={open} className={styles.open}>
 				<span className={styles.line}>
 					<span className={styles.identity}>
 						<span className={styles.ordinal}>{String(index + 1).padStart(2, "0")}</span>
@@ -119,15 +120,23 @@ function Node({
 	);
 }
 
-type Edge = { key: string; d: string; active: boolean };
+type Edge = { key: string; d: string; from: string; to: string };
+type Bounds = { x: number; y: number; width: number; height: number; row: number };
+type Layout = ReturnType<typeof connections>;
+
+// Return the attachment in cross-axis, flow-axis order for either direction.
+function port(card: Bounds, across: boolean, side: -1 | 1) {
+	return across ? [card.y, card.x + (side * card.width) / 2] : [card.x, card.y + (side * card.height) / 2];
+}
 
 // Grid items stretch to the same top within each visual row. A wide level can
 // wrap across several rows, so route edges around those extra rows too.
-function connections(board: HTMLElement, rows: Step[][], selected?: string) {
+function connections(board: HTMLElement, rows: Step[][], topology: string) {
 	const box = board.getBoundingClientRect();
 	const layout = window.getComputedStyle(board);
 	const across = layout.display === "flex" && layout.flexDirection === "row";
-	const positions = new Map<string, { x: number; top: number; bottom: number; row: number }>();
+	const span = across ? box.height : box.width;
+	const bounds = new Map<string, Bounds>();
 	const rowTops = new Map<number, number>();
 	for (const node of board.querySelectorAll<HTMLElement>("[data-mm-step]")) {
 		const id = node.dataset.mmStep;
@@ -136,26 +145,25 @@ function connections(board: HTMLElement, rows: Step[][], selected?: string) {
 		const axis = across ? r.left : r.top;
 		const row = rowTops.get(axis) ?? rowTops.size;
 		rowTops.set(axis, row);
-		positions.set(id, {
-			x: across ? r.top - box.top + r.height / 2 : r.left - box.left + r.width / 2,
-			top: across ? r.left - box.left : r.top - box.top,
-			bottom: across ? r.right - box.left : r.bottom - box.top,
+		bounds.set(id, {
+			x: r.left - box.left + r.width / 2,
+			y: r.top - box.top + r.height / 2,
+			width: r.width,
+			height: r.height,
 			row,
 		});
 	}
 	const lines: Edge[] = [];
 	for (const step of rows.flat()) {
-		const end = positions.get(step.id);
+		const end = bounds.get(step.id);
 		if (!end) continue;
 		for (const id of step.dependsOn) {
-			const start = positions.get(id);
-			if (!start || start.bottom >= end.top) continue;
-			const a = start.x,
-				b = start.bottom,
-				x = end.x,
-				y = end.top;
+			const start = bounds.get(id);
+			if (!start) continue;
+			const [a, b] = port(start, across, 1);
+			const [x, y] = port(end, across, -1);
+			if (b >= y) continue;
 			const middle = (b + y) / 2;
-			const span = across ? box.height : box.width;
 			const lane = a + x < span ? 8 : span - 8;
 			const d = across
 				? end.row === start.row + 1
@@ -164,10 +172,74 @@ function connections(board: HTMLElement, rows: Step[][], selected?: string) {
 				: end.row === start.row + 1
 					? `M ${a} ${b} C ${a} ${middle} ${x} ${middle} ${x} ${y}`
 					: `M ${a} ${b} v 5 H ${lane} V ${y - 5} H ${x} V ${y}`;
-			lines.push({ key: JSON.stringify([id, step.id]), d, active: selected === id || selected === step.id });
+			lines.push({ key: JSON.stringify([id, step.id]), d, from: id, to: step.id });
 		}
 	}
-	return lines;
+	return { lines, across, bounds, topology };
+}
+
+// Keep a growing wire attached to its prerequisite even while it moves.
+function reveal(from: string, before: Layout, after: Layout) {
+	const old = before.bounds.get(from);
+	const next = after.bounds.get(from);
+	let transform = "none";
+	if (old && next) {
+		const [a, b] = port(old, before.across, 1);
+		const [x, y] = port(next, after.across, 1);
+		const [dx, dy] = after.across ? [b - y, a - x] : [a - x, b - y];
+		transform = `translate(${dx}px, ${dy}px)`;
+	}
+	return [
+		{ strokeDasharray: "1", strokeDashoffset: 1, transform },
+		{ strokeDasharray: "1", strokeDashoffset: 0, transform: "none" },
+	];
+}
+
+function animateChanges(board: HTMLElement, before: Layout, after: Layout) {
+	if (!board.animate || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+	const animations: Animation[] = [];
+	const timing = { duration: 300, easing: "cubic-bezier(0.2, 0.75, 0.25, 1)" };
+	// Transform the button inside each measured wrapper. Neither a resize nor
+	// a live activity update will read an in-flight position as the new layout.
+	for (const card of board.querySelectorAll<HTMLButtonElement>("[data-mm-step] > button")) {
+		const id = card.parentElement?.dataset.mmStep;
+		if (!id) continue;
+		const a = before.bounds.get(id);
+		const b = after.bounds.get(id);
+		if (!b?.width || !b.height) continue;
+		if (!a) {
+			animations.push(
+				card.animate(
+					[
+						{ opacity: 0, transform: "scale(0.9)" },
+						{ opacity: 1, transform: "none" },
+					],
+					{ ...timing, delay: 55, fill: "backwards" },
+				),
+			);
+		} else if (a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height) {
+			const transform = `translate(${a.x - b.x}px, ${a.y - b.y}px) scale(${a.width / b.width}, ${a.height / b.height})`;
+			animations.push(card.animate([{ transform }, { transform: "none" }], timing));
+		}
+	}
+	const oldPaths = new Map(before.lines.map((line) => [line.key, line.d]));
+	const paths = board.querySelectorAll<SVGPathElement>("path[data-active]");
+	const morph = window.CSS?.supports?.("d", 'path("M 0 0")');
+	for (const [index, line] of after.lines.entries()) {
+		const d = oldPaths.get(line.key);
+		if (d === line.d) continue;
+		// Interpolate matching route types with the cards. New links and
+		// changes between a curve and a bypass draw from the prerequisite.
+		// Leave the end path implicit so live log resizes can still update it.
+		const frames =
+			morph && d && d.includes(" C ") === line.d.includes(" C ")
+				? [{ d: `path("${d}")`, offset: 0 }]
+				: reveal(line.from, before, after);
+		animations.push(paths[index].animate(frames, timing));
+	}
+	return () => {
+		for (const motion of animations) motion.cancel();
+	};
 }
 
 export function Dependencies({
@@ -187,18 +259,30 @@ export function Dependencies({
 	const rows = useMemo(() => levels(steps), [steps]);
 	const byStep = Map.groupBy(activity, (r) => r.taskId);
 	const board = useRef<HTMLDivElement>(null);
-	const [paths, draw] = useState<Edge[]>([]);
+	const [layout, draw] = useState<Layout>();
+	const previous = useRef<Layout>(undefined);
+	const cancel = useRef<(() => void) | undefined>(undefined);
 	useLayoutEffect(() => {
 		const node = board.current;
 		if (!node) return;
-		const update = () => draw(connections(node, rows, selected));
+		const topology = JSON.stringify(rows.map((row) => row.map((step) => [step.id, step.dependsOn])));
+		const update = () => draw(connections(node, rows, topology));
 		update();
 		if (typeof ResizeObserver === "undefined") return;
 		const observer = new ResizeObserver(update);
 		observer.observe(node);
 		for (const step of node.querySelectorAll("[data-mm-step]")) observer.observe(step);
 		return () => observer.disconnect();
-	}, [rows, selected]);
+	}, [rows]);
+	useLayoutEffect(() => {
+		const before = previous.current;
+		previous.current = layout;
+		if (!board.current || !before || !layout) return;
+		if (before.topology === layout.topology && before.across === layout.across) return;
+		cancel.current?.();
+		cancel.current = before.across === layout.across ? animateChanges(board.current, before, layout) : undefined;
+	}, [layout]);
+	useLayoutEffect(() => () => cancel.current?.(), []);
 	return (
 		<section className={styles.graph} aria-label={t("graph")}>
 			<div
@@ -208,8 +292,8 @@ export function Dependencies({
 				style={{ "--depth": Math.max(rows.length, 1) } as React.CSSProperties}
 			>
 				<svg className={styles.edges} aria-hidden="true" width="100%" height="100%">
-					{paths.map((p) => (
-						<path key={p.key} d={p.d} data-active={p.active} />
+					{layout?.lines.map((p) => (
+						<path key={p.key} d={p.d} pathLength={1} data-active={selected === p.from || selected === p.to} />
 					))}
 				</svg>
 				{rows.map((row) => (

@@ -32,6 +32,35 @@ const steps = [
 	step("出力結果をまとめて検証", "両方の画面で金額と宛先を照合する", [2, 3]),
 ];
 
+// Another Studio client revises the future work while the first worker is still running.
+async function extendPlan(studio, workflowId) {
+	const dag = async (op, input = {}) => {
+		const res = await fetch(`http://${studio.authority}/api/dag.${op}`, {
+			method: "POST",
+			headers: { "content-type": "application/json", authorization: `Bearer ${studio.secret}` },
+			body: JSON.stringify({ project: "invoices", workflowId, ...input }),
+		});
+		const result = await res.json();
+		assert.ok(res.ok, result.error);
+		return result;
+	};
+	const { revision, generation } = await dag("info");
+	const { ticket } = await dag("preview", {
+		revision,
+		generation,
+		change: {
+			kind: "revise",
+			reason: "印刷時の改ページを確認する",
+			add: [
+				{ id: "step-5", ...step("改ページを確認", "複数ページの請求書で見出しを照合する", ["step-2", "step-3"]) },
+			],
+			remove: [],
+			rewire: [{ id: "step-4", after: ["step-5"] }],
+		},
+	});
+	await dag("apply", { ticket });
+}
+
 test("An owner opens the goal sheet over Coding, follows the graph and steers the selected worker on desktop and phone", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "mm-node-browser-"));
 	const plugin = join(root, "roam"),
@@ -139,6 +168,12 @@ test("An owner opens the goal sheet over Coding, follows the graph and steers th
 	);
 	const has = (selector) => b.wait(`document.querySelector(${JSON.stringify(selector)})`);
 	const click = (selector) => b.click(selector);
+	const dialog = "[role=dialog][data-mm-node=inspector]";
+	const closed = () => b.wait(`!document.querySelector('${dialog}')`);
+	const fullScreen = async () => {
+		const { x, y, width, height } = await b.box(dialog);
+		assert.deepEqual([x, y, width, height], await b.evaluate("[0,0,innerWidth,innerHeight]"));
+	};
 	const capture = async (name) => {
 		await b.evaluate("document.fonts.ready.then(()=>true)");
 		await delay(320);
@@ -162,6 +197,7 @@ test("An owner opens the goal sheet over Coding, follows the graph and steers th
 		await b.wait('!document.querySelector("[data-mm-goal=sheet]")');
 		planning.resolve();
 		await has("[data-mm-open]");
+		const workflowId = await b.evaluate('document.querySelector("[data-mm-open]").dataset.mmOpen');
 		await click("[data-mm-open]");
 		await has('[data-mm-step="step-4"]');
 		await click("[data-mm-action=approve]");
@@ -170,6 +206,27 @@ test("An owner opens the goal sheet over Coding, follows the graph and steers th
 		const card = '[data-mm-step="step-1"] ';
 		const delta = `${card}[data-mm-event=message_delta] bdi`;
 		await has(`${card}[data-mm-event=tool_finished]`);
+		await capture("roam-light-dag");
+		await b.colorScheme("dark");
+		await capture("roam-dark-before");
+		// Observe the first frame in the page. A poll from the driver can miss the entire transition.
+		await b.evaluate(`(() => {
+			const board = document.querySelector("[data-mm-board]");
+			const observer = new MutationObserver(() => {
+				if (!board.querySelector("[data-mm-step=step-5]")) return;
+				observer.disconnect();
+				const targets = board.getAnimations({subtree:true}).map(a => a.effect.target);
+				window.graphUpdate = ["[data-mm-step=step-5] button","[data-mm-step=step-4] button","path[data-active]"]
+					.every(selector => targets.some(target => target.matches(selector)));
+			});
+			observer.observe(board, {childList:true, subtree:true});
+		})()`);
+		await extendPlan(studio, workflowId);
+		await has('[data-mm-step="step-5"]');
+		assert.equal(await b.evaluate("window.graphUpdate"), true);
+		await has(`${card}[data-mm-event=tool_finished]`);
+		await capture("roam-dark-after");
+		assert.equal(await b.evaluate('document.querySelectorAll("[data-mm-board] path[data-active]").length'), 5);
 		first.resolve();
 		await has(delta);
 		const early = await b.evaluate(`document.querySelector('${delta}').textContent`);
@@ -181,32 +238,40 @@ test("An owner opens the goal sheet over Coding, follows the graph and steers th
 			await b.evaluate('document.querySelectorAll("[data-mm-step] [data-mm-event=message_delta]").length'),
 			1,
 		);
-		await capture("live-desktop");
+		await capture("roam-dark-dag");
 		const direction = () => b.evaluate("getComputedStyle(document.querySelector('[data-mm-board]')).flexDirection");
 		assert.equal(await direction(), "row");
 		await click('[data-mm-step="step-1"] button');
-		await has("[data-mm-node=message]");
+		await has(`${dialog} [data-mm-node=message]`);
 		await b.type("[data-mm-node=message]", instruction);
 		await has("[data-mm-node=details] [data-mm-stream]");
-		await capture("live-inspector");
+		await capture("roam-dark-inspector");
+		await fullScreen();
 		await click("[data-mm-node=send]");
 		await has("[data-mm-node-receipt=accepted]");
 		for (let i = 0; i < 150 && !transcript; i++) await delay(100);
 		assert.equal(transcript.split(instruction).length, 2);
 		await click("[data-mm-node=close]");
+		await closed();
 		await b.wait(
 			`document.querySelector('${card}[data-mm-event=message_completed] bdi')?.textContent===${JSON.stringify(progress)}`,
 		);
 		assert.ok(!(await b.evaluate(`document.querySelector('${delta}')!==null`)));
 		await capture("live-completed");
 		await b.size(PHONE);
-		await capture("live-phone");
+		await capture("roam-dark-phone");
 		assert.equal(await direction(), "column");
 		await click('[data-mm-step="step-1"] button');
 		await has("[role=dialog] [data-mm-node=message]");
 		await click("[data-mm-node=followUp]");
 		await b.type("[data-mm-node=message]", "郵便番号の先頭の 0 を保持してください。");
-		await capture("live-panel-phone");
+		await capture("roam-dark-inspector-phone");
+		await fullScreen();
+		await click("[data-mm-node=abort]");
+		await has("[data-things-confirm-go]");
+		await b.escape();
+		await b.wait('!document.querySelector("[data-things-confirm-go]")');
+		await has(`${dialog} [data-mm-node=abort]`);
 		await click("[data-mm-node=abort]");
 		await has("[data-things-confirm-go]");
 		await capture("roam-abort-phone");
@@ -216,6 +281,8 @@ test("An owner opens the goal sheet over Coding, follows the graph and steers th
 		finish.resolve();
 		await has("[data-mm-node-receipt=accepted]");
 		await b.wait('!document.querySelector("[data-mm-node=message]")');
+		await b.back();
+		await closed();
 		await b.size(DESKTOP);
 		await click("[data-mm-view=models]");
 		await has("[data-mm-role=planner]");

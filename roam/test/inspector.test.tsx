@@ -3,8 +3,10 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { waitFor, within } from "@testing-library/dom";
+import { useState } from "react";
 import { Inspector } from "../inspector.tsx";
 import type { NodeInfo, NodeRequest } from "../node-api.ts";
 import web from "../web.tsx";
@@ -74,6 +76,48 @@ beforeEach(async () => {
 	);
 });
 afterEach(async () => await page.close(context));
+it("dismisses nested confirmation first and returns to the node on Escape, Back or close", async () => {
+	function Node() {
+		const [open, setOpen] = useState(false);
+		return (
+			<>
+				<button type="button" onClick={() => setOpen(true)}>
+					Open
+				</button>
+				{open && (
+					<Inspector flow={flow} instance="owner" step={flow.steps[0]} call={call} close={() => setOpen(false)} />
+				)}
+			</>
+		);
+	}
+	page.render(<Node />);
+	const opener = await button("Open");
+	const returned = async () => {
+		await waitFor(() => assert.ok(document.activeElement === opener), { timeout: 2000 });
+		assert.equal(page.screen.queryByRole("dialog"), null);
+	};
+	await page.user.click(opener);
+	const dialog = await page.screen.findByRole("dialog", { name: "Read invoice" });
+	const input = await within(dialog).findByRole("textbox");
+	await page.user.type(input, "Preserve decimals");
+	await click("Stop this run");
+	await page.screen.findByRole("dialog", { name: "Stop this run" });
+	await page.user.keyboard("{Escape}");
+	await page.screen.findByRole("dialog", { name: "Read invoice" });
+	assert.equal(page.screen.getByDisplayValue("Preserve decimals"), input);
+	await page.user.keyboard("{Escape}");
+	await returned();
+
+	page.behavior.setViewport(PHONE);
+	await page.user.click(opener);
+	await page.screen.findByDisplayValue("Preserve decimals");
+	page.back();
+	await returned();
+	await page.user.click(opener);
+	await click("Close details");
+	await returned();
+	assert.equal(requests.length, 0);
+});
 it("keeps keyboard focus across a parallel step update without enabling stale actions", async () => {
 	show();
 	const input = await page.screen.findByRole("textbox");
@@ -131,10 +175,11 @@ it("does not move a draft or an abort confirmation to a new run", async () => {
 	show();
 	await page.user.type(await page.screen.findByRole("textbox"), "Keep the draft");
 	await click("Stop this run");
-	await page.screen.findByRole("dialog");
+	await page.screen.findByRole("dialog", { name: "Stop this run" });
 	info = { ...info, runs: [{ ...run, runId: "impl-2", target: "token2" }] };
 	show(3);
-	await waitFor(() => assert.ok(!page.screen.queryByRole("dialog")));
+	await waitFor(() => assert.ok(!page.screen.queryByRole("dialog", { name: "Stop this run" })));
+	await page.screen.findByRole("dialog", { name: "Read invoice" });
 	const warning = await page.screen.findByRole("alert");
 	within(warning).getByText("Keep the draft");
 	assert.ok(!page.screen.queryByRole("textbox"));
@@ -155,7 +200,7 @@ it("reserves the QC barrier only on confirmation and shows the resulting investi
 	await click("Hold after next QC");
 	await page.user.type(await page.screen.findByRole("textbox", { name: "Investigation brief" }), "Check VAT");
 	await click("Review investigation");
-	const dialog = within(await page.screen.findByRole("dialog"));
+	const dialog = within(await page.screen.findByRole("dialog", { name: "Hold after next QC" }));
 	dialog.getByText("Check VAT");
 	assert.equal(requests.length, 0);
 	await page.user.click(dialog.getByRole("button", { name: "Hold after next QC" }));
@@ -170,7 +215,7 @@ it("reserves the QC barrier only on confirmation and shows the resulting investi
 	show(3);
 	await page.screen.findByText("Verify rounding");
 	await click("Cancel investigation");
-	const cancel = within(await page.screen.findByRole("dialog"));
+	const cancel = within(await page.screen.findByRole("dialog", { name: "Cancel investigation" }));
 	await page.user.click(cancel.getByRole("button", { name: "Cancel investigation" }));
 	assert.equal(requests[1].action, "cancel");
 	assert.equal(requests[1].amendmentId, "a");
@@ -206,7 +251,7 @@ it("only offers decisions authorized for this reviewed QC, with evidence and fil
 	await page.user.click(page.screen.getByText(/QC · faux-1/));
 	page.screen.getByText("bill.ts");
 	await click("Accept QC pass");
-	const dialog = within(await page.screen.findByRole("dialog"));
+	const dialog = within(await page.screen.findByRole("dialog", { name: "Accept QC pass" }));
 	await page.user.click(dialog.getByRole("button", { name: "Accept QC pass" }));
 	assert.equal(requests.length, 1);
 	assert.equal(requests[0].action, "accept_pass");
