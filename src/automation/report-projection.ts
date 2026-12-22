@@ -278,13 +278,13 @@ export function questions(state: ReportSnapshot): Question[] {
     const summary = count === 1 ? "A reply is queued." : count + " replies are queued.";
     include("paused", queued.taskId, summary + (canResume ? " Resume scheduling?" : " Scheduling is paused."),
       canResume
-        ? "Existing sessions can continue when capacity allows. Resuming can incur charges for all eligible steps."
+        ? "Existing sessions can continue when capacity allows. All eligible steps can start."
         : "Check the scheduling status before continuing. Replies stay queued.",
       canResume ? [resume] : [], {runId:queued.runId, inputId:queued.inputId, status:publicText(auto.status,500)});
     if (state.inputs?.length) return posts;
   } else if (retry && canResume && state.canExtend) {
     include("paused", retry.spec.id, "A retry is authorized. Resume scheduling?",
-      "Starting can incur charges for all eligible steps. Other stopped steps stay paused.", [resume]);
+      "All eligible steps can start. Other stopped steps stay paused.", [resume]);
   }
   for (const t of live) {
     if (selecting.has(t.spec.id)) continue;
@@ -408,7 +408,7 @@ export function questions(state: ReportSnapshot): Question[] {
         : "The workflow needs your attention.",
       blockedResume
         ? "Address the reported issue before continuing."
-        : "Check the cause before resuming. Eligible steps can incur charges.",
+        : "Check the cause before resuming. Eligible steps can start.",
       blockedResume ? [] : [resume],
       {
         status: publicText(auto.status, 500),

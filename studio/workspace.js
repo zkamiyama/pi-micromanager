@@ -1999,7 +1999,7 @@ function approval(el, s, a) {
     approvalDetails(a),
     ["git.commit", "git.integrate"].includes(a.action) && declineWarning(),
     a.action === "git.commit"
-      ? ui("Allow this attempt to edit and commit in its worktree.", "今回の試行で作業用ツリーの編集とコミットを許可します。モデルの利用には料金がかかる場合があります。")
+      ? ui("Allow this attempt to edit and commit in its worktree.", "今回の試行で作業用ツリーの編集とコミットを許可します。")
       : ui("Review the exact Git operation before approving.", "許可する前に対象のコミットと Git 操作を確認してください。"),
   ]
     .filter(Boolean)
@@ -3587,7 +3587,7 @@ function confirmScheduling(s, { enabled }) {
   }
   const warning = enabled
     ? "Running agents will continue."
-    : "Eligible steps may use paid models. Held steps stay on hold.";
+    : "Eligible steps can start. Held steps stay on hold.";
   return confirm(scheduleVerb(enabled) + " for " + s.key + "? " + warning);
 }
 async function changeScheduling(s, { enabled, generation }) {
@@ -4089,8 +4089,8 @@ function preview(result, manual = false, restoredBatch, project, route, original
     follow.checked = autoFollow.checked;
     label.append(
       $("lang").value === "ja"
-        ? `この計画だけ、Home（${result.contact}）に判断の説明と結果の報告を依頼します。保存した依頼の抜粋と目標、選択した根拠をこの提供元に送ります。料金が発生する場合があります。`
-        : `Let Home (${result.contact}) explain decisions and report results for this plan only. Updates share the saved request excerpt, goal and selected evidence with this provider and may incur charges.`,
+        ? `この計画だけ、Home（${result.contact}）に判断の説明と結果の報告を依頼します。保存した依頼の抜粋と目標、選択した根拠をこの提供元に送ります。`
+        : `Let Home (${result.contact}) explain decisions and report results for this plan only. Updates share the saved request excerpt, goal and selected evidence with this provider.`,
     );
   }
   const valid = () => limits.every((check) => check());
@@ -4409,7 +4409,7 @@ function launchOptions(){
  $("localPreview").textContent=ja?"プレビュー":"Preview";
  $("localPreview").title=ja?"画像・音声・動画を端末内で表示（送信なし）":"Preview local images, audio or video without uploading";
  $("autoLabel").textContent=ja?"新規DAGを自動承認して開始":"Approve and start new DAGs automatically";
- $("autoFollowLabel").textContent=ja?"Homeの自動報告（API料金が発生する場合あり）":"Home updates (may incur charges)";
+ $("autoFollowLabel").textContent=ja?"Home の自動報告":"Home updates";
 }
 function setLaunchAvailability() {
   autoStart.disabled = autoFollow.disabled = !launchVersion || !!launchPending || launchLocked();
@@ -4601,8 +4601,8 @@ Object.assign(words, {
 document.body.classList.add("home");
 document.title = workspaceTitle();
 localize(hubMessage(
-  "What should we work on? Name a project or ask to create one. Turn off automatic start to review the DAG first. Model usage may incur charges.",
-).querySelector("p"), "どの案件で何をしますか？ 案件名を指定するか、新規作成を依頼できます。開始前に計画を確認するには自動開始をオフにしてください。モデルの利用には料金がかかる場合があります。");
+  "What should we work on? Name a project or ask to create one. Turn off automatic start to review the DAG first.",
+).querySelector("p"), "どの案件で何をしますか？ 案件名を指定するか、新規作成を依頼できます。開始前に計画を確認するには自動開始をオフにしてください。");
 const draftReady = Promise.all([loadDrafts(), syncLaunchPreferences()]);
 hubInput.readOnly = true;
 async function poll() {
@@ -4660,13 +4660,13 @@ function modelLabel(m) {
 const failures = (n) => n + (n === 1 ? " failure" : " failures");
 function recoveryLimit(attempts, supervisorAfter) {
   if ($("lang").value === "ja")
-    return "工程ごとに最大 " + attempts + " 回試行します。追加の呼び出しには料金がかかる場合があります。" +
+    return "工程ごとに最大 " + attempts + " 回試行します。" +
       (attempts <= supervisorAfter ? "試行上限に達すると、助言を受けても再試行できません。" : "");
   return (
     "Up to " +
     attempts +
     (attempts === 1 ? " attempt" : " attempts") +
-    " per step. Extra calls may incur charges." +
+    " per step." +
     (attempts <= supervisorAfter
       ? " The limit can prevent a retry after advice."
       : "")
@@ -4679,14 +4679,14 @@ function recoveryText(p) {
     const architect = "失敗 " + architectAfter + " 回で設計役に相談 · " + modelLabel(p.models.architect);
     if (cascade) return architect + "\n独立した監査の順序 · " + cascade.map(modelLabel).join(" → ") +
       "\n" + (architectAfter + cascade.length + 1) + " 回失敗するとオーナーに確認します。試行上限は通算 " +
-      p.maxAttempts + " 回です。監査には料金がかかる場合があります。\n進捗が止まった場合の DAG 監督 · " + modelLabel(supervisor);
+      p.maxAttempts + " 回です。\n進捗が止まった場合の DAG 監督 · " + modelLabel(supervisor);
     return architect + "\n失敗 " + supervisorAfter + " 回または引き継ぎの停滞時に DAG 監督が確認 · " +
       modelLabel(supervisor) + "\n" + recoveryLimit(p.maxAttempts, supervisorAfter);
   }
   if(cascade) return "Architect after " + failures(architectAfter) + " · " + modelLabel(p.models.architect) +
     "\nIndependent audits · " + cascade.map(modelLabel).join(" → ") +
     "\nOwner review after " + (architectAfter + cascade.length + 1) + " unsuccessful attempts. Lifetime limit " + p.maxAttempts +
-    ". Audit calls may incur charges.\nDAG Supervisor for stalls · " + modelLabel(supervisor);
+    ".\nDAG Supervisor for stalls · " + modelLabel(supervisor);
   return (
     "Architect after " +
     failures(architectAfter) +
@@ -5189,9 +5189,9 @@ $("revisions").onclick = () => {
         data.cascade.map(c => modelLabel({...data.models[c.model], effort:c.effort})).join(" → ");
       hint.textContent = ui(
         "Cascade on · Architect after " + failures(data.architectAfter) +
-          ". Independent audits · " + auditors + ". Additional reviews may incur charges. Up to " + limit + " attempts.",
+          ". Independent audits · " + auditors + ". Up to " + limit + " attempts.",
         "失敗が " + data.architectAfter + " 回続くと設計役に相談します。監査の順序は " + auditors +
-          " です。追加の確認には料金がかかる場合があります。試行上限は " + limit + " 回です。",
+          " です。試行上限は " + limit + " 回です。",
       );
       return;
     }
@@ -5201,7 +5201,7 @@ $("revisions").onclick = () => {
         ". The DAG Supervisor reviews the workflow after " + failures(data.supervisorAfter) +
         " or a stalled handoff.",
       "確定した失敗が " + data.architectAfter + " 回続くと設計役に相談します。失敗が " +
-        data.supervisorAfter + " 回続くか、引き継ぎが止まると DAG 監督が確認します。追加の確認には料金がかかる場合があります。試行上限は " + limit + " 回です。",
+        data.supervisorAfter + " 回続くか、引き継ぎが止まると DAG 監督が確認します。試行上限は " + limit + " 回です。",
     );
   }
   function renderRoles() {
@@ -5621,8 +5621,8 @@ $("revisions").onclick = () => {
     $("piRecovery").hidden = true;
     $("piPlannerHint").hidden=false;
     $("piPlannerHint").textContent=$("lang").value === "ja"
-      ? "Home は質問への回答と結果の報告を担当し、Planner は計画を作成します。別のモデルを選ぶと依頼が両方のプロバイダーに送られ、追加料金がかかる場合があります。" + (snapshot.homePlanner ? "新しい計画には " + snapshot.homePlanner + " を使います。" : "")
-      : "Home answers questions and reports results. Planner builds new DAGs. Using different models sends work requests to both providers and may add cost."+(snapshot.homePlanner?" New plans use "+snapshot.homePlanner+".":"");
+      ? "Home は質問への回答と結果の報告を担当し、Planner は計画を作成します。別のモデルを選ぶと依頼が両方のプロバイダーに送られます。" + (snapshot.homePlanner ? "新しい計画には " + snapshot.homePlanner + " を使います。" : "")
+      : "Home answers questions and reports results. Planner builds new DAGs. Using different models sends work requests to both providers."+(snapshot.homePlanner?" New plans use "+snapshot.homePlanner+".":"");
     scope.replaceChildren(
       new Option(ui("Workspace defaults", "ワークスペース共通設定"), ""),
       ...snapshot.projects.map((p) => new Option(p.id, p.id)),

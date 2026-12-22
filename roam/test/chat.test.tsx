@@ -114,7 +114,7 @@ it("opens a goal over chat, keeps the draft on Back, and sends the chosen answer
 		);
 		await user.click(await screen.findByRole("button", { name: "New goal" }));
 		await user.type(await screen.findByRole("textbox"), "Fix increment");
-		await screen.findByText(/Luna for updates.*Additional charges/);
+		await screen.findByText(/Luna for updates/);
 		await user.click(screen.getByText("Home updates in Studio"));
 		assert.equal(page.history.url, chat);
 		page.back();

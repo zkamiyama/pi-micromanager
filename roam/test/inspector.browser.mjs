@@ -25,6 +25,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { openStudio } from "../../studio/server.mjs";
 import { Reminder } from "../inbox.ts";
+import { captureSize, verifyJapaneseFont } from "./capture.mjs";
 
 const japanese = process.env.MM_ROAM_LANGUAGE === "ja";
 const copy = (en, ja) => (japanese ? ja : en);
@@ -192,6 +193,7 @@ test("An owner approves in the original Coding chat and steers the worker on des
 	]);
 	page = await openPage({ plugins: [plugin, TEST_MODEL_PROVIDER], as: owner, viewport: DESKTOP }, context);
 	const b = page.browser;
+	await captureSize(b, DESKTOP);
 	process.env.HOME = page.server.home;
 	if (japanese)
 		await page.server.host.root(async (c) => (await c.get(LocaleChoice, {})).choose("ja", c), context, {
@@ -317,11 +319,14 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		await has("[data-mm-goal=send]:enabled");
 		await capture("roam-new-goal");
 		if (process.env.MM_ROAM_SHOTS) {
-			await b.size(PHONE);
+			await captureSize(b, PHONE);
 			await has("[data-mm-goal=send]:enabled");
 			await b.settled("[data-mm-goal=send]");
+			await b.colorScheme("dark");
+			if (japanese) await verifyJapaneseFont(b);
 			await capture("roam-new-goal-phone");
-			await b.size(DESKTOP);
+			await b.colorScheme("light");
+			await captureSize(b, DESKTOP);
 		}
 		await has("[data-mm-goal=send]:enabled");
 		await click("[data-mm-goal=send]");
@@ -345,6 +350,14 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		assert.equal(await b.evaluate(`document.querySelectorAll("${homeCard}").length`), 1);
 		assert.ok((await b.text(homeCard)).includes(steps[0].title));
 		await capture("roam-home-approval");
+		if (process.env.MM_ROAM_SHOTS) {
+			await b.colorScheme("dark");
+			await captureSize(b, PHONE);
+			await b.settled(approval);
+			await capture("roam-approval-phone");
+			await captureSize(b, DESKTOP);
+			await b.colorScheme("light");
+		}
 		assert.equal(consultations, 0);
 		await click(`${homeCard} [data-mm-home=discuss]`);
 		await has("[data-mm-home=prompt]");
@@ -359,11 +372,11 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		assert.equal(await reminder(page, true), notice);
 		await b.colorScheme("dark");
 		await capture("roam-home-discussion");
-		await b.size(PHONE);
+		await captureSize(b, PHONE);
 		await has("[data-mm-home=advice]");
 		await b.evaluate('document.querySelector("[data-mm-home=advice]").scrollIntoView({block:"center"})');
 		await capture("roam-home-phone");
-		await b.size(DESKTOP);
+		await captureSize(b, DESKTOP);
 		await b.colorScheme("light");
 		await click(`${homeCard} [data-mm-home=discuss]`);
 		await b.evaluate('document.querySelector("[data-mm-reply=approved]").scrollIntoView({block:"center"})');
@@ -436,10 +449,10 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		await capture("live-completed");
 		if (process.env.MM_ROAM_SHOTS) {
 			await b.colorScheme("light");
-			await b.size({ ...DESKTOP, width: 1280, height: 504 });
+			await captureSize(b, { ...DESKTOP, width: 1280, height: 504 });
 			await b.settled("[data-mm-board]");
 			await capture("roam-workflow");
-			await b.size({ ...DESKTOP, width: 1280, height: 820 });
+			await captureSize(b, { ...DESKTOP, width: 1280, height: 820 });
 		}
 		await b.settled("[data-mm-graph]");
 		const logSize = () =>
@@ -471,9 +484,9 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		};
 		await checkFocusedLog("roam-focused");
 		if (process.env.MM_ROAM_SHOTS) await b.colorScheme("dark");
-		await b.size({ ...PHONE, width: 320, height: 720 });
+		await captureSize(b, { ...PHONE, width: 320, height: 720 });
 		await capture("roam-compact");
-		await b.size(PHONE);
+		await captureSize(b, PHONE);
 		await capture("roam-dark-phone");
 		await checkFocusedLog("roam-focused-phone");
 		assert.equal(await direction(), "column");
@@ -502,20 +515,20 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		await b.wait('!document.querySelector("[data-mm-node=message]")');
 		await b.back();
 		await closed();
-		await b.size(DESKTOP);
+		await captureSize(b, DESKTOP);
 		await click("[data-mm-view=models]");
 		await has("[data-mm-role=planner]");
 		await capture("roam-models");
 		if (process.env.MM_ROAM_SHOTS) {
-			await b.size(PHONE);
+			await captureSize(b, PHONE);
 			await capture("roam-models-phone");
-			await b.size(DESKTOP);
+			await captureSize(b, DESKTOP);
 		}
 		await click("[data-mm-view=memory]");
 		await has("[data-mm-memory=add]");
 		await capture("roam-memory");
 		if (process.env.MM_ROAM_SHOTS) {
-			await b.size(PHONE);
+			await captureSize(b, PHONE);
 			await capture("roam-memory-phone");
 			await click("[data-mm-view=overview]");
 			await capture("roam-overview-phone");

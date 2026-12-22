@@ -38,8 +38,8 @@ Keep this process running. All the following workspace operations work in Roam w
 
 1. In Coding, use the branching arrow beside Send to open **New goal** over the chat. The **+** button still attaches files. To start from a response, choose the same arrow under the answer. Review the text and choose **Use as goal** or **Append**. You can also start from Micromanager. Sending a regular chat message never starts a workflow.
 2. Select the project explicitly. The first project is selected initially. **All projects** lets Home route to multiple projects and propose new ones if configured. Check which models and notes will receive your request. Only the text you choose and the displayed Home context are submitted. This does not copy a Coding session or its attachments.
-3. **Plan and run** requests a new DAG, even for a direct instruction such as “Fix the bug now.” If you configured a separate Home model, it summarizes the request for Planner. Both models can incur charges. The host validates the plan before scheduling it. Fresh workspaces allow automatic starts. Existing manual settings still require review. To review once, select **Review DAG before running**, then **Generate DAG**. Edit the generated steps and prerequisites, then select **Run DAG** or cancel.
-4. **Home updates in Studio** inherits your Studio preference. Clear it before submitting or starting a reviewed plan to opt out. Opening Studio can send context to the displayed model for paid explanations. Reading the live graph in Roam does not request explanations.
+3. **Plan and run** requests a new DAG, even for a direct instruction such as “Fix the bug now.” If you configured a separate Home model, it summarizes the request for Planner. The host validates the plan before scheduling it. Fresh workspaces allow automatic starts. Existing manual settings still require review. To review once, select **Review DAG before running**, then **Generate DAG**. Edit the generated steps and prerequisites, then select **Run DAG** or cancel.
+4. **Home updates in Studio** inherits your Studio preference. Clear it before submitting or starting a reviewed plan to opt out. Opening Studio can send context to the displayed model for explanations. Reading the live graph in Roam does not request explanations.
 5. Continue using Roam while the indicator shows progress. Select **Open DAG** on the in-app notification to follow a started workflow. Each destination has its own link. If Planner returns no tasks, no work starts. Choose **Revise goal** to clarify the draft.
 
 ## Manage a goal in its original chat
@@ -47,7 +47,7 @@ Keep this process running. All the following workspace operations work in Roam w
 Launch from an existing Coding conversation to receive one live Home card there. Each destination shows its own progress, active steps, QC count and pending decisions. Use **Goals** below the composer to find the card again in a long conversation. **Open DAG** takes you to the graph when you need a closer look.
 
 - **Review a request.** Check what the worker wants to change, the target and the acceptance criteria. Confirm an approval or rejection, answer a worker's question, or choose an available recovery action. Pause new work from the card. A completion report appears after Studio verifies the results.
-- **Ask Home.** Open the discussion on a request and send a question to the displayed model. Home receives the question, recent discussion and case context. Charges may apply. Advice never approves work. A normal Coding message stays in Coding. Reading the card and receiving notifications do not call a model.
+- **Ask Home.** Open the discussion on a request and send a question to the displayed model. Home receives the question, recent discussion and case context. Advice never approves work. A normal Coding message stays in Coding. Reading the card and receiving notifications do not call a model.
 - **Check Inbox.** The owner who launched the goal also gets a personal Roam request for each outstanding item. Use the form inside it to respond. The Inbox menu's **Decline** dismisses only the reminder. Responding through the card, Inbox or Studio updates all three views. A changed request needs a new review.
 - **Return later.** Keep a signed-in Roam page open for live updates. Reopening it checks for outstanding work. Roam shows in-app notices without sending an OS push notification. The separate **Home updates in Studio** preference controls automated model explanations.
 
@@ -61,7 +61,7 @@ On a narrow screen, **Overview**, **New goal** and **Memory & search** appear as
 - **DAG** shows dependencies and current QC. Choose **Edit DAG** to add, remove, replace or reconnect eligible future steps. Select **Preview changes** to compare the old and new steps, then **Apply changes**. An intervening edit or scheduling change invalidates the preview.
 - **Models** assigns Home, Planner, Implementer, QC, Architect and Supervisor. Select workspace defaults or an individual project. Use the configured Studio model catalog. Provider accounts and credentials remain on the host. A Roam chat model and a Studio role model can differ. Changes apply to future uses. Existing workflows keep their configured execution profiles.
 - **Memory & search** manages the same notes as Home. Edit, pin, forget or preview matching notes privately. Search execution evidence across all projects. Review the excerpt and attach it to one goal. Attached evidence can include information from another project. Check the destination before sending.
-- Pause prevents new scheduling. Work already running continues. Resume may run every eligible step and incur model charges. It does not clear a hold.
+- Pause prevents new scheduling. Work already running continues. Resume may run every eligible step. It does not clear a hold.
 - Read the task, operation, run and target before approving. A commit decision authorizes the implementation attempt. Integration approves a specific change into the stated target. Declining can block dependent work. Publication and decisions that cannot be fully reviewed here stay in Studio.
 - If a decision is out of date, check the latest view and confirm again. If delivery is uncertain, check Studio before taking further action. Reopening the app never repeats a command.
 - Use Studio for comparisons, provider sign-in, detailed logs, publication and diagnostics.
@@ -119,10 +119,20 @@ Use Node.js 26.15.1 or later for plugin development. From this directory run `np
 
 To exercise live interventions, install bubblewrap on Linux with working user namespaces. Run `node --test tests/roam-interventions.required.mjs` from the Studio root and `CHROMIUM_BIN=/absolute/path/to/chromium npm run test:interventions` from this directory.
 
-To save screenshots from the intervention test, set `MM_ROAM_SHOTS` to an existing directory. The test runs in English by default. Set `MM_ROAM_LANGUAGE=ja` for the Japanese scenario, using a separate directory to keep both sets.
+### Document screenshots and recordings
+
+Install Noto Sans CJK JP (`fonts-noto-cjk` on Debian and Ubuntu) and FFmpeg in the Linux capture environment. The capture configuration prefers the Japanese Noto family without changing the app's CSS. Capture mode records at 2× screen density and checks the actual font used for Japanese text in Chromium.
+
+From the Roam directory, with `CHROMIUM_BIN` pointing to Chromium, run:
 
 ```sh
+export FONTCONFIG_FILE="$PWD/test/capture-fonts.conf"
+fc-match 'Noto Sans CJK JP:lang=ja'
 shots=$(mktemp -d)
-CHROMIUM_BIN=/absolute/path/to/chromium MM_ROAM_SHOTS="$shots" npm run test:interventions
-echo "$shots"
+MM_ROAM_LANGUAGE=ja MM_ROAM_SHOTS="$shots" npm run test:interventions
+frames=$(mktemp -d)
+MM_ROAM_LANGUAGE=ja MM_ROAM_FRAMES="$frames" npm run test:browser
+python3 test/encode-capture.py "$frames" follow-ja.gif
 ```
+
+Omit `MM_ROAM_LANGUAGE=ja` for English. Use separate output directories for each language. The GIF uses real browser frames at their recorded resolution, with long idle periods shortened. PNGs retain the original browser output.

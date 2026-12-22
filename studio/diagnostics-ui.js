@@ -108,8 +108,8 @@
       );
       $("diagnosticClose").textContent = say("閉じる", "Close");
       $("diagnosticNote").textContent = say(
-        "ZIP は全案件の履歴を含みます。共有前に確認してください。下記の抜粋だけを Home のモデルに送れます。利用料が発生する場合があります。",
-        "ZIP includes all projects. Inspect it before sharing. Only the excerpt below goes to the Home model if you choose to send it. Charges may apply.",
+        "ZIP は全案件の履歴を含みます。共有前に確認してください。下記の抜粋だけを Home のモデルに送れます。",
+        "ZIP includes all projects. Inspect it before sharing. Only the excerpt below goes to the Home model if you choose to send it.",
       );
       draft.textContent = say("修正依頼を下書き", "Draft repair request");
       ask.textContent = say("抜粋を送信して診断", "Send excerpt for diagnosis");

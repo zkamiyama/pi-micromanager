@@ -206,7 +206,7 @@ it("changes project scope explicitly before resuming a paused workflow with the 
 	const dialog = within(await page.screen.findByRole("dialog"));
 	assert.ok(dialog.getByText("green"));
 	assert.ok(dialog.getByText("Import reports"));
-	assert.ok(dialog.getByText(/charges/));
+	assert.ok(dialog.getByText(/Steps on hold stay paused/));
 	await page.user.click(dialog.getByRole("button", { name: "Resume" }));
 	await page.screen.findByText("Studio accepted the request.");
 	assert.equal(sent[0].action, "resume");

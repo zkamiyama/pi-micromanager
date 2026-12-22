@@ -114,7 +114,7 @@ function permissionCopy(s, p) {
         ? "確認済みのコミットを、早送りまたは承認済みの依存先との競合のないマージで統合しますか？"
         : "統合先を確認済みのコミットまで早送りしますか？";
     const advice = (commit
-      ? "作業範囲と合格条件を確認してください。モデルの呼び出しには料金がかかる場合があります。"
+      ? "作業範囲と合格条件を確認してください。"
       : "対象のコミットと統合先の基準を確認してください。") +
       (s.data.enabled ? "許可すると次の作業を開始できます。" : "許可しても新しい作業の開始は停止したままです。");
     return { question, advice };
@@ -239,7 +239,7 @@ function deliver(row, choice, reason = "", clear) {
   }
   const fee =
     choice.id === "resume"
-      ? ui("\nEligible steps may use paid models. Any held step stays held.", "\n再開した工程で有料モデルを使う場合があります。保留中の工程は保留を維持します。")
+      ? ui("\nEligible steps can start. Any held step stays held.", "\n実行可能な工程が始まる場合があります。保留中の工程は保留を維持します。")
       : "";
   const label = ui(choice.label, choiceJa(post, choice) ?? choice.label);
   show(label + " · " + s.project, subjectOf(s, post) + fee, [
@@ -344,9 +344,9 @@ function homeReply(row) {
     "small",
     "Questions go to " +
       post.planner +
-      " and may incur charges. Exact choices open a confirmation.",
+      ". Exact choices open a confirmation.",
     "muted",
-  ), "質問は " + post.planner + " に送られ、料金がかかる場合があります。選択肢を入力すると確認画面が開きます。");
+  ), "質問は " + post.planner + " に送られます。選択肢を入力すると確認画面が開きます。");
   const response = element(sectionBox, "div", "");
   response.setAttribute("aria-live", "polite");
   let edits = 0;
@@ -438,7 +438,7 @@ function clarifySteps(row, recipients) {
     ui("Answer · ", "回答 · ") + answer,
     conflicts.length && ui("This will replace the following unsent answers:", "次の未送信の回答を置き換えます。"),
     ...conflicts.map(t => t.scope + "\n" + t.draft),
-    ui("This can resume paid work. No permissions will change.", "有料の処理が再開する場合があります。権限は変わりません。"),
+    ui("This can resume work. No permissions will change.", "処理が再開する場合があります。権限は変わりません。"),
   ].filter(Boolean).join("\n");
 
   show(ui("Send clarification?", "回答を送信しますか？"), detail, [[label, async () => {

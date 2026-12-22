@@ -38,12 +38,12 @@ const prompts = new Map<string, string>([
 	],
 	["A retry is authorized. Resume scheduling?", "再試行が許可されました。自動実行を再開しますか？"],
 	[
-		"Starting can incur charges for all eligible steps. Other stopped steps stay paused.",
-		"実行可能なすべての工程で料金が発生する場合があります。ほかの停止中の工程は再開しません。",
+		"All eligible steps can start. Other stopped steps stay paused.",
+		"実行可能な工程がすべて開始される場合があります。ほかの停止中の工程は再開しません。",
 	],
 	[
-		"Existing sessions can continue when capacity allows. Resuming can incur charges for all eligible steps.",
-		"空きができ次第、既存のセッションを続行できます。再開すると実行可能なすべての工程で料金が発生する場合があります。",
+		"Existing sessions can continue when capacity allows. All eligible steps can start.",
+		"空きができ次第、既存のセッションを続行できます。実行可能な工程がすべて開始される場合があります。",
 	],
 	[
 		"Check the scheduling status before continuing. Replies stay queued.",
@@ -73,8 +73,8 @@ const prompts = new Map<string, string>([
 	["The workflow needs your attention.", "対応が必要です。"],
 	["Address the reported issue before continuing.", "報告された問題を解決してから続行してください。"],
 	[
-		"Check the cause before resuming. Eligible steps can incur charges.",
-		"原因を確認してから再開してください。実行可能な工程で料金が発生する場合があります。",
+		"Check the cause before resuming. Eligible steps can start.",
+		"原因を確認してから再開してください。実行可能な工程が始まる場合があります。",
 	],
 	[
 		"Wait for queued replies and active runs to finish before choosing.",
@@ -91,6 +91,21 @@ const prompts = new Map<string, string>([
 	[
 		"No retry is available. Keep paused and plan a different approach.",
 		"再試行できません。一時停止したまま別の方法を検討してください。",
+	],
+]);
+
+const olderAdvice = new Map<string, string>([
+	[
+		"Starting can incur charges for all eligible steps. Other stopped steps stay paused.",
+		"All eligible steps can start. Other stopped steps stay paused.",
+	],
+	[
+		"Existing sessions can continue when capacity allows. Resuming can incur charges for all eligible steps.",
+		"Existing sessions can continue when capacity allows. All eligible steps can start.",
+	],
+	[
+		"Check the cause before resuming. Eligible steps can incur charges.",
+		"Check the cause before resuming. Eligible steps can start.",
 	],
 ]);
 
@@ -118,7 +133,8 @@ export function wording(c: HomeCard, ja: boolean, enabled: boolean) {
 				: c.advice,
 		};
 	}
-	if (!ja) return { question: c.question, advice: c.advice };
+	const adviceText = olderAdvice.get(c.advice) ?? c.advice;
+	if (!ja) return { question: c.question, advice: adviceText };
 	if (c.approval) {
 		const commit = c.approval.action === "git.commit";
 		const question = commit
@@ -127,13 +143,11 @@ export function wording(c: HomeCard, ja: boolean, enabled: boolean) {
 				? "早送り、または承認済みの依存先との競合のないマージで統合しますか？"
 				: "このコミットまで統合先を早送りしますか？";
 		const advice =
-			(commit
-				? "作業範囲と合格条件を確認してください。モデル利用料が発生する場合があります。"
-				: "対象コミットと統合先の基準を確認してください。") +
+			(commit ? "作業範囲と合格条件を確認してください。" : "対象コミットと統合先の基準を確認してください。") +
 			(enabled ? "許可すると後続の作業を開始できます。" : "許可しても自動実行は一時停止したままです。");
 		return { question, advice };
 	}
-	return { question: japanese(c.question), advice: japanese(c.advice) };
+	return { question: japanese(c.question), advice: japanese(adviceText) };
 }
 
 // Only the fixed headers in Studio's generated step description change.

@@ -22,7 +22,7 @@ await run(async ({ p, calls, errors }) => {
   await p.click("#piSettings");
   await p.locator("#pi-implementer").waitFor();
   assert.equal(await p.innerText("#piTitle"), "モデルとアカウント");
-  assert.match(await p.innerText("#piPlannerHint"), /両方のプロバイダー.*追加料金/);
+  assert.match(await p.innerText("#piPlannerHint"), /両方のプロバイダーに送られ/);
   assert.equal(await p.innerText("#piSave"), "モデルを保存");
   await p.click("#piClose");
   // The first two calls plan a task. No worker was started or billed.
@@ -57,7 +57,7 @@ await run(async ({ p, calls, errors }) => {
   await card.waitFor();
   const allow = card.getByRole("button", { name: "今回の編集とコミットを許可" });
   await allow.click();
-  assert.match(await p.innerText("#detail"), /料金がかかる/);
+  assert.match(await p.innerText("#detail"), /作業範囲と合格条件/);
   assert.match(await p.innerText("#detail"), /独立した工程も含め/);
   assert.match(await p.innerText("#detail"), /実行中の作業は続きます/);
   assert.equal(await p.innerText("#actions"), "今回の編集とコミットを許可");

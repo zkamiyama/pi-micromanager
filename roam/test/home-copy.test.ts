@@ -49,3 +49,11 @@ it("explains when an approval will leave scheduling paused", () => {
 	assert.match(wording(approval, true, false).advice, /一時停止したまま/);
 	assert.match(wording(approval, true, true).advice, /後続の作業/);
 });
+
+it("rephrases recorded system advice without changing model-authored replies", () => {
+	const advice = "Starting can incur charges for all eligible steps. Other stopped steps stay paused.";
+	const saved = { ...card, kind: "paused" as const, advice };
+	assert.equal(wording(saved, false, false).advice, "All eligible steps can start. Other stopped steps stay paused.");
+	assert.match(wording(saved, true, false).advice, /実行可能な工程/);
+	assert.equal(wording({ ...saved, kind: "clarification" }, false, false).advice, advice);
+});

@@ -49,8 +49,8 @@ function HomeUpdates({
 			label={ja ? "Studio の Home で進捗を自動報告" : "Home updates in Studio"}
 			description={
 				ja
-					? `Studio を開くと、報告のために依頼の抜粋・目標・添付した記録を ${recipient} に送ることがあります。追加料金がかかる場合があります。`
-					: `Opening Studio may send a request excerpt, goal and attached evidence to ${recipient} for updates. Additional charges may apply.`
+					? `Studio を開くと、報告のために依頼の抜粋・目標・添付した記録を ${recipient} に送ることがあります。`
+					: `Opening Studio may send a request excerpt, goal and attached evidence to ${recipient} for updates.`
 			}
 		/>
 	);
@@ -336,11 +336,11 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 			<div className={styles.caption}>
 				{autoStart
 					? ja
-						? "計画の作成後、自動で実行します。モデルの利用料がかかる場合があります。Git 操作には承認設定が適用されます。"
-						: "Work starts automatically after planning. Model calls may incur charges. Git approvals still apply."
+						? "計画の作成後、自動で実行します。Git 操作には承認設定が適用されます。"
+						: "Work starts automatically after planning. Git approvals still apply."
 					: ja
-						? "計画の作成にはモデルの利用料がかかる場合があります。"
-						: "Planning may incur model charges."}
+						? "計画の作成後、実行前に確認できます。"
+						: "Review the plan before starting."}
 			</div>
 			<Stack direction="row" gap={secondary ? "auto" : "small"} align="center" wrap="wrap">
 				{secondary}
@@ -515,9 +515,6 @@ function Review({
 					/>
 				</RowList>
 			)}
-			<span>
-				{ja ? "実行にはモデルの利用料がかかる場合があります。" : "Running this plan may incur model charges."}
-			</span>
 			<Stack direction="row" gap="small" wrap="wrap">
 				<Button
 					data-mm-goal="start"
