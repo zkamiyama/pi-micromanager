@@ -28,7 +28,7 @@ import type { AutopilotLedger, AutopilotRecord } from "./ledger.js";
 import type { ManagedWorktreeProvisioner } from "./worktree-provisioner.js";
 import type { AutomaticIntegrator } from "./convergence.js";
 import type { PermissionLedger } from "./permissions.js";
-import type { AutopilotEngine } from "./engine.js";
+import { currentInputRun, type AutopilotEngine } from "./engine.js";
 import type { RecoverySupervisor } from "./recovery-supervisor.js";
 import { makeContract } from "./quality.js";
 
@@ -332,15 +332,24 @@ export class Supervision {
           summary: report.summary,
         });
     }
+    // An answered question keeps its lease until the scheduler consumes the
+    // answer. Project only the identity needed to review a paused schedule.
+    const queuedInputs: { taskId: string; runId: string; inputId: string }[] = [];
+    const inputs = agents.listWorkflow(p, o, w, "active").flatMap(b => {
+      const q = durable.waiting?.(b);
+      if (!q || !currentInputRun(workflow, b)) return [];
+      const { taskId, runId } = b;
+      if (!durable.queued(b)) return [{ ...q, runId, taskId }];
+      queuedInputs.push({ taskId, runId, inputId: q.id });
+      return [];
+    });
     const state = {
       workflow,
       approvals,
       auto,
       diagnoses,
-      inputs:agents.listWorkflow(p,o,w,"active").flatMap(b=>{
-        const q=durable.waiting?.(b);
-        return q&&!durable.queued(b)?[{...q,runId:b.runId,taskId:b.taskId}]:[];
-      }),
+      inputs,
+      queuedInputs,
       canExtend: !auto.enabled && !agents.hasUnsealedAutomatedRun(p, o, w),
     };
     if (record.enabled || approvals.some((a) => a.state === "pending"))

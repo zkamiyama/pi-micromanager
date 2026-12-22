@@ -80,3 +80,26 @@ test("Recovery records stay scoped to the original project and omit undeclared f
     assert.equal(other.read().records[0].value, "separate");
   } finally { other.close(); }
 });
+
+test("An instruction reserves both editor fields and cannot consume a later timing edit", (t) => {
+  const { db } = fixture(t);
+  const entry = (kind, value, base = null, session = "session") =>
+    ({ key: JSON.stringify([kind, "flow", "task", "run", session]), value, base });
+  const pending = { requestId: randomUUID(), mode: "followUp", textHash: "a".repeat(64) };
+  const writer = randomUUID();
+  const changes = [entry("message", "totals"), entry("delivery", "followUp"),
+    entry("instruction", pending)];
+  const put = (changes) => db.write({ writer, serial: 1, changes });
+  assert.throws(() => put([...changes.slice(0, 2), entry("instruction", pending, null, "other")]),
+    /Invalid recovery/);
+  assert.throws(() => put([entry("instruction", { ...pending, mode: "abort" })]), /Invalid recovery/);
+  assert.deepEqual(db.read().records, []);
+  const { revision } = put(changes);
+  db.write({ writer: randomUUID(), serial: 1, changes: [entry("delivery", null, revision)] });
+  const before = db.read();
+  assert.throws(() => db.write({ writer, serial: 2, changes: [
+    entry("message", null, revision), entry("delivery", "followUp", revision),
+    entry("instruction", null, revision),
+  ] }), /changed/);
+  assert.deepEqual(db.read(), before);
+});

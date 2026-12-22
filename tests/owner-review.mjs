@@ -71,11 +71,28 @@ await run(async ({ p, errors, calls }) => {
   await criteria.fill("Correct counts\nCorrect counts");
   assert.ok(await preview.isDisabled());
   await criteria.fill("Correct counts\nKeep input bytes");
+  for (const label of ["New ID", "Title", "Requirements", "Constraints", "Out of scope", "Reason for change"]) {
+    const input = field(label), previous = await input.inputValue();
+    await input.fill("   ");
+    assert.ok(await preview.isDisabled(), label);
+    assert.equal(await input.getAttribute("aria-invalid"), "true");
+    await input.fill(previous);
+  }
+  for (const id of ["step-1", "mm-special", "Verify", "constructor", "prototype"]) {
+    await field("New ID").fill(id);
+    assert.ok(await preview.isDisabled(), id);
+  }
+  await field("New ID").fill("verify");
   await preview.click();
   assert.ok((await panel.locator(".edited pre").textContent()).includes(limits));
   await button(panel, "Back to edit").click();
+  p.once("dialog", d => d.dismiss());
   await button(panel, "Discard step").click();
-  assert.ok(await preview.isEnabled());
+  assert.equal(await field("Constraints").inputValue(), limits);
+  p.once("dialog", d => d.accept());
+  await button(panel, "Discard step").click();
+  assert.ok(await preview.isDisabled());
+  assert.ok(await button(panel, "Add step").evaluate(b => b.matches(":focus")));
   await field("Reason for change").fill("");
   const query = panel.getByLabel("Search across projects (optional)");
   const request = panel.getByLabel("Request", { exact: true });

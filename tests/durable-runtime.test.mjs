@@ -474,6 +474,37 @@ test("Held QC receives no input, recovers after release, and stops reminders as 
   }finally{release();finish();await x.close();}
 });
 
+for (const timing of ["steer", "followUp"]) {
+  test("Retrying a Durable "+timing+" ID delivers one copy of the instruction", async () => {
+    const x = fixture();
+    const blocked = Promise.withResolvers();
+    let transcript;
+    x.faux.setResponses([
+      async () => { await blocked.promise; return fauxAssistantMessage("First pass"); },
+      ({ messages }) => {
+        transcript = JSON.stringify(messages.filter((m) => m.role === "user"));
+        return fauxAssistantMessage("Second pass");
+      },
+    ]);
+    try {
+      const binding = await x.durable.launch(x.launch);
+      await untilObserved(() => x.faux.state.callCount === 1);
+      const send = () => x.durable.command(binding, x.project, "qc", timing,
+        "same-instruction", "Verify the invoice totals");
+      const first = await send();
+      assert.equal(first.status, "ok");
+      assert.deepEqual(await send(), first);
+      blocked.resolve();
+      await untilObserved(() => x.current().phase === "settled");
+      assert.equal(x.faux.state.callCount, 2);
+      assert.equal(transcript.match(/Verify the invoice totals/g)?.length, 1);
+    } finally {
+      blocked.resolve();
+      await x.close();
+    }
+  });
+}
+
 test("Pending operator steering has priority, and direct messages cannot spoof a reminder", async t=>{
   t.mock.timers.enable({apis:["Date","setInterval"],now:Date.now()});
   const x=fixture(),reminders=[];

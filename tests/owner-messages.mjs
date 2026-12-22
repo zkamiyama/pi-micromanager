@@ -126,10 +126,19 @@ await run(async ({ p, errors }) => {
         outcome === "failed" ? /failed/i : /unconfirmed/i,
       );
       await p.keyboard.press("Escape");
+      if (outcome === "uncertain") {
+        await p.reload();
+        await p.click("#backDAG");
+        await maximize.click();
+        assert.equal(messages.length, count + 1, "Reopening must not deliver a message");
+      }
       assert.equal(await input.inputValue(), draft);
       assert.equal(await compact.inputValue(), draft);
     }
   }
+  assert.equal(new Set(messages.map(m => m.requestId)).size, 1,
+    "Retrying the same edit must address one Durable submission");
+  assert.ok(messages.every(m => m.draftVersion && m.draftVersion === m.requestId));
   // The command was accepted. An unrelated refresh error cannot undo it.
   await p.locator("#detail:visible").waitFor();
   assert.match(await p.innerText("#title"), /accepted/i);
@@ -197,6 +206,66 @@ await run(async ({ p, errors }) => {
   await p.locator("#focusView").waitFor({ state: "hidden" });
   assert.ok(await maximize.evaluate((e) => e.matches(":focus")));
   assert.deepEqual(errors, []);
+});
+// Opt-in can follow an uncertain send. Reopening must retain the request ID.
+// A rejected stale draft instead leads to comparing both delivery modes.
+await run(async ({ p, newPage, errors }) => {
+  p.setDefaultTimeout(15000);
+  const commands = [];
+  await p.context().route("**/api/overview", async r => {
+    const json = await (await r.fetch()).json();
+    json.projects.find(x => x.id === "alpha").tasks = [task];
+    await r.fulfill({ json });
+  });
+  await p.route("**/api/agents.command", async route => {
+    const input = route.request().postDataJSON();
+    commands.push(input);
+    await route.fulfill({ json: {
+      requestId: input.requestId, status: commands.length === 1 ? "uncertain" : "failed",
+      ...(commands.length === 1 ? {} : { reason: "draft_changed" }),
+    } });
+  });
+  await p.evaluate(() => window.refresh());
+  await p.click("#backDAG");
+  const input = p.locator("#cell0 textarea");
+  await input.fill("One instruction");
+  await input.press("Enter");
+  await p.locator("#detail:visible").waitFor();
+  await p.keyboard.press("Escape");
+  await p.click("#home");
+  await p.click("#drafts");
+  p.once("dialog", d => d.accept());
+  await p.selectOption("#draftDays", "7");
+  await p.locator("#drafts[data-state=saved]").waitFor({ state: "attached" });
+  await p.reload();
+  await p.click("#backDAG");
+  const other = await newPage();
+  await other.click("#backDAG");
+  await other.selectOption("#cell0 select", "Next");
+  await other.locator("#drafts[data-state=saved]").waitFor({ state: "attached" });
+  await input.press("Enter");
+  await p.locator("#detail:visible").waitFor();
+  assert.equal(commands.length, 2);
+  assert.equal(commands[0].requestId, commands[1].requestId);
+  assert.equal(commands[0].draftVersion, undefined);
+  assert.ok(commands[1].draftVersion);
+  assert.match(await p.innerText("#title"), /not sent/);
+  await p.keyboard.press("Escape");
+  await p.click("#home");
+  await p.click("#drafts");
+  const list = p.locator("#draftList");
+  assert.match(await list.innerText(), /This tab.*Now/s);
+  assert.match(await list.innerText(), /Saved on host.*Next/s);
+  p.once("dialog", d => d.accept());
+  await list.getByRole("button", { name: "Use saved copy" }).click();
+  await p.locator("#drafts[data-state=saved]").waitFor({ state: "attached" });
+  await p.click("#draftClose");
+  await p.click("#backDAG");
+  assert.equal(await input.inputValue(), "One instruction");
+  assert.equal(await p.inputValue("#cell0 select"), "Next");
+  assert.equal(commands.length, 2);
+  assert.deepEqual(errors, []);
+  await p.context().unrouteAll({ behavior: "wait" });
 });
 console.log(
   "PASS saved timing, message admission, duplicate prevention, acknowledgement and live search",

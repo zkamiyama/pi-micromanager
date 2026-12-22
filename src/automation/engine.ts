@@ -93,6 +93,16 @@ function expectedRunId(task:TaskState):string {
     return internalRunId("impl",task.spec.id,task.attempts);
   return internalRunId("task",task.spec.id,task.attempts);
 }
+/** Keep Home and the scheduler tied to the same suspended attempt. */
+export function currentInputRun(g:WorkflowInstance,b:AgentBinding):boolean {
+  const t=g.tasks[b.taskId];
+  return b.workflowId===g.definition.id && b.phase==="running" && !b.abortRequested &&
+    b.requestId.startsWith("auto:") && t?.spec.kind==="implementation" && !t.spec.systemPurpose &&
+    ((t.status==="running" && b.seat==="implementer") ||
+      (t.status==="awaiting_qc" && b.seat==="qc" && t.pendingWork?.attempt===t.attempts)) &&
+    expectedRunId(t)===b.runId && !sidelined(g,b.taskId) &&
+    !g.amendments.some(a=>a.targetTaskId===b.taskId&&a.status==="activated");
+}
 function implementationWorkspace(task:TaskState,config:AutopilotConfig):string|undefined {
   return task.spec.systemPurpose==="final-integration"?
     config.finalization?.workspaceId:config.workspaces[task.spec.id];
@@ -596,9 +606,7 @@ export class AutopilotEngine {
     if(parked.size){
       const capacity=!workflowCapacity(current,known,record.config.maxConcurrentRuns,parked).sessionsFull;
       for(const b of known.filter(b=>parked.has(b.runId))){
-        const task=current.tasks[b.taskId];
-        const eligible=!!task&&["running","awaiting_qc"].includes(task.status)&&expectedRunId(task)===b.runId&&
-          !current.amendments.some(a=>a.targetTaskId===b.taskId&&a.status==="activated");
+        const eligible=currentInputRun(current,b);
         const answered=!!this.port.queued?.(b);
         if(!eligible||!record.enabled||!capacity)continue;
         const release=this.port.acquire?.();

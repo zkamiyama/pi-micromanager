@@ -32,6 +32,8 @@ The [CLI](https://antigravity.google/docs/cli/headless/) must emit an initial re
 
 ## Multi-project Studio
 
+[What happens when you retry, resume or attach evidence](docs/adr/0040-owner-controls.md) explains how to check an uncertain delivery and when a paused workflow can continue.
+
 [How Studio protects drafts and recovers from incomplete launches](docs/adr/0038-owner-recovery.md) covers retention conflicts, missing replies, delayed navigation and parallel retries.
 
 [How Studio handles interruptions and work in multiple tabs](docs/adr/0037-owner-continuity.md) covers group replies, unsaved edits, sign-in, diagnostics and planner cancellation.
@@ -47,7 +49,7 @@ On Linux or WSL, install Node.js 22.19+, Git, Bubblewrap and Pi. Run `OPENUI_TEL
 - The house opens the workspace chat and inbox. Select a project and send a request. **Approve and start new DAGs automatically** is on by default. Turn it off before sending to review the destinations and dependencies first. **Manual** prepares a single task without calling the planner.
 - Return to [the Home conversation](docs/adr/0022-workspace-quality.md#answer-in-home) for Supervisor questions, permissions, comparisons and verified results. Use **Reply to Home** to discuss a decision. Confirm the exact action before work continues. Clear **Home updates** before sending or **Let Home** in manual review to keep reports local and avoid additional explanation charges.
 - Choose **Edit DAG** from Home or an open graph to [change future steps](docs/adr/0022-workspace-quality.md#change-future-steps). Edit by hand, ask Home, or ask the workflow's configured Supervisor. Check the workflow, dependencies and reason before **Apply changes**. An active workflow can start new paid work under its existing settings. A paused workflow stays paused.
-- Use **Search evidence** to find a sealed QC finding or failed check across mounted projects and open the exact attempt. Attaching a search to a request shares up to six matching summaries and citations with the selected provider.
+- Use **Search evidence** to find a sealed QC finding or failed check across mounted projects and open the exact attempt. Review the recipients before sending. One attachment allows one request to share up to six matching summaries and citations. If a reply is lost, check the conversation before attaching again.
 - In multi-project Studio, describe the outcome and review the dependencies in the preview. Independent steps can run together. A step that needs both results waits for their QC and approved Git integrations. [How Studio schedules work](docs/adr/0025-parallel-dag.md).
 - To compare implementations, open **Start parallel alternatives** in the DAG editor. Enter two or three approaches for one unstarted step. Review the additional work before applying it. Return to **Compare results** in the inbox to choose a verified commit, give a reason and review the new dependencies. Resume the DAG when ready. Each Git integration still needs its own approval.
 - The planner sends the request, recent chat context, project IDs and task summaries to the selected planner model. Starting tasks may incur further charges. The planner cannot grant permissions. Review each commit request individually. Git integration and publication are separate from task completion.

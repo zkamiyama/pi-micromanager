@@ -77,3 +77,4 @@ await import("./role-selection.mjs");
 await import("./diagnostic-consent.mjs");
 await import("./draft-retention.mjs");
 await import("./parallel-recovery.mjs");
+await import("./recovery-choices.mjs");

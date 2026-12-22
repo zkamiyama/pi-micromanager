@@ -15,9 +15,10 @@ export type PlanAttempt = {
   origin: string | null;
   ref: ProposalRef | null;
 };
+export type InstructionAttempt = { requestId: string; mode: string; textHash: string };
 export type Creation = { id: string; description: string };
 export type SettingsDraft = { base: string | number | null; text: string };
-type Value = QuickAttempt | PlanAttempt | Creation | SettingsDraft | string | null;
+type Value = QuickAttempt | PlanAttempt | InstructionAttempt | Creation | SettingsDraft | string | null;
 type Update = [string, Value];
 type Record = { key: string; revision: string; value: Value };
 type Api = (op: string, input: unknown) => Promise<any>;
@@ -73,11 +74,13 @@ export async function recover(api: Api) {
   // even if another tab created the first workflow in the meantime.
   for (const { key, value } of live) {
     const [kind, workflow, task] = JSON.parse(key);
+    if (kind === "settings" && workflow?.startsWith("workflow:"))
+      return { origin: workflow.slice("workflow:".length), page: "設定" };
     if (kind === "plan" || kind === "quick")
       return { origin: (value as QuickAttempt | PlanAttempt).origin, page: "新規作成" };
     if (["localGoal", "goal", "import", "creation", "planner"].includes(kind))
       return { origin: workflow, page: "新規作成" };
-    if (["message", "investigation", "reason", "budget"].includes(kind))
+    if (["message", "instruction", "investigation", "reason", "budget"].includes(kind))
       return { origin: workflow, task, page: "Orchestra" };
   }
 }
@@ -134,6 +137,27 @@ export function useDraft(scope: (string | null)[], initial = "") {
     editRecord(key, next === initial ? null : next);
   }
   return [value, write] as const;
+}
+
+// Check both reviewed fields at reservation and at acknowledgement. An edit
+// to timing alone in a second tab must also protect the draft from clearing.
+export function saveInstruction(
+  phase: "reserve" | "acknowledge", target: (string | null)[],
+  message: string, attempt: InstructionAttempt,
+) {
+  const records = values.getState();
+  const text = slot("message", ...target);
+  const timing = slot("delivery", ...target);
+  const instruction = slot("instruction", ...target);
+  const accepted = phase === "acknowledge";
+  if (records.get(text) !== message || (records.get(timing) ?? "steer") !== attempt.mode ||
+      (accepted && records.get(instruction) !== attempt))
+    throw Error("指示が変わりました。実行履歴を確認してください。");
+  return commit([
+    [text, accepted ? null : message],
+    [timing, attempt.mode === "steer" ? null : attempt.mode],
+    [instruction, accepted ? null : attempt],
+  ]);
 }
 
 // Save a receipt and the edit it describes in one transaction. A reply

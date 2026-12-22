@@ -6,12 +6,6 @@ function field(box, label, tag = "input", value = "", hint = "") {
   input.setAttribute("aria-label", label);
   return input;
 }
-function clearEvidence() {
-  $("attachedQuery").value = "";
-  delete $("attachedQuery").dataset.digest;
-  $("attachedQuery").hidden = true;
-}
-$("attachedQuery").onclick = clearEvidence;
 function openAttempt(row) {
   const s = scopes.get(row.project + "/" + row.workflowId) ?? {
     project: row.project,
@@ -87,11 +81,16 @@ function findEvidence(initial = "") {
           );
           if (rows.length) {
             const attach = element(results, "div", "");
-            element(
-              attach,
-              "p",
-              "Home can send up to six matching summaries and citations to the planning provider with your next request.",
-            );
+            const route = snapshot && composerRoute();
+            const profile = snapshot && homeProfile();
+            const home = profile?.home?.label ?? modelLabel(profile?.home);
+            const planner = snapshot?.homePlanner ?? modelLabel(profile?.models.planner);
+            element(attach, "p", ui(
+              `Send up to six summaries and citations to Home (${home}) with your next request.` +
+                (profile?.separateHome ? ` If Home delegates work, Planner (${planner}) also receives them.` : ""),
+              `次の依頼で要約と出典を最大6件、Home（${home}）に送ります。` +
+                (profile?.separateHome ? `作業を委任すると Planner（${planner}）にも送ります。` : ""),
+            ));
             const details = element(attach, "details", "");
             element(details, "summary", ui("Review the attachment", "送信する抜粋を確認"));
             showExcerpt(details, excerpt);
@@ -105,11 +104,14 @@ function findEvidence(initial = "") {
                 );
                 return;
               }
-              const button = $("attachedQuery");
-              button.hidden = false;
-              button.value = q;
-              button.dataset.digest = evidenceDigest;
-              button.textContent = "Evidence · " + q + "   ×";
+              if (!route || route !== composerRoute()) {
+                notice.textContent = ui(
+                  "The conversation or model changed. Search again before attaching.",
+                  "会話またはモデルが変わりました。添付する前にもう一度検索してください。",
+                );
+                return;
+              }
+              attachEvidence(route, q, evidenceDigest);
               audit.close();
               hubInput.focus();
             });
@@ -520,6 +522,7 @@ function manageDag(s) {
           section(controls, "Edit steps manually"),
           editable,
           manual,
+          info,
         );
       }
       for (const f of fields()) initial.set(f, f.value);
@@ -554,7 +557,7 @@ const lines = (text) =>
     .split("\n")
     .map((x) => x.trim())
     .filter(Boolean);
-function manualEditor(box, editable, preview) {
+function manualEditor(box, editable, preview, info) {
   element(
     box,
     "p",
@@ -578,7 +581,8 @@ function manualEditor(box, editable, preview) {
   });
   const additions = element(box, "div", "");
   const tasks = new Map();
-  action(box, "Add step", () => {
+  const unavailable = new Set([...info.tasks.map(t => t.id), ...info.retired]);
+  const add = action(box, "Add step", () => {
     const card = element(additions, "article", "");
     const row = element(card, "div", "", "fields");
     const id = field(row, "New ID", "input", "", "lowercase-id"),
@@ -588,13 +592,16 @@ function manualEditor(box, editable, preview) {
       constraints = field(card, "Constraints", "textarea"),
       nonGoals = field(card, "Out of scope", "textarea"),
       criteria = field(card, "Criteria · 2–6 lines", "textarea");
-    watchLength(id, 64);
-    watchLength(title, 150);
-    watchLength(requirements, 750);
-    watchLength(constraints, 350);
-    watchLength(nonGoals, 350);
+    const warning = element(row, "small", "");
+    warning.id = "id-warning-" + ++serial;
+    warning.setAttribute("role", "status");
+    id.setAttribute("aria-describedby", warning.id);
+    watchLength(title, 150, false, true);
+    watchLength(requirements, 750, false, true);
+    watchLength(constraints, 350, false, true);
+    watchLength(nonGoals, 350, false, true);
     watchLength(criteria, 2105, true);
-    tasks.set(card, () => ({
+    tasks.set(card, { id, warning, read: () => ({
       id: id.value,
       title: title.value,
       after: ids(after),
@@ -602,17 +609,22 @@ function manualEditor(box, editable, preview) {
       constraints: constraints.value,
       nonGoals: nonGoals.value,
       criteria: lines(criteria.value),
-    }));
+    }) });
     action(card, "Discard step", () => {
+      if ([...card.querySelectorAll("input, textarea")].some(f => f.value) &&
+          !confirm(ui("Discard this step and all its fields?", "この工程と入力内容をすべて破棄しますか？"))) return;
       tasks.delete(card);
       card.remove();
       updatePreview();
+      add.focus();
     });
     updatePreview();
     id.focus();
   });
   const reason = field(box, "Reason for change", "textarea");
-  watchLength(reason, 750);
+  watchLength(reason, 750, false, true);
+  const status = element(box, "p", "", "notice");
+  status.setAttribute("role", "status");
   const submit = action(
     box,
     "Preview edits",
@@ -620,7 +632,7 @@ function manualEditor(box, editable, preview) {
       const change = {
         kind: "revise",
         reason: reason.value,
-        add: [...tasks.values()].map((get) => get()),
+        add: [...tasks.values()].map(({ read }) => read()),
         remove: [],
         rewire: [],
       };
@@ -634,9 +646,33 @@ function manualEditor(box, editable, preview) {
     true,
   );
   function updatePreview() {
-    submit.disabled = !!box.querySelector('[aria-invalid="true"]');
+    const names = [...tasks.values()].map(({ id }) => id.value);
+    for (const { id, warning } of tasks.values()) {
+      const value = id.value;
+      warning.textContent = !/^[a-z][a-z0-9-]{0,63}$/.test(value)
+        ? ui("Start with a lowercase letter. Use up to 64 lowercase letters, digits or hyphens.",
+             "先頭は英小文字で、英小文字・数字・ハイフンの64文字以内で入力してください。")
+        : value.startsWith("mm-") || ["constructor", "prototype"].includes(value) ||
+            unavailable.has(value) || names.indexOf(value) !== names.lastIndexOf(value)
+          ? ui("Choose an unused, unreserved step ID.", "未使用で予約されていない工程 ID を入力してください。")
+          : "";
+      id.setAttribute("aria-invalid", String(!!warning.textContent));
+      warning.toggleAttribute("data-warning", !!warning.textContent);
+    }
+    add.disabled = tasks.size >= info.remaining;
+    const changed = tasks.size > 0 || existing.some(({ t, after, keep }) =>
+      keep.value === "remove" || ids(after).join(",") !== t.after.join(","));
+    status.textContent = changed ? "" : ui(
+      "Add or remove a step, or change its dependencies.",
+      "工程を追加・削除するか、依存関係を変更してください。",
+    );
+    if (add.disabled) status.textContent += ui(
+      " No free worktrees remain for another step.", " 追加の工程に使える作業用ツリーがありません。",
+    );
+    submit.disabled = !changed || !!box.querySelector('[aria-invalid="true"]');
   }
   box.addEventListener("input", updatePreview);
+  updatePreview();
 }
 
 function renderChange(view, result, s, back, original = [], editor) {
