@@ -317,6 +317,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
   const instance = structuredClone(current);
   let message = "";
   switch (action.type) {
+    case "cancel_comparison":
     case "adopt_future":
     case "compare_future": {
       message=changeContest(instance,action);

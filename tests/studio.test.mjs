@@ -169,7 +169,9 @@ test("Standalone host persists a workflow, resolves an owned Git worktree, and r
   };
   const setup = await req("auto.configure", { ...scope, config: settings });
   assert.equal(setup.statusCode, 200, setup.body);
-  const start = await req("auto.start", scope);
+  assert.equal((await req("auto.start", scope)).statusCode, 400);
+  const atSetup = setup.json().generation;
+  const start = await req("auto.start", { ...scope, expectedGeneration: atSetup });
   assert.equal(start.statusCode, 200, start.body);
   let view;
   for (let i = 0; i < 40; i++) {
@@ -211,6 +213,12 @@ test("Standalone host persists a workflow, resolves an owned Git worktree, and r
       .permissions.approvals.find((a) => a.id === approval.id)?.state,
     "rejected",
   );
-  assert.equal((await req("auto.pause", scope)).json().enabled, false);
+  assert.equal((await req("auto.pause", scope)).statusCode, 400);
+  assert.equal((await req("auto.pause", { ...scope, expectedGeneration: atSetup })).statusCode, 400);
+  const now = (await req("snapshot", scope)).json().auto;
+  const paused = (await req("auto.pause", { ...scope, expectedGeneration: now.generation })).json();
+  assert.equal(paused.enabled, false);
+  assert.equal((await req("auto.start", { ...scope, expectedGeneration: now.generation })).statusCode, 400);
+  assert.equal((await req("snapshot", scope)).json().auto.generation, paused.generation);
   assert.deepEqual((await req("snapshot", scope)).json().runs, []);
 });

@@ -42,7 +42,12 @@ import type { WorkflowJournal } from "../src/automation/journal";
 import type { AgentBinding } from "../src/runtime/registry";
 import type { ApprovalRequest } from "../src/automation/permissions";
 import type { PublishedOperation } from "../src/automation/publication-service";
-import { available, canDecide, editTest } from "../src/core/ui-admission";
+import {
+  available,
+  canDecide,
+  editTest,
+  permissionSummary,
+} from "../src/core/ui-admission";
 import "@xyflow/react/dist/style.css";
 import "dockview-react/dist/styles/dockview.css";
 import "./style.css";
@@ -53,10 +58,14 @@ type Snapshot = {
   project: string;
   models: { provider: string; model: string }[];
   destinations: { repository: string; baseBranch: string }[];
-  quick: { goals: QuickGoal[]; profile: QuickProfile | null };
+  quick: {
+    goals: QuickGoal[];
+    profile: QuickProfile | null;
+    profileVersion: string | null;
+  };
   workflows: { id: string; title: string }[];
   workflow?: WorkflowInstance;
-  auto?: { enabled: boolean; status: string; config: any };
+  auto?: { enabled: boolean; generation: number; status: string; config: any };
   permissions?: {
     approvals: ApprovalRequest[];
     publication: PublishedOperation[];
@@ -256,7 +265,14 @@ function App() {
       after?.(result);
       return true;
     } catch (e) {
-      set({ notice: "操作結果を確認してください　" + String(e) });
+      const message = String(e);
+      set({
+        notice: message.includes("Project settings changed")
+          ? "設定が変更されたため開始しませんでした。公開先、権限、自動マージなどの最新の設定を確認してから、もう一度開始してください。"
+          : /generation changed|Workflow changed/.test(message)
+            ? "作業の状態が変更されたため操作しませんでした。現在の状態を確認してください。"
+            : "操作結果を確認してください　" + message,
+      });
       return false;
     } finally {
       await invalidate();
@@ -405,7 +421,7 @@ function App() {
                             s.auto?.config.publication
                               ? JSON.stringify(s.auto.config.publication)
                               : "公開先なし",
-                            JSON.stringify(w.definition.permissions),
+                            permissionSummary(w.definition.permissions),
                             s.auto?.config.finalization?.autoMerge
                               ? "自動マージ有効"
                               : "自動マージ無効",
@@ -414,6 +430,10 @@ function App() {
                       )
                         send(s.auto?.enabled ? "auto.pause" : "auto.start", {
                           workflowId,
+                          expectedGeneration: s.auto!.generation,
+                          ...(!s.auto?.enabled
+                            ? { expectedRevision: w.revision }
+                            : {}),
                         });
                     }}
                   >
@@ -1110,6 +1130,20 @@ function Review() {
             {a.state} · {a.target} · {a.headSha}
           </p>
           {canDecide(workflowId, a) &&
+            a.action === "git.commit" &&
+            w.tasks[a.taskId] && (
+              <details open>
+                <summary>作業範囲と合格条件</summary>
+                <p>{w.tasks[a.taskId].spec.title}</p>
+                <pre>{w.tasks[a.taskId].spec.description}</pre>
+                <ul>
+                  {w.tasks[a.taskId].spec.acceptanceCriteria?.map((c, i) => (
+                    <li key={i}>{c}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          {canDecide(workflowId, a) &&
             (["approved", "rejected"] as const).map((decision) => (
               <button
                 key={decision}
@@ -1255,6 +1289,8 @@ function Setup({ settings }: { settings: boolean }) {
     [text, edit] = useState(""),
     [test, file] = useState(s.quick.profile?.config.test.file || "node");
   const profile = s.quick.profile;
+  const goalLimit = s.demo ? 160 : 4000;
+  const invalidLocal = !localGoal.trim() || localGoal.length > 1500;
   const active = s.quick.goals.some((g) => !available(g.phase));
   const first = s.models[0],
     destination = s.destinations[0];
@@ -1470,14 +1506,20 @@ function Setup({ settings }: { settings: boolean }) {
               </p>
               <textarea
                 rows={3}
-                maxLength={1500}
+                aria-invalid={localGoal.length > 1500}
                 value={localGoal}
                 onChange={(e) => describe(e.target.value)}
                 placeholder="開発する内容と完了条件"
               />
+              {localGoal.length > 1500 && (
+                <p role="alert">
+                  内容はすべて残っています。1,500文字以内にしてください（現在
+                  {localGoal.length}文字）。
+                </p>
+              )}
               <button
                 className="primary"
-                disabled={!localGoal.trim()}
+                disabled={invalidLocal}
                 onClick={() =>
                   create({
                     id: "local-" + uuid().slice(0, 12),
@@ -1498,7 +1540,11 @@ function Setup({ settings }: { settings: boolean }) {
                         id: "implement",
                         title: localGoal.trim().slice(0, 76),
                         description: localGoal.trim(),
-                        acceptanceCriteria: [localGoal.trim().slice(0, 360)],
+                        acceptanceCriteria: [
+                          localGoal.trim().length <= 500
+                            ? localGoal.trim()
+                            : "Meet every completion condition and constraint in the full task description.",
+                        ],
                         kind: "implementation",
                         role: "implementer",
                         dependsOn: [],
@@ -1525,7 +1571,7 @@ function Setup({ settings }: { settings: boolean }) {
                   ))}
                 </select>
                 <button
-                  disabled={!!ref || !localGoal.trim()}
+                  disabled={!!ref || invalidLocal}
                   onClick={() =>
                     send(
                       "auto.propose",
@@ -1588,33 +1634,31 @@ function Setup({ settings }: { settings: boolean }) {
               <label>
                 開発目標
                 <textarea
-                  maxLength={s.demo ? 160 : 4000}
+                  aria-invalid={goal.length > goalLimit}
                   value={goal}
                   rows={4}
                   placeholder="例　請求書に配送先の住所を追加"
                   onChange={(e) => write(e.target.value)}
                 />
               </label>
+              {goal.length > goalLimit && (
+                <p role="alert">
+                  目標はすべて残っています。{goalLimit}
+                  文字以内にしてください（現在{goal.length}文字）。
+                </p>
+              )}
               {profile && (
                 <>
                   <p>
                     {profile.config.publication?.remote} →{" "}
                     {profile.config.publication?.baseBranch} ·{" "}
-                    {profile.config.convergenceMode ? "順次実装" : "並列実装可"}{" "}
+                    {profile.config.convergenceMode === "linearized"
+                      ? "順次実装"
+                      : "並列実装可"}{" "}
                     · 自動マージ{" "}
                     {profile.config.finalization?.autoMerge ? "有効" : "無効"}
                   </p>
-                  <p>
-                    {["git.push", "github.pr.create", "github.pr.merge"]
-                      .map(
-                        (k) =>
-                          k +
-                          "　" +
-                          ((profile.permissions.actions as any)?.[k] ??
-                            profile.permissions.default),
-                      )
-                      .join("　/　")}
-                  </p>
+                  <p>{permissionSummary(profile.permissions)}</p>
                 </>
               )}
               {active && (
@@ -1622,7 +1666,7 @@ function Setup({ settings }: { settings: boolean }) {
               )}
               <button
                 className="primary"
-                disabled={!goal.trim() || active}
+                disabled={!goal.trim() || goal.length > goalLimit || active}
                 onClick={() =>
                   s.demo
                     ? create({
@@ -1650,7 +1694,11 @@ function Setup({ settings }: { settings: boolean }) {
                       ) &&
                       send(
                         "auto.quick.start",
-                        { goal, requestId: uuid() },
+                        {
+                          goal,
+                          requestId: uuid(),
+                          expectedProfileVersion: s.quick.profileVersion,
+                        },
                         (r) => select(r.workflowId),
                       )
                 }

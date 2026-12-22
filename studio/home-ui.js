@@ -131,6 +131,7 @@ function subjectOf(s, p) {
     a?.target,
     a && a.headSha !== "pre-commit" ? a.headSha : "",
     p.headSha,
+    p.approach && ui("Approach · ", "実装方法 · ") + p.approach,
     p.requirements,
     ...(p.criteria ?? []),
     copy?.advice ?? p.advice,
@@ -375,7 +376,9 @@ function homeCard(s, post) {
       "p",
       a.target + (a.headSha === "pre-commit" ? "" : "\n" + a.headSha),
     );
-    element(details, "p", post.requirements);
+    if (post.approach)
+      localize(element(details, "p", "Approach · " + post.approach), "実装方法 · " + post.approach);
+    element(details, "p", post.requirements).style.whiteSpace = "pre-wrap";
     for (const c of post.criteria ?? []) element(details, "div", "• " + c);
   }
   if (post.verdict)

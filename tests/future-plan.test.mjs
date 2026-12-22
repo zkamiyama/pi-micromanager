@@ -264,3 +264,36 @@ test("An exhausted host check cannot win or keep an independently verified alter
     /not ready/,
   );
 });
+
+const cancel = {
+  type: "cancel_comparison",
+  source: "home",
+  target: "base",
+  reason: "Review the original task before resuming.",
+};
+test("a reviewed cancellation restores only untouched work and retires the extra IDs", () => {
+  const before = newWorkflow(def, "a");
+  const opened = applyAction(
+    before,
+    { ...fork, approaches: ["sort", "hash", "scan"] },
+    "b",
+  );
+  const restored = applyAction(JSON.parse(JSON.stringify(opened)), cancel, "c");
+  assert.deepEqual(restored.definition, before.definition);
+  assert.deepEqual(restored.tasks, structuredClone(before.tasks));
+  assert.equal(restored.contests.length, 0);
+  assert.deepEqual(restored.retiredTaskIds, ["base-alt-2", "base-alt-3"]);
+  assert.equal(restored.changes.at(-1).before.length, 3);
+  assert.equal(restored.changes.at(-1).after.length, 1);
+  assert.throws(() => applyAction(restored, cancel, "d"), /untouched/);
+  const openedAgain = applyAction(restored, fork, "e");
+  assert.ok(openedAgain.tasks["base-alt-4"]);
+  assert.throws(
+    () => applyAction(opened, { ...cancel, source: "supervisor" }, "c"),
+    /owner/,
+  );
+  for (const taskId of ["base", "base-alt-2", "base-alt-3"]) {
+    const changed = applyAction(opened, { type: "start", taskId }, "start");
+    assert.throws(() => applyAction(changed, cancel, "c"), /untouched/);
+  }
+});

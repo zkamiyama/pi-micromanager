@@ -26,6 +26,7 @@ const app = await openStudio({
   project,
   state: join(tmp, "state"),
   models: [{ provider: "faux", model: "faux-1" }],
+  publication: [{ repository: "fixture/disposable", baseBranch: "main" }],
 });
 const b = await chromium.launch({ chromiumSandbox: true });
 try {
@@ -36,7 +37,20 @@ try {
   const click = (name) =>
     p.getByRole("button", { name, exact: true }).first().click();
   await p.goto("http://" + app.authority + "/#" + app.secret);
-  await p.getByPlaceholder("開発する内容と完了条件").fill("確認用の機能");
+  const goal = p.getByPlaceholder("開発する内容と完了条件");
+  const long = "条".repeat(1500) + "個人情報は含めない";
+  await goal.fill(long);
+  assert.equal(await goal.inputValue(), long);
+  await p.getByRole("alert").filter({ hasText: "1,500文字以内" }).waitFor();
+  assert(
+    await p
+      .getByRole("button", { name: "公開なしでタスクを作成" })
+      .isDisabled(),
+  );
+  assert(
+    await p.locator("button").filter({ hasText: "計画だけ作成" }).isDisabled(),
+  );
+  await goal.fill("確認用の機能");
   await click("公開なしでタスクを作成");
   await click("この作業に設定を保存");
   await click("自動実行を開始・再開");
@@ -58,6 +72,19 @@ try {
       .first()
       .isVisible(),
   );
+  // No launch. A default-only policy is legal, and parallel is a distinct
+  // scheduling mode, not a truthy alias for sequential implementation.
+  await p.getByTitle("設定", { exact: true }).click();
+  const editor = p.locator('textarea[rows="15"]');
+  const settings = JSON.parse(await editor.inputValue());
+  settings.permissions = { default: "deny" };
+  settings.config.convergenceMode = "parallel";
+  await editor.fill(JSON.stringify(settings));
+  await click("目標の設定を保存");
+  await p.getByPlaceholder("例　請求書に配送先の住所を追加").waitFor();
+  const copy = await p.locator(".setup").innerText();
+  assert.match(copy, /git.push\s+deny/);
+  assert.match(copy, /並列実装可/);
   console.log("Owner: create, configure, start, reject, reload passed");
 } finally {
   await b.close();

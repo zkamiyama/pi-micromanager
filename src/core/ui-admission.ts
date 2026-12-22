@@ -1,3 +1,19 @@
+import {
+  PERMISSION_ACTIONS,
+  permissionDecision,
+  type WorkflowPermissions,
+} from "./permissions.js";
+
+// A sparse policy may omit any action or even its default. Show exactly the
+// effective decisions, including the independent production deployment gate.
+export function permissionSummary(
+  policy: WorkflowPermissions | undefined,
+): string {
+  return PERMISSION_ACTIONS.map(
+    (k) => k + "　" + permissionDecision(policy, k),
+  ).join("　/　");
+}
+
 /** UI admission predicates. Server-side checks still validate authority and current state. */
 export function available(phase: string): boolean {
   return ["finished", "cancelled", "needs_attention"].includes(phase);

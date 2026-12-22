@@ -811,11 +811,11 @@ test("One command automatically turns a settled Sol plan into an isolated, QC-ga
    assert.equal(host.sessions.size,0,"Configuration does not create any Pi Session");
    assert.equal(host.createdWorktrees.size,0);
    const goal=await host.request("auto.quick.start",{
-     requestId:quickRequestId,goal:"Add a verified endpoint to the repository and merge it",
+     expectedProfileVersion:setup.profileVersion,requestId:quickRequestId,goal:"Add a verified endpoint to the repository and merge it",
    });
    assert.match(goal.workflowId,/^quick-[0-9a-f]{16}$/);
    assert.equal((await host.request("auto.quick.start",{
-     requestId:quickRequestId,goal:"Add a verified endpoint to the repository and merge it",
+     expectedProfileVersion:setup.profileVersion,requestId:quickRequestId,goal:"Add a verified endpoint to the repository and merge it",
    })).workflowId,goal.workflowId);
    const planner=await eventually(()=>[...host.sessions.values()].find(s=>
      s.commands.some(c=>c.type==="configure"&&c.job?.runId===goal.runId)&&
@@ -875,9 +875,9 @@ test("One-command project profile is frozen and auto-start can be cancelled duri
  const host=fakeHost();
  try{
    await host.activate();
-   await host.request("auto.quick.configure",quickProfile("ask"));
+   const setup=await host.request("auto.quick.configure",quickProfile("ask"));
    const goal=await host.request("auto.quick.start",{
-     requestId:quickRequestId,goal:"Only plan this goal unless I cancel",
+     expectedProfileVersion:setup.profileVersion,requestId:quickRequestId,goal:"Only plan this goal unless I cancel",
    });
    const planner=await eventually(()=>[...host.sessions.values()].find(s=>
      s.commands.some(c=>c.type==="configure"&&c.job?.runId===goal.runId)&&
@@ -903,9 +903,9 @@ test("One-command restores the same Pi planning Session after daemon restart",as
  let closed=false;
  try{
    await before.activate();
-   await before.request("auto.quick.configure",quickProfile("ask"));
+   const setup=await before.request("auto.quick.configure",quickProfile("ask"));
    const goal=await before.request("auto.quick.start",{
-     requestId:quickRequestId,goal:"Implement a small tested endpoint",
+     expectedProfileVersion:setup.profileVersion,requestId:quickRequestId,goal:"Implement a small tested endpoint",
    });
    const planner=await eventually(()=>[...before.sessions.values()].find(s=>
      s.commands.some(c=>c.type==="configure"&&c.job?.runId===goal.runId)&&
@@ -937,9 +937,9 @@ test("A missing structured plan stops before any code or Git mutation",async()=>
  const host=fakeHost();
  try{
    await host.activate();
-   await host.request("auto.quick.configure",quickProfile());
+   const setup=await host.request("auto.quick.configure",quickProfile());
    const goal=await host.request("auto.quick.start",{
-     requestId:quickRequestId,goal:"Build a task",
+     expectedProfileVersion:setup.profileVersion,requestId:quickRequestId,goal:"Build a task",
    });
    const planner=await eventually(()=>[...host.sessions.values()].find(s=>
      s.commands.some(c=>c.type==="configure"&&c.job?.runId===goal.runId)&&
@@ -964,9 +964,9 @@ test("One-command refuses a competing Workflow already running in the same Works
    await host.request("auto.configure",{workflowId:"wf",config});
    const started=await host.request("auto.start",{workflowId:"wf"});
    assert.equal(started.enabled,true);
-   await host.request("auto.quick.configure",quickProfile());
+   const setup=await host.request("auto.quick.configure",quickProfile());
    await assert.rejects(host.request("auto.quick.start",{
-     requestId:quickRequestId,goal:"Risky competing DAG",
+     expectedProfileVersion:setup.profileVersion,requestId:quickRequestId,goal:"Risky competing DAG",
    }),/Another Autopilot is running/);
    assert.equal((await host.request("auto.quick.status",null)).goals.length,0);
  }finally{await host.cleanup();}

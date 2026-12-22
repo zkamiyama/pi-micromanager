@@ -6,6 +6,7 @@ import { internalRunId } from "../core/identifiers.js";
 import { applyAction, type WorkflowInstance } from "../core/workflow.js";
 import {
   editable,
+  canCancelComparison,
   contestFor,
   planBarrier,
   settledComparison,
@@ -194,7 +195,9 @@ export class Supervision {
             : {}),
         });
       }
-      comparisons.push({ target: c.target, winner: c.winner, candidates });
+      const cancellable = !r.enabled && canCancelComparison(g, c) &&
+        c.candidates.every(({id}) => !runs.has(id));
+      comparisons.push({ target: c.target, winner: c.winner, candidates, cancellable });
     }
     return comparisons;
   }
@@ -445,7 +448,7 @@ export class Supervision {
       return this.suggest(r, g, input.prompt);
     const a = input.action as PlanAction;
     check(
-      a && ["revise_future", "compare_future", "adopt_future"].includes(a.type),
+      a && ["revise_future", "compare_future", "adopt_future", "cancel_comparison"].includes(a.type),
       "Unsupported change",
     );
     const admitted =
@@ -464,7 +467,7 @@ export class Supervision {
           r,
           g,
           spec.id,
-          a.type === "adopt_future",
+          a.type === "adopt_future" || a.type === "cancel_comparison",
         );
         if (reason) throw Error(spec.id + ": " + reason);
       }
@@ -481,6 +484,10 @@ export class Supervision {
             original.baseSha === (await requireCleanGit(host, root)),
             "Alternatives require the same starting commit",
           );
+      }
+      if (a.type === "cancel_comparison") {
+        const group = (await this.comparisons(r, g)).find(c => c.target === a.target);
+        check(group?.cancellable, "Pause scheduling and check that no alternative has started.");
       }
       if (a.type === "adopt_future") {
         const c = (await this.comparisons(r, g)).find(

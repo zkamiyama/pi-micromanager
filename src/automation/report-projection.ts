@@ -21,6 +21,7 @@ interface Details {
     "id" | "action" | "runId" | "target" | "headSha"
   >;
   requirements?: string;
+  approach?: string;
   criteria?: string[] | undefined;
   results?: {
     taskId: string;
@@ -128,6 +129,7 @@ export function questions(state: ReportSnapshot): Question[] {
     const commit = a.action === "git.commit";
     const t = g.tasks[a.taskId];
     const target: string[] = commit ? [] : JSON.parse(a.target);
+    const approach = contestFor(g, a.taskId)?.candidates.find((c) => c.id === a.taskId)?.approach;
     include(
       "permission",
       a.taskId,
@@ -154,8 +156,11 @@ export function questions(state: ReportSnapshot): Question[] {
           target: a.target,
           headSha: a.headSha,
         },
-        requirements: publicText(t?.spec.description, 1500),
-        criteria: t?.spec.acceptanceCriteria?.map((x) => publicText(x, 350)),
+        // Match the task admission limits. Never shorten the end of the
+        // requirements (typically constraints and exclusions) before consent.
+        ...(approach ? { approach: publicText(approach, 500) } : {}),
+        requirements: publicText(t?.spec.description, 4000),
+        criteria: t?.spec.acceptanceCriteria?.map((x) => publicText(x, 500)),
       },
     );
   }

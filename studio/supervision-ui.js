@@ -121,9 +121,7 @@ function findEvidence(initial = "") {
 }
 $("findEvidence").onclick = () => findEvidence($("attachedQuery").value);
 $("manageDag").onclick = () =>
-  manageDag(
-    scopes.get(current + "/" + $("task").value) ?? scopes.values().next().value,
-  );
+  manageDag(scopes.get(current + "/" + $("task").value));
 function manageDag(s) {
   if (!s) return;
   $("auditRefresh").onclick = () => manageDag(s);
@@ -190,6 +188,15 @@ function manageDag(s) {
         );
         if (decision)
           element(controls, "p", decision.source + " · " + decision.reason);
+        if (group.cancellable) {
+          const ja = $("lang").value === "ja";
+          const reason = ja
+            ? "比較を取り消し、元の工程に戻します。作業は停止したままです。再開後に改めて編集許可を確認してください。"
+            : "Cancel the comparison and restore the original step. Scheduling stays paused. Review the new permission request after resuming.";
+          element(controls, "p", reason);
+          action(controls, ja ? group.target + " の比較取り消しを確認" : "Preview cancellation of " + group.target,
+            () => manual({kind: "cancel_comparison", target: group.target, reason}));
+        }
         const grid = element(controls, "div", "", "variants");
         const reason = decision ? null : field(controls, "Selection reason");
         for (const candidate of group.candidates) {

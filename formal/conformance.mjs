@@ -62,3 +62,4 @@ import "./memory.mjs";
 await import("./cascade.mjs");
 await import("./clarification.mjs");
 await import("./home-launch.mjs");
+await import("./user-comparison.mjs");

@@ -241,6 +241,11 @@ export async function openStudio(config, port = 0) {
         if (op === "diff" && !demo)
           return { text: await engine.diff(i.workflowId, i.runId) };
         if (!allowed.has(op)) throw Error("Unsupported operation");
+        // The standalone browser must bind both scheduling actions to the
+        // version the operator saw. Enforce this even for cached clients.
+        if (!demo && (op === "auto.start" || op === "auto.pause") &&
+            !Number.isSafeInteger(i.expectedGeneration))
+          throw Error("Missing scheduling generation. Refresh and confirm again.");
         if (
           op === "act" &&
           !demo &&

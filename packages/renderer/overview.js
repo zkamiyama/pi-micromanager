@@ -1,9 +1,12 @@
+import { workflowActivity } from "./workspace-state.js";
+
 // Project only the columns the widgets display. In particular, never copy
 // sessions, command arguments, permission targets or raw activity into rows.
 const counts = () => ({
   total: 0,
   done: 0,
   running: 0,
+  waiting: 0,
   pending: 0,
   blocked: 0,
 });
@@ -47,12 +50,12 @@ function currentVerdict(task, attempt, winner, superseded) {
 function collect(data, scope, details) {
   const workflow = data.workflow;
   const result = counts();
-  const excluded = new Set(workflow.retiredTaskIds);
+  const { archived: excluded, active, questions } = workflowActivity(data);
+  result.waiting = questions.length;
   const alternatives = new Map();
   for (const contest of workflow.contests ?? []) {
     for (const { id } of contest.candidates) {
-      if (contest.winner && contest.winner.id !== id) excluded.add(id);
-      else alternatives.set(id, contest.winner);
+      if (!excluded.has(id)) alternatives.set(id, contest.winner);
     }
   }
   const superseded = supersededPasses(workflow);
@@ -93,8 +96,7 @@ function collect(data, scope, details) {
   // The permission ledger resolves stale requests against the current revision.
   for (const approval of data.approvals ?? [])
     if (approval.state === "pending") result.pending++;
-  for (const { phase, taskId, seat } of data.runs ?? []) {
-    if (phase !== "running" || excluded.has(taskId)) continue;
+  for (const { phase, taskId, seat } of active) {
     result.running++;
     details?.agents.push({ ...scope, taskId, seat, phase });
   }

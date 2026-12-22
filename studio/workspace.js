@@ -111,7 +111,7 @@ const names = [],
     "9de7f6 5bb9c6",
     "ffeab1 e6b479",
   ],
-  states = ["ok", "run", "err", "wait", "idle", "idle", "run"],
+  states = ["ok", "run", "err", "wait", "idle", "idle", "run", "wait"],
   labels = [
     "Done",
     "Running",
@@ -120,6 +120,7 @@ const names = [],
     "Blocked",
     "Ready",
     "QC",
+    "Awaiting answer",
   ],
   glyph = [
     "circle-check",
@@ -129,6 +130,7 @@ const names = [],
     "clock-3",
     "clock-3",
     "shield-check",
+    "circle-pause",
   ];
 const agent = (i) =>
     '<span class="avatar" style="--a:#' +
@@ -144,7 +146,7 @@ const agent = (i) =>
     states[s] +
     '">' +
     icon(glyph[s], 13) +
-    labels[s] +
+    (s === 7 ? waitingLabel() : labels[s]) +
     "</span>",
   id = (i) => "#" + String(i + 1).padStart(2, "0"),
   stamp = (i) => new Date((52320 - i * 11) * 1000).toISOString().slice(11, 19),
@@ -211,7 +213,7 @@ function detail(j) {
       "　" +
       roles[j] +
       "　" +
-      labels[state(j)] +
+      (state(j) === 7 ? waitingLabel() : labels[state(j)]) +
       "　" +
       logs[j].at(-1).at +
       "\n\n" +
@@ -268,7 +270,7 @@ function feed(keep = false) {
     events
       .map(([j, s, g, t, d, a = j, at], i) =>
         (actor !== -1 && actor !== a) ||
-        ($("filter").selectedIndex && s < 2 && !events[i][7])
+        ($("filter").selectedIndex && !events[i][7])
           ? ""
           : '<button class="row" data-s="' +
             s +
@@ -313,7 +315,7 @@ function eventDetail(i) {
       id(j) +
       "　" +
       jobs[j] +
-      "\n\nStatus · " +
+      "\n\nCurrent status · " +
       reason(j),
     links(j),
   );
@@ -401,10 +403,12 @@ function motion() {
     $("editDag").textContent = active.data.declinedStep ? reviewPlanLabel() : "Edit DAG";
     $("motion").setAttribute("aria-label", scheduleVerb(playing));
     $("motion").disabled = !canToggle(active.data) || !!active.data.declinedStep;
-    const count = active.data.runs.filter((r) => r.phase === "running").length;
+    const { active: working, questions } = MicromanagerRenderer.workflowActivity(active.data);
     const label = $("lang").value === "ja"
-      ? (playing ? "新規開始オン" : "新規開始を停止中") + " · 実行中 " + count + " 件"
-      : (playing ? "Scheduling on" : "Scheduling paused") + " · " + count + " running";
+      ? (playing ? "新規開始オン" : "新規開始を停止中") + " · 実行中 " + working.length + " 件" +
+        (questions.length ? " · 回答待ち " + questions.length + " 件" : "")
+      : (playing ? "Scheduling on" : "Scheduling paused") + " · " + working.length + " running" +
+        (questions.length ? " · " + questions.length + " awaiting answer" : "");
     if ($("scheduleStatus").textContent !== label)
       $("scheduleStatus").textContent = label;
   }
@@ -464,7 +468,7 @@ function node(j) {
     states[s] +
     '">' +
     icon(glyph[s], 13) +
-    labels[s] +
+    (s === 7 ? waitingLabel() : labels[s]) +
     '</span></div><div class="title"><small>' +
     id(j) +
     '</small><b class="clip">' +
@@ -1543,7 +1547,9 @@ function hint(e) {
   hideTip();
   const key = Object.keys(tipMap).find((k) => el.matches(k)),
     english = el.getAttribute("aria-label") || el.textContent.trim();
-  const pair = key ? tipMap[key] : [words[english] || english, english];
+  const pair = el.id === "manageDag" && el.disabled
+    ? ["選択中の案件には作業計画がありません", "No DAG in the selected project"]
+    : key ? tipMap[key] : [words[english] || english, english];
   if (!pair[0]) return;
   hovered = el;
   timer = setTimeout(() => {
@@ -1598,6 +1604,10 @@ try {
 } catch {}
 $("lang").onchange = () => {
   if ($("motion")) motion();
+  if (snapshot) {
+    updateEditLabel();
+    if (active && !activeHome()) syncGraph(false);
+  }
   try {
     localStorage.setItem("studio-tip-language", $("lang").value);
   } catch {}
@@ -1611,6 +1621,7 @@ let serial = 100,
   returnToInbox,
   planForm = null;
 const ui = (en, ja) => $("lang").value === "ja" ? ja : en;
+const waitingLabel = () => ui("Awaiting answer", "回答待ち");
 // Bind only Studio-owned labels. Leave project data, model output and editable
 // values untouched, including during a language change on a live question.
 const translatedNodes = new WeakMap();
@@ -1921,7 +1932,7 @@ function review() {
   if (!el.children.length) packet(el, active.project, "No pending approvals");
 }
 function displayStatus(t) {
-  const running = t.runs.filter((r) => r.phase === "running");
+  const { active: running } = MicromanagerRenderer.workflowActivity(t);
   if (running.length)
     return running.map((r) => r.taskId + " · " + r.seat).join(", ");
   return t.status || "Ready";
@@ -1992,10 +2003,8 @@ function renderInbox() {
   );
   for (const s of listed) {
     const before = notifications.size;
-    const parked = new Set();
-    for (const post of s.data.home?.posts ?? []) {
-      if (post.kind !== "clarification") continue;
-      parked.add(post.runId);
+    const activity = MicromanagerRenderer.workflowActivity(s.data);
+    for (const post of activity.questions) {
       const key = clarificationKey(s, post);
       if (notifications.has(key)) continue;
       const box = packet(
@@ -2012,9 +2021,7 @@ function renderInbox() {
       attention(box, key);
       questions++;
     }
-    running += s.data.runs.filter(
-      (r) => r.phase === "running" && !parked.has(r.runId),
-    ).length;
+    running += activity.active.length;
     const permissions = pending(s.data);
     approvals += permissions.length;
     for (const a of permissions)
@@ -2212,6 +2219,7 @@ function syncGraph(fresh) {
   const indices = new Map(specs.map((x, j) => [x.id, j]));
   const index = (id) => indices.get(id) ?? -1;
   const awaiting = new Set(pending(t).map((a) => a.taskId));
+  const { waiting, active: working } = MicromanagerRenderer.workflowActivity(t);
   const latest = new Map();
   for (const run of t.runs)
     if (!latest.has(run.taskId)) latest.set(run.taskId, run);
@@ -2244,11 +2252,14 @@ function syncGraph(fresh) {
     initial[j] = [354 * col, 270 * row];
     const run = latest.get(x.id);
     const st = w.tasks[x.id].status;
-    stack[j] = awaiting.has(x.id)
+    const needsAnswer = run && waiting.has(run.runId);
+    stack[j] = needsAnswer
+      ? 7
+      : awaiting.has(x.id)
       ? 3
       : st === "awaiting_qc"
         ? 6
-        : run?.phase === "running"
+        : working.includes(run)
           ? 1
           : ["passed", "done", "integrated"].includes(st)
             ? 0
@@ -2259,7 +2270,7 @@ function syncGraph(fresh) {
                 : 4;
     // Diagnosis and synthesis nodes have no implementation criteria.
     const criteria = x.acceptanceCriteria ?? [];
-    summary[j] = st + " · " + (run?.latestText || criteria[0] || x.title);
+    summary[j] = (needsAnswer ? waitingLabel() : st) + " · " + (run?.latestText || criteria[0] || x.title);
     logs[j] = [
       {
         who: j,
@@ -2273,14 +2284,17 @@ function syncGraph(fresh) {
   for (const r of t.history) {
     const j = index(r.taskId);
     if (j < 0) continue;
+    const badge = MicromanagerRenderer.activityBadge(r.kind);
+    const failed = badge === "error";
     const at = new Date(r.at).toLocaleTimeString("en-GB"),
-      text = (r.seat === "qc" ? "QC · " : "") + String(r.text || r.kind);
+      text = (failed ? ui("Failed · ", "失敗 · ") : "") +
+        (r.seat === "qc" ? "QC · " : "") + String(r.text || r.kind);
     logs[j].push({
       who: /user|steer|followUp/i.test(r.kind) ? -1 : j,
       at,
       text,
     });
-    events.push([j, stack[j], "activity", text, 0, j, at]);
+    events.push([j, failed ? 2 : 0, failed ? "circle-x" : "activity", text, 0, j, at, badge !== "routine"]);
   }
   if (fresh) {
     coords = structuredClone(initial);
@@ -2452,6 +2466,26 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pagehide", flushDrafts);
 // Native maxlength silently discards the tail of a paste, including constraints.
+function lengthHint(input, counter, limit, always = false) {
+  const n = input.value.length;
+  const excess = MicromanagerRenderer.excess(input.value, limit);
+  const label = excess ? ui("Shorten by " + excess, "あと" + excess + "文字削ってください") : "";
+  counter.textContent = (label ? label + " · " : "") + (always || excess ? n + "/" + limit : "");
+  counter.toggleAttribute("data-warning", !!label);
+  input.setAttribute("aria-invalid", String(!!label));
+  return !label;
+}
+function watchLength(input, limit) {
+  const warning = document.createElement("small");
+  warning.id = "length-" + ++serial;
+  warning.setAttribute("role", "status");
+  input.after(warning);
+  input.setAttribute("aria-describedby", warning.id);
+  const validate = () => lengthHint(input, warning, limit);
+  input.addEventListener("input", validate);
+  validate();
+  return validate;
+}
 function requestLength() {
   const n = hubInput.value.length;
   const ja = $("lang").value === "ja";
@@ -2570,8 +2604,8 @@ hubInput.oninput = () => {
       (input.value === (editing?.text ?? "") && pin.checked === !!editing?.pinned) ||
       confirm(t("Discard unsaved changes?", "未保存の変更を破棄しますか？"));
     const update = () => {
-      $("memoryCount").textContent = input.value.length + "/360";
-      $("memorySave").disabled = !input.value.trim() || input.value.length > 360;
+      const valid = lengthHint(input, $("memoryCount"), 360, true);
+      $("memorySave").disabled = !valid || !input.value.trim();
     };
     function edit(note) {
       clearMatches();
@@ -2825,6 +2859,13 @@ function showHomeModel() {
   $("model").textContent =
     home?.label ?? home?.model ?? snapshot.homePlanner ?? models.planner.model;
 }
+function updateEditLabel() {
+  const button = $("manageDag");
+  button.textContent = button.disabled ? ui("No DAG", "DAGなし") : ui("Edit DAG", "DAGを編集");
+  button.ariaLabel = button.disabled
+    ? ui("No DAG in the selected project", "選択中の案件には作業計画がありません")
+    : ui("Manage DAG", "DAGを編集");
+}
 function choices() {
   showHomeModel();
   hubChat.querySelectorAll(":scope > .msg[data-project]").forEach(showConversation);
@@ -2849,7 +2890,8 @@ function choices() {
   $("memory").hidden = !current;
   if ($("memoryDialog").open && $("memoryDialog").dataset.project !== current)
     $("memoryDialog").close();
-  $("manageDag").disabled = !scopes.size;
+  $("manageDag").disabled = !list.length;
+  updateEditLabel();
   if (active?.project === current) $("task").value = active.code;
 }
 function openScope(s) {
@@ -3142,6 +3184,7 @@ function preview(result, manual = false, restoredBatch, project, route) {
   const panel = document.createElement("div");
   planPanels.set(key, panel);
   box.append(panel);
+  const limits = [];
   const routes = result.tasks.map((t) => {
     const row = packet(panel, "Project", "");
     const name = document.createElement("input");
@@ -3158,7 +3201,7 @@ function preview(result, manual = false, restoredBatch, project, route) {
       const area = element(fieldLabel, "textarea", "");
       area.rows = lines;
       area.value = value;
-      area.maxLength = max;
+      limits.push(watchLength(area, max));
       area.setAttribute("aria-label", label);
       localize(area, ja, "ariaLabel");
       return () => area.value.trim();
@@ -3252,14 +3295,14 @@ function preview(result, manual = false, restoredBatch, project, route) {
         : `Let Home (${result.contact}) explain decisions and report results for this plan only. Updates share the saved request excerpt, goal and selected evidence with this provider and may incur charges.`,
     );
   }
-  panel.oninput = savePlan;
-  if (!restoredBatch) savePlan();
-  action(
+  const valid = () => limits.every((check) => check());
+  const start = action(
     panel,
     "Start",
     async () => {
+      if (!valid()) return;
       await refresh();
-      if (!panel.isConnected) return;
+      if (!panel.isConnected || !valid()) return;
       const tasks = routes.map((f) => f());
       const changed = tasks.filter(
         (t) =>
@@ -3307,6 +3350,12 @@ function preview(result, manual = false, restoredBatch, project, route) {
     },
     true,
   );
+  start.disabled = !valid();
+  panel.oninput = () => {
+    start.disabled = !valid();
+    savePlan();
+  };
+  if (!restoredBatch) savePlan();
   action(panel, "Cancel", () => {
     panel.remove();
     planPanels.delete(key);

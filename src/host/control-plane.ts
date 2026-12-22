@@ -21,7 +21,7 @@ import { AgentRegistry, type AgentBinding, type Reservation, type Seat } from ".
 import { PiSessionBridge } from "../runtime/session-bridge.js";
 import { type RuntimeActivity, type RuntimeControl } from "../runtime/protocol.js";
 import { AutopilotLedger, parseAutopilotConfig } from "../automation/ledger.js";
-import { QuickLaunchLedger, type QuickGoal } from "../automation/quick-launch.js";
+import { QuickLaunchLedger, quickProfileVersion, type QuickGoal } from "../automation/quick-launch.js";
 import {linearizeImplementationDag} from "../automation/dag-linearization.js";
 import {assertFinalizationCapacity,validateExecutionPlan} from "../automation/admission.js";
 import {newWorkflow} from "../core/workflow.js";
@@ -924,7 +924,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             if(input.expectedGeneration!==undefined&&input.expectedGeneration!==ledger.get(p,o,workflowId)?.generation)
               throw Error("Scheduling changed. Review the latest Home question.");
             const action=object(input.action) as unknown as WorkflowAction;
-            if(["revise_future","compare_future","adopt_future"].includes(action.type))
+            if(["revise_future","compare_future","adopt_future","cancel_comparison"].includes(action.type))
               throw Error("Use the reviewed Studio plan operation");
             const running=ledger.get(p,o,workflowId)?.enabled===true;
             const automatedRuns=agents.hasAutomatedRun(p,o,workflowId);
@@ -956,11 +956,12 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
               const current=ledger.get(p,o,goal.workflowId);
               return {...goal,message:current?.status??goal.message};
             });
-            return j({profile:quick.profile(p,o),goals});
+            const profile=quick.profile(p,o);
+            return j({profile,profileVersion:profile && quickProfileVersion(profile),goals});
           }
           case "auto.quick.configure":{
             const profile=quick.saveProfile(p,o,object(ctx.input));
-            return j({profile,goals:quick.list(p,o)});
+            return j({profile,profileVersion:quickProfileVersion(profile),goals:quick.list(p,o)});
           }
           case "auto.quick.start":{
             const input=object(ctx.input),requestId=id(input.requestId);
@@ -970,7 +971,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             if(!quick.find(p,o,requestId)&&ledger.listEnabled().some(record=>
               record.projectId===p&&record.orchestraWorkspaceId===o))
               throw new Error("Another Autopilot is running in this project Workspace; pause or complete it first");
-            const goal=quick.begin(p,o,input.goal,requestId);
+            const goal=quick.begin(p,o,input.goal,requestId,input.expectedProfileVersion);
             scheduleQuick(goal);
             return j(goal);
           }

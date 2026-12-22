@@ -43,7 +43,7 @@ const fork = {
 };
 const git = (cwd, ...args) =>
   execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
-async function fixture(t, planner) {
+async function fixture(t, planner, goal = "Support local files") {
   const dir = mkdtempSync(join(tmpdir(), "workspace-supervision-"));
   const modelAuthFile = join(dir, "auth.json");
   writeFileSync(modelAuthFile, "{}", { mode: 0o600 });
@@ -71,7 +71,7 @@ async function fixture(t, planner) {
     tasks: ["alpha", "beta"].map((project) => ({
       project,
       create: true,
-      goal: "Support local files",
+      goal,
       steps: [step, { ...step, after: [1] }],
     })),
   });
@@ -135,6 +135,38 @@ test("Home edits are bound to a reviewed generation, target and scope across ret
   await x.call("auto.start");
   assert.equal(git(x.path("writer"), "status", "--porcelain"), "");
 });
+test("Replacements preserve the approved goal across restart and ignore edited browser fields", async (t) => {
+  const goal = "Keep existing totals. ".repeat(58) + "Round each amount down.";
+  let sent;
+  const x = await fixture(t, async (_config, input) => {
+    sent = input;
+    return { change: { ...split, remove: ["step-1", "step-2"], add: [{ ...step, id: "replacement" }] } };
+  }, goal);
+  await x.offline(() => {});
+  const proposal = await x.call("dag.home", {
+    ...(await x.info()),
+    text: "Rebuild the steps.",
+    approvedGoal: "Replace the entire agreement.",
+  });
+  assert.equal(sent.approvedGoal, goal);
+  assert.ok(sent.tasks.every((s) => s.requirements.includes("No release")));
+  await x.apply(proposal);
+  await x.offline(() => {});
+  const next = await x.preview({ ...split, remove: ["replacement"], add: [{ ...step, id: "again" }] });
+  await x.apply(next);
+  const info = await x.info();
+  assert.equal(info.approvedGoal, goal);
+  assert.equal(info.tasks.length, 1);
+  assert.ok(info.tasks[0].requirements.startsWith(goal + "\n"));
+  assert.doesNotMatch(info.tasks[0].requirements, /Replace the entire/);
+});
+
+test("A withheld goal cannot silently turn into the requirements of a new step", async (t) => {
+  const x = await fixture(t, undefined, "secret NEVER_FORWARD");
+  await assert.rejects(x.preview(split), /approved goal was withheld/);
+  assert.equal((await x.info()).revision, 0);
+});
+
 test("Review permits parallel joins but rejects changed Git baselines and new fields", async (t) => {
   const x = await fixture(t);
   await assert.rejects(x.preview({ ...split, source: "supervisor" }), /fields/);

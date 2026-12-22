@@ -503,6 +503,9 @@ export function homeDesk({
     present,
     origin,
     prepare,
+    approvedGoal(project, w) {
+      return lookup(key(project, w))?.goal;
+    },
     planner(project, w) {
       const route = lookup(key(project, w));
       if (!route?.request) return;

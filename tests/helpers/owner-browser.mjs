@@ -59,6 +59,10 @@ export async function ownerBrowser(t){
     return {status:response.status,value:await response.json().catch(()=>null)};
   },{op,input,key});
   async function post(op,input){
+    if((op==='auto.start'||op==='auto.pause') && input.expectedGeneration===undefined){
+      const {auto}=await post('snapshot',{workflowId:input.workflowId});
+      input={...input,expectedGeneration:auto.generation};
+    }
     const result=await wire(op,input);
     if(result.status!==200)throw Error(op+' returned '+result.status+': '+result.value?.error);
     return result.value;

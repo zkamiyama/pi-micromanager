@@ -98,7 +98,10 @@ export function durableActivity(event:AgentEvent,text:string,sequence:number):{e
   }
   if(event.type==="message_end")return {event:{kind:"message_completed",at,sequence,text:bounded(text||"Assistant message committed")},text:""};
   if(event.type==="tool_execution_start")return {event:{kind:"tool_started",at,sequence,text:event.toolName.slice(0,100)},text};
-  if(event.type==="tool_execution_end")return {event:{kind:event.entry?.model?.[0]?.role==="toolResult"&&event.entry.model[0].isError?"error":"tool_finished",at,sequence,text:event.toolName.slice(0,100)+" finished"},text};
+  if(event.type==="tool_execution_end"){
+    const failed=event.entry?.model?.[0]?.role==="toolResult"&&event.entry.model[0].isError;
+    return {event:{kind:failed?"error":"tool_finished",at,sequence,text:event.toolName.slice(0,100)+(failed?" failed":" finished")},text};
+  }
   if(event.type==="task_failed")return {event:{kind:"error",at,sequence,text:"Durable task failed: "+event.kind.slice(0,100)},text};
   return;
 }

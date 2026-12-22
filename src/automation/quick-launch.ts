@@ -10,6 +10,11 @@ import {validatePermissions,type WorkflowPermissions} from "../core/permissions.
 
 export type QuickPhase="reserved"|"planning"|"starting"|"running"|"paused"|"finished"|"needs_attention"|"cancelled";
 export interface QuickProfile {config:AutopilotConfig;permissions:WorkflowPermissions}
+// Cover the complete normalized settings, including the publication destination,
+// model choices and checks. Reads and reservations use the same representation.
+export function quickProfileVersion(profile:QuickProfile):string {
+  return createHash("sha256").update(JSON.stringify(profile)).digest("hex");
+}
 export interface QuickGoal {
   requestId:string;projectId:string;orchestraWorkspaceId:string;
   workflowId:string;draftWorkflowId:string;runId:string;
@@ -109,7 +114,7 @@ export class QuickLaunchLedger{
     return rows.map(rowToGoal);
   }
   /** Snapshot the reviewed profile BEFORE any new model/Git side effects. */
-  begin(p:string,o:string,goalValue:unknown,requestId:string):QuickGoal{
+  begin(p:string,o:string,goalValue:unknown,requestId:string,expectedProfileVersion:unknown):QuickGoal{
     const goal=cleanGoal(goalValue);
     if(!REQUEST_ID.test(requestId))throw new Error("A cryptographically unique requestId is required");
     const scope=automationScope(p,o),profile=this.profile(p,o);
@@ -117,10 +122,12 @@ export class QuickLaunchLedger{
     const old=this.db.prepare("SELECT "+COLS+
       " FROM quick_goals WHERE scope=? AND request_id=?")
       .get(scope,requestId) as QuickRow|undefined;
-    if(old){
-      if(old.goal!==goal)throw new Error("Request ID reused with a different goal");
-      return rowToGoal(old);
-    }
+    if(old && old.goal!==goal)throw new Error("Request ID reused with a different goal");
+    // A replay is bound to its original receipt even after the next setup edit.
+    const accepted=old && rowToGoal(old);
+    if(expectedProfileVersion!==quickProfileVersion(accepted?.profile??profile))
+      throw Error("Project settings changed. Review the current settings and confirm again.");
+    if(accepted)return accepted;
     const active=this.db.prepare("SELECT workflow_id FROM quick_goals WHERE scope=?"+
       " AND phase IN ('reserved','planning','starting','running','paused') LIMIT 1")
       .get(scope) as {workflow_id:string}|undefined;

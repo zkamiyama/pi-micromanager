@@ -33,6 +33,7 @@ const compare = object({
   reason: string,
   approaches: list(string),
 });
+const cancel = object({ kind: name("cancel_comparison"), target: string, reason: string });
 const adopt = object({
   kind: name("adopt"),
   target: string,
@@ -67,6 +68,12 @@ function actionFor(info, change, source) {
       approaches: change.approaches,
     };
   }
+  if (change?.kind === "cancel_comparison") {
+    exact(change, cancel);
+    requireValue(info.comparisons.some(c => c.target === change.target && c.cancellable),
+      "Pause scheduling before cancelling an untouched comparison.");
+    return { type: "cancel_comparison", source, target: change.target, reason };
+  }
   if (change?.kind === "adopt") {
     exact(change, adopt);
     const c = info.comparisons
@@ -88,6 +95,10 @@ function actionFor(info, change, source) {
     change.kind === "revise" && Array.isArray(change.add),
     "Expected a revision",
   );
+  requireValue(
+    !change.add.length || info.approvedGoal !== "[withheld]",
+    "The approved goal was withheld. Review the full scope and start a separate plan before adding steps.",
+  );
   const add = change.add.map((raw) => {
     exact(raw, step);
     const x = normalizeStep(raw);
@@ -96,7 +107,7 @@ function actionFor(info, change, source) {
       title: x.title,
       after: x.after,
       requirements: [
-        info.title,
+        info.approvedGoal ?? info.title,
         x.title,
         x.requirements,
         "Constraints: " + x.constraints,
@@ -198,6 +209,7 @@ function context(info, request, evidence, capabilities) {
     request,
     capabilities,
     title: publicText(title),
+    approvedGoal: publicText(info.approvedGoal ?? title, 2000),
     homeDecisions: info.homeDecisions,
     adopted: comparisons
       .filter((c) => c.winner)
@@ -213,8 +225,8 @@ function context(info, request, evidence, capabilities) {
         status,
         blocked,
         after,
-        criteria: criteria?.map((x) => publicText(x, 150)),
-        requirements: publicText(requirements, 600),
+        criteria: criteria?.map((x) => publicText(x, 500)),
+        requirements: publicText(requirements, 4000),
       }),
     ),
     comparisons: comparisons
@@ -224,7 +236,7 @@ function context(info, request, evidence, capabilities) {
         candidates: c.candidates.map((x) => ({
           id: x.id,
           status: x.status,
-          approach: publicText(x.approach),
+          approach: publicText(x.approach, 500),
           attempts: x.attempts,
           verified: x.verified,
           usage: x.usage,
@@ -235,9 +247,13 @@ function context(info, request, evidence, capabilities) {
         })),
       })),
   };
-  if (JSON.stringify(data).length > 26000) {
-    data.tasks = data.tasks.map(({ criteria, requirements, ...t }) => t);
-    data.detailOmitted = true;
+  // Each workspace step normally begins with the same approved goal.
+  // Keep it once in the context if sending it per step would exhaust the budget.
+  if (JSON.stringify(data).length > 26000 && info.approvedGoal) {
+    const prefix = info.approvedGoal + "\n";
+    for (const task of data.tasks)
+      if (task.requirements.startsWith(prefix))
+        task.requirements = task.requirements.slice(prefix.length);
   }
   requireValue(
     JSON.stringify(data).length <= 28000,
@@ -248,7 +264,7 @@ function context(info, request, evidence, capabilities) {
 
 // The browser confirms a specific short-lived preview. It cannot supply the
 // final action, impersonate a Supervisor or redirect it to another project.
-export function planControls(hosts, home, notify, contact = () => undefined) {
+export function planControls(hosts, home, notify, contact = () => undefined, goal = () => undefined) {
   const tickets = new Map();
   return async (op, input) => {
     const { project, workflowId, revision, generation } = input;
@@ -277,7 +293,12 @@ export function planControls(hosts, home, notify, contact = () => undefined) {
       }
       return entry.flight;
     }
-    const info = await host.request("auto.plan.info", { workflowId });
+    // The immutable route retains the approved goal even after all original
+    // steps were replaced. Never trust an echoed goal from the browser or model.
+    const info = {
+      ...(await host.request("auto.plan.info", { workflowId })),
+      approvedGoal: goal(project, workflowId),
+    };
     const original = contact(project, workflowId);
     if (op === "dag.info")
       return original
@@ -338,6 +359,7 @@ export function planControls(hosts, home, notify, contact = () => undefined) {
       exact(reply, tool.parameters);
       change = reply.change;
     } else requireValue(op === "dag.preview", "Unsupported plan operation");
+    requireValue(change?.kind !== "cancel_comparison" || op === "dag.preview", "Manual cancellation only");
     const action = structuredClone(actionFor(info, change, source));
     const ticket = randomUUID();
     const payload = { ...scope, action, commandId: "plan-" + ticket };

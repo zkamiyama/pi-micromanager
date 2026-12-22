@@ -83,6 +83,25 @@ test("Project only pending local approvals with their exact subjects and no priv
   assert.doesNotMatch(JSON.stringify(posts), /NEVER_INCLUDE/);
 });
 
+test("A pending approval includes the entire step contract and only its own candidate approach", () => {
+  const state = snapshot();
+  const spec = state.workflow.tasks.writer.spec;
+  spec.description = "条".repeat(3999) + "末";
+  spec.acceptanceCriteria = ["検".repeat(499) + "末"];
+  const approach = "案".repeat(499) + "末";
+  state.workflow.contests = [{ target: "writer", candidates: [
+    { id: "other", approach: "Do not show this candidate" },
+    { id: "writer", approach },
+  ] }];
+  state.approvals = [{ state: "pending", action: "git.commit", taskId: "writer" }];
+  const [post] = questions(state);
+  assert.equal(post.requirements, spec.description);
+  assert.deepEqual(post.criteria, spec.acceptanceCriteria);
+  assert.equal(post.approach, approach);
+  state.workflow.contests[0].candidates[1].approach = "privateDiagnostic NEVER_INCLUDE";
+  assert.equal(questions(state)[0].approach, "[withheld]");
+});
+
 test("Result reports contain only selected evidence fields, and a pause alone is never completion", () => {
   const state = snapshot();
   assert.equal(questions(state)[0].kind, "paused");

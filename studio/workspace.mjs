@@ -468,6 +468,7 @@ export async function workspace(config, notify, planner, record) {
       ),
     notify,
     (project, w) => home.planner(project, w),
+    (project, w) => home.approvedGoal(project, w),
   );
   const home = homeDesk({
     state,
