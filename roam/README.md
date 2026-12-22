@@ -16,7 +16,7 @@ pi-roam plugin install "$PWD/roam"
 
 Check the folder and approve the install. If you run several Pis, use `--pi <name>` for the intended one. The plugin has no runtime npm dependencies of its own. Roam supplies the UI and the SDK. You only need to install the plugin's development dependencies to change or test it.
 
-If upgrading from 1.1, stop Studio, point the installed plugin at the new release folder using Roam’s Plugins page, and apply the change. Upgrade the host and plugin together.
+When upgrading, stop Studio, point the installed plugin at the new release folder using Roam’s Plugins page, and apply the change. Upgrade the host and plugin together.
 
 ## Try the demo
 
@@ -34,7 +34,7 @@ Keep this process running. All the following workspace operations work in Roam w
 
 ## Start a goal
 
-1. In Coding, choose **Use answer as goal** under a response. Check the exact text and choose **Use as goal** or **Append**. You can also open **New goal** from a composer or from Micromanager. Sending a regular chat message never starts a workflow.
+1. In Coding, use the branching arrow beside Send to open **New goal** over the chat. The **+** button still attaches files. To start from a response, choose the same arrow under the answer. Review the text and choose **Use as goal** or **Append**. You can also start from Micromanager. Sending a regular chat message never starts a workflow.
 2. Select the project explicitly. The first project is selected initially. **All projects** lets Home route to multiple projects and propose new ones if configured. Check which models and notes will receive your request. Only the text you choose and the displayed Home context are submitted. This does not copy a Coding session or its attachments.
 3. **Plan and run** requests a new DAG, even for a direct instruction such as “Fix the bug now.” If you configured a separate Home model, it summarizes the request for Planner. Both models can incur charges. The host validates the plan before scheduling it. Fresh workspaces allow automatic starts. Existing manual settings still require review. To review once, select **Review and edit the DAG before starting**. Edit the generated steps and prerequisites, then start or cancel.
 4. Continue using Roam while the indicator shows progress. Select **Open DAG** on the in-app notification to follow a started workflow. Each destination has its own link. If Planner returns no tasks, no work starts. Choose **Revise goal** to clarify the draft.
@@ -50,6 +50,19 @@ Keep this process running. All the following workspace operations work in Roam w
 - If a decision is out of date, check the latest view and confirm again. If delivery is uncertain, check Studio before taking further action. Reopening the app never repeats a command.
 - Use Studio for comparisons, provider sign-in, detailed logs, publication and diagnostics.
 
+## Intervene in a step
+
+Select a step on the DAG to open its details on the right or in a sheet on a phone. Check its criteria, model, recent activity and QC history. The latest available QC commit can include up to 40 changed filenames. Open Studio to review the patch.
+
+| Intent | What to do |
+|---|---|
+| Guide a running agent | Choose the run if several are active. Enter your instruction and select **Send now** or **Next turn**, then press the send arrow. A receipt confirms acceptance. Check activity for the outcome. |
+| Investigate before continuing | Choose **Hold after next QC** and describe what to check. Independent tasks can continue. You can cancel before the investigation takes effect. |
+| Decide after investigation | Review the findings and QC result. Depending on the evidence, you can approve rework, accept a pass or close without retry. If the QC limit is exhausted, pause scheduling and let active runs settle before adding a round. |
+| Stop one run | Choose **Stop this run** and confirm the run and model. Partial changes can remain. Stopping can pause the entire DAG and may require recovery in Studio. |
+
+Available actions depend on the current run and Studio's checks. A draft stays bound to the original run. If delivery is uncertain, check the history in Studio first. Retrying the same instruction with the same timing and target on the same page reuses its request ID. Reloading never resends an instruction.
+
 ## Access and recovery
 
 The app uses Roam's owner check. It never needs a Studio link, bearer token or model credential. The opt-in launcher creates a private Unix socket at `~/.config/pi-micromanager/roam.sock`. One shared Studio can run per OS account. Other users, non-owner Roam members and session agents cannot use the dashboard. A process with the same OS account can access the socket. Use separate accounts for separate trust domains.
@@ -63,3 +76,5 @@ Stop Studio with Ctrl+C and start it with `npm run studio -- /absolute/path/to/w
 ## Development
 
 Use Node.js 26.15.1 or later for plugin development. From this directory run `npm ci --ignore-scripts`, `npm run check`, `npm test` and `npm run test:page`. Run `CHROMIUM_BIN=/absolute/path/to/chromium npm run test:browser` on Linux after building Studio. The tests start isolated Pis and Studio in temporary homes. They use local Git projects and scripted model responses, with real permissions, storage, scheduling and browser interaction. Use **Apply** on Roam's Plugins page after editing a linked folder.
+
+To exercise live interventions, install bubblewrap on Linux with working user namespaces. Run `node --test tests/roam-interventions.required.mjs` from the Studio root and `CHROMIUM_BIN=/absolute/path/to/chromium npm run test:interventions` from this directory.

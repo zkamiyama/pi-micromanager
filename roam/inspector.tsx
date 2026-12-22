@@ -1,0 +1,675 @@
+// The inspector only reads the selected task. A re-render, a change of worker
+// or a reconnect never transfers an instruction to a different session.
+import { Button, IconButton, SegmentedControl, Stack, TextArea } from "@earendil-works/elanor-react";
+import {
+	ArrowUpwardIcon,
+	CallSplitIcon,
+	CloseIcon,
+	ConfirmSheet,
+	HistoryIcon,
+	PickRow,
+	plugin,
+	RefreshIcon,
+	RowList,
+	RowSheet,
+	SmartToyIcon,
+	StopCircleIcon,
+	useMessages,
+	useNarrowViewport,
+	usePageSlot,
+} from "@earendil-works/pi-roam/v1/web";
+import { useEffect, useMemo, useRef, useState } from "react";
+import styles from "./inspector.module.css";
+import { messages } from "./messages.ts";
+import type { NodeAction, NodeInfo, NodeReceipt, NodeRequest, NodeRun, NodeScope } from "./node-api.ts";
+import { mmPlugin } from "./plugin.ts";
+import type { Flow, Step } from "./wire.ts";
+import type { WorkspaceCall } from "./workspace-api.ts";
+
+type Props = { step: Step; flow: Flow; instance: string; call: WorkspaceCall | undefined; close: () => void };
+type Intent = NodeAction["action"];
+const web = plugin(mmPlugin.name);
+type Draft = { text: string; target: string; mode: "steer" | "followUp" };
+// Keep the command identity across an explicit retry, including a mode or
+// text change that is subsequently undone. Never persist the body on disk.
+const lastAttempt = web.pageSlot<(Draft & { requestId: string }) | undefined>("instruction-attempt", {
+	initial: undefined,
+});
+const draft = web.pageSlot<Draft | undefined>("instruction", { initial: undefined });
+const question = web.pageSlot<string>("investigation", { initial: "" });
+type Result = { sent?: Draft; action: Intent; status: NodeReceipt["status"] | "sending"; requestId: string };
+const result = web.pageSlot<Result | undefined>("node-receipt", { initial: undefined });
+
+export function Inspector(props: Props) {
+	const { step, close } = props;
+	const narrow = useNarrowViewport();
+	const { t } = useMessages(messages);
+	const end = useRef<HTMLButtonElement>(null);
+	useEffect(() => {
+		if (!narrow) end.current?.focus({ preventScroll: true });
+	}, [narrow]);
+	const body = (
+		<Details key={JSON.stringify([props.instance, props.flow.project, props.flow.id, step.id])} {...props} />
+	);
+	if (narrow)
+		return (
+			<RowSheet
+				Icon={CallSplitIcon}
+				title={step.title}
+				line={`${t("status", step.status)} · ${step.id}`}
+				onClose={close}
+			>
+				{() => body}
+			</RowSheet>
+		);
+	return (
+		<aside className={styles.side} aria-label={step.title}>
+			<div className={styles.head}>
+				<div>
+					<div className={styles.muted}>
+						{t("status", step.status)} · {step.id}
+					</div>
+					<strong>{step.title}</strong>
+				</div>
+				<IconButton
+					ref={end}
+					hierarchy="tertiary"
+					data-mm-node="close"
+					aria-label={t("locale") === "ja" ? "詳細を閉じる" : "Close details"}
+					onClick={close}
+				>
+					<CloseIcon />
+				</IconButton>
+			</div>
+			{body}
+		</aside>
+	);
+}
+
+function Details({ step, flow, instance, call }: Props) {
+	const { t } = useMessages(messages);
+	const ja = t("locale") === "ja";
+	const { id: workflowId, project, revision, generation } = flow;
+	const key = JSON.stringify([instance, project, workflowId, step.id]);
+	const scope = useMemo<NodeScope | undefined>(
+		() => (generation === null ? undefined : { project, workflowId, taskId: step.id, revision, generation }),
+		[project, workflowId, step.id, revision, generation],
+	);
+	const [snapshot, update] = useState<{ scope: NodeScope; info?: NodeInfo }>();
+	const [tick, reload] = useState(0);
+	const info = snapshot?.scope === scope ? snapshot?.info : undefined;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: manual refresh restarts the poll immediately
+	useEffect(() => {
+		if (!call || !scope) return;
+		let done = false;
+		let timer: ReturnType<typeof setTimeout>;
+		const poll = async () => {
+			try {
+				const data = await call("node.info", scope);
+				if (!done) update({ scope, info: data });
+			} catch {
+				if (!done) update({ scope });
+			}
+			if (!done) timer = setTimeout(poll, 3000);
+		};
+		void poll();
+		return () => {
+			done = true;
+			clearTimeout(timer);
+		};
+	}, [scope, call, tick]);
+	const failed = call && scope && snapshot?.scope === scope && !info;
+	return (
+		<div className={styles.body} data-mm-node="details">
+			<div className={styles.metrics}>
+				<span>{t("status", step.role)}</span>
+				<span>
+					{t("attempts")} {step.attempts}
+				</span>
+				<span>
+					QC {step.qcRounds}
+					{info && ` / ${info.qcBudget}`}
+				</span>
+				{call && scope && (
+					<IconButton
+						hierarchy="tertiary"
+						aria-label={ja ? "最新の状態を確認" : "Refresh details"}
+						onClick={() => reload((n) => n + 1)}
+					>
+						<RefreshIcon />
+					</IconButton>
+				)}
+			</div>
+			{failed ? (
+				<div role="alert">
+					{ja
+						? "最新の状態を確認できません。再接続を待っています。"
+						: "Cannot verify the current step. Reconnecting…"}
+				</div>
+			) : call && scope && !info ? (
+				<output>{ja ? "工程を確認中…" : "Checking step…"}</output>
+			) : null}
+			{call && scope && (
+				<Controls
+					id={key}
+					step={step}
+					info={info}
+					editor={snapshot?.scope.generation === generation ? snapshot?.info : undefined}
+					scope={scope}
+					call={call}
+					ja={ja}
+					reload={() => reload((n) => n + 1)}
+				/>
+			)}
+			{step.dependsOn.length > 0 && (
+				<div className={styles.muted}>
+					{t("needs")} · {step.dependsOn.join(", ")}
+				</div>
+			)}
+			{(info?.description || step.description || !!info?.criteria.length) && (
+				<details open={!info?.runs.some((r) => r.target)}>
+					<summary>{ja ? "要件と合格条件" : "Requirements and checks"}</summary>
+					<div className={styles.copy}>{info ? info.description : step.description}</div>
+					{!!info?.criteria.length && (
+						<ul>
+							{info.criteria.map((c, i) => (
+								<li key={String(i) + c}>{c}</li>
+							))}
+						</ul>
+					)}
+				</details>
+			)}
+			{step.qc && (
+				<div className={styles.evidence}>
+					<strong>
+						{t("lastQc")} · {t("status", step.qc.verdict)}
+					</strong>
+					<div>{step.qc.runId}</div>
+					<code>{step.qc.headSha}</code>
+				</div>
+			)}
+			{info && <History info={info} ja={ja} />}
+		</div>
+	);
+}
+
+function History({ info, ja }: { info: NodeInfo; ja: boolean }) {
+	const { t } = useMessages(messages);
+	return (
+		<section>
+			<div className={styles.label}>
+				<HistoryIcon />
+				{ja ? "実行履歴" : "Run history"}
+			</div>
+			{!info.runs.length && <div className={styles.muted}>{ja ? "まだ実行されていません。" : "No runs yet."}</div>}
+			{info.runs.map((run) => (
+				<details key={run.runId} data-mm-run={run.runId}>
+					<summary>
+						{t("status", run.seat)} · {run.model} · {t("status", run.verdict ?? run.phase)}
+					</summary>
+					<div className={styles.muted}>{run.runId}</div>
+					{run.summary && <p className={styles.copy}>{run.summary}</p>}
+					{run.headSha && <code>{run.headSha}</code>}
+					{!!run.files?.length && (
+						<div>
+							<strong>{ja ? "変更ファイル" : "Changed files"}</strong>
+							{run.files.map((f, i) => (
+								<div key={String(i) + f}>
+									<code>{f}</code>
+								</div>
+							))}
+						</div>
+					)}
+					{run.checks?.map((c, i) => (
+						<div key={String(i) + c.file + c.line}>
+							<strong>{t("status", c.verdict)}</strong> {c.file} {c.line > 0 ? c.line : ""}
+							<p>{c.evidence}</p>
+						</div>
+					))}
+					{info.activity
+						.filter((m) => m.runId === run.runId)
+						.map((m, i) => (
+							<Event key={String(i) + m.kind} entry={m} />
+						))}
+				</details>
+			))}
+		</section>
+	);
+}
+function Event({ entry }: { entry: NodeInfo["activity"][number] }) {
+	const { t } = useMessages(messages);
+	const user = /user|steer|followUp/i.test(entry.kind);
+	if (entry.text === "Assistant message committed") return null;
+	if (entry.kind === "agent_started" || entry.kind === "agent_settled")
+		return <div className={styles.muted}>{t("status", entry.kind)}</div>;
+	return (
+		<div className={styles.event} data-owner={user}>
+			<div className={styles.muted}>
+				{user ? (t("locale") === "ja" ? "あなた" : "You") : t("status", entry.kind)}
+			</div>
+			<div className={styles.copy}>{entry.text}</div>
+		</div>
+	);
+}
+
+function Controls({
+	step,
+	info,
+	editor,
+	scope,
+	id,
+	ja,
+	call,
+	reload,
+}: {
+	step: Step;
+	info: NodeInfo | undefined;
+	editor: NodeInfo | undefined;
+	scope: NodeScope;
+	id: string;
+	ja: boolean;
+	call: WorkspaceCall;
+	reload: () => void;
+}) {
+	const { t } = useMessages(messages);
+	const [message, write] = usePageSlot(draft, id);
+	const [previous, keep] = usePageSlot(lastAttempt, id);
+	const [instruction, edit] = usePageSlot(question, id);
+	const [receipt, report] = usePageSlot(result, id);
+	const [review, ask] = useState<NodeRequest>();
+	const [show, expand] = useState(false);
+	const lock = useRef(false);
+	const allowed = info?.actions ?? [];
+	// Another step can advance the revision mid-composition. Keep the input
+	// mounted for the same task and generation, but withhold every action
+	// until the new snapshot confirms the target.
+	const active = editor?.runs.filter((r) => !!r.target) ?? [];
+	const [choice, pick] = useState<string>();
+	const current = message?.target || choice;
+	const run = current ? active.find((r) => r.target === current) : active.length === 1 ? active[0] : undefined;
+	const a = info?.amendment;
+	const mode = message?.mode ?? "steer";
+	const can = (action: Intent) => allowed.includes(action);
+	const pending = receipt?.status === "sending";
+	const uncertain = receipt?.status === "unconfirmed";
+	const busy = pending || uncertain || !info;
+	const valid = (r: NodeRequest) =>
+		r.revision === scope.revision &&
+		r.generation === scope.generation &&
+		can(r.action) &&
+		(!("amendmentId" in r) || a?.id === r.amendmentId) &&
+		(!("target" in r) || r.target === run?.target);
+	const send = async (r: NodeRequest) => {
+		if (lock.current || busy || !valid(r)) return;
+		lock.current = true;
+		const { action, requestId } = r;
+		if (action === "steer" || action === "followUp")
+			keep({ requestId, target: r.target, mode: action, text: r.text });
+		report({ action, requestId, status: "sending" });
+		try {
+			const ack = await call("node.act", r);
+			const status = ack.requestId === requestId ? ack.status : "unconfirmed";
+			report({
+				action,
+				requestId,
+				status,
+				...(status === "accepted" &&
+					(action === "steer" || action === "followUp") && {
+						sent: { mode: action, text: r.text, target: r.target },
+					}),
+			});
+			if (status === "accepted") {
+				if (action === "steer" || action === "followUp") {
+					keep(undefined);
+					write((old) => (old?.target === r.target && old.text === r.text ? undefined : old));
+				}
+				if (action === "investigate") {
+					edit((old) => (old === r.text ? "" : old));
+					expand(false);
+				}
+			}
+		} catch {
+			report({ action, requestId, status: "unconfirmed" });
+		} finally {
+			lock.current = false;
+			ask(undefined);
+			reload();
+		}
+	};
+	const start = (op: NodeAction) => {
+		if (lock.current || busy) return;
+		const retry =
+			(op.action === "steer" || op.action === "followUp") &&
+			previous?.target === op.target &&
+			previous.mode === op.action &&
+			previous.text === op.text;
+		const request = { ...scope, ...op, requestId: retry ? previous.requestId : crypto.randomUUID() };
+		if (op.action === "steer" || op.action === "followUp") void send(request);
+		else ask(request);
+	};
+	const labels: Record<Intent, string> = ja
+		? {
+				steer: "今伝える",
+				followUp: "次のターン",
+				investigate: step.status === "needs_human" ? "今回の QC を調査" : "次の QC 後に止めて調査",
+				abort: "この実行を中断",
+				cancel: "調査予約を取り消す",
+				rework: "再作業を承認",
+				accept_pass: "QC 合格を受理",
+				close_failed: "再試行せず調査を終了",
+				extend: "QC 上限を 1 回増やす",
+			}
+		: {
+				steer: "Send now",
+				followUp: "Next turn",
+				investigate: step.status === "needs_human" ? "Investigate this QC" : "Hold after next QC",
+				abort: "Stop this run",
+				cancel: "Cancel investigation",
+				rework: "Approve rework",
+				accept_pass: "Accept QC pass",
+				close_failed: "Close without retry",
+				extend: "Add one QC round",
+			};
+	const explanation = (op: Intent) => {
+		if (op === "abort")
+			return ja
+				? "この実行に中断を依頼します。途中の変更が残り、DAG 全体が一時停止して Studio で復旧が必要になる場合があります。"
+				: "Stopping can leave partial changes and pause the DAG. You may need to recover the run in Studio.";
+		if (op === "investigate")
+			return ja
+				? "この工程を QC の結果で保留し、追加調査を行います。独立した工程は続行できます。モデル利用料が発生する場合があります。"
+				: "Hold this step at QC for investigation. Independent work can continue. Model charges may apply.";
+		if (op === "cancel")
+			return ja
+				? "保留を解除すると後続の処理が進む場合があります。"
+				: "Cancelling a hold can allow dependent work to start.";
+		if (op === "extend")
+			return ja ? "上限の変更だけでは再作業を開始しません。" : "This increases the limit without starting rework.";
+		return ja
+			? "この判断を記録します。後続の処理が始まり、モデル利用料が発生する場合があります。"
+			: "Record this decision. Further work can start and incur charges.";
+	};
+	const stale = review && !valid(review);
+	useEffect(() => {
+		if (stale && !lock.current) {
+			ask(undefined);
+			report({ action: review.action, requestId: review.requestId, status: "stale" });
+		}
+	}, [review, stale, report]);
+	const update = (text: string, timing: Draft["mode"] = mode) => {
+		if (run?.target) write({ target: run.target, text, mode: timing });
+	};
+	return (
+		<>
+			{receipt && (
+				<output data-mm-node-receipt={receipt.status} className={styles.receipt}>
+					{labels[receipt.action]} ·{" "}
+					{pending
+						? t("pending")
+						: receipt.status === "accepted"
+							? ja
+								? "受付済み"
+								: "Accepted"
+							: receipt.status === "stale"
+								? t("stale")
+								: uncertain
+									? t("unknown")
+									: receipt.status === "withheld"
+										? ja
+											? "機密情報の可能性があるため送信しませんでした。内容を見直してください。"
+											: "Not sent. Check your text for possible sensitive information."
+										: t("denied")}
+					{!pending && (
+						<Button hierarchy="tertiary" onClick={() => report(undefined)}>
+							{uncertain ? (ja ? "履歴を確認しました" : "I checked the history") : ja ? "閉じる" : "Dismiss"}
+						</Button>
+					)}
+				</output>
+			)}
+			{info && current && !run && (
+				<div role="alert">
+					{ja
+						? "指示先の実行が変わりました。別の実行には送信できません。"
+						: "This run changed. Instructions cannot be transferred."}
+					{message?.text && <div className={styles.copy}>{message.text}</div>}
+					<Button
+						hierarchy="tertiary"
+						disabled={busy}
+						onClick={() => {
+							write(undefined);
+							pick(undefined);
+						}}
+					>
+						{ja ? "下書きを破棄して更新" : "Discard draft and refresh"}
+					</Button>
+				</div>
+			)}
+			{info && active.length > 1 && !message?.text && (
+				<RowList>
+					<PickRow
+						label={ja ? "指示先" : "Run"}
+						value={current ?? ""}
+						placeholder={ja ? "実行を選択" : "Select a run"}
+						options={active.map((r) => ({ value: r.target ?? "", label: `${r.runId} · ${r.model}` }))}
+						onPick={(value) => {
+							write(undefined);
+							pick(value);
+						}}
+					/>
+				</RowList>
+			)}
+			{run?.target && editor && (
+				<>
+					{info && <Live run={run} info={info} ja={ja} sent={receipt?.sent} />}
+					{(editor.actions.includes("steer") || editor.actions.includes("followUp")) && (
+						<div className={styles.composer}>
+							<TextArea
+								data-mm-node="message"
+								aria-label={ja ? "この実行への指示" : "Instruction for this run"}
+								disabled={pending || uncertain}
+								rows={3}
+								value={message?.text ?? ""}
+								placeholder={ja ? "この実行に指示を送る…" : "Message this run…"}
+								maxLength={16000}
+								onValueChange={(text) => update(text)}
+							/>
+							<div className={styles.tools}>
+								<SegmentedControl.Root
+									aria-label={ja ? "送信のタイミング" : "Delivery"}
+									value={[mode]}
+									density="compact"
+									onValueChange={(values) => {
+										const v = values[0];
+										if (v) update(message?.text ?? "", v);
+									}}
+								>
+									{(["steer", "followUp"] as const).map((k) => (
+										<SegmentedControl.Item key={k} value={k} disabled={busy || !can(k)} data-mm-node={k}>
+											{labels[k]}
+										</SegmentedControl.Item>
+									))}
+								</SegmentedControl.Root>
+								<IconButton
+									hierarchy="primary"
+									density="default"
+									aria-label={ja ? "指示を送る" : "Send instruction"}
+									data-mm-node="send"
+									disabled={busy || !can(mode) || !message?.text.trim()}
+									onClick={() =>
+										message && start({ action: mode, text: message.text, target: message.target })
+									}
+								>
+									<ArrowUpwardIcon />
+								</IconButton>
+							</div>
+						</div>
+					)}
+					{can("abort") && (
+						<Button
+							hierarchy="tertiary"
+							semantic="negative"
+							iconStart={<StopCircleIcon />}
+							disabled={busy}
+							data-mm-node="abort"
+							onClick={() => run.target && start({ action: "abort", target: run.target })}
+						>
+							{labels.abort}
+						</Button>
+					)}
+				</>
+			)}
+			{info && !active.length && (step.status === "waiting" || step.status === "queued") && (
+				<div className={styles.muted}>
+					{ja ? "回答は Studio の Home で確認してください。" : "Check the pending answer in Studio Home."}
+				</div>
+			)}
+			{editor?.actions.includes("investigate") && (
+				<div className={styles.section}>
+					<Button
+						hierarchy="tertiary"
+						iconStart={<CallSplitIcon />}
+						disabled={busy}
+						data-mm-node="investigate"
+						aria-expanded={show}
+						onClick={() => expand(!show)}
+					>
+						{labels.investigate}
+					</Button>
+					{show && (
+						<Stack gap="small" align="stretch">
+							<TextArea
+								aria-label={ja ? "追加調査の内容" : "Investigation brief"}
+								placeholder={ja ? "調査する内容を入力…" : "What should be checked?"}
+								data-mm-node="question"
+								rows={3}
+								maxLength={4000}
+								disabled={pending || uncertain}
+								value={instruction}
+								onValueChange={edit}
+							/>
+							<Button
+								data-mm-node="review"
+								disabled={busy || !instruction.trim()}
+								onClick={() => start({ action: "investigate", text: instruction })}
+							>
+								{ja ? "調査内容を確認" : "Review investigation"}
+							</Button>
+						</Stack>
+					)}
+				</div>
+			)}
+			{a && (
+				<section className={styles.section}>
+					<strong>
+						{ja ? "追加調査" : "Investigation"} · {t("status", a.status)}
+					</strong>
+					<p className={styles.copy}>{a.instruction}</p>
+					{a.rationale && <p>{a.rationale}</p>}
+					{a.summary && <p>{a.summary}</p>}
+					{(["cancel", "rework", "accept_pass", "close_failed"] as const).filter(can).map((action) => (
+						<Button
+							key={action}
+							hierarchy="tertiary"
+							disabled={busy}
+							data-mm-node={action}
+							onClick={() => start({ action, amendmentId: a.id })}
+						>
+							{labels[action]}
+						</Button>
+					))}
+				</section>
+			)}
+			{can("extend") ? (
+				<Button
+					hierarchy="tertiary"
+					disabled={busy}
+					data-mm-node="extend"
+					onClick={() => start({ action: "extend" })}
+				>
+					{labels.extend}
+				</Button>
+			) : (
+				info &&
+				step.qcRounds >= info.qcBudget &&
+				(step.status === "held" || step.status === "needs_human") && (
+					<div className={styles.muted}>
+						{ja
+							? "QC 上限に達しました。上限変更には自動実行を一時停止し、実行の終了を確認してください。"
+							: "QC limit reached. Pause scheduling and wait for runs to settle before increasing it."}
+					</div>
+				)
+			)}
+			{review && !stale && (
+				<ConfirmSheet
+					title={labels[review.action]}
+					text={explanation(review.action)}
+					act={labels[review.action]}
+					danger={["abort", "cancel", "close_failed"].includes(review.action)}
+					onClose={() => ask(undefined)}
+					onConfirm={() => send(review)}
+				>
+					<div className={styles.review}>
+						<strong>
+							{scope.project} / {step.title}
+						</strong>
+						<div>
+							{scope.workflowId} · {step.id} · {t("revision", scope.revision)}
+						</div>
+						{review.action === "abort" && (
+							<div>
+								{run?.runId} · {run?.model}
+							</div>
+						)}
+						{review.action === "investigate" && <div className={styles.copy}>{review.text}</div>}
+						{"amendmentId" in review && (
+							<>
+								<div>{a?.instruction}</div>
+								{a?.summary && <p>{a.summary}</p>}
+								{step.qc && (
+									<div>
+										QC · {t("status", step.qc.verdict)} · {step.qc.runId}
+										<br />
+										<code>{step.qc.headSha}</code>
+									</div>
+								)}
+							</>
+						)}
+					</div>
+				</ConfirmSheet>
+			)}
+		</>
+	);
+}
+
+function Live({ run, info, ja, sent }: { run: NodeRun; info: NodeInfo; ja: boolean; sent: Draft | undefined }) {
+	const { t } = useMessages(messages);
+	const events = info.activity
+		.filter(
+			(entry) =>
+				entry.runId === run.runId && entry.text !== "Assistant message committed" && entry.kind !== "agent_started",
+		)
+		.slice(-3);
+	return (
+		<div className={styles.chat}>
+			<div className={styles.label}>
+				<SmartToyIcon />
+				{t("status", run.seat)} · {run.model}
+			</div>
+			<div className={styles.muted}>{run.runId}</div>
+			{events.length > 0 || sent?.target === run.target ? (
+				<div className={styles.feed}>
+					{sent && sent.target === run.target && (
+						<Event entry={{ kind: sent.mode, text: sent.text, runId: run.runId }} />
+					)}
+					{events.map((entry, i) => (
+						<Event key={String(i) + entry.kind} entry={entry} />
+					))}
+				</div>
+			) : (
+				<span className={styles.muted}>
+					{ja ? "実行中です。まだメッセージはありません。" : "Running. No messages yet."}
+				</span>
+			)}
+		</div>
+	);
+}

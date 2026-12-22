@@ -1,136 +1,149 @@
-// The labels carry every dependency. Connecting lines are only an aid for nearby stages.
-import { Chip, Collapsible, Heading, KeyValue, Meter, Stack } from "@earendil-works/elanor-react";
-import { ExpandMoreIcon, useMessages, useNarrowViewport } from "@earendil-works/pi-roam/v1/web";
-import { Fragment, useMemo } from "react";
+// Lay out prerequisites first. Keep each level on its own row, including
+// wide parallel groups. A step always lists its inputs in accessible text.
+import { CheckIcon, ChevronRightIcon, LockIcon, TaskAltIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import styles from "./app.module.css";
 import { messages } from "./messages.ts";
 import type { Step } from "./wire.ts";
 
-/** Stable topological rows, with a finite fallback for a partial snapshot. */
-function levels(steps: readonly Step[], maxColumns: number) {
-	const completed = new Set<string>();
+function levels(steps: readonly Step[]) {
+	const byId = new Map(steps.map((s) => [s.id, s]));
+	const seen = new Set<string>();
+	const rows: Step[][] = [];
 	let rest = steps;
-	const layers: Step[][] = [];
 	while (rest.length) {
-		const row = rest.filter((step) => step.dependsOn.every((id) => completed.has(id)));
-		if (!row.length) return [...layers, ...rest.map((step) => [step])];
-		for (let i = 0; i < row.length; i += maxColumns) layers.push(row.slice(i, i + maxColumns));
-		for (const step of row) completed.add(step.id);
-		rest = rest.filter((step) => !completed.has(step.id));
+		const row = rest.filter((s) => s.dependsOn.every((id) => seen.has(id) || !byId.has(id)));
+		if (!row.length) return [...rows, [...rest]];
+		rows.push(row);
+		for (const s of row) seen.add(s.id);
+		rest = rest.filter((s) => !seen.has(s.id));
 	}
-	return layers;
+	return rows;
 }
 
-function Connections({ above, row }: { above: readonly Step[]; row: readonly Step[] }) {
-	return (
-		<svg className={styles.edges} aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
-			{row.flatMap((step, i) =>
-				above.map((parent, j) => {
-					if (!step.dependsOn.includes(parent.id)) return null;
-					const x = (100 * (j + 0.5)) / above.length;
-					const y = (100 * (i + 0.5)) / row.length;
-					return (
-						<path
-							key={JSON.stringify([parent.id, step.id])}
-							d={`M${x} 0 C${x} 60 ${y} 40 ${y} 100`}
-							vectorEffect="non-scaling-stroke"
-						/>
-					);
-				}),
-			)}
-		</svg>
-	);
-}
-
-function Node({ step }: { step: Step }) {
+function Node({ step, selected, open, index }: { step: Step; selected: boolean; open: () => void; index: number }) {
 	const { t } = useMessages(messages);
-	const { id, title, status, qc, attempts, qcRounds, role, description, dependsOn } = step;
-	const tone = ["passed", "integrated", "done"].includes(status)
-		? "positive"
-		: ["held", "needs_human", "waiting"].includes(status)
-			? "warning"
-			: "neutral";
+	const done = ["passed", "integrated", "done"].includes(step.status);
 	return (
-		<Collapsible.Root className={styles.step} data-mm-step={id} data-status={status}>
-			<Collapsible.Trigger className={styles.open}>
+		<div data-mm-step={step.id} data-status={step.status} className={styles.step}>
+			<button type="button" aria-pressed={selected} onClick={open} className={styles.open}>
 				<span className={styles.line}>
-					<Chip.Root semantic={tone} variant="soft">
-						<Chip.Label>{t("status", status)}</Chip.Label>
-					</Chip.Root>
-					<ExpandMoreIcon />
+					<span className={styles.badge}>
+						{done ? <TaskAltIcon /> : step.status === "blocked" ? <LockIcon /> : <span className={styles.dot} />}
+						{t("status", step.status)}
+					</span>
+					<span className={styles.ordinal}>{String(index + 1).padStart(2, "0")}</span>
 				</span>
-				<strong>{title}</strong>
-				<bdi className={styles.caption}>{id}</bdi>
-				{dependsOn.length > 0 && (
-					<span className={styles.caption}>
-						{t("needs")} · <bdi>{dependsOn.join(", ")}</bdi>
+				<strong>{step.title}</strong>
+				<span className={styles.line}>
+					<span className={styles.meta}>
+						{t("status", step.role)}
+						{step.qc && <> · QC {step.qc.verdict === "pass" ? <CheckIcon /> : t("status", step.qc.verdict)}</>}
+					</span>
+					<ChevronRightIcon />
+				</span>
+				{step.dependsOn.length > 0 && (
+					<span className={styles.accessible}>
+						{t("needs")} · {step.dependsOn.join(", ")}
 					</span>
 				)}
-			</Collapsible.Trigger>
-			<Collapsible.Panel className={styles.panel}>
-				<Stack align="stretch" gap="small" className={styles.copy}>
-					{description && <div className={styles.description}>{description}</div>}
-					<KeyValue.Grid className={styles.details}>
-						<KeyValue.Key>{t("role")}</KeyValue.Key>
-						<KeyValue.Value>{t("status", role)}</KeyValue.Value>
-						<KeyValue.Key>{t("attempts")}</KeyValue.Key>
-						<KeyValue.Value>{attempts}</KeyValue.Value>
-						<KeyValue.Key>{t("qcRounds")}</KeyValue.Key>
-						<KeyValue.Value>{qcRounds}</KeyValue.Value>
-						{qc && (
-							<>
-								<KeyValue.Key>{t("lastQc")}</KeyValue.Key>
-								<KeyValue.Value>{t("status", qc.verdict)}</KeyValue.Value>
-								<KeyValue.Key>{t("qcRun")}</KeyValue.Key>
-								<KeyValue.Value>{qc.runId}</KeyValue.Value>
-								<KeyValue.Key>{t("commit")}</KeyValue.Key>
-								<KeyValue.Value>{qc.headSha}</KeyValue.Value>
-							</>
-						)}
-					</KeyValue.Grid>
-				</Stack>
-			</Collapsible.Panel>
-		</Collapsible.Root>
+			</button>
+		</div>
 	);
 }
 
-/** A screen reader can traverse the same order and open each step's evidence. */
-export function Dependencies({ steps }: { steps: readonly Step[] }) {
+type Edge = { key: string; d: string; active: boolean };
+
+// Grid items stretch to the same top within each visual row. A wide level can
+// wrap across several rows, so route edges around those extra rows too.
+function connections(board: HTMLElement, rows: Step[][], selected?: string) {
+	const box = board.getBoundingClientRect();
+	const positions = new Map<string, { x: number; top: number; bottom: number; row: number }>();
+	const rowTops = new Map<number, number>();
+	for (const node of board.querySelectorAll<HTMLElement>("[data-mm-step]")) {
+		const id = node.dataset.mmStep;
+		if (!id) continue;
+		const r = node.getBoundingClientRect();
+		const row = rowTops.get(r.top) ?? rowTops.size;
+		rowTops.set(r.top, row);
+		positions.set(id, {
+			x: r.left - box.left + r.width / 2,
+			top: r.top - box.top,
+			bottom: r.bottom - box.top,
+			row,
+		});
+	}
+	const lines: Edge[] = [];
+	for (const step of rows.flat()) {
+		const end = positions.get(step.id);
+		if (!end) continue;
+		for (const id of step.dependsOn) {
+			const start = positions.get(id);
+			if (!start || start.bottom >= end.top) continue;
+			const a = start.x,
+				b = start.bottom,
+				x = end.x,
+				y = end.top;
+			const middle = (b + y) / 2;
+			const lane = a + x < box.width ? 8 : box.width - 8;
+			const d =
+				end.row === start.row + 1
+					? `M ${a} ${b} C ${a} ${middle} ${x} ${middle} ${x} ${y}`
+					: `M ${a} ${b} v 5 H ${lane} V ${y - 5} H ${x} V ${y}`;
+			lines.push({ key: JSON.stringify([id, step.id]), d, active: selected === id || selected === step.id });
+		}
+	}
+	return lines;
+}
+
+export function Dependencies({
+	steps,
+	selected,
+	onOpen,
+}: {
+	steps: readonly Step[];
+	selected?: string | undefined;
+	onOpen: (step: Step) => void;
+}) {
 	const { t } = useMessages(messages);
-	const narrow = useNarrowViewport();
-	const layers = useMemo(() => levels(steps, narrow ? 2 : 3), [steps, narrow]);
-	const passed = steps.filter((step) => step.qc?.verdict === "pass").length;
-	const running = steps.filter((step) => step.status === "running").length;
+	const rows = useMemo(() => levels(steps), [steps]);
+	const order = rows.flat();
+	const board = useRef<HTMLDivElement>(null);
+	const [paths, draw] = useState<Edge[]>([]);
+	useLayoutEffect(() => {
+		const node = board.current;
+		if (!node) return;
+		const update = () => draw(connections(node, rows, selected));
+		update();
+		if (typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(update);
+		observer.observe(node);
+		for (const step of node.querySelectorAll("[data-mm-step]")) observer.observe(step);
+		return () => observer.disconnect();
+	}, [rows, selected]);
 	return (
-		<Stack align="stretch" gap="medium" className={styles.graph}>
-			<Stack direction="row" align="center" gap="auto" wrap="wrap">
-				<Heading level={3} size={4}>
-					{t("graph")}
-				</Heading>
-				<span className={styles.caption}>{t("runningCount", running)}</span>
-			</Stack>
-			{steps.length > 0 ? (
-				<Meter.Root value={passed} max={steps.length}>
-					<Meter.Label>{t("passedCount", passed, steps.length)}</Meter.Label>
-					<Meter.Track>
-						<Meter.Indicator />
-					</Meter.Track>
-				</Meter.Root>
-			) : (
-				<span>{t("noTasks")}</span>
-			)}
-			<div>
-				{layers.map((row, index) => (
-					<Fragment key={row[0].id}>
-						{index > 0 && <Connections above={layers[index - 1]} row={row} />}
-						<div className={styles.stage}>
-							{row.map((step) => (
-								<Node key={step.id} step={step} />
-							))}
-						</div>
-					</Fragment>
+		<section className={styles.graph} aria-label={t("graph")}>
+			<div ref={board} className={styles.board}>
+				<svg className={styles.edges} aria-hidden="true" width="100%" height="100%">
+					{paths.map((p) => (
+						<path key={p.key} d={p.d} data-active={p.active} />
+					))}
+				</svg>
+				{rows.map((row) => (
+					<div key={row[0].id} className={styles.stage} data-width={Math.min(3, row.length)}>
+						{row.map((step) => (
+							<Node
+								key={step.id}
+								step={step}
+								selected={step.id === selected}
+								index={order.indexOf(step)}
+								open={() => onOpen(step)}
+							/>
+						))}
+					</div>
 				))}
+				{!steps.length && <span>{t("noTasks")}</span>}
 			</div>
-		</Stack>
+		</section>
 	);
 }

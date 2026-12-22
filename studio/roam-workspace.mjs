@@ -23,6 +23,8 @@ export function ownerOperations(engine, instance, notify) {
       switch (op) {
         case "goal.submit": case "goal.context": case "goal.status": case "goal.start":
           result = await goals.invoke(op, input); break;
+        case "node.info": case "node.act":
+          result = await engine.node(op, input); break;
         case "dag.info": case "dag.preview": case "dag.apply":
           result = await dagOperation(engine, op, input); break;
         case "roles.list": case "roles.check": case "roles.save":

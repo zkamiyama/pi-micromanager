@@ -14,7 +14,7 @@ import { assertWorkspaceBoundary } from "../dist/security/workspace-boundary.js"
 import { AgentRegistry } from "../dist/runtime/registry.js";
 import { isDurableSession } from "../dist/runtime/durable-runner.js";
 import { managedWorkspaceId } from "../dist/automation/workspace-discovery.js";
-import { gitValue } from "../dist/automation/git.js";
+import { git, gitValue } from "../dist/automation/git.js";
 import { AutopilotLedger, automationScope } from "../dist/automation/ledger.js";
 
 const digest = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
@@ -218,7 +218,7 @@ export async function localHost(
       usage(workflowId) {
         return executionUsage(dataDirectory, id, main.id, workflowId);
       },
-      async inspect(workflowId, taskId) {
+      async inspect(workflowId, taskId, { taskReports = false } = {}) {
         const workflow = await request("get", workflowId);
         if (!Object.hasOwn(workflow.tasks, taskId)) throw Error("Unknown task");
         const status = await request("auto.status", { workflowId });
@@ -276,7 +276,9 @@ export async function localHost(
                         ledger.qualityReceipt(b, "verification") ?? "null",
                       )
                     : null,
-                report: report?.kind === "qc" ? report : undefined,
+                report: report?.kind === "qc" || (taskReports && report?.kind === "task" &&
+                  b.phase === "sealed" && b.evidenceRef && evidence?.ref === b.evidenceRef &&
+                  prepared?.details === evidence.text) ? report : undefined,
                 evidence:
                   evidence?.ref === b.evidenceRef ? evidence : undefined,
                 action: prepared?.action,
@@ -287,7 +289,7 @@ export async function localHost(
           ledger.close();
         }
       },
-      async diff(workflowId, runId) {
+      async diff(workflowId, runId, namesOnly = false) {
         const wf = await request("get", workflowId);
         // The project activity feed is capped and may omit earlier reviews.
         const agents = new AgentRegistry(join(dataDirectory, "agents.sqlite"));
@@ -337,6 +339,14 @@ export async function localHost(
           await lookup({ projectId: id, workspaceId: run.workspaceId })
         ).workspace;
         if (ws.isMain) throw Error("No isolated worktree");
+        // Roam needs paths from this exact sealed QC commit, never raw patches.
+        if (namesOnly) {
+          const files = await git(safe, ws.path, [
+            "show", "--no-ext-diff", "--no-textconv", "--format=", "--name-only", "-z", sha, "--",
+          ]);
+          if (files.exitCode !== 0) throw Error("QC files unavailable");
+          return files.stdout.split("\0").filter(Boolean);
+        }
         return (
           await gitValue(safe, ws.path, [
             "show",

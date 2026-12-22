@@ -1,3 +1,15 @@
+## [Unreleased]
+
+### Added
+
+- Open a goal sheet directly over Coding using the branching arrow beside Send or below an answer.
+- Select a DAG step to see activity, changed filenames and QC history. Guide a running agent now or on its next turn, or stop the selected run.
+- Request an investigation at QC, cancel a pending hold and review findings before deciding how to continue.
+
+### Changed
+
+- Overview, model settings and Home memory use Roam lists, pickers and sheets. The DAG opens beside step details on desktop and behind a sheet on phones.
+
 ## [1.2.1]
 
 ### Fixed

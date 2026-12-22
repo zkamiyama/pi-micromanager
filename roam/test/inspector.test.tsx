@@ -1,0 +1,214 @@
+// The model response is irrelevant here. Bind each owner decision to a fresh
+// view of one node and observe exactly what crosses the Roam boundary.
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, it } from "node:test";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
+import { waitFor, within } from "@testing-library/dom";
+import { Inspector } from "../inspector.tsx";
+import type { NodeInfo, NodeRequest } from "../node-api.ts";
+import web from "../web.tsx";
+import type { Flow } from "../wire.ts";
+import type { WorkspaceCall } from "../workspace-api.ts";
+
+const flow: Flow = {
+	id: "build",
+	project: "alpha",
+	title: "Prepare invoices",
+	revision: 2,
+	generation: 4,
+	scheduling: "running",
+	canPause: true,
+	canResume: false,
+	approvals: [],
+	steps: [
+		{
+			id: "step-1",
+			title: "Read invoice",
+			role: "implementer",
+			status: "running",
+			attempts: 1,
+			qcRounds: 0,
+			dependsOn: [],
+		},
+	],
+};
+const run = { runId: "impl-1", model: "faux-1", seat: "implementer", phase: "running", target: "token1" };
+let page: PageStandIns;
+let info: NodeInfo;
+let requests: NodeRequest[];
+let lost: boolean;
+let refresh: Promise<NodeInfo> | undefined;
+const call = (async (op: string, i: NodeRequest) => {
+	if (op === "node.info") return refresh ?? info;
+	assert.equal(op, "node.act");
+	requests.push(i);
+	if (lost) throw Error("Disconnected");
+	return { requestId: i.requestId, status: "accepted" };
+}) as WorkspaceCall;
+function show(revision = 2) {
+	page.render(
+		<Inspector flow={{ ...flow, revision }} instance="owner" step={flow.steps[0]} call={call} close={() => {}} />,
+	);
+}
+const button = (name: string) => page.screen.findByRole("button", { name });
+const click = async (name: string) => page.user.click(await button(name));
+beforeEach(async () => {
+	info = {
+		description: "Check input",
+		criteria: ["Preserve totals"],
+		qcBudget: 3,
+		activity: [],
+		runs: [run],
+		actions: ["steer", "followUp", "abort", "investigate"],
+	};
+	requests = [];
+	lost = false;
+	refresh = undefined;
+	page = await pageStandIns(
+		{
+			builtIns: ["things", "transcript", "mentions", "preferences"],
+			facets: [{ name: "micromanager.studio", facet: web }],
+		},
+		context,
+	);
+});
+afterEach(async () => await page.close(context));
+it("keeps keyboard focus across a parallel step update without enabling stale actions", async () => {
+	show();
+	const input = await page.screen.findByRole("textbox");
+	await page.user.type(input, "請求額");
+	const check = Promise.withResolvers<NodeInfo>();
+	refresh = check.promise;
+	show(3);
+	await page.screen.findByText("Checking step…");
+	assert.ok(document.activeElement === input);
+	assert.ok(((await button("Send instruction")) as HTMLButtonElement).disabled);
+	await page.user.keyboard("を確認");
+	check.resolve(info);
+	await waitFor(() =>
+		assert.ok(!(page.screen.getByRole("button", { name: "Send instruction" }) as HTMLButtonElement).disabled),
+	);
+	assert.ok(document.activeElement === input);
+	assert.equal((input as HTMLTextAreaElement).value, "請求額を確認");
+	assert.equal(requests.length, 0);
+});
+it("sends a follow-up once to this session, even if the transport loses the receipt", async () => {
+	lost = true;
+	show();
+	const input = await page.screen.findByRole("textbox");
+	await page.user.type(input, "Keep leading zeroes");
+	await click("Next turn");
+	await click("Send instruction");
+	await page.screen.findByText(/Delivery is uncertain/);
+	assert.equal(requests.length, 1);
+	assert.deepEqual(requests[0], {
+		requestId: requests[0].requestId,
+		action: "followUp",
+		text: "Keep leading zeroes",
+		target: "token1",
+		taskId: "step-1",
+		project: "alpha",
+		workflowId: "build",
+		revision: 2,
+		generation: 4,
+	});
+	assert.equal(((await button("Send instruction")) as HTMLButtonElement).disabled, true);
+	show(3);
+	await page.screen.findByDisplayValue("Keep leading zeroes");
+	assert.equal(requests.length, 1);
+	await click("I checked the history");
+	lost = false;
+	await click("Send instruction");
+	assert.equal(requests.length, 2);
+	assert.equal(requests[1].requestId, requests[0].requestId);
+	assert.equal(requests[1].revision, 3);
+	await page.user.type(await page.screen.findByRole("textbox"), "Use currency code");
+	await click("Send instruction");
+	assert.notEqual(requests[2].requestId, requests[0].requestId);
+});
+it("does not move a draft or an abort confirmation to a new run", async () => {
+	show();
+	await page.user.type(await page.screen.findByRole("textbox"), "Keep the draft");
+	await click("Stop this run");
+	await page.screen.findByRole("dialog");
+	info = { ...info, runs: [{ ...run, runId: "impl-2", target: "token2" }] };
+	show(3);
+	await waitFor(() => assert.ok(!page.screen.queryByRole("dialog")));
+	const warning = await page.screen.findByRole("alert");
+	within(warning).getByText("Keep the draft");
+	assert.ok(!page.screen.queryByRole("textbox"));
+	await click("Discard draft and refresh");
+	assert.equal(((await page.screen.findByRole("textbox")) as HTMLTextAreaElement).value, "");
+	assert.equal(requests.length, 0);
+});
+it("requires an explicit target when two sessions share a step", async () => {
+	info = { ...info, runs: [run, { ...run, seat: "planner", target: "token2", runId: "plan-2" }] };
+	show();
+	await page.screen.findByText("Select a run");
+	assert.ok(!page.screen.queryByRole("textbox"));
+	assert.equal(document.querySelector("[data-mm-node=abort]"), null);
+	assert.equal(requests.length, 0);
+});
+it("reserves the QC barrier only on confirmation and shows the resulting investigation", async () => {
+	show();
+	await click("Hold after next QC");
+	await page.user.type(await page.screen.findByRole("textbox", { name: "Investigation brief" }), "Check VAT");
+	await click("Review investigation");
+	const dialog = within(await page.screen.findByRole("dialog"));
+	dialog.getByText("Check VAT");
+	assert.equal(requests.length, 0);
+	await page.user.click(dialog.getByRole("button", { name: "Hold after next QC" }));
+	assert.equal(requests.length, 1);
+	assert.equal(requests[0].action, "investigate");
+	info = {
+		...info,
+		runs: [],
+		actions: ["cancel"],
+		amendment: { id: "a", status: "armed", instruction: "Check VAT", rationale: "Verify rounding", summary: "" },
+	};
+	show(3);
+	await page.screen.findByText("Verify rounding");
+	await click("Cancel investigation");
+	const cancel = within(await page.screen.findByRole("dialog"));
+	await page.user.click(cancel.getByRole("button", { name: "Cancel investigation" }));
+	assert.equal(requests[1].action, "cancel");
+	assert.equal(requests[1].amendmentId, "a");
+});
+it("only offers decisions authorized for this reviewed QC, with evidence and files", async () => {
+	info = {
+		...info,
+		runs: [
+			{
+				...run,
+				target: undefined,
+				runId: "qc-1",
+				seat: "qc",
+				phase: "sealed",
+				verdict: "pass",
+				summary: "File reviewed",
+				files: ["bill.ts"],
+			},
+		],
+		actions: ["accept_pass"],
+		amendment: {
+			id: "a",
+			status: "activated",
+			instruction: "Check VAT",
+			rationale: "Verify rounding",
+			summary: "Rounding is correct",
+		},
+	};
+	show();
+	await page.screen.findByText("Rounding is correct");
+	assert.equal(page.screen.queryByRole("button", { name: "Approve rework" }), null);
+	assert.ok(!page.screen.queryByRole("textbox"));
+	await page.user.click(page.screen.getByText(/QC · faux-1/));
+	page.screen.getByText("bill.ts");
+	await click("Accept QC pass");
+	const dialog = within(await page.screen.findByRole("dialog"));
+	await page.user.click(dialog.getByRole("button", { name: "Accept QC pass" }));
+	assert.equal(requests.length, 1);
+	assert.equal(requests[0].action, "accept_pass");
+	assert.equal(requests[0].amendmentId, "a");
+});

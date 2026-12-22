@@ -1,3 +1,4 @@
+import { nodeOperations } from "./roam-node.mjs";
 import { commandTarget } from "./command-target.mjs";
 import { readProjectMedia } from "./project-media.mjs";
 import { homeSessionId, inHomeSession, reviewedHints, usesHomeTranscript } from "./home-session.mjs";
@@ -1109,6 +1110,8 @@ export async function workspace(config, notify, planner, record) {
       return execute(op, input);
     },
     close,
+    // Kept off the generic HTTP execute route. Only the owner socket can invoke it.
+    node: nodeOperations(hosts, home, isStarting, notify),
     recordReviewed: batches.recordReviewed,
     projectMedia: (project, path) => readProjectMedia(hosts.has(project) && roots.get(project), path),
     diagnosticProjects: () => [...hosts.keys()],

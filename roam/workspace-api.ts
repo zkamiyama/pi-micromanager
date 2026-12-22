@@ -2,6 +2,7 @@
 import { lit, obj, oneOf, type Static, str, union } from "@earendil-works/pi-roam/v1";
 import type { DagApi } from "./dag-api.ts";
 import type { KnowledgeApi } from "./knowledge-api.ts";
+import type { NodeApi } from "./node-api.ts";
 import type { RolesApi } from "./roles-api.ts";
 
 export interface GoalContext {
@@ -44,7 +45,7 @@ interface GoalsApi {
 	"goal.status": [{ requestId: string }, Progress];
 	"goal.start": [{ requestId: string; ticket: string; steps: PlanStep[][] }, Progress];
 }
-export type WorkspaceApi = GoalsApi & KnowledgeApi & RolesApi & DagApi;
+export type WorkspaceApi = GoalsApi & KnowledgeApi & RolesApi & DagApi & NodeApi;
 export type WorkspaceCall = <K extends keyof WorkspaceApi>(
 	op: K,
 	input: WorkspaceApi[K][0],
@@ -64,6 +65,8 @@ export const Work = obj({
 		"dag.info",
 		"dag.preview",
 		"dag.apply",
+		"node.info",
+		"node.act",
 		"roles.list",
 		"roles.check",
 		"roles.save",

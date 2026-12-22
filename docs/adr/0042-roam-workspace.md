@@ -9,6 +9,16 @@
 - One app provides a cross-project overview and a selected DAG. A page hold follows an outstanding launch while the person uses another app. It presents in-page notifications on an open Roam page. It does not send an external notification.
 - The workspace configuration defines the available model identities. Roam only saves role indexes through Studio's revision checks. The server keeps provider credentials, account sign-in, private policy and test commands.
 
+### Step controls
+
+The composer contributes a control next to Send. Roam owns the attachment picker, sheet navigation and answer actions. The owner can launch a goal over Coding without switching apps. Selecting a DAG step opens a side panel on desktop or a Roam sheet on a narrow screen.
+
+Workspace API version 3 adds `node.info` and `node.act` for owners of a multi-project host, including workspaces with one configured project. The selected step can expose 24 recent runs, 40 activity entries from the latest four runs and 40 filenames from a sealed QC commit. The response excludes raw patches, session IDs, private prompts and tool payloads.
+
+The host checks the workflow revision and scheduling generation again on each action. A live command binds to one run, session and model through an opaque target. A changed target invalidates the draft. An explicit retry of the same instruction after an uncertain response reuses the request ID. A reconnect never submits a command.
+
+Investigation requests use the workflow transition checks. Home supplies the available decisions. For decisions that depend on a synthesis, Studio checks the sealed report against the evidence for the same run and supplies its full summary. If the required text cannot be shown, the action is unavailable.
+
 ### New goal and chat
 
 As of 1.2.1, Studio marks every Roam goal submission as a planning request. The host sets the intent separately from the original text and includes it in the durable request claim. A separate Home model summarizes context for Planner. Only regular Home chat asks it whether to delegate. The planner proposes a fresh DAG within the reviewed scope. An empty proposal leaves the draft available and starts no work.

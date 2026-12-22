@@ -1,0 +1,199 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { AgentRegistry } from "../dist/runtime/registry.js";
+import { AutopilotLedger } from "../dist/automation/ledger.js";
+import { WorkflowStore } from "../dist/core/store.js";
+import { digest } from "../dist/automation/quality.js";
+import { internalRunId } from "../dist/core/identifiers.js";
+import { nodeOperations } from "../studio/roam-node.mjs";
+import { fixture, step } from "./helpers/roam-node.mjs";
+
+test("Only the selected future implementation can reserve a QC investigation across a Studio restart", async (t) => {
+  const x = await fixture(t);
+  const previous = await x.target();
+  await x.pause();
+  const at = await x.target();
+  const request = { action: "investigate", text: "Check tabs on a blank line" };
+  assert.equal((await x.act(previous, request)).status, "stale");
+  assert.equal((await x.act({ ...at, taskId: "absent" }, request)).status, "stale");
+  assert.equal((await x.act(at, { ...request, text: "Bearer abc" })).status, "withheld");
+  const info = await x.info(at);
+  assert.deepEqual(info.actions, ["investigate"]);
+  assert.deepEqual(info.criteria.slice(0, 2), step.criteria);
+  assert.deepEqual(info.runs, []);
+  assert.equal((await x.act({ ...at, taskId: "step-2" }, request)).status, "stale");
+  for (const patch of [
+    { workflowId: "other" }, { project: "other" }, { action: "start" },
+    { commandId: "bypass" }, { target: "bogus" }, { sessionId: "other" },
+    { text: "  " }, { text: "a".repeat(4001) }, { requestId: "bad" },
+  ]) assert.equal((await x.rpc("node.act", { ...at, requestId: randomUUID(), ...request, ...patch })).ok, false);
+  await assert.rejects(x.engine.execute("node.act", { ...at, requestId: randomUUID(), ...request }));
+  assert.equal((await x.act(at, request)).status, "accepted");
+  assert.equal((await x.act(at, request)).status, "stale");
+  await x.restart();
+  const scope2 = await x.target();
+  const saved = await x.info(scope2);
+  assert.equal(saved.amendment.status, "planning");
+  assert.equal(saved.amendment.instruction, request.text);
+  assert.deepEqual(saved.actions, ["cancel"]);
+  const cancel = { action: "cancel", amendmentId: saved.amendment.id };
+  assert.equal((await x.act(scope2, { ...cancel, amendmentId: "another" })).status, "stale");
+  assert.equal((await x.act({ ...scope2, taskId: "step-2" }, cancel)).status, "stale");
+  assert.equal((await x.act(scope2, cancel)).status, "accepted");
+  assert.deepEqual((await x.info(await x.target())).actions, ["investigate"]);
+  assert.equal((await x.flow()).scheduling, "paused");
+});
+
+// Insert simulated, sealed model reports into an offline test workspace. The
+// workflow, Home report, Git lookup, release decision and CAS all run normally.
+const synthesisText = "Reviewed missing input. ".repeat(35) + "Check the final exception.";
+function held(x, verdict, proof) {
+  const db = (name) => join(x.state, name + ".sqlite");
+  const ledger = new AutopilotLedger(db("autopilot"));
+  const agents = new AgentRegistry(db("agents"));
+  const store = new WorkflowStore(db("workflows"));
+  try {
+    const [{ projectId, orchestraWorkspaceId, workflowId, config }] = ledger.list();
+    const ids = [projectId, orchestraWorkspaceId, workflowId];
+    const graph = () => store.get(...ids);
+    const act = (a, key = randomUUID()) => store.act(...ids, graph().revision, key, a);
+    const interventionId = graph().amendments[0].id;
+    const taskId = "step-1";
+    const root = join(x.state, "managed-worktrees");
+    const path = join(root, readdirSync(root)[0], workflowId, taskId);
+    const git = (...args) => execFileSync("git", args, { cwd: path, encoding: "utf8", stdio: "pipe" }).trim();
+    writeFileSync(join(path, "tsv.mjs"), "export const parse = s => s.split('\\t');\n");
+    git("add", "tsv.mjs");
+    git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "Add TSV");
+    const headSha = git("rev-parse", "HEAD");
+    const seal = (seat, kind, action) => {
+      const qc = seat === "qc";
+      const runId = qc ? action.runId : internalRunId("task", action.taskId, 1);
+      const p = { projectId, orchestraWorkspaceId, workflowId, runId, seat, kind,
+        workspaceId: qc ? config.workspaces[taskId] : orchestraWorkspaceId, taskId: action.taskId,
+        model: config.models[seat], prompt: "do not expose the system prompt", ...(qc && { headSha }) };
+      ledger.recordLaunch(p);
+      const r = { ...p, requestId: "auto:" + runId };
+      agents.reserve(r);
+      const b = agents.assign(r, "durable:" + digest(JSON.stringify([...ids, runId])));
+      agents.update(b, "running", p.model);
+      agents.record(b, { at: Date.now(), sequence: 1, kind: "message_completed", text: "Bearer private-text" });
+      agents.record(b, { at: Date.now(), sequence: 2, kind: "message_completed", text: "Verifying tabs" });
+      agents.update(b, "settled");
+      ledger.recordReport(b, qc ? { kind: "qc", runId, at: Date.now(), verdict, summary: "Tab review",
+        counterexample: "private diagnostic", checks: [{ id: 1, verdict, file: "tsv.mjs", line: 1, evidence: "Tab separator" }] }
+        : { kind: "task", runId, at: Date.now(), summary: synthesisText });
+      const details = "privateDiagnostic=do-not-copy";
+      ledger.prepareTransition(b, kind, action, details);
+      const receipt = ledger.sealEvidence(b, kind, details);
+      act(action, "auto:complete:" + runId);
+      agents.seal(projectId, orchestraWorkspaceId, b.sessionId, receipt.ref);
+    };
+    act({ type: "start", taskId });
+    act({ type: "implementation_finished", taskId, headSha, criteriaRevision: 0, testsPassed: true });
+    act({ type: "plan_intervention", interventionId, rationale: "Independent audit",
+      agents: [{ id: "audit", title: "Audit", role: "architect", model: "faux/faux-1" }] });
+    seal("qc", "qc", { type: "qc_finalized", taskId, runId: "qc-step-1-1", headSha, criteriaRevision: 0, attempt: 1, verdict });
+    const diagnosis = Object.values(graph().tasks).find((t) => t.spec.kind === "diagnosis").spec.id;
+    act({ type: "start", taskId: diagnosis });
+    act({ type: "complete", taskId: diagnosis });
+    const synthesis = graph().amendments[0].synthesisTaskId;
+    act({ type: "start", taskId: synthesis });
+    const complete = { type: "complete", taskId: synthesis };
+    if (proof) seal("planner", "synthesis", complete);
+    else act(complete);
+  } finally {
+    store.close();
+    agents.close();
+    ledger.close();
+  }
+}
+
+for (const [verdict, proof, action] of [
+  ["pass", true, "accept_pass"], ["fail", true, "rework"], ["pass", false, undefined],
+]) test("Roam checks a held " + verdict + " before " + (action ?? "withholding an unproved release"), async (t) => {
+  const x = await fixture(t);
+  await x.pause();
+  await x.act(await x.target(), { action: "investigate", text: "Review missing input" });
+  await x.restart(() => held(x, verdict, proof));
+  const at = await x.target();
+  const info = await x.info(at);
+  assert.deepEqual((await x.flow()).steps.slice(0, 2).map((s) => s.status), ["held", "blocked"]);
+  assert.equal(info.amendment.status, "activated");
+  assert.doesNotMatch(JSON.stringify(info), /private-text|privateDiagnostic|do-not-copy|system prompt|sessionId|durable:/);
+  assert.deepEqual(info.activity.map((a) => a.text), ["[withheld]", "Verifying tabs"]);
+  assert.equal(info.runs[0].verdict, verdict);
+  assert.equal(info.runs[0].checks[0].evidence, "Tab separator");
+  assert.deepEqual(info.runs[0].files, ["tsv.mjs"]);
+  const amendmentId = info.amendment.id;
+  const decide = (action) => x.act(at, { action, amendmentId });
+  assert.equal((await decide("cancel")).status, "stale");
+  if (verdict === "fail" || !proof) assert.equal((await decide("accept_pass")).status, "stale");
+  if (!proof) {
+    assert.equal((await decide("rework")).status, "stale");
+    return;
+  }
+  assert.equal(info.amendment.summary, synthesisText);
+  assert.ok(info.actions.includes(action));
+  assert.equal((await decide(action)).status, "accepted");
+  assert.equal((await decide(action)).status, "stale");
+  const f = await x.flow();
+  assert.equal(f.steps[0].status, action === "accept_pass" ? "passed" : "ready");
+  assert.equal(f.steps[0].qcRounds, 1);
+  assert.equal(f.scheduling, "paused");
+});
+
+test("An old session, different attempt, queued answer or lost receipt never silently redirects owner input", async () => {
+  const at = { project: "alpha", workflowId: "review", taskId: "root", revision: 1, generation: 2 };
+  const worker = { workflowId: "review", taskId: "root", sessionId: "old", runId: "impl-root-1",
+    phase: "running", seat: "implementer", requestId: "auto:worker", model: "writer", provider: "faux" };
+  const task = { spec: { id: "root", kind: "implementation", title: "Read invoices" },
+    status: "running", attempts: 1, qcRounds: 0 };
+  const workflow = { definition: { id: "review", title: "TSV", maxQcRounds: 3 }, revision: 1, tasks: { root: task },
+    amendments: [{ id: "extra", targetTaskId: "root", status: "planning", instruction: "Audit" }] };
+  const state = { workflow, auto: { generation: 2, enabled: true }, approvals: [] };
+  const planner = { ...worker, runId: "plan-extra", seat: "planner", sessionId: "planner" };
+  const sent = [];
+  let response;
+  const host = {
+    async request(op, input) {
+      if (op === "agents.list") return [planner, worker];
+      if (op === "auto.report.state") return state;
+      if (op === "agents.history") return [];
+      assert.equal(op, "agents.command");
+      sent.push(input);
+      return response;
+    },
+    async inspect() {
+      return { spec: task.spec, generation: 2, runs: [planner, worker].map(r => ({ ...r, id: r.runId })) };
+    },
+  };
+  const node = nodeOperations(new Map([["alpha", host]]), { present: () => ({ posts: [] }) }, () => false, () => {});
+  const info = await node("node.info", at);
+  assert.ok(info.runs.every(r => r.target));
+  assert.ok(info.actions.includes("cancel"));
+  workflow.amendments[0].instruction = "Bearer abc";
+  assert.ok(!(await node("node.info", at)).actions.includes("cancel"));
+  workflow.amendments[0].instruction = "Audit";
+  const request = { ...at, action: "steer", text: "Check tabs", target: info.runs[1].target, requestId: randomUUID() };
+  const send = () => node("node.act", request);
+  worker.sessionId = "replacement";
+  assert.equal((await send()).status, "stale");
+  worker.sessionId = "old";
+  task.attempts++;
+  assert.equal((await send()).status, "stale");
+  task.attempts--;
+  worker.inputState = "queued";
+  assert.equal((await send()).status, "stale");
+  delete worker.inputState;
+  assert.equal(sent.length, 0);
+  response = { status: "ok", requestId: "other" };
+  assert.equal((await send()).status, "unconfirmed");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].sessionId, "old");
+  assert.equal(sent[0].runId, worker.runId);
+});

@@ -10,13 +10,21 @@ import {
 	KeyValue,
 	Notice,
 	Stack,
+	Tabs,
 } from "@earendil-works/elanor-react";
 import {
+	AddIcon,
+	CallSplitIcon,
+	ChoiceRow,
 	ConfirmSheet,
+	EditIcon,
 	FolderIcon,
-	LayersIcon,
+	PickRow,
 	plugin,
+	RowHeading,
+	RowList,
 	useMessages,
+	useNarrowViewport,
 	usePageSlot,
 	usePopup,
 } from "@earendil-works/pi-roam/v1/web";
@@ -25,9 +33,10 @@ import styles from "./app.module.css";
 import { DagEditor } from "./dag.tsx";
 import { Dependencies } from "./dependencies.tsx";
 import { Goal } from "./goal.tsx";
+import { Inspector } from "./inspector.tsx";
 import { Knowledge } from "./knowledge.tsx";
 import type { Evidence } from "./knowledge-api.ts";
-import { activity, destination, selection, view } from "./launch.tsx";
+import { activity, attachment, destination, scope, selection, view } from "./launch.tsx";
 import { messages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
 import { Roles } from "./roles.tsx";
@@ -99,20 +108,18 @@ export function Dashboard({ status, snapshot, pending, send, call }: DashboardPr
 	const unavailable = status === "denied" || status === "loading" || snapshot === null;
 	return (
 		<div className={styles.dashboard} data-mm-dashboard={status}>
-			<Stack gap="large" align="stretch">
-				<Stack direction="row" align="center" gap="auto" wrap="wrap">
-					<Stack direction="row" gap="small" align="center">
-						<LayersIcon />
-						<Heading level={1} size={3}>
-							{t("appTitle")}
-						</Heading>
-					</Stack>
-					{!unavailable && (
-						<Chip.Root semantic={snapshot.mode === "demo" ? "warning" : "neutral"} variant="soft">
-							<Chip.Label>{snapshot.mode === "demo" ? t("simulation") : t(snapshot.mode)}</Chip.Label>
-						</Chip.Root>
-					)}
-				</Stack>
+			<Stack gap="medium" align="stretch" className={styles.frame}>
+				{(snapshot?.mode !== "workspace" || unavailable || !call) && (
+					<div className={styles.brand}>
+						<CallSplitIcon />
+						<strong>{t("appTitle")}</strong>
+						{!unavailable && (
+							<Chip.Root semantic={snapshot.mode === "demo" ? "warning" : "neutral"} variant="soft">
+								<Chip.Label>{snapshot.mode === "demo" ? t("simulation") : t(snapshot.mode)}</Chip.Label>
+							</Chip.Root>
+						)}
+					</div>
+				)}
 				{!unavailable && status === "ready" && call && snapshot.mode === "workspace" && snapshot.projects ? (
 					<Desk
 						key={snapshot.instance}
@@ -291,7 +298,18 @@ function Workflow({
 	const { id: workflowId, project, revision, generation, steps, approvals } = flow;
 	const [review, ask] = useState<Review>();
 	const [editing, edit] = useState(false);
+	const [selection, select] = useState<string>();
+	const chosen = steps.find((s) => s.id === selection);
+	const ja = t("locale") === "ja";
+	const passes = steps.filter((s) => s.qc?.verdict === "pass").length;
 	const [outcome, report] = usePageSlot(receipt, JSON.stringify([instance, project, workflowId]));
+	const running = steps.filter((s) => s.status === "running").length;
+	const closePanel = () => select(undefined);
+	useEffect(() => {
+		if (outcome !== "ok") return;
+		const timeout = setTimeout(() => report(undefined), 4000);
+		return () => clearTimeout(timeout);
+	}, [outcome, report]);
 	const submitting = useRef(false);
 	const available = connected && !demo;
 
@@ -338,53 +356,65 @@ function Workflow({
 	};
 	return (
 		<>
-			<Stack align="stretch" gap="small">
-				<Heading level={2} size={2} className={styles.copy}>
-					{flow.title}
-				</Heading>
-				<Stack direction="row" gap="auto" wrap="wrap" align="center">
-					<div className={styles.caption}>
-						<bdi className={styles.copy}>{workflowId}</bdi> · {t("revision", revision)}
+			<div className={styles.toolbar}>
+				<div className={styles.title}>
+					<Heading level={2} size={4} className={styles.copy}>
+						{flow.title}
+					</Heading>
+					<div className={styles.progress}>
+						<span title={workflowId}>{t("revision", revision)}</span>
+						<span>{t("passedCount", passes, steps.length)}</span>
+						{running > 0 && <span>{t("runningCount", running)}</span>}
+						{!demo && (
+							<span className={styles.badge} data-state={flow.scheduling}>
+								<span className={styles.dot} />
+								{t(flow.scheduling === "running" ? "active" : flow.scheduling)}
+							</span>
+						)}
 					</div>
-					{!demo && (
-						<Stack direction="row" gap="small" align="center" wrap="wrap">
-							<Chip.Root semantic={flow.scheduling === "paused" ? "warning" : "neutral"}>
-								<Chip.Label>{t(flow.scheduling === "running" ? "active" : flow.scheduling)}</Chip.Label>
-							</Chip.Root>
-							{flow.canPause && (
-								<Button
-									hierarchy="secondary"
-									disabled={!available || pending}
-									data-mm-action="pause"
-									onClick={() => prompt("pause")}
-								>
-									{t("pause")}
-								</Button>
-							)}
-							{flow.canResume && (
-								<Button
-									disabled={!available || pending}
-									data-mm-action="resume"
-									onClick={() => prompt("resume")}
-								>
-									{t("resume")}
-								</Button>
-							)}
-						</Stack>
+				</div>
+				<Stack direction="row" gap="small" align="center" wrap="wrap">
+					{!demo && flow.canPause && (
+						<Button
+							hierarchy="tertiary"
+							disabled={!available || pending}
+							data-mm-action="pause"
+							onClick={() => prompt("pause")}
+						>
+							{t("pause")}
+						</Button>
+					)}
+					{!demo && flow.canResume && (
+						<Button
+							hierarchy="tertiary"
+							disabled={!available || pending}
+							data-mm-action="resume"
+							onClick={() => prompt("resume")}
+						>
+							{t("resume")}
+						</Button>
+					)}
+					{call && generation !== null && !editing && (
+						<Button
+							hierarchy="tertiary"
+							iconStart={<EditIcon />}
+							data-mm-action="edit"
+							onClick={() => {
+								closePanel();
+								edit(true);
+							}}
+						>
+							{ja ? "DAG を編集" : "Edit DAG"}
+						</Button>
 					)}
 				</Stack>
-				{pending ? (
-					<output>{t("pending")}</output>
-				) : outcome === "ok" ? (
-					<output>{t("ok")}</output>
-				) : (
-					outcome && <Warning text={t(outcome)} />
-				)}
-			</Stack>
-			{call && generation !== null && !editing && (
-				<Button hierarchy="secondary" data-mm-action="edit" onClick={() => edit(true)}>
-					{t("locale") === "ja" ? "DAG を編集" : "Edit DAG"}
-				</Button>
+			</div>
+			{pending ? (
+				<output>{t("pending")}</output>
+			) : outcome === "ok" ? (
+				<output>{t("ok")}</output>
+			) : (
+				outcome && <Warning text={t(outcome)} />
 			)}
 			{editing && call && (
 				<DagEditor
@@ -395,53 +425,74 @@ function Workflow({
 					onClose={() => edit(false)}
 				/>
 			)}
-			<div className={styles.panes}>
-				{approvals.length > 0 && (
-					<Stack align="stretch" gap="medium" className={styles.requests}>
-						<Heading level={3} size={4}>
-							{t("approvals")} · {approvals.length}
-						</Heading>
-						{approvals.map((approval) => {
-							const step = steps.find((s) => s.id === approval.taskId);
-							const actionable =
-								!demo &&
-								step &&
-								approval.token &&
-								(approval.action === "git.commit" || integrationTarget(approval));
-							return (
-								<Card key={approval.id}>
-									<Stack gap="medium" align="stretch">
-										<Subject approval={approval} step={step} />
-										{actionable ? (
-											<Stack direction="row" gap="small" align="center" wrap="wrap">
-												<Button
-													disabled={!available || pending}
-													data-mm-action="approve"
-													onClick={() => prompt("approve", approval, step)}
-												>
-													{t("approve")}
-												</Button>
-												<Button
-													hierarchy="secondary"
-													semantic="negative"
-													disabled={!available || pending}
-													data-mm-action="decline"
-													onClick={() => prompt("decline", approval, step)}
-												>
-													{t("decline")}
-												</Button>
-											</Stack>
-										) : (
-											<div className={styles.caption}>{t("studioOnly")}</div>
-										)}
-									</Stack>
-								</Card>
-							);
-						})}
-					</Stack>
-				)}
-				<Dependencies steps={steps} />
-			</div>
+			{!editing && (
+				<>
+					{approvals.length > 0 && (
+						<Stack align="stretch" gap="medium" className={styles.requests}>
+							<Heading level={3} size={4}>
+								{t("approvals")} · {approvals.length}
+							</Heading>
+							{approvals.map((approval) => {
+								const step = steps.find((s) => s.id === approval.taskId);
+								const actionable =
+									!demo &&
+									step &&
+									approval.token &&
+									(approval.action === "git.commit" || integrationTarget(approval));
+								return (
+									<Card key={approval.id}>
+										<Stack gap="medium" align="stretch">
+											<Subject approval={approval} step={step} />
+											{actionable ? (
+												<Stack direction="row" gap="small" align="center" wrap="wrap">
+													<Button
+														disabled={!available || pending}
+														data-mm-action="approve"
+														onClick={() => prompt("approve", approval, step)}
+													>
+														{t("approve")}
+													</Button>
+													<Button
+														hierarchy="tertiary"
+														semantic="negative"
+														disabled={!available || pending}
+														data-mm-action="decline"
+														onClick={() => prompt("decline", approval, step)}
+													>
+														{t("decline")}
+													</Button>
+												</Stack>
+											) : (
+												<div className={styles.caption}>{t("studioOnly")}</div>
+											)}
+										</Stack>
+									</Card>
+								);
+							})}
+						</Stack>
+					)}
+					<div className={styles.panes}>
+						<Dependencies
+							steps={steps}
+							selected={chosen?.id}
+							onOpen={(step) => {
+								if (outcome === "ok") report(undefined);
+								select(step.id === selection ? undefined : step.id);
+							}}
+						/>
+						{chosen && (
+							<Inspector
+								key={chosen.id}
+								step={chosen}
+								flow={flow}
+								instance={instance}
+								call={available ? call : undefined}
+								close={closePanel}
+							/>
+						)}
+					</div>
+				</>
+			)}
 			{review && current && (
 				<ConfirmSheet
 					act={t(review.command.action)}
@@ -476,10 +527,6 @@ function Workflow({
 	);
 }
 
-const scope = plugin(mmPlugin.name).pageSlot<string | undefined>("project", { initial: undefined });
-const attachment = plugin(mmPlugin.name).pageSlot<
-	{ project: string; query: string; count: number; evidenceDigest: string; routing: string } | undefined
->("evidence", { initial: undefined });
 function Desk({
 	snapshot,
 	projects,
@@ -506,12 +553,13 @@ function Desk({
 		if (tab === "dag" && current && section !== "dag") setId(current.project);
 		go(section);
 	};
+	const narrow = useNarrowViewport();
 	const views = [
-		["overview", ja ? "全案件" : "Overview"],
+		["overview", ja ? "全案件" : narrow ? "All" : "Overview"],
 		["dag", "DAG"],
-		["goal", ja ? "新しい目標" : "New goal"],
+		["goal", narrow ? (ja ? "目標" : "Goal") : ja ? "新しい目標" : "New goal"],
 		["models", ja ? "モデル" : "Models"],
-		["memory", ja ? "記憶と検索" : "Memory & search"],
+		["memory", narrow ? (ja ? "記憶" : "Memory") : ja ? "記憶と検索" : "Memory & search"],
 	] as const;
 	const approvals = flows.reduce((total, f) => total + f.approvals.length, 0);
 	const running = flows.filter((f) => f.steps.some((s) => s.status === "running")).length;
@@ -522,44 +570,66 @@ function Desk({
 	}
 	return (
 		<>
-			<Stack direction="row" gap="small" wrap="wrap">
-				{views.map(([key, label]) => (
-					<Button
-						key={key}
-						data-mm-view={key}
-						aria-pressed={tab === key}
-						hierarchy={tab === key ? "primary" : "secondary"}
-						onClick={() => open(key)}
-					>
-						{label}
-					</Button>
-				))}
-			</Stack>
+			<div className={styles.bar}>
+				<div className={styles.brand}>
+					<CallSplitIcon />
+					<strong>{t("appTitle")}</strong>
+				</div>
+				<Tabs.Root
+					value={tab}
+					onValueChange={(key) => {
+						const match = views.find(([k]) => k === key);
+						if (match) open(match[0]);
+					}}
+					className={styles.navigation}
+				>
+					<Tabs.List aria-label={t("appTitle")}>
+						{views.map(([key, label]) => (
+							<Tabs.Tab key={key} data-mm-view={key} value={key}>
+								{key === "goal" && <AddIcon />}
+								{label}
+							</Tabs.Tab>
+						))}
+						<Tabs.Indicator />
+					</Tabs.List>
+				</Tabs.Root>
+			</div>
 			{snapshot.truncated && <Warning text={t("limited")} />}
 			{tab === "overview" && (
-				<>
-					<Heading level={2} size={4}>
+				<div className={styles.content}>
+					<RowHeading>
 						{ja ? "ワークフロー" : "Workflows"} · {flows.length}
-					</Heading>
-					<div className={styles.caption}>
+					</RowHeading>
+					<p className={styles.caption}>
 						{ja ? "承認待ち" : "Approvals"} {approvals}　{ja ? "確認が必要" : "Needs input"} {held}　
 						{ja ? "実行中" : "Running"} {running}
-					</div>
-					{flows.map((f) => (
-						<Button key={keyOf(f)} hierarchy="secondary" data-mm-flow={f.id} onClick={() => show(f)}>
-							<span className={styles.summary}>
-								<bdi>
-									{f.project} · {f.title}
-								</bdi>
-								<span className={styles.caption}>
-									{f.approvals.length ? `${ja ? "承認待ち" : "Approvals"} ${f.approvals.length} · ` : ""}
-									{t(f.scheduling === "running" ? "active" : f.scheduling)} · QC{" "}
-									{f.steps.filter((s) => s.qc?.verdict === "pass").length}/{f.steps.length}
-								</span>
-							</span>
-						</Button>
-					))}
-				</>
+					</p>
+					{flows.length > 0 && (
+						<RowList>
+							{flows.map((f) => (
+								<ChoiceRow
+									key={keyOf(f)}
+									data={{ "data-mm-flow": f.id }}
+									Icon={CallSplitIcon}
+									name={f.title}
+									description={
+										f.project +
+										" · " +
+										(f.approvals.length
+											? (ja ? "承認待ち " : "Approvals ") + f.approvals.length
+											: t(f.scheduling === "running" ? "active" : f.scheduling))
+									}
+									end={
+										<span className={styles.caption}>
+											QC {f.steps.filter((s) => s.qc?.verdict === "pass").length}/{f.steps.length}
+										</span>
+									}
+									onChoose={() => show(f)}
+								/>
+							))}
+						</RowList>
+					)}
+				</div>
 			)}
 			{(tab === "overview" || tab === "dag") && flows.length === 0 && (
 				<Stack gap="small" align="start">
@@ -573,31 +643,33 @@ function Desk({
 			)}
 			{tab === "dag" && flows.length > 0 && <Workspace snapshot={snapshot} call={call} {...actions} />}
 			{tab !== "dag" && tab !== "overview" && (
-				<>
+				<div className={styles.content}>
 					{(tab !== "goal" || !activeGoal) && (
 						<div data-mm-scope={project}>
-							<Picker
-								label={t("project")}
-								selected={project}
-								pick={(p) => {
-									attach(undefined);
-									setId(p);
-								}}
-								options={[
-									{
-										value: "",
-										label:
-											tab === "models"
-												? ja
-													? "ワークスペースの既定値"
-													: "Workspace defaults"
-												: ja
-													? "全案件"
-													: "All projects",
-									},
-									...projects.map((p) => ({ value: p, label: p })),
-								]}
-							/>
+							<RowList>
+								<PickRow
+									label={t("project")}
+									value={project}
+									onPick={(p) => {
+										attach(undefined);
+										setId(p);
+									}}
+									options={[
+										{
+											value: "",
+											label:
+												tab === "models"
+													? ja
+														? "ワークスペースの既定値"
+														: "Workspace defaults"
+													: ja
+														? "全案件"
+														: "All projects",
+										},
+										...projects.map((p) => ({ value: p, label: p })),
+									]}
+								/>
+							</RowList>
 						</div>
 					)}
 					{project && !projects.includes(project) && !(tab === "goal" && activeGoal) ? (
@@ -625,7 +697,7 @@ function Desk({
 							detach={() => attach(undefined)}
 						/>
 					)}
-				</>
+				</div>
 			)}
 		</>
 	);

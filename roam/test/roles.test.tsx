@@ -26,8 +26,8 @@ beforeEach(async () => {
 afterEach(async () => await page.close(context));
 
 async function choose(label: string, name: string) {
-	await page.user.click(await page.screen.findByRole("combobox", { name: label }));
-	await page.user.click(await page.screen.findByRole("option", { name }));
+	await page.user.click(await page.screen.findByRole("button", { name: new RegExp(`^${label}`) }));
+	await page.user.click(await page.screen.findByRole("menuitemradio", { name }));
 }
 
 it("requires an exact review for six roles and confirms project reset on a phone", async () => {
@@ -42,11 +42,12 @@ it("requires an exact review for six roles and confirms project reset on a phone
 		return { ...defaults, roles: input.roles ?? defaults.roles, revision: "v2", overridden: !!input.roles };
 	}) as WorkspaceCall;
 	page.render(<Roles project="alpha" instance="studio" call={call} ja={false} />);
-	await page.user.click(await page.screen.findByRole("combobox", { name: "Planner" }));
-	assert.equal(page.screen.queryByRole("option", { name: /agy/ }), null);
+	await page.user.click(await page.screen.findByRole("button", { name: /^Planner/ }));
+	const picker = within(await page.screen.findByRole("dialog"));
+	assert.equal(picker.queryByRole("button", { name: /agy/ }), null);
 	assert.ok(document.querySelector("[data-mm-roles=ready] [data-mm-role=planner]"));
-	assert.ok(document.querySelector('[data-mm-role-option="planner-1"]'));
-	await page.user.click(await page.screen.findByRole("option", { name: "pi / second" }));
+	assert.ok(document.querySelector('[data-pick-option="planner-1"]'));
+	await page.user.click(picker.getByRole("button", { name: "pi / second" }));
 	await page.screen.findByText(/pins all six/);
 	const save = page.screen.getByRole("button", { name: "Save roles" });
 	await page.user.click(save);
@@ -83,11 +84,11 @@ it("blocks an inherited QC conflict and preserves only this Studio's matching un
 	assert.match(page.screen.getByRole("alert").textContent ?? "", /alpha/);
 	assert.equal((page.screen.getByRole("button", { name: "担当を保存" }) as HTMLButtonElement).disabled, true);
 	show("alpha");
-	await waitFor(() => assert.match(page.screen.getByRole("combobox", { name: "実装" }).textContent ?? "", /first/));
+	await waitFor(() => assert.match(page.screen.getByRole("button", { name: /^実装/ }).textContent ?? "", /first/));
 	show("");
 	await page.screen.findByText(/実装と QC/);
 	show("", "new");
-	await waitFor(() => assert.match(page.screen.getByRole("combobox", { name: "実装" }).textContent ?? "", /first/));
+	await waitFor(() => assert.match(page.screen.getByRole("button", { name: /^実装/ }).textContent ?? "", /first/));
 });
 
 it("rechecks an uncertain save and never replays stale choices after the catalog changed", async () => {
@@ -113,4 +114,23 @@ it("rechecks an uncertain save and never replays stale choices after the catalog
 	await page.screen.findByText(/Discard the old edits/);
 	assert.equal((page.screen.getByRole("button", { name: "Save roles" }) as HTMLButtonElement).disabled, true);
 	assert.equal(writes, 1);
+});
+
+it("keeps repeated catalog names distinct in the native picker and changes nothing before approval", async () => {
+	const checks: number[] = [];
+	const call = (async (op: string, input: RolesApi["roles.check"][0]) => {
+		if (op === "roles.list") return { ...defaults, models: [...defaults.models, defaults.models[0]] };
+		assert.equal(op, "roles.check");
+		if (input.roles.planner !== null) checks.push(input.roles.planner);
+		return { conflict: null };
+	}) as WorkspaceCall;
+	page.render(<Roles project="alpha" instance="studio" call={call} ja={false} />);
+	await page.screen.findByRole("button", { name: /^Planner/ });
+	assert.equal(page.screen.queryByRole("button", { name: "Save roles" }), null);
+	await choose("Planner", "pi / first · #4");
+	await page.screen.findByText(/pins all six/);
+	assert.equal(checks.at(-1), 3);
+	await page.user.click(page.screen.getByRole("button", { name: "Discard changes" }));
+	assert.match(page.screen.getByRole("button", { name: /^Planner/ }).textContent ?? "", /#1/);
+	assert.equal(page.screen.queryByRole("button", { name: "Save roles" }), null);
 });

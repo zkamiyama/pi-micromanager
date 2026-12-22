@@ -139,9 +139,10 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	await click("[data-mm-chat=goal]");
 	await has("[data-mm-goal=text]");
 	assert.equal(calls.length, 0);
+	await click("[data-mm-goal=workspace]");
 	await click("[data-mm-view=models]");
 	await click("[data-mm-role=planner]");
-	await click('[data-mm-role-option="planner-1"]');
+	await click('[data-pick-option="planner-1"]');
 	await click("[data-mm-roles-save]");
 	await click("[data-things-confirm-go]");
 	await has("[data-mm-roles-saved=saved]");
@@ -150,6 +151,7 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 
 	const note = "Keep invoice reports local";
 	await click("[data-mm-view=memory]");
+	await click("[data-mm-memory=add]");
 	await type("[data-mm-memory=text]", note);
 	await click("[data-mm-memory=pin]");
 	await click("[data-mm-memory=save]");
@@ -205,7 +207,20 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	await has("[data-mm-dag=saved]");
 	await click("[data-mm-dag=close]");
 	await has('[data-mm-step="step-2"]');
+	// A paused workflow must record the barrier without starting a planner.
+	await click('[data-mm-step="step-1"] button');
+	await click("[data-mm-node=investigate]");
+	await type("[data-mm-node=question]", "Check rounding at the edge");
+	await click("[data-mm-node=review]");
+	await click("[data-things-confirm-go]");
+	await has("[data-mm-node=cancel]");
+	assert.ok((await read("dag.info", { project, workflowId })).barrier);
+	await click("[data-mm-node=cancel]");
+	await click("[data-things-confirm-go]");
+	await has("[data-mm-node=investigate]");
+	await click("[data-mm-node=close]");
 	const info = await read("dag.info", { project, workflowId });
+	assert.ok(!info.barrier);
 	assert.equal(info.enabled, false);
 	assert.deepEqual(
 		info.tasks.map((task) => task.title),

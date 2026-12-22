@@ -1,16 +1,6 @@
-import {
-	Button,
-	Card,
-	Checkbox,
-	Field,
-	Heading,
-	Input,
-	SelectionControlAndLabel,
-	Stack,
-	TextArea,
-} from "@earendil-works/elanor-react";
-import { plugin, usePageSlot } from "@earendil-works/pi-roam/v1/web";
-import { useEffect, useRef, useState } from "react";
+import { Button, Card, Field, Heading, Input, Stack, TextArea } from "@earendil-works/elanor-react";
+import { CheckRow, plugin, RowList, usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import styles from "./app.module.css";
 import type { Evidence, Recall } from "./knowledge-api.ts";
 import { activity, draft, handoff, state, submitted } from "./launch.tsx";
@@ -25,13 +15,15 @@ type Props = {
 	call: WorkspaceCall;
 	evidence: Evidence | undefined;
 	detach: () => void;
+	onSubmitted?: () => void;
+	secondary?: ReactNode;
 };
 
 const manualChoice = plugin(mmPlugin.name).pageSlot<boolean>("manual-review", { initial: false });
 type EditedPlan = (PlanStep & { links: string; lines: string })[][];
 const edits = plugin(mmPlugin.name).pageSlot<EditedPlan | undefined>("plan-edits", { initial: undefined });
 type Preview = { text: string; recall: Recall };
-export function Goal({ project, instance, call, ja, evidence, detach }: Props) {
+export function Goal({ project, instance, call, ja, evidence, detach, onSubmitted, secondary }: Props) {
 	const [id, remember] = usePageSlot(activity);
 	const [result, update] = usePageSlot(state, instance + id);
 	const [text, write] = usePageSlot(draft, JSON.stringify([instance, project]));
@@ -93,7 +85,7 @@ export function Goal({ project, instance, call, ja, evidence, detach }: Props) {
 		detach();
 		remember(requestId);
 		try {
-			await call("goal.submit", {
+			const receipt = call("goal.submit", {
 				requestId,
 				project,
 				text: words,
@@ -103,6 +95,8 @@ export function Goal({ project, instance, call, ja, evidence, detach }: Props) {
 				...(recall && { memoryDigest: recall.memoryDigest }),
 				...(evidence && attached && { query: evidence.query, evidenceDigest: evidence.evidenceDigest }),
 			});
+			onSubmitted?.();
+			await receipt;
 		} catch {
 			// The page hold will look up this ID even if the write acknowledgement was lost.
 		} finally {
@@ -121,7 +115,9 @@ export function Goal({ project, instance, call, ja, evidence, detach }: Props) {
 					if (busy.current) return;
 					busy.current = true;
 					try {
-						await call("goal.start", { requestId: id, ticket: result.ticket, steps });
+						const receipt = call("goal.start", { requestId: id, ticket: result.ticket, steps });
+						onSubmitted?.();
+						await receipt;
 						update({ phase: "starting" });
 					} catch {
 						update({ phase: "unknown" });
@@ -161,7 +157,7 @@ export function Goal({ project, instance, call, ja, evidence, detach }: Props) {
 							>
 								{text ? (ja ? "追記" : "Append") : ja ? "目標に使う" : "Use as goal"}
 							</Button>
-							<Button hierarchy="secondary" onClick={() => consume("")}>
+							<Button hierarchy="tertiary" onClick={() => consume("")}>
 								{ja ? "破棄" : "Discard"}
 							</Button>
 						</Stack>
@@ -181,11 +177,22 @@ export function Goal({ project, instance, call, ja, evidence, detach }: Props) {
 						report("");
 					}}
 				/>
-				<Field.Description>{words.length} / 3000</Field.Description>
+				<Field.Description>
+					{words.length} / 3000
+					{project && words && words.length <= 3000 && !recall && !error && (
+						<span> · {ja ? "関連メモを確認中…" : "Checking related notes…"}</span>
+					)}
+				</Field.Description>
 			</Field.Root>
 			{context && (
 				<div className={styles.caption}>
-					Home · {context.home}　Planner · {context.planner}
+					{context.home === context.planner ? (
+						<>Home / Planner · {context.home}</>
+					) : (
+						<>
+							Home · {context.home}　Planner · {context.planner}
+						</>
+					)}
 				</div>
 			)}
 			{!project && (
@@ -198,9 +205,6 @@ export function Goal({ project, instance, call, ja, evidence, detach }: Props) {
 							? "全案件が対象です。"
 							: "All projects are in scope."}
 				</strong>
-			)}
-			{project && words && words.length <= 3000 && !recall && !error && (
-				<output>{ja ? "関連メモを確認中…" : "Checking related notes…"}</output>
 			)}
 			{recall && recall.hints.length > 0 && (
 				<Card>
@@ -224,21 +228,21 @@ export function Goal({ project, instance, call, ja, evidence, detach }: Props) {
 								: "Recipient changed. Review evidence again."}{" "}
 						· {evidence.query} ({evidence.count})
 					</span>
-					<Button hierarchy="secondary" onClick={detach}>
+					<Button hierarchy="tertiary" onClick={detach}>
 						{ja ? "外す" : "Remove"}
 					</Button>
 				</Stack>
 			)}
 			{context?.autoStart ? (
-				<SelectionControlAndLabel
-					control={
-						<Checkbox.Root data-mm-goal="manual" checked={manual} onCheckedChange={(value) => setManual(value)}>
-							<Checkbox.Indicator />
-						</Checkbox.Root>
-					}
-				>
-					{ja ? "開始前に DAG を確認・編集する" : "Review and edit the DAG before starting"}
-				</SelectionControlAndLabel>
+				<RowList>
+					<CheckRow
+						data={{ "data-mm-goal": "manual" }}
+						checked={manual}
+						disabled={!!id}
+						onChange={setManual}
+						label={ja ? "開始前に DAG を確認・編集する" : "Review and edit the DAG before starting"}
+					/>
+				</RowList>
 			) : (
 				context && (
 					<span>
@@ -251,7 +255,7 @@ export function Goal({ project, instance, call, ja, evidence, detach }: Props) {
 			{error && <div role="alert">{error}</div>}
 			{error && (
 				<Button
-					hierarchy="secondary"
+					hierarchy="tertiary"
 					onClick={() => {
 						route(undefined);
 						report("");
@@ -270,25 +274,28 @@ export function Goal({ project, instance, call, ja, evidence, detach }: Props) {
 						? "計画の生成にモデルの利用料が発生する場合があります。"
 						: "Planning can incur model charges."}
 			</div>
-			{id && !waiting ? (
-				<Button onClick={clear}>
-					{ja ? "前回の通知を閉じて次の目標へ" : "Dismiss last result to start a new goal"}
-				</Button>
-			) : (
-				<Button data-mm-goal="send" disabled={!ready} onClick={submit}>
-					{waiting
-						? ja
-							? "処理中…"
-							: "Working…"
-						: autoStart
+			<Stack direction="row" gap={secondary ? "auto" : "small"} align="center" wrap="wrap">
+				{secondary}
+				{id && !waiting ? (
+					<Button onClick={clear}>
+						{ja ? "前回の通知を閉じて次の目標へ" : "Dismiss last result to start a new goal"}
+					</Button>
+				) : (
+					<Button data-mm-goal="send" disabled={!ready} onClick={submit}>
+						{waiting
 							? ja
-								? "DAG を生成して実行"
-								: "Plan and run"
-							: ja
-								? "DAG を生成"
-								: "Generate DAG"}
-				</Button>
-			)}
+								? "処理中…"
+								: "Working…"
+							: autoStart
+								? ja
+									? "DAG を生成して実行"
+									: "Plan and run"
+								: ja
+									? "DAG を生成"
+									: "Generate DAG"}
+					</Button>
+				)}
+			</Stack>
 		</Stack>
 	);
 }
@@ -415,7 +422,7 @@ function Review({
 				>
 					{ja ? "実行を開始" : "Start execution"}
 				</Button>
-				<Button hierarchy="secondary" disabled={busy} onClick={cancel}>
+				<Button hierarchy="tertiary" disabled={busy} onClick={cancel}>
 					{ja ? "キャンセル" : "Cancel"}
 				</Button>
 			</Stack>

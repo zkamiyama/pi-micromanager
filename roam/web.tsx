@@ -3,15 +3,15 @@ import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import { appView, CallSplitIcon, Components, componentOf, pageHold } from "@earendil-works/pi-roam/v1/web";
 import { AnswerFoot, composerPart } from "@earendil-works/pi-roam/v1/web/transcript";
 import { Dashboard } from "./app.tsx";
+import { Foot, LaunchHold, NewGoal } from "./chat-goal.tsx";
 import { useDashboard } from "./hook.ts";
-import { Foot, LaunchHold, NewGoal } from "./launch.tsx";
 import { messages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
 
 export default defineFacet((_host, self) => {
 	self.contribute(Translations, messages.translations);
 	pageHold(self, LaunchHold);
-	composerPart(self, { slot: "below", part: "micromanager.studio.goal", component: () => <NewGoal /> });
+	composerPart(self, { slot: "controls", part: "micromanager.studio.goal", component: () => <NewGoal /> });
 	self.contribute(Components, [componentOf(AnswerFoot, Foot, { replaces: true })]);
 	appView(self, {
 		id: mmPlugin.app("app"),

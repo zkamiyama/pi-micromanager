@@ -1,0 +1,38 @@
+.content {
+	min-inline-size: 0;
+	padding-block: var(--semantic-dimension-space-padding-x-small);
+	overflow-wrap: anywhere;
+}
+.toast {
+	position: fixed;
+	z-index: 20;
+	inset-block-start: calc(3rem + var(--safe-area-inset-top, env(safe-area-inset-top, 0px)));
+	inset-inline-end: var(--semantic-dimension-space-padding-medium);
+	max-inline-size: min(27rem, calc(100vw - 2rem));
+	max-block-size: 45dvh;
+	overflow: auto;
+	display: grid;
+	gap: var(--semantic-dimension-space-gap-small);
+	overflow-wrap: anywhere;
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--semantic-color-background-canvas);
+}
+.spinner {
+	display: inline-block;
+	height: 1em;
+	width: 1em;
+	border: 2px solid currentColor;
+	border-inline-end-color: transparent;
+	border-radius: 50%;
+	animation: turn 0.8s linear infinite;
+}
+@keyframes turn {
+	to {
+		transform: rotate(360deg);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.spinner {
+		animation: none;
+	}
+}

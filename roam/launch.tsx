@@ -1,12 +1,10 @@
 // A page hold follows one request across app switches. Store just an opaque
 // receipt ID on the device. Text, attachments and plans stay out of URLs.
-import { Button, Notice, Stack } from "@earendil-works/elanor-react";
+import { Notice } from "@earendil-works/elanor-react";
 import { str } from "@earendil-works/pi-roam/v1";
-import { homePath, navigate, plugin, useMe, useMessages, usePageSlot } from "@earendil-works/pi-roam/v1/web";
-import type { AnswerFootProps } from "@earendil-works/pi-roam/v1/web/transcript";
+import { homePath, navigate, plugin, useMessages, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useState } from "react";
-import styles from "./app.module.css";
-import { useDashboard } from "./hook.ts";
+import styles from "./launch.module.css";
 import { messages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
 import type { Progress, WorkspaceCall } from "./workspace-api.ts";
@@ -25,47 +23,12 @@ export const state = web.pageSlot<Progress | undefined>("progress", { initial: u
 export const view = web.pageSlot<"dag" | "goal" | "models" | "memory" | "overview">("section", { initial: "dag" });
 export const handoff = web.pageSlot<string>("handoff", { initial: "" });
 export const destination = (project: string, id: string) => JSON.stringify([project, id]);
-const open = () => navigate(homePath([], mmPlugin.app("app")));
+export const scope = web.pageSlot<string | undefined>("project", { initial: undefined });
+export const attachment = web.pageSlot<
+	{ project: string; query: string; count: number; evidenceDigest: string; routing: string } | undefined
+>("evidence", { initial: undefined });
+export const openWorkspace = () => navigate(homePath([], mmPlugin.app("app")));
 
-export function NewGoal({ answer = "" }: { answer?: string }) {
-	const me = useMe();
-	const { t } = useMessages(messages);
-	const ja = t("locale") === "ja";
-	const [, setView] = usePageSlot(view);
-	const [, share] = usePageSlot(handoff);
-	if (me?.kind !== "person" || !me.owner) return null;
-	return (
-		<Button
-			hierarchy="secondary"
-			data-mm-chat={answer ? "answer" : "goal"}
-			onClick={() => {
-				if (answer) share(answer);
-				setView("goal");
-				open();
-			}}
-		>
-			{answer ? (ja ? "この回答を目標にする" : "Use answer as goal") : ja ? "新しい目標" : "New goal"}
-		</Button>
-	);
-}
-export function Foot(props: AnswerFootProps) {
-	return (
-		<Stack direction="row" gap="small" align="center" wrap="wrap">
-			<props.BuiltIn {...props} />
-			<NewGoal answer={props.answer.markdown} />
-		</Stack>
-	);
-}
-export function LaunchHold() {
-	const [id] = usePageSlot(activity);
-	return id ? <Watch key={id} id={id} /> : null;
-}
-function Watch({ id }: { id: string }) {
-	const { snapshot, call } = useDashboard();
-	return snapshot && call ? (
-		<Tracker key={snapshot.instance} id={id} call={call} instance={snapshot.instance} />
-	) : null;
-}
 export function Tracker({ id, call, instance }: { id: string; call: WorkspaceCall; instance: string }) {
 	const [seen, hide] = useState(false);
 	const [result, update] = usePageSlot(state, instance + id);
@@ -81,6 +44,7 @@ export function Tracker({ id, call, instance }: { id: string; call: WorkspaceCal
 	}, [result, id, source, write, sent]);
 	const [, choose] = usePageSlot(selection, instance);
 	const [, setView] = usePageSlot(view);
+	const [, setProject] = usePageSlot(scope, instance);
 	const [, remember] = usePageSlot(activity);
 	const { t } = useMessages(messages);
 	const ja = t("locale") === "ja";
@@ -117,111 +81,26 @@ export function Tracker({ id, call, instance }: { id: string; call: WorkspaceCal
 	}, [id, call, pending, update]);
 	const complete = result?.phase === "complete";
 	const rows = complete ? result.results : [];
-	const started = rows.filter((row) => row.started);
 	const review = result?.phase === "review" || result?.phase === "answer";
 	const dismiss = () => remember((current) => (current === id ? "" : current));
+	const dismissLabel = ja ? "閉じる" : "Dismiss";
 	if (review && seen) return null;
-	if (review)
+	if (complete && rows.length)
 		return (
-			<div className={styles.toast} data-mm-notice={result.phase}>
-				<Notice.Root>
-					<Notice.Icon />
-					<Notice.Title>
-						{result.phase === "review"
-							? ja
-								? "DAG を確認できます"
-								: "DAG ready for review"
-							: ja
-								? "DAG を生成できませんでした"
-								: "No DAG generated"}
-					</Notice.Title>
-					<Notice.Actions>
-						<Notice.Action
-							onClick={() => {
-								hide(true);
-								setView("goal");
-								open();
-							}}
-						>
-							{ja ? "開く" : "Open"}
-						</Notice.Action>
-						<Notice.Action onClick={() => hide(true)}>{ja ? "閉じる" : "Dismiss"}</Notice.Action>
-					</Notice.Actions>
-				</Notice.Root>
-			</div>
-		);
-	return (
-		<div className={styles.toast} data-mm-notice={result?.phase ?? "planning"}>
-			<Notice.Root
-				active={pending}
-				semantic={pending || (started.length === rows.length && complete) ? "information" : "warning"}
-			>
-				<Notice.Icon />
-				<Notice.Title>
-					{pending ? (
-						<>
-							<span className={styles.spinner} />
-							{result?.phase === "starting"
-								? ja
-									? "実行を開始中…"
-									: "Starting…"
-								: ja
-									? "DAG を生成中…"
-									: "Generating DAG…"}
-						</>
-					) : complete && !started.length ? (
-						ja ? (
-							"新しく開始した作業はありません。"
-						) : (
-							"No new workflows started."
-						)
-					) : complete ? (
-						ja ? (
-							`実行を開始しました（${started.length} / ${rows.length} 件）`
-						) : (
-							`Started ${started.length} of ${rows.length} workflows`
-						)
-					) : result?.phase === "failed" ? (
-						ja ? (
-							"処理を完了できませんでした。再送前に進捗と設定を確認してください。"
-						) : (
-							"Request failed. Check progress and settings before retrying."
-						)
-					) : ja ? (
-						"結果を確認できません。再送せず、進捗を確認してください。"
-					) : (
-						"Outcome unknown. Check progress before sending again."
-					)}
-				</Notice.Title>
-				{!pending && (
-					<Notice.Actions>
-						{!complete && (
-							<Notice.Action onClick={() => update(undefined)}>{ja ? "再照会" : "Check again"}</Notice.Action>
-						)}
-						<Notice.Action onClick={dismiss}>{ja ? "閉じる" : "Dismiss"}</Notice.Action>
-					</Notice.Actions>
-				)}
-			</Notice.Root>
-			{complete && (
-				<Stack gap="small" align="stretch">
-					{rows.map((r) => (
-						<Button
-							key={r.workflowId}
-							data-mm-open={r.workflowId}
-							hierarchy={r.started ? "primary" : "secondary"}
-							onClick={() => {
-								if (r.started || r.existing) {
-									choose(destination(r.project, r.workflowId));
-									setView("dag");
-								} else setView("overview");
-								dismiss();
-								open();
-							}}
-						>
+			<div className={styles.toast} data-mm-notice="complete">
+				{rows.map((r) => (
+					<Notice.Root
+						key={JSON.stringify([r.project, r.workflowId])}
+						live
+						semantic={r.started ? "information" : "warning"}
+						onClose={dismiss}
+					>
+						<Notice.Icon />
+						<Notice.Title>
 							{r.started
 								? ja
-									? "DAG を開く"
-									: "Open DAG"
+									? "実行を開始しました"
+									: "Started"
 								: r.existing
 									? ja
 										? "既存の DAG"
@@ -229,11 +108,96 @@ export function Tracker({ id, call, instance }: { id: string; call: WorkspaceCal
 									: ja
 										? "開始できませんでした"
 										: "Did not start"}{" "}
-							· {r.project} {rows.length > 1 ? r.workflowId.slice(-2) : ""}
-						</Button>
-					))}
-				</Stack>
-			)}
+							· {r.project}
+							{rows.length > 1 ? ` · ${r.workflowId.slice(-6)}` : ""}
+						</Notice.Title>
+						<Notice.Actions>
+							<Notice.Action
+								data-mm-open={r.workflowId}
+								onClick={() => {
+									if (r.started || r.existing) {
+										choose(destination(r.project, r.workflowId));
+										setProject(r.project);
+										setView("dag");
+									} else setView("overview");
+									dismiss();
+									openWorkspace();
+								}}
+							>
+								{r.started || r.existing ? (ja ? "DAG を開く" : "Open DAG") : ja ? "全案件" : "Overview"}
+							</Notice.Action>
+						</Notice.Actions>
+						<Notice.Close
+							aria-label={rows.length > 1 ? (ja ? "通知をすべて閉じる" : "Dismiss all") : dismissLabel}
+						/>
+					</Notice.Root>
+				))}
+			</div>
+		);
+	return (
+		<div className={styles.toast} data-mm-notice={result?.phase ?? "planning"}>
+			<Notice.Root
+				active={pending}
+				live
+				onClose={review ? () => hide(true) : dismiss}
+				semantic={pending || result?.phase === "review" ? "information" : "warning"}
+			>
+				{pending ? (
+					<Notice.Icon>
+						<span className={styles.spinner} />
+					</Notice.Icon>
+				) : (
+					<Notice.Icon />
+				)}
+				<Notice.Title>
+					{pending
+						? result?.phase === "starting"
+							? ja
+								? "実行を開始中…"
+								: "Starting…"
+							: ja
+								? "DAG を生成中…"
+								: "Generating DAG…"
+						: result?.phase === "review"
+							? ja
+								? "DAG を確認できます"
+								: "DAG ready for review"
+							: result?.phase === "answer"
+								? ja
+									? "DAG を生成できませんでした"
+									: "No DAG generated"
+								: complete
+									? ja
+										? "新しく開始した作業はありません。"
+										: "No new workflows started."
+									: result?.phase === "failed"
+										? ja
+											? "処理を完了できませんでした。再送前に進捗と設定を確認してください。"
+											: "Request failed. Check progress and settings before retrying."
+										: ja
+											? "結果を確認できません。再送せず、進捗を確認してください。"
+											: "Outcome unknown. Check progress before sending again."}
+				</Notice.Title>
+				{!pending && !complete && (
+					<Notice.Actions>
+						{review ? (
+							<Notice.Action
+								onClick={() => {
+									hide(true);
+									if (source?.requestId === id) setProject(source.project);
+									setView("goal");
+									openWorkspace();
+								}}
+							>
+								{ja ? "開く" : "Open"}
+							</Notice.Action>
+						) : (
+							<Notice.Action onClick={() => update(undefined)}>{ja ? "再照会" : "Check again"}</Notice.Action>
+						)}
+					</Notice.Actions>
+				)}
+				{!pending && <Notice.Close aria-label={dismissLabel} />}
+			</Notice.Root>
 		</div>
 	);
 }

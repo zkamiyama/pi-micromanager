@@ -119,7 +119,8 @@ jobs:
           npx --no-install playwright install --with-deps --only-shell chromium
           npm run test:ux
   roam:
-    runs-on: ubuntu-latest
+    # The real worker test needs the same namespace support as studio-quartet.
+    runs-on: ubuntu-22.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -130,7 +131,8 @@ jobs:
           node-version: '26.15.1'
           package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund && npm run build
-      - run: node --test tests/roam.required.mjs
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: node --test tests/roam.required.mjs tests/roam-interventions.required.mjs
       - name: Check Roam contracts, owner access and page behavior
         working-directory: roam
         run: |
@@ -141,3 +143,6 @@ jobs:
       - name: Follow the running Studio in Pi Roam on desktop and phone
         working-directory: roam
         run: CHROMIUM_BIN="$(command -v google-chrome)" npm run test:browser
+      - name: Steer a live task from the graph and interrupt it on a phone
+        working-directory: roam
+        run: CHROMIUM_BIN="$(command -v google-chrome)" npm run test:interventions

@@ -1,6 +1,14 @@
 // Per-scope edits stay in Roam's page state. Only Studio owns the catalog, credentials and policy.
-import { Button, Dropdown, Heading, Notice, Stack } from "@earendil-works/elanor-react";
-import { ConfirmSheet, plugin, usePageSlot, usePopup } from "@earendil-works/pi-roam/v1/web";
+import { Button, Notice, Stack } from "@earendil-works/elanor-react";
+import {
+	ConfirmSheet,
+	PickRow,
+	plugin,
+	RowHeading,
+	RowList,
+	RowNote,
+	usePageSlot,
+} from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef, useState } from "react";
 import { mmPlugin } from "./plugin.ts";
 import styles from "./roles.module.css";
@@ -53,51 +61,29 @@ function Choice({
 	disabled: boolean;
 	pick: (index: number | null) => void;
 }) {
-	const popup = usePopup();
 	const label = labels[role][Number(ja)];
-	const items = settings.models.flatMap((model, index) =>
+	const choices: { value: string; label: string; index: number | null }[] = settings.models.flatMap((model, index) =>
 		model.provider === "agy" && role !== "implementer" && role !== "qc"
 			? []
-			: [{ value: String(index), label: name(settings, role, index, ja) }],
+			: [{ value: `${role}-${index}`, label: name(settings, role, index, ja), index }],
 	);
-	if (role === "home" || role === "supervisor") items.unshift({ value: "off", label: name(settings, role, null, ja) });
+	if (role === "home" || role === "supervisor")
+		choices.unshift({ value: `${role}-off`, label: name(settings, role, null, ja), index: null });
 	return (
-		<Stack gap="xSmall" align="stretch">
-			<strong>{label}</strong>
-			<Dropdown.Root
-				items={items}
-				value={String(value ?? "off")}
-				disabled={disabled}
-				open={popup.open}
-				onOpenChange={popup.onOpenChange}
-				onValueChange={(next) => {
-					if (next !== null) pick(next === "off" ? null : Number(next));
-				}}
-			>
-				<Dropdown.Trigger aria-label={label} data-mm-role={role} className={styles.picker}>
-					<Dropdown.Value />
-					<Dropdown.Icon />
-				</Dropdown.Trigger>
-				<Dropdown.Portal>
-					<Dropdown.Positioner>
-						<Dropdown.Popup>
-							<Dropdown.List>
-								{items.map((item) => (
-									<Dropdown.Item
-										value={item.value}
-										key={item.value}
-										data-mm-role-option={`${role}-${item.value}`}
-									>
-										<Dropdown.ItemText>{item.label}</Dropdown.ItemText>
-										<Dropdown.ItemIndicator />
-									</Dropdown.Item>
-								))}
-							</Dropdown.List>
-						</Dropdown.Popup>
-					</Dropdown.Positioner>
-				</Dropdown.Portal>
-			</Dropdown.Root>
-		</Stack>
+		<PickRow
+			data={{ "data-mm-role": role }}
+			label={label}
+			options={choices}
+			value={`${role}-${value ?? "off"}`}
+			onPick={
+				disabled
+					? undefined
+					: (key) => {
+							const item = choices.find((choice) => choice.value === key);
+							if (item) pick(item.index);
+						}
+			}
+		/>
 	);
 }
 
@@ -159,7 +145,7 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 	const saving = result === "saving";
 	const unknown = result === "unknown";
 	const reloadButton = (
-		<Button hierarchy="secondary" onClick={onReload}>
+		<Button hierarchy="tertiary" onClick={onReload}>
 			{text("Reload settings", "設定を再読込")}
 		</Button>
 	);
@@ -227,38 +213,31 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 		? text("Saving pins all six roles to this project.", "保存すると、この案件の全 6 役を固定します。")
 		: text("Changes affect all projects that inherit these roles.", "この設定を引き継ぐすべての案件に反映されます。");
 	return (
-		<Stack gap="large" align="stretch" data-mm-roles="ready">
-			<Stack gap="small" align="stretch">
-				<Heading level={2} size={3}>
-					{text("Role models", "役割別モデル")} · <bdi>{scope}</bdi>
-				</Heading>
-				<span>
-					{current.overridden
-						? project
-							? text("All roles are pinned to this project.", "この案件ではすべての担当を固定しています。")
-							: text("Using saved workspace defaults.", "保存済みの共通設定を使います。")
-						: origin}
-				</span>
-				<span className={styles.hint}>
-					{text(
-						"Choose from Studio's catalog. Existing workflows keep their models.",
-						"Studio の登録モデルから選択します。既存のワークフローのモデルは変わりません。",
-					)}
-				</span>
-			</Stack>
-			<div className={styles.grid}>
-				{roleNames.map((role) => (
-					<Choice
-						key={role}
-						role={role}
-						value={roles[role]}
-						settings={current}
-						disabled={saving || stale}
-						ja={ja}
-						pick={(index) => pick(role, index)}
-					/>
-				))}
+		<Stack gap="small" align="stretch" data-mm-roles="ready">
+			<div>
+				<RowHeading>{text("Role models", "役割別モデル")}</RowHeading>
+				<RowList>
+					{roleNames.map((role) => (
+						<Choice
+							key={role}
+							role={role}
+							value={roles[role]}
+							settings={current}
+							disabled={saving || stale}
+							ja={ja}
+							pick={(index) => pick(role, index)}
+						/>
+					))}
+				</RowList>
 			</div>
+			<RowNote>
+				{current.overridden
+					? project
+						? text("All roles are pinned to this project.", "この案件ではすべての担当を固定しています。")
+						: text("Using saved workspace defaults.", "保存済みの共通設定を使います。")
+					: origin}{" "}
+				{text("Existing workflows keep their models.", "既存のワークフローのモデルは変わりません。")}
+			</RowNote>
 			{stale ? (
 				<div role="alert">
 					{text(
@@ -282,7 +261,9 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 					)}
 				</output>
 			) : edit ? (
-				<output>{canSave ? effect : text("Checking model policy…", "モデルの制約を確認中…")}</output>
+				<RowNote>
+					<output>{canSave ? effect : text("Checking model policy…", "モデルの制約を確認中…")}</output>
+				</RowNote>
 			) : (
 				result && (
 					<output data-mm-roles-saved={result}>
@@ -293,18 +274,20 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 				)
 			)}
 			<Stack direction="row" gap="small" wrap="wrap">
-				<Button disabled={!canSave} data-mm-roles-save="" onClick={() => ask("save")}>
-					{save}
-				</Button>
 				{edit && (
-					<Button disabled={saving} hierarchy="secondary" onClick={() => change(undefined)}>
+					<Button disabled={!canSave} data-mm-roles-save="" onClick={() => ask("save")}>
+						{save}
+					</Button>
+				)}
+				{edit && (
+					<Button disabled={saving} hierarchy="tertiary" onClick={() => change(undefined)}>
 						{text("Discard changes", "変更を破棄")}
 					</Button>
 				)}
 				{current.overridden && (
 					<Button
 						disabled={saving || stale}
-						hierarchy="secondary"
+						hierarchy="tertiary"
 						data-mm-roles-reset=""
 						onClick={() => ask("reset")}
 					>

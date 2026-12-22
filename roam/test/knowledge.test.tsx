@@ -40,16 +40,20 @@ it("edits approved memory, previews locally and confirms deletion before forgett
 		return { ...empty, revision: input.id ? "v3" : "v2", items: [{ ...note, text: input.text }] };
 	}) as WorkspaceCall;
 	show(call);
+	await page.user.click(await page.screen.findByRole("button", { name: "New note" }));
 	await page.user.type(await page.screen.findByRole("textbox", { name: "New note" }), note.text);
 	await page.user.click(page.screen.getByRole("checkbox", { name: /Always include/ }));
 	await page.user.click(page.screen.getByRole("button", { name: "Save note" }));
 	await page.screen.findByText("Note saved.");
 	assert.deepEqual(calls[0], ["knowledge.save", { project: "blue", revision: "v1", text: note.text, pinned: true }]);
-	await page.user.type(page.screen.getByRole("textbox", { name: /Preview Home/ }), "test");
+	await page.user.click(page.screen.getByRole("button", { name: "Preview Home notes" }));
+	await page.user.type(await page.screen.findByRole("textbox", { name: "Example request" }), "test");
 	await page.user.click(page.screen.getByRole("button", { name: "Preview notes" }));
-	await waitFor(() => assert.equal(page.screen.getAllByText(note.text).length, 2));
+	assert.ok(within(await page.screen.findByRole("dialog")).getByText(note.text));
+	await page.user.click(page.screen.getByRole("button", { name: "Close preview" }));
+	await waitFor(() => assert.equal(page.screen.queryByRole("dialog"), null));
 	assert.deepEqual(calls[1], ["knowledge.preview", { project: "blue", revision: "v2", text: "test" }]);
-	await page.user.click(page.screen.getByRole("button", { name: "Edit" }));
+	await page.user.click(page.screen.getByRole("button", { name: /^Test imports/ }));
 	await page.user.type(page.screen.getByRole("textbox", { name: "Edit note" }), " again");
 	await page.user.click(page.screen.getByRole("button", { name: "Save note" }));
 	await page.screen.findByText("Test imports again");
@@ -57,8 +61,9 @@ it("edits approved memory, previews locally and confirms deletion before forgett
 		"knowledge.save",
 		{ project: "blue", revision: "v2", id: "note", text: "Test imports again", pinned: true },
 	]);
-	await page.user.click(page.screen.getByRole("button", { name: "Delete" }));
-	const dialog = within(await page.screen.findByRole("dialog"));
+	await page.user.click(page.screen.getByRole("button", { name: /^Test imports again/ }));
+	await page.user.click(await page.screen.findByRole("button", { name: "Delete" }));
+	const dialog = within(await page.screen.findByRole("dialog", { name: "Delete this note?" }));
 	assert.ok(dialog.getByText("Test imports again"));
 	assert.equal(calls.length, 3);
 	await page.user.click(dialog.getByRole("button", { name: "Delete" }));
@@ -93,7 +98,7 @@ it("searches across all projects, shows the reviewed excerpt and clears stale at
 		};
 	}) as WorkspaceCall;
 	show(call, "", true);
-	const query = await page.screen.findByRole("textbox", { name: /案件・ファイル/ });
+	const query = await page.screen.findByRole("searchbox", { name: /案件・ファイル/ });
 	await page.user.type(query, "rounding");
 	await page.user.click(page.screen.getByRole("button", { name: "検索" }));
 	await page.screen.findByText(/Lost precision/);
@@ -109,11 +114,14 @@ it("searches across all projects, shows the reviewed excerpt and clears stale at
 it("keeps an unsaved note scoped to the same Studio and refuses to rebase over changes", async () => {
 	let revision = "v1";
 	const call = (async () => ({ ...empty, revision })) as WorkspaceCall;
-	const getNote = async () => (await page.screen.findByRole("textbox", { name: "New note" })) as HTMLTextAreaElement;
+	const getNote = async () => {
+		await page.user.click(await page.screen.findByRole("button", { name: /New note|Continue draft/ }));
+		return (await page.screen.findByRole("textbox", { name: "New note" })) as HTMLTextAreaElement;
+	};
 	show(call);
 	await page.user.type(await getNote(), "Unsaved");
 	show(call, "red");
-	await waitFor(async () => assert.equal((await getNote()).value, ""));
+	assert.equal((await getNote()).value, "");
 	revision = "v2";
 	show(call);
 	await page.screen.findByText(/Notes changed/);
@@ -122,5 +130,49 @@ it("keeps an unsaved note scoped to the same Studio and refuses to rebase over c
 		assert.ok((page.screen.getByRole("button", { name: "Save note" }) as HTMLButtonElement).disabled),
 	);
 	show(call, "blue", false, "other");
-	await waitFor(async () => assert.equal((await getNote()).value, ""));
+	assert.equal((await getNote()).value, "");
+});
+
+it("keeps the draft in the same session when a phone sheet closes and discards it only on request", async () => {
+	page.behavior.setViewport(PHONE);
+	const calls: string[] = [];
+	const call = (async (op: string) => {
+		calls.push(op);
+		return empty;
+	}) as WorkspaceCall;
+	show(call);
+	await page.user.click(await page.screen.findByRole("button", { name: "New note" }));
+	await page.user.type(await page.screen.findByRole("textbox", { name: "New note" }), "A draft");
+	await page.user.keyboard("{Escape}");
+	await waitFor(() => assert.equal(page.screen.queryByRole("dialog"), null));
+	await page.user.click(await page.screen.findByRole("button", { name: "Continue draft" }));
+	const input = await page.screen.findByRole("textbox", { name: "New note" });
+	assert.equal((input as HTMLTextAreaElement).value, "A draft");
+	await page.user.click(page.screen.getByRole("button", { name: "Discard draft" }));
+	await page.screen.findByRole("button", { name: "New note" });
+	assert.deepEqual([...new Set(calls)], ["knowledge.list"]);
+});
+
+it("opens the full note, disables deletion on an unsaved edit and never overwrites a draft", async () => {
+	const note = { id: "one", text: "First paragraph. ".repeat(12), pinned: false, updatedAt: "2026-12-14" };
+	const call = (async (op: string) => {
+		assert.equal(op, "knowledge.list");
+		return { ...empty, items: [note] };
+	}) as WorkspaceCall;
+	show(call);
+	const row = await page.screen.findByRole("button", { name: /^First paragraph/ });
+	await page.user.click(row);
+	const editor = (await page.screen.findByRole("textbox", { name: "Edit note" })) as HTMLTextAreaElement;
+	assert.equal(editor.value, note.text);
+	await page.user.type(editor, "New paragraph.");
+	assert.ok((page.screen.getByRole("button", { name: "Delete" }) as HTMLButtonElement).disabled);
+	await page.user.keyboard("{Escape}");
+	await page.screen.findByRole("button", { name: "Continue draft" });
+	assert.ok((row as HTMLButtonElement).disabled);
+	await page.user.click(page.screen.getByRole("button", { name: "Continue draft" }));
+	const draft = (await page.screen.findByRole("textbox", { name: "Edit note" })) as HTMLTextAreaElement;
+	assert.equal(draft.value, `${note.text}New paragraph.`);
+	await page.user.click(page.screen.getByRole("button", { name: "Discard draft" }));
+	await page.screen.findByRole("button", { name: "New note" });
+	assert.equal((row as HTMLButtonElement).disabled, false);
 });

@@ -15,7 +15,7 @@ Manage Pi agents across Git repositories, follow their work in a live graph and 
 
 ## Pi Roam
 
-Install the [Micromanager app](roam/README.md) in a trusted Pi Roam server to launch goals from a chat answer, edit future steps and assign models. Use **Overview** for work across projects and **DAG** to inspect a workflow, pause scheduling or review local Git decisions. Home memory and evidence search use the same workspace as Studio. Roam provides sign-in, navigation, translations and UI components. Studio keeps the execution history and approval rules.
+Install the [Micromanager app](roam/README.md) in a trusted Pi Roam server to launch goals from chat, edit future steps and assign models. Use **Overview** for work across projects. In **DAG**, [select a step](roam/README.md#intervene-in-a-step) to guide a running agent, inspect QC or request an investigation. You can also pause scheduling or review local Git decisions. Home memory and evidence search use the same workspace as Studio. Roam provides sign-in, navigation, translations and UI components. Studio keeps the execution history and approval rules.
 
 Use `npm run studio:roam -- /absolute/path/to/workspace.json` instead of the normal launcher to opt in. For a read-only simulation, omit the configuration. Every owner of a connected Pi can access the entire dashboard. The ordinary Studio launcher keeps the bridge off. See the [integration and access boundaries](docs/adr/0042-roam-workspace.md).
 

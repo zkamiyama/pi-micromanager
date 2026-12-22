@@ -1,17 +1,3 @@
-.grid {
-	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
-	gap: var(--semantic-dimension-space-gap-large);
-}
-.grid > *,
-.picker {
-	min-inline-size: 0;
-	max-inline-size: 100%;
-}
-.hint {
-	color: var(--semantic-color-text-secondary);
-	font: var(--semantic-typography-ui-secondary);
-}
 .review {
 	max-block-size: 44dvh;
 	overflow: auto;
