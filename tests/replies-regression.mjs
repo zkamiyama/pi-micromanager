@@ -111,7 +111,7 @@ await run(async ({ p, dir, errors }) => {
     current = await data();
     await reload();
   };
-  const answer = p.locator("textarea[aria-label^='Clarify ']");
+  const answer = p.getByRole("textbox", { name: /^(Clarify |質問に回答 · )/ });
   await refresh();
   await p
     .locator("#inboxList")
@@ -136,7 +136,9 @@ await run(async ({ p, dir, errors }) => {
   await answer.fill(text);
   await answer.evaluate((e) => e.setSelectionRange(4, 16));
   const original = current.home.posts[0].id;
+  const address = (await answer.getAttribute("aria-label")).slice("Clarify ".length);
   await p.selectOption("#lang", "ja");
+  assert.equal(await answer.getAttribute("aria-label"), "質問に回答 · " + address);
   g = applyAction(
     g,
     {
@@ -167,6 +169,7 @@ await run(async ({ p, dir, errors }) => {
     .click();
   assert.ok(await focused());
   await p.selectOption("#lang", "en");
+  assert.equal(await answer.getAttribute("aria-label"), "Clarify " + address);
   inputs = [{ ...q, id: "separate-input" }];
   await refresh();
   assert.equal(await answer.inputValue(), "");

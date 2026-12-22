@@ -21,7 +21,7 @@ Give Pi agents a goal in Roam. Follow progress, answer questions and approve cha
 
 Install [Micromanager](roam/README.md) on a trusted Pi Roam server. In an existing Coding conversation, choose **New goal** beside Send. The default **Plan and run** starts a validated plan automatically. Select **Review DAG before running** to edit the plan first. Git approvals still apply.
 
-Return to **Goals** under the composer for pending requests and verified results. Use **Ask Home** for advice or **Open DAG** to [guide a running agent](roam/README.md#intervene-in-a-step). **Overview** lists work across projects. **Models** and **Memory & search** share Studio's settings, notes and execution history.
+Return to **Goals** under the composer for pending requests and verified results. Use **Ask Home** for advice or **Open DAG** to [guide a running agent](roam/README.md#intervene-in-a-step). On the graph, swipe sideways or use the arrow keys to [focus a running step](roam/README.md#follow-running-steps). **Overview** lists work across projects. **Models** and **Memory & search** share Studio's settings, notes and execution history.
 
 Use `npm run studio:roam -- /absolute/path/to/workspace.json` instead of the normal launcher to opt in. For a read-only simulation, omit the configuration. Every owner of a connected Pi can access the entire dashboard. The ordinary Studio launcher keeps the bridge off. See the [integration and access boundaries](docs/adr/0042-roam-workspace.md).
 

@@ -66,6 +66,16 @@ On a narrow screen, **Overview**, **New goal** and **Memory & search** appear as
 - If a decision is out of date, check the latest view and confirm again. If delivery is uncertain, check Studio before taking further action. Reopening the app never repeats a command.
 - Use Studio for comparisons, provider sign-in, detailed logs, publication and diagnostics.
 
+## Follow running steps
+
+On the graph, swipe left or press **→** to focus the next running step. Swipe right or press **←** to go back. You can also use the chevrons beside **Fit graph**. For keyboard navigation, Tab into the graph or point at it with no text field selected.
+
+The graph centers each step and scales it proportionally to fit. With multiple active steps, the counter shows your position. Navigation wraps around, includes running QC and skips steps waiting for a decision. When the focused step stops, the graph returns to the full view.
+
+![The same invoice worker centered in the graph, with its live output enlarged and adjacent steps dimmed](../docs/images/roam-focused.png)
+
+Choose **Fit graph** (the diagonal arrows) or press **Esc** while focused to see the whole workflow. Tapping the enlarged card or pressing **Enter** opens the step details. Focusing a step leaves the agent running.
+
 ## Intervene in a step
 
 Follow dependencies from left to right on a wide screen or from top to bottom on a narrow screen. Step numbers follow the plan order. Each active card can show the model, attempt, QC round, tool activity and the latest public text as it arrives. The graph shows up to three recent entries per run. A tool name shows what ran. Only a verified QC result counts toward the pass total. Investigation steps do not increase that total.

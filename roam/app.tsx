@@ -323,6 +323,7 @@ function Workflow({
 	const { id: workflowId, project, revision, generation, steps, approvals } = flow;
 	const [review, ask] = useState<Review>();
 	const [editing, edit] = useState(false);
+	const [graphControls, attachControls] = useState<HTMLDivElement | null>(null);
 	const [selection, select] = useState<string>();
 	const chosen = steps.find((s) => s.id === selection);
 	const ja = t("locale") === "ja";
@@ -440,6 +441,7 @@ function Workflow({
 							{ja ? "DAG を編集" : "Edit DAG"}
 						</Button>
 					)}
+					<div ref={attachControls} className={styles.graphControls} />
 				</Stack>
 			</div>
 			{pending ? (
@@ -505,6 +507,8 @@ function Workflow({
 						</Stack>
 					)}
 					<Dependencies
+						key={JSON.stringify([instance, project, workflowId])}
+						controls={graphControls}
 						activity={currentRows ?? []}
 						approvals={approvals}
 						steps={steps}

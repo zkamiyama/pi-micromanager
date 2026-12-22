@@ -439,6 +439,13 @@ test("An owner approves in the original Coding chat and steers the worker on des
 			await b.size({ ...DESKTOP, width: 1280, height: 504 });
 			await b.settled("[data-mm-board]");
 			await capture("roam-workflow");
+			await b.size({ ...DESKTOP, width: 1280, height: 820 });
+			await click("[data-mm-focus=next]");
+			await has('[data-mm-graph][data-focus="step-1"]');
+			await b.settled("[data-mm-graph]");
+			await capture("roam-focused");
+			await click("[data-mm-focus=fit]");
+			await b.settled("[data-mm-graph]");
 			await b.colorScheme("dark");
 		}
 		await b.size({ ...PHONE, width: 320, height: 720 });

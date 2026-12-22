@@ -107,6 +107,50 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 	await browser.wait('document.activeElement.matches("[data-mm-step=schema] button")');
 	await fits();
 
+	// Use Chromium's keyboard and touch events. Focusing a live step moves the
+	// graph itself and must never activate the card's inspector.
+	const graph = "[data-mm-graph]";
+	const arrow = async (key) => {
+		await browser.evaluate('document.querySelector("[data-mm-graph]").focus()');
+		for (const type of ["keyDown", "keyUp"]) {
+			await browser.call("Input.dispatchKeyEvent", {
+				type,
+				key,
+				code: key,
+				windowsVirtualKeyCode: key === "ArrowRight" ? 39 : 37,
+			});
+		}
+	};
+	const focused = async (id) => {
+		await has(id ? `${graph}[data-focus="${id}"]` : `${graph}:not([data-focus])`);
+		await browser.settled(graph);
+		assert.equal(await browser.evaluate('!!document.querySelector("[data-mm-node=inspector]")'), false);
+	};
+	const overview = async () => {
+		await browser.click("[data-mm-focus=fit]");
+		await focused();
+	};
+	await focused();
+	const card = "[data-mm-step=ui] button";
+	const before = await browser.box(card);
+	await arrow("ArrowRight");
+	await focused("ui");
+	const after = await browser.box(card);
+	const center = await browser.evaluate(`(() => {
+		const graph = document.querySelector("[data-mm-graph]");
+		const rect = graph.getBoundingClientRect();
+		return {
+			x: rect.left + graph.clientLeft + graph.clientWidth / 2,
+			y: rect.top + graph.clientTop + graph.clientHeight / 2,
+		};
+	})()`);
+	assert.ok(Math.abs(after.x + after.width / 2 - center.x) < 2, "Focus should center the card horizontally");
+	assert.ok(Math.abs(after.y + after.height / 2 - center.y) < 2, "Focus should center the card vertically");
+	assert.ok(after.width > before.width + 1, "Desktop focus should enlarge the card");
+	assert.ok(Math.abs(after.width / before.width - after.height / before.height) < 0.01, "Focus stretched the card");
+	await overview();
+	assert.ok(Math.abs((await browser.box(card)).width - before.width) < 1, "Fit should reset the zoom");
+
 	// A normal Studio operation must reach Roam without a reload. The Studio bearer stays in this test process.
 	const api = async (op, input) => {
 		const result = await fetch(`http://${studio.authority}/api/${op}`, {
@@ -126,6 +170,27 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 		action: { type: "start", taskId: "api" },
 	});
 	await has('[data-mm-step="api"][data-status="running"]');
+	await arrow("ArrowRight");
+	await focused("api");
+	await arrow("ArrowRight");
+	await focused("ui");
+	await arrow("ArrowLeft");
+	await focused("api");
+	await overview();
+	await browser.size(PHONE);
+	const swipe = async (forward) => {
+		await browser.evaluate('document.querySelector("[data-mm-graph]").scrollIntoView({ block: "center" })');
+		const { x, y, width, height } = await browser.box(graph);
+		const mid = y + height / 2;
+		await browser.swipe(x + width * (forward ? 0.78 : 0.22), mid, x + width * (forward ? 0.22 : 0.78), mid);
+	};
+	await swipe(true);
+	await focused("api");
+	await swipe(true);
+	await focused("ui");
+	await swipe(false);
+	await focused("api");
+	await overview();
 	await studio.close();
 	studio = undefined;
 	await has('[data-mm-dashboard="offline"]');
@@ -133,6 +198,12 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 	await browser.size(PHONE);
 	studio = await start();
 	await has('[data-mm-dashboard="ready"] [data-mm-step="api"][data-status="ready"]');
+	await browser.evaluate('document.querySelector("[data-mm-graph]").scrollIntoView({ block: "center" })');
+	await focused();
+	const { x, y, width, height } = await browser.box(graph);
+	await browser.swipe(x + width * 0.75, y + height / 2, x + width * 0.25, y + height / 2);
+	await focused("ui");
+	await overview();
 	await browser.click('[data-mm-step="tests"] button');
 	await browser.wait('document.body.innerText.includes("QCに合格")');
 	await fits();

@@ -1,0 +1,218 @@
+// Fit the actual board, including its wires and live output. All coordinates
+// below are in the unscaled board, even while the previous view is moving.
+import { IconButton } from "@earendil-works/elanor-react";
+import { ChevronLeftIcon, ChevronRightIcon, createPortal, OpenInFullIcon } from "@earendil-works/pi-roam/v1/web";
+import {
+	type KeyboardEvent,
+	type PointerEvent,
+	type RefObject,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
+import styles from "./app.module.css";
+
+type Box = { x: number; y: number; width: number; height: number };
+type Geometry = { width: number; height: number; bounds: Map<string, Box> };
+type Position = { mode: "focus"; id: string } | { mode: "fit" } | { mode: "natural" };
+
+function frameBoard(graph: HTMLElement, board: HTMLElement, layout: Geometry, focus?: Box) {
+	const dashboard = graph.closest<HTMLElement>("[data-mm-dashboard]");
+	const rect = graph.getBoundingClientRect();
+	const top = Math.max(0, dashboard?.getBoundingClientRect().top ?? 0);
+	const bottom = Math.min(window.innerHeight, dashboard?.getBoundingClientRect().bottom ?? window.innerHeight);
+	const width = graph.clientWidth;
+	const available = bottom - top;
+	const header = rect.top + (dashboard?.scrollTop ?? 0) - top;
+	const height = Math.floor(Math.max(Math.min(210, available * 0.5), available - header - 16));
+	const target = focus ?? { x: layout.width / 2, y: layout.height / 2, width: layout.width, height: layout.height };
+	if (width <= 0 || height <= 0 || !target.width || !target.height) return;
+	const inset = focus ? Math.min(18, width * 0.02) : 0;
+	const scale = Math.min(
+		(width - 2 * inset) / target.width,
+		(height - 2 * inset) / target.height,
+		focus ? Infinity : 1,
+	);
+	const visible = focus ? height : Math.min(height, Math.ceil(layout.height * scale));
+	graph.style.height = `${visible + 2}px`;
+	graph.scrollLeft = 0;
+	graph.scrollTop = 0;
+	const x = width / 2 - target.x * scale;
+	const y = visible / 2 - target.y * scale;
+	board.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+}
+
+export function useGraphView(
+	board: RefObject<HTMLDivElement | null>,
+	layout: Geometry | undefined,
+	active: string[],
+	ja: boolean,
+	host: HTMLElement | null | undefined,
+) {
+	const graph = useRef<HTMLElement>(null);
+	const [view, setView] = useState<Position>({ mode: "natural" });
+	const id = view.mode === "focus" && active.includes(view.id) ? view.id : undefined;
+	const fit = () => setView({ mode: "fit" });
+	const move = (delta: number) => {
+		if (!active.length) return;
+		setView((current) => {
+			const index = current.mode === "focus" ? active.indexOf(current.id) : -1;
+			const start = index < 0 ? (delta > 0 ? -1 : 0) : index;
+			return { mode: "focus", id: active[(start + delta + active.length) % active.length] };
+		});
+	};
+	// When the run ends, leave the user at the graph instead of switching
+	// unexpectedly to another worker or following a later retry.
+	useLayoutEffect(() => {
+		if (view.mode === "focus" && !id) setView({ mode: "fit" });
+	}, [id, view]);
+	useLayoutEffect(() => {
+		const el = graph.current;
+		const node = board.current;
+		if (!el || !node || !layout || view.mode === "natural") return;
+		const update = () => frameBoard(el, node, layout, id ? layout.bounds.get(id) : undefined);
+		update();
+		const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : undefined;
+		const dashboard = el.closest<HTMLElement>("[data-mm-dashboard]");
+		if (dashboard) resize?.observe(dashboard);
+		if (el.parentElement) resize?.observe(el.parentElement);
+		window.addEventListener("resize", update);
+		return () => {
+			resize?.disconnect();
+			window.removeEventListener("resize", update);
+		};
+	}, [board, layout, view, id]);
+	useLayoutEffect(() => {
+		const el = graph.current;
+		if (!el || view.mode === "natural") return;
+		const parent = el.closest<HTMLElement>("[data-mm-dashboard]");
+		if (parent) {
+			const frame = parent.getBoundingClientRect(),
+				rect = el.getBoundingClientRect();
+			if (rect.top < frame.top || rect.bottom > frame.bottom) parent.scrollTop += rect.bottom - frame.bottom + 12;
+		}
+		if (id) {
+			// Enter can open the same inspector as a tap, without scrolling
+			// the unscaled card into view while its transform is moving.
+			const target = el.querySelector<HTMLButtonElement>("[data-mm-step]:not([inert]) > button");
+			(target ?? el).focus({ preventScroll: true });
+		}
+	}, [view, id]);
+	const onKeyDown = (event: KeyboardEvent | globalThis.KeyboardEvent) => {
+		if (
+			event.defaultPrevented ||
+			event.altKey ||
+			event.metaKey ||
+			event.ctrlKey ||
+			event.shiftKey ||
+			("nativeEvent" in event ? event.nativeEvent : event).isComposing
+		)
+			return;
+		if ((event.target as HTMLElement).closest("input,textarea,select,[contenteditable=true]")) return;
+		if (event.key === "Escape" && id) fit();
+		else if (active.length && (event.key === "ArrowLeft" || event.key === "ArrowRight"))
+			move(event.key === "ArrowRight" ? 1 : -1);
+		else return;
+		event.preventDefault();
+		event.stopPropagation();
+	};
+	// A pointer over the board also works before the first click. Don't
+	// take arrow keys away from Roam inputs, dialogs or tab navigation.
+	useEffect(() => {
+		const hovered = (event: globalThis.KeyboardEvent) => {
+			if (event.target === document.body && graph.current?.matches(":hover")) onKeyDown(event);
+		};
+		document.addEventListener("keydown", hovered);
+		return () => document.removeEventListener("keydown", hovered);
+	});
+	const start = useRef<{ x: number; y: number; pointer: number } | undefined>(undefined);
+	const suppress = useRef(false);
+	const onPointerDown = (event: PointerEvent) => {
+		suppress.current = false;
+		start.current = undefined;
+		if (!active.length || !event.isPrimary || event.button !== 0) return;
+		start.current = { x: event.clientX, y: event.clientY, pointer: event.pointerId };
+		(event.target as Element).setPointerCapture?.(event.pointerId);
+	};
+	const onPointerUp = (event: PointerEvent) => {
+		const origin = start.current;
+		start.current = undefined;
+		if (!origin || origin.pointer !== event.pointerId) return;
+		const dx = event.clientX - origin.x,
+			dy = event.clientY - origin.y;
+		if (Math.abs(dx) < 44 || Math.abs(dx) < 1.6 * Math.abs(dy)) return;
+		suppress.current = true;
+		move(dx < 0 ? 1 : -1);
+	};
+	const label = ja ? "実行中の工程に移動" : "Focus a running step";
+	const prev = ja ? "前の工程を表示（実行中のみ）" : "Previous running step";
+	const next = ja ? "次の工程を表示（実行中のみ）" : "Next running step";
+	const all = ja ? "全体表示" : "Fit graph";
+	const buttons = (
+		<div className={styles.viewButtons}>
+			{active.length > 1 && (
+				<IconButton
+					onKeyDown={onKeyDown}
+					aria-label={prev}
+					title={prev}
+					hierarchy="tertiary"
+					data-mm-focus="previous"
+					onClick={() => move(-1)}
+				>
+					<ChevronLeftIcon />
+				</IconButton>
+			)}
+			{active.length > 1 && (
+				<span className={styles.viewCount} aria-live="polite">
+					{id ? `${active.indexOf(id) + 1} / ${active.length}` : null}
+				</span>
+			)}
+			{!!active.length && (
+				<IconButton
+					onKeyDown={onKeyDown}
+					aria-label={active.length === 1 ? label : next}
+					title={active.length === 1 ? label : next}
+					hierarchy="tertiary"
+					data-mm-focus="next"
+					onClick={() => move(1)}
+				>
+					<ChevronRightIcon />
+				</IconButton>
+			)}
+			<IconButton
+				onKeyDown={onKeyDown}
+				aria-label={all}
+				title={all}
+				hierarchy="tertiary"
+				data-mm-focus="fit"
+				onClick={fit}
+			>
+				<OpenInFullIcon />
+			</IconButton>
+		</div>
+	);
+	return {
+		id,
+		controls: host ? createPortal(buttons, host) : buttons,
+		props: {
+			ref: graph,
+			tabIndex: 0,
+			"data-mm-graph": view.mode,
+			"data-focus": id,
+			"data-swipe": active.length > 0,
+			onKeyDown,
+			onPointerDown,
+			onPointerUp,
+			onPointerCancel: () => {
+				start.current = undefined;
+			},
+			onClickCapture: (event: React.MouseEvent) => {
+				if (!suppress.current || !event.detail) return;
+				suppress.current = false;
+				event.preventDefault();
+				event.stopPropagation();
+			},
+		},
+	};
+}

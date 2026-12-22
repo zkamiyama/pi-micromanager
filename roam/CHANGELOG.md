@@ -2,6 +2,7 @@
 
 ### Added
 
+- Swipe across the DAG or use the left and right arrow keys to center each running step, including QC. Use **Fit graph** to see the whole workflow again.
 - Receive progress, requests and verified completion reports in the Coding conversation that launched a goal. Reopen the card from **Goals** below the composer.
 - Ask Home about a request, reply to questions and confirm eligible decisions from the conversation or Roam Inbox. Advice cannot authorize work.
 - Follow public text as it streams into the DAG, including timestamped tool activity. The selected step shares the same live feed.

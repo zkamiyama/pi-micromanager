@@ -5,6 +5,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Row } from "./activity.ts";
 import styles from "./app.module.css";
 import { CardLog } from "./card-log.tsx";
+import { useGraphView } from "./graph-view.tsx";
 import { useUiMessages } from "./messages.ts";
 import type { Step } from "./wire.ts";
 
@@ -23,6 +24,16 @@ function levels(steps: readonly Step[]) {
 	return rows;
 }
 
+function nodeStatus(step: Step, logs: Row[], approval: boolean) {
+	const paused = ["waiting", "queued", "stopping", "held", "needs_human"].includes(step.status);
+	if (paused) return step.status;
+	if (approval) return "approval";
+	if (["done", "passed", "integrated", "failed", "rejected"].includes(step.status)) return step.status;
+	const live = step.status === "running" || !!step.active || logs.some((r) => r.live);
+	if (!live) return step.status;
+	return step.role === "qc" || logs.some((r) => r.live && r.seat === "qc") ? "checking" : "running";
+}
+
 function Node({
 	step,
 	selected,
@@ -30,6 +41,7 @@ function Node({
 	index,
 	logs,
 	approval,
+	focus,
 }: {
 	step: Step;
 	selected: boolean;
@@ -37,21 +49,11 @@ function Node({
 	index: number;
 	logs: Row[];
 	approval: boolean;
+	focus: string | undefined;
 }) {
 	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
-	const paused = ["waiting", "queued", "stopping", "held", "needs_human"].includes(step.status);
-	const live = !!step.active || logs.some((r) => r.live);
-	const checking = (step.active && step.role === "qc") || logs.some((r) => r.live && r.seat === "qc");
-	const status = paused
-		? step.status
-		: approval
-			? "approval"
-			: live
-				? checking
-					? "checking"
-					: "running"
-				: step.status;
+	const status = nodeStatus(step, logs, approval);
 	const done = ["passed", "integrated", "done"].includes(status);
 	const label =
 		status === "approval"
@@ -63,9 +65,15 @@ function Node({
 					? "QC 実行中"
 					: "QC running"
 				: t("status", status);
-	const running = step.active && !paused;
+	const running = step.active && (status === "running" || status === "checking");
 	return (
-		<div data-mm-step={step.id} data-status={step.status} data-state={status} className={styles.step}>
+		<div
+			data-mm-step={step.id}
+			inert={!!focus && focus !== step.id}
+			data-status={step.status}
+			data-state={status}
+			className={styles.step}
+		>
 			<button type="button" aria-haspopup="dialog" aria-expanded={selected} onClick={open} className={styles.open}>
 				<span className={styles.line}>
 					<span className={styles.identity}>
@@ -141,7 +149,11 @@ function connections(board: HTMLElement, rows: Step[][], topology: string) {
 	const box = board.getBoundingClientRect();
 	const layout = window.getComputedStyle(board);
 	const across = layout.display === "flex" && layout.flexDirection === "row";
-	const span = across ? box.height : box.width;
+	// Measure in local coordinates to avoid feeding zoom back into the wire paths.
+	const width = Number.parseFloat(layout.width) || box.width;
+	const scale = box.width / width || 1;
+	const height = box.height / scale;
+	const span = across ? height : width;
 	const bounds = new Map<string, Bounds>();
 	const rowTops = new Map<number, number>();
 	for (const node of board.querySelectorAll<HTMLElement>("[data-mm-step]")) {
@@ -152,10 +164,10 @@ function connections(board: HTMLElement, rows: Step[][], topology: string) {
 		const row = rowTops.get(axis) ?? rowTops.size;
 		rowTops.set(axis, row);
 		bounds.set(id, {
-			x: r.left - box.left + r.width / 2,
-			y: r.top - box.top + r.height / 2,
-			width: r.width,
-			height: r.height,
+			x: (r.left - box.left + r.width / 2) / scale,
+			y: (r.top - box.top + r.height / 2) / scale,
+			width: r.width / scale,
+			height: r.height / scale,
 			row,
 		});
 	}
@@ -181,7 +193,7 @@ function connections(board: HTMLElement, rows: Step[][], topology: string) {
 			lines.push({ key: JSON.stringify([id, step.id]), d, from: id, to: step.id });
 		}
 	}
-	return { lines, across, bounds, topology };
+	return { lines, across, bounds, topology, width, height };
 }
 
 // Keep a growing wire attached to its prerequisite even while it moves.
@@ -249,12 +261,14 @@ function animateChanges(board: HTMLElement, before: Layout, after: Layout) {
 }
 
 export function Dependencies({
+	controls,
 	activity = [],
 	approvals = [],
 	steps,
 	selected,
 	onOpen,
 }: {
+	controls?: HTMLElement | null;
 	steps: readonly Step[];
 	activity?: readonly Row[];
 	approvals?: readonly { taskId: string }[];
@@ -266,6 +280,12 @@ export function Dependencies({
 	const byStep = Map.groupBy(activity, (r) => r.taskId);
 	const board = useRef<HTMLDivElement>(null);
 	const [layout, draw] = useState<Layout>();
+	const pending = new Set(approvals.map((a) => a.taskId));
+	const live = rows
+		.flat()
+		.filter((s) => ["running", "checking"].includes(nodeStatus(s, byStep.get(s.id) ?? [], pending.has(s.id))))
+		.map((s) => s.id);
+	const view = useGraphView(board, layout, live, t("locale") === "ja", controls);
 	const previous = useRef<Layout>(undefined);
 	const cancel = useRef<(() => void) | undefined>(undefined);
 	useLayoutEffect(() => {
@@ -290,35 +310,39 @@ export function Dependencies({
 	}, [layout]);
 	useLayoutEffect(() => () => cancel.current?.(), []);
 	return (
-		<section className={styles.graph} aria-label={t("graph")}>
-			<div
-				ref={board}
-				className={styles.board}
-				data-mm-board=""
-				style={{ "--depth": Math.max(rows.length, 1) } as React.CSSProperties}
-			>
-				<svg className={styles.edges} aria-hidden="true" width="100%" height="100%">
-					{layout?.lines.map((p) => (
-						<path key={p.key} d={p.d} pathLength={1} data-active={selected === p.from || selected === p.to} />
-					))}
-				</svg>
-				{rows.map((row) => (
-					<div key={row[0].id} className={styles.stage} data-width={Math.min(3, row.length)}>
-						{row.map((step) => (
-							<Node
-								key={step.id}
-								step={step}
-								selected={step.id === selected}
-								index={steps.indexOf(step)}
-								logs={byStep.get(step.id) ?? []}
-								approval={approvals.some((a) => a.taskId === step.id)}
-								open={() => onOpen(step)}
-							/>
+		<>
+			{view.controls}
+			<section className={styles.graph} aria-label={t("graph")} {...view.props}>
+				<div
+					ref={board}
+					className={styles.board}
+					data-mm-board=""
+					style={{ "--depth": Math.max(rows.length, 1) } as React.CSSProperties}
+				>
+					<svg className={styles.edges} aria-hidden="true" width="100%" height="100%">
+						{layout?.lines.map((p) => (
+							<path key={p.key} d={p.d} pathLength={1} data-active={selected === p.from || selected === p.to} />
 						))}
-					</div>
-				))}
-				{!steps.length && <span>{t("noTasks")}</span>}
-			</div>
-		</section>
+					</svg>
+					{rows.map((row) => (
+						<div key={row[0].id} className={styles.stage} data-width={Math.min(3, row.length)}>
+							{row.map((step) => (
+								<Node
+									key={step.id}
+									step={step}
+									selected={step.id === selected}
+									index={steps.indexOf(step)}
+									logs={byStep.get(step.id) ?? []}
+									approval={pending.has(step.id)}
+									focus={view.id}
+									open={() => onOpen(step)}
+								/>
+							))}
+						</div>
+					))}
+					{!steps.length && <span>{t("noTasks")}</span>}
+				</div>
+			</section>
+		</>
 	);
 }
