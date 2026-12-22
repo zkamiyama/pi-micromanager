@@ -1917,8 +1917,8 @@ function Setup({ settings }: { settings: boolean }) {
             "前回と同じ依頼を再送します。未受付の場合は開始します。\n",
           )
         : ui(
-            "This is a separate request and may incur duplicate charges.\n",
-            "前回とは別の依頼です。重複して費用が発生する可能性があります。\n",
+            "This is a separate request. It can start duplicate work.\n",
+            "前回とは別の依頼です。作業が重複する可能性があります。\n",
           );
     if (
       !confirm(

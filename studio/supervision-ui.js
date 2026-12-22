@@ -417,8 +417,8 @@ function manageDag(s) {
           ask,
           "p",
           ui(
-            "The selected provider receives this request, DAG details and requested evidence. Calls may incur charges. Review the result before applying it.",
-            "依頼内容、DAG の詳細、指定した根拠を選択中のプロバイダーに送ります。料金がかかる場合があります。変更案を確認してから適用してください。",
+            "The selected provider receives this request, DAG details and requested evidence. Review the result before applying it.",
+            "依頼内容、DAG の詳細、指定した根拠を選択中のプロバイダーに送ります。変更案を確認してから適用してください。",
           ),
         );
         const review = action(ask, ui("Preview evidence", "根拠をプレビュー"), async () => {
@@ -711,8 +711,8 @@ function renderChange(view, result, s, back, original = [], editor) {
         view,
         "p",
         ui(
-          "Each approach uses a separate worktree with the same requirements and independent QC. Two writers can run at once. Extra calls may incur charges.",
-          "各案を同じ要件で別々の作業用ツリーに実装し、個別に QC を行います。実装は2件まで並行できます。追加の呼び出しには料金がかかる場合があります。",
+          "Each approach uses a separate worktree with the same requirements and independent QC. Two writers can run at once.",
+          "各案を同じ要件で別々の作業用ツリーに実装し、個別に QC を行います。実装は2件まで並行できます。",
         ),
         "notice",
       );

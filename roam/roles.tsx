@@ -309,8 +309,8 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 									`未保存の編集を破棄し、元の設定に戻しますか？ ${origin}`,
 								)
 							: text(
-									`${effect} Requests may go to different providers and incur additional charges.`,
-									`${effect} 依頼の送信先が変わり、追加料金がかかる場合があります。`,
+									`${effect} Requests may go to different providers.`,
+									`${effect} 依頼の送信先が変わる場合があります。`,
 								)
 					}
 					danger={review === "reset"}

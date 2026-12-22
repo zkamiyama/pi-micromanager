@@ -67,7 +67,7 @@ try {
     await p.selectOption("#lang", "en");
     assert.equal(await p.textContent("#draftLabel"), "Drafts");
     assert.match(await p.textContent("#inboxList"), /No tasks/);
-    assert.match(await p.textContent("#hubChat"), /Model usage may incur charges/);
+    assert.match(await p.textContent("#hubChat"), /Turn off automatic start to review the DAG first/);
   }
   await p.locator("#home svg path").waitFor();
   await p.setViewportSize({ width: 390, height: 844 });
@@ -221,7 +221,7 @@ try {
     await p.selectOption("#pi-supervisor", "2");
     assert.match(await p.innerText("#piRecovery"), /Cascade on/);
     assert.match(await p.innerText("#piRecovery"), /6 attempts/);
-    assert.match(await p.innerText("#piRecovery"), /charges/);
+    assert.match(await p.innerText("#piRecovery"), /attempt/i);
     await p.click("#piSave");
     await p.getByText("Saved for future work.").waitFor();
     await p.click("#piClose");
@@ -231,7 +231,7 @@ try {
     const preview = await p.innerText(".packet .policy");
     assert.match(preview, /Architect.*opencode-go/);
     assert.match(preview, /DAG Supervisor.*openai-codex/);
-    assert.match(preview, /charges/);
+    assert.match(preview, /attempt/i);
   }
   console.log("Plan OK");
   if (!live) {

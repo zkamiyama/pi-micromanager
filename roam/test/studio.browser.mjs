@@ -12,6 +12,7 @@ import { BACKGROUND_CONTEXT as context, LocaleChoice } from "@earendil-works/pi-
 import { DESKTOP, openPage, owner, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { openStudio } from "../../studio/server.mjs";
 import { mmPlugin } from "../plugin.ts";
+import { captureSize, recordFrames, verifyJapaneseFont } from "./capture.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
@@ -204,7 +205,7 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 	await arrow("ArrowLeft");
 	await focused("api");
 	await overview();
-	await browser.size(PHONE);
+	await captureSize(browser, PHONE);
 	await focused();
 	const phoneText = await glyphs("api");
 	const phoneCard = "[data-mm-step=api] button";
@@ -258,40 +259,60 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 			runId: `review-${taskId}`,
 			verdict: "pass",
 		});
-	await browser.click("[data-mm-focus=next]");
-	await focused("api");
-	await finish("api");
-	await has("[data-mm-step=api][data-status=awaiting_qc]");
-	await focused("api");
-	await pass("api");
-	await has("[data-mm-step=api][data-status=passed]");
-	await focused("api");
-	await browser.evaluate(`(() => {
-		const graph = document.querySelector("[data-mm-graph]");
-		graph.addEventListener("transitionrun", (event) => {
-			if (event.target.matches("[data-mm-board]") && event.propertyName === "transform")
-				window.movedTo = graph.dataset.focus;
-		});
-	})()`);
-	await finish("ui");
-	await pass("ui");
-	await act({ type: "start", taskId: "tests" });
-	await focused("tests");
-	assert.equal(await browser.evaluate("window.movedTo"), "tests");
-	assert.equal(await browser.evaluate('document.activeElement.closest("[data-mm-step]")?.dataset.mmStep'), "tests");
-	const target = await browser.box("[data-mm-step=tests] button");
-	const meta = await browser.box("[data-mm-step=tests] [data-mm-step-meta]");
-	assert.ok(meta.y >= target.y && meta.y + meta.height <= target.y + target.height, "Keep QC in view on handoff");
-	await finish("tests");
-	await pass("tests");
-	await has("[data-mm-step=tests][data-status=passed]");
-	await focused();
-	await fits();
+	if (process.env.MM_ROAM_FRAMES) {
+		if (process.env.MM_ROAM_LANGUAGE !== "ja") {
+			await chooseLanguage("en");
+			await has('[data-mm-dashboard][lang="en"]');
+		}
+		if (process.env.MM_ROAM_RECORD_PHONE !== "1")
+			await captureSize(browser, { ...DESKTOP, width: 1024, height: 590 });
+		await focused();
+		if (process.env.MM_ROAM_LANGUAGE === "ja") await verifyJapaneseFont(browser);
+	}
+	const stopRecording = await recordFrames(browser);
+	try {
+		if (process.env.MM_ROAM_FRAMES) await arrow("ArrowRight");
+		else await browser.click("[data-mm-focus=next]");
+		await focused("api");
+		await finish("api");
+		await has("[data-mm-step=api][data-status=awaiting_qc]");
+		await focused("api");
+		await pass("api");
+		await has("[data-mm-step=api][data-status=passed]");
+		await focused("api");
+		await browser.evaluate(`(() => {
+			const graph = document.querySelector("[data-mm-graph]");
+			graph.addEventListener("transitionrun", (event) => {
+				if (event.target.matches("[data-mm-board]") && event.propertyName === "transform")
+					window.movedTo = graph.dataset.focus;
+			});
+		})()`);
+		await finish("ui");
+		await pass("ui");
+		await act({ type: "start", taskId: "tests" });
+		await focused("tests");
+		assert.equal(await browser.evaluate("window.movedTo"), "tests");
+		assert.equal(await browser.evaluate('document.activeElement.closest("[data-mm-step]")?.dataset.mmStep'), "tests");
+		const target = await browser.box("[data-mm-step=tests] button");
+		const meta = await browser.box("[data-mm-step=tests] [data-mm-step-meta]");
+		assert.ok(meta.y >= target.y && meta.y + meta.height <= target.y + target.height, "Keep QC in view on handoff");
+		await finish("tests");
+		await pass("tests");
+		await has("[data-mm-step=tests][data-status=passed]");
+		await focused();
+		await fits();
+	} finally {
+		await stopRecording();
+	}
+	if (process.env.MM_ROAM_FRAMES) {
+		await chooseLanguage("ja");
+		await has('[data-mm-dashboard][lang="ja"]');
+	}
 	await studio.close();
 	studio = undefined;
 	await has('[data-mm-dashboard="offline"]');
 	assert.equal(await browser.evaluate('document.querySelector("[data-mm-step]") === null'), true);
-	await browser.size(PHONE);
+	await captureSize(browser, PHONE);
 	studio = await start();
 	await has('[data-mm-dashboard="ready"] [data-mm-step="api"][data-status="ready"]');
 	await browser.evaluate('document.querySelector("[data-mm-graph]").scrollIntoView({ block: "center" })');

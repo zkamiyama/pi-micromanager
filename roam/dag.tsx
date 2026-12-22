@@ -249,8 +249,8 @@ function Changes({ review, ja }: { review: Review; ja: boolean }) {
 				<Notice.Title>
 					{review.enabled
 						? ja
-							? "適用すると自動実行が継続し、料金が発生する場合があります。"
-							: "Scheduling continues after this edit. New work may incur charges."
+							? "適用すると自動実行が継続し、実行可能になった工程が始まります。"
+							: "Scheduling continues after this edit. New eligible steps may start."
 						: ja
 							? "適用後も一時停止したままです。"
 							: "Scheduling stays paused after this edit."}

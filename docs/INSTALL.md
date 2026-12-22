@@ -56,7 +56,7 @@ For an upgrade, stop the old server and back up the entire private state directo
 
 You can close the browser while the server runs. Reopen the private URL to see current questions and local results in Home. Closing the server stops local scheduling. The server checks saved state on restart. See [report delivery](adr/0023-workflow-reports.md) for the recovery rules.
 
-Live planning sends your request, recent chat context, project IDs and task summaries to the selected model. Planning and execution can incur charges. Agents can modify working files. The walkthrough creates an isolated sample Git repository and disables new project creation.
+Live planning sends your request, recent chat context, project IDs and task summaries to the selected model. Agents can modify working files. The walkthrough creates an isolated sample Git repository and disables new project creation.
 
 ### Check prerequisites
 
@@ -115,7 +115,7 @@ Scroll to zoom, drag to rearrange or double-click a node to maximize it. Open th
 
 ## Use Pi Roam on a phone or desktop
 
-[Install the Micromanager app](../roam/README.md) on a trusted Pi running as the same Linux user. Stop Studio before switching to `npm run studio:roam -- /absolute/path/to/workspace.json`. Use the same private configuration and state directory. Sign into Roam as an owner. Do not forward the Studio URL or expose its HTTP port. Each owner of the connected Pi can see and operate the entire workspace, including starting paid work, reading notes across projects and changing role assignments.
+[Install the Micromanager app](../roam/README.md) on a trusted Pi running as the same Linux user. Stop Studio before switching to `npm run studio:roam -- /absolute/path/to/workspace.json`. Use the same private configuration and state directory. Sign into Roam as an owner. Do not forward the Studio URL or expose its HTTP port. Each owner of the connected Pi can see and operate the entire workspace, including starting work, reading notes across projects and changing role assignments.
 
 Use a configuration with `projects` to [create goals and manage the workspace in Roam](../roam/README.md#start-a-goal). Start with **New goal** in an existing Coding conversation to receive progress and requests there. Open Micromanager from the app switcher for the full workspace. Using `project` instead starts the single-project monitor.
 
@@ -188,7 +188,7 @@ npm run diagnostics -- /absolute/path/to/state /private/path/incident.zip
 
 Start with `summary.md` and `diagnostics.json`. Check missing sources and dropped events before drawing conclusions. Follow an action from a click to its API request in `timeline.jsonl`. Use the trace for related server events and the workflow, task and run references for database records. The databases are read separately, so repeat the export if a delivery appears to be in flight.
 
-To consult Home, review the smaller excerpt and the named Home model in **Diagnostics**. **Send excerpt for diagnosis** may incur model charges. Reopen the dialog if the five-minute preview expires, another preview replaces it or the planner changes. **Draft repair request** fills an empty Home composer. Check the target repository and proposed test before sending. Diagnosis grants no execution or approval rights.
+To consult Home, review the smaller excerpt and the named Home model in **Diagnostics**. **Send excerpt for diagnosis** sends the excerpt to that model. Reopen the dialog if the five-minute preview expires, another preview replaces it or the planner changes. **Draft repair request** fills an empty Home composer. Check the target repository and proposed test before sending. Diagnosis grants no execution or approval rights.
 
 Studio keeps two local log segments of up to 256 KiB each in the private state directory. Browser events are rate-limited and may be lost if the tab closes during an outage. The export samples recent records with row and size limits. It excludes raw exception messages, request bodies, prompts, source code, test output, access keys and model reasoning. A hard crash before startup or a full disk can leave gaps. See [diagnostic boundaries](adr/0024-diagnostics.md).
 
@@ -196,7 +196,7 @@ Studio keeps two local log segments of up to 256 KiB each in the private state d
 
 Open the question and check the criterion, impact and inspected sources. Enter the missing decision in the step's answer field. Review the recipients before sharing an answer across identical questions. Home retains answers locally. Subsequent implementation and QC runs for that step may receive the answer. Never enter credentials. Restore provider access in model settings.
 
-An answer can resume paid work after the scheduler checks the current run and capacity. It cannot approve Git operations or change the goal. With recovery enabled the Supervisor may first suggest one more local search. See [scope and limits](adr/0031-clarification.md).
+An answer can resume work after the scheduler checks the current run and capacity. It cannot approve Git operations or change the goal. With recovery enabled the Supervisor may first suggest one more local search. See [scope and limits](adr/0031-clarification.md).
 
 ### Cascade review
 
@@ -219,4 +219,4 @@ For new Studio assignments, merge this example into workspace defaults. Replace 
 }
 ```
 
-The Architect advises after three failed attempts. The next two failures trigger independent audits. After six unsuccessful attempts Home asks for a decision. Two attempts remain for individual owner-authorized retries. Choose one to three auditors. With an explicit auditor list the default lifetime cap is ten. The usual Supervisor failure threshold is replaced by the audit sequence. Stalled handoffs still use the Supervisor. Extra calls and automatic compaction can incur charges. See [review rules and limits](adr/0030-cascade.md).
+The Architect advises after three failed attempts. The next two failures trigger independent audits. After six unsuccessful attempts Home asks for a decision. Two attempts remain for individual owner-authorized retries. Choose one to three auditors. With an explicit auditor list the default lifetime cap is ten. The usual Supervisor failure threshold is replaced by the audit sequence. Stalled handoffs still use the Supervisor. See [review rules and limits](adr/0030-cascade.md).

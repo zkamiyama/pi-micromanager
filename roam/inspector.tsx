@@ -408,8 +408,8 @@ function Controls({
 				: "Stopping can leave partial changes and pause the DAG. You may need to recover the run in Studio.";
 		if (op === "investigate")
 			return ja
-				? "QC 後にこの工程を保留して調査します。独立した工程は続行できます。モデル利用料が発生する場合があります。"
-				: "Hold this step at QC for investigation. Independent work can continue. Model charges may apply.";
+				? "QC 後にこの工程を保留して調査します。独立した工程は続行できます。"
+				: "Hold this step at QC for investigation. Independent work can continue.";
 		if (op === "cancel")
 			return ja
 				? "保留を解除すると後続の処理が進む場合があります。"
@@ -419,8 +419,8 @@ function Controls({
 				? "上限の変更だけでは再作業を開始しません。"
 				: "This raises the QC limit. Rework won’t start automatically.";
 		return ja
-			? "この判断を記録します。後続の処理が始まり、モデル利用料が発生する場合があります。"
-			: "Record this decision. Further work can start and incur charges.";
+			? "この判断を記録します。後続の処理が始まる場合があります。"
+			: "Record this decision. Further work can start.";
 	};
 	const stale = review && !valid(review);
 	useEffect(() => {

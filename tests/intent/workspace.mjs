@@ -60,7 +60,7 @@ await run(
     );
     const pending = p.waitForRequest("**/api/auto.start");
     const stale = p.waitForResponse("**/api/auto.start");
-    await toggle(p, /paid models.*Held steps stay on hold/);
+    await toggle(p, /Eligible steps can start.*Held steps stay on hold/);
     const start = await pending;
     await other.evaluate(async (workflowId) => {
       const scope = { project: "alpha", workflowId };

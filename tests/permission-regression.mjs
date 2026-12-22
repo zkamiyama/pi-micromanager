@@ -59,7 +59,7 @@ await run(async ({ p, errors, newPage }) => {
   );
   const pending = p.waitForRequest("**/api/auto.start");
   const stale = p.waitForResponse("**/api/auto.start");
-  await toggle(p, /paid models.*Held steps stay on hold/);
+  await toggle(p, /Eligible steps can start.*Held steps stay on hold/);
   const start = await pending;
   const latest = await other.evaluate(async (workflowId) => {
     const scope = { project: "alpha", workflowId };
@@ -134,7 +134,7 @@ await run(
     assert.equal(revised.runs.length, 0);
     assert.deepEqual(Object.keys(revised.workflow.tasks), ["step-2"]);
     assert.equal(revised.declinedStep, undefined);
-    await toggle(p, /paid models/);
+    await toggle(p, /Eligible steps can start/);
     await p.waitForFunction(async () =>
       (await window.api("overview")).projects[0].tasks[0].approvals.some(
         (a) => a.taskId === "step-2" && a.state === "pending",

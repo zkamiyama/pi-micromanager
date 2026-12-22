@@ -34,7 +34,7 @@
 
 非公開の Pi Roam サーバーに[プラグインをインストール](roam/README.md#install)します。配布版を展開したディレクトリで `npm run studio:roam` を実行し、Roam で「Micromanager」を開くとモデルを呼び出さずに動作を試せます。日本語で使うには Roam の言語設定で「日本語」を選んでください。
 
-実際に作業を依頼する前に[Git リポジトリとモデルを設定](docs/QUICKSTART.md#launch-from-a-roam-conversation)してください。接続先の Pi のオーナーは全員、ワークスペース全体を操作できます。実行に伴ってファイルが変更されたり、モデルの利用料が発生したりする場合があります。
+実際に作業を依頼する前に[Git リポジトリとモデルを設定](docs/QUICKSTART.md#launch-from-a-roam-conversation)してください。接続先の Pi のオーナーは全員、ワークスペース全体を操作できます。エージェントはファイルを変更できます。Micromanager 自体からの請求はありません。モデルはご自身の契約に基づいて利用します。
 
 普段は Pi Roam だけで操作できます。旧 UI の Studio を開く必要はありません。エージェントの実行と記録の保存には引き続きローカルの Studio サービスを使います。
 

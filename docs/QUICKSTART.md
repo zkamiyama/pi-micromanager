@@ -6,7 +6,7 @@ This guide follows the source in this checkout. For a released version, use the 
 
 ## Launch from a Roam conversation
 
-Live work can change files and incur model charges. The screenshots below show Chromium running Pi Roam and Studio with a disposable Git repository and scripted Pi SDK responses. The model name `faux-1` belongs to that test. Choose your own configured models for live work.
+Live work can change files. The screenshots below show Chromium running Pi Roam and Studio with a disposable Git repository and scripted Pi SDK responses. The model name `faux-1` belongs to that test. Choose your own configured models for live work.
 
 ### Connect once
 
@@ -38,7 +38,7 @@ The original conversation gets a Home card for each destination. Return to **Goa
 
 ![A Home card in the original invoice conversation asks for permission to edit and commit. The card shows scope, checks, Ask Home and Open DAG.](images/roam-home-approval.png)
 
-- Read the step, target and checks. **Ask Home** can explain the request and may incur a model charge. Advice and ordinary chat messages never grant approval.
+- Read the step, target and checks. **Ask Home** can explain the request. Advice and ordinary chat messages never grant approval.
 - If you agree, choose **Allow edit and commit** and confirm the specific attempt. Integration and publication are separate decisions. You can also decline or answer a worker's question on the card.
 - Follow progress and the final verified report in the conversation. A goal created directly in Micromanager has no originating chat.
 

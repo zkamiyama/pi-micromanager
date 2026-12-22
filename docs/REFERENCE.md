@@ -17,7 +17,7 @@ For workspace settings, see [project memory](#project-memory), [experimental CLI
 | Connect existing repositories | [Workspace configuration](INSTALL.md#use-your-own-repositories) |
 | Show tables, diagrams or media in the legacy Home interface | [Renderer and preview scope](adr/0032-independent-studio.md) |
 
-Install the plugin on a trusted Pi Roam server running under the same Linux account as Studio. Every owner of the connected Pi can access the entire workspace and start paid work. See [owner access](adr/0041-roam-frontend.md) and [workspace permissions](adr/0042-roam-workspace.md).
+Install the plugin on a trusted Pi Roam server running under the same Linux account as Studio. Every owner of the connected Pi can access the entire workspace and start work. See [owner access](adr/0041-roam-frontend.md) and [workspace permissions](adr/0042-roam-workspace.md).
 
 From the built project root, start the server with a workspace configuration containing a `projects` map.
 
@@ -83,24 +83,24 @@ For existing repositories set `projects` to a map such as `{"alpha":"/home/owner
 
 - Open the model name in Home to choose **Models by role** or **Pi accounts**. Only entries from the owner's `models` list appear. Choose defaults or a specific project. Saving a project pins its role choices for future tasks. Existing workflows retain their profiles. Editing the model list, initial defaults or project profiles resets saved choices at the next start.
 - For sign-in, set `modelAuthFile` to an existing, private Pi credential file outside the project, state and Studio directories. Use a separate owner-only file containing `{}` for a fresh account. A saved credential indicates storage only. Check your provider's third-party billing before starting work. Replacing a credential can affect active work using the same file. Use Pi directly for providers with multi-field setup.
-- **Home** answers questions, delegates work and explains results. **Planner** builds new DAGs. Home defaults to **Same as Planner** and creates DAGs in its own persistent Pi session. Home history is saved locally even when draft saving is off. Use **Chat history** to review recent messages or **Start a new chat** to begin without the prior turns. With separate models, work requests and attached evidence go to both providers and may incur two charges. [Routing and approval details](adr/0029-home-planner.md).
-- For [recovery advice](adr/0022-workspace-quality.md#recovery-advice), select an Architect you trust for harder problems than QC and confirm the DAG Supervisor. Both require Pi models. Check the two models and retry limit before sending work. Extra calls can incur charges. In the DAG, open a step's shield to inspect its recovery history or pause scheduling.
+- **Home** answers questions, delegates work and explains results. **Planner** builds new DAGs. Home defaults to **Same as Planner** and creates DAGs in its own persistent Pi session. Home history is saved locally even when draft saving is off. Use **Chat history** to review recent messages or **Start a new chat** to begin without the prior turns. With separate models, work requests and attached evidence go to both providers. [Routing and approval details](adr/0029-home-planner.md).
+- For [recovery advice](adr/0022-workspace-quality.md#recovery-advice), select an Architect you trust for harder problems than QC and confirm the DAG Supervisor. Both require Pi models. Check the two models and retry limit before sending work. In the DAG, open a step's shield to inspect its recovery history or pause scheduling.
 
 ### Optional Antigravity planning
 
-To use the [Antigravity CLI](https://antigravity.google/docs/cli/headless) for Home previews and follow-up advice, sign in interactively with `agy`. Set the top-level `"agyPlanner": "/absolute/path/to/agy"` in your private workspace JSON. Use a trusted CLI and account. Studio sends the same planning context to Antigravity, which may retain history and incur charges.
+To use the [Antigravity CLI](https://antigravity.google/docs/cli/headless) for Home previews and follow-up advice, sign in interactively with `agy`. Set the top-level `"agyPlanner": "/absolute/path/to/agy"` in your private workspace JSON. Use a trusted CLI and account. Studio sends the same planning context to Antigravity, which may retain history under its provider terms.
 
 The CLI runs in a temporary folder under your account, outside the worker sandbox. It must report an empty tool list and request-review mode before receiving context. Unsupported versions or extra tools stop the request. Remove the setting to restore Pi planning. Setting `agyPlanner` alone leaves implementation and QC on Pi.
 
 ### Planning, approvals and supervision
 
-The planner sends the request, recent chat context, project IDs and task summaries to the selected planner model. Starting tasks may incur further charges. The planner cannot grant permissions. Review each commit request individually. Git integration and publication are separate from task completion.
+The planner sends the request, recent chat context, project IDs and task summaries to the selected planner model. Starting tasks invokes the configured models. The planner cannot grant permissions. Review each commit request individually. Git integration and publication are separate from task completion.
 
 - The house icon opens the workspace chat and inbox. Select a project and describe the outcome. **Approve and start new DAGs automatically** is on by default. Turn it off before sending to review the destinations and dependencies first. **Manual** prepares a single task without calling the planner.
 - Independent steps can run together. A step that needs both results waits for their QC and approved Git integrations. See [how Studio schedules work](adr/0025-parallel-dag.md).
 - To compare implementations, open **Start parallel alternatives** in the DAG editor. Enter two or three approaches for one unstarted step. Review the additional work before applying it. Return to **Compare results** in the inbox to choose a verified commit, give a reason and review the new dependencies. Resume the DAG when ready. Each Git integration still needs its own approval.
-- Return to [the Home conversation](adr/0022-workspace-quality.md#answer-in-home) for Supervisor questions, permissions, comparisons and verified results. Use **Reply to Home** to discuss a decision. Confirm the exact action before work continues. Clear **Home updates** before sending or **Let Home** in manual review to keep reports local and avoid additional explanation charges.
-- Choose **Edit DAG** from Home or an open graph to [change future steps](adr/0022-workspace-quality.md#change-future-steps). Edit by hand, ask Home, or ask the workflow's configured Supervisor. Check the workflow, dependencies and reason before **Apply changes**. An active workflow can start new paid work under its existing settings. A paused workflow stays paused.
+- Return to [the Home conversation](adr/0022-workspace-quality.md#answer-in-home) for Supervisor questions, permissions, comparisons and verified results. Use **Reply to Home** to discuss a decision. Confirm the exact action before work continues. Clear **Home updates** before sending or **Let Home** in manual review to keep reports local and avoid additional model calls for explanations.
+- Choose **Edit DAG** from Home or an open graph to [change future steps](adr/0022-workspace-quality.md#change-future-steps). Edit by hand, ask Home, or ask the workflow's configured Supervisor. Check the workflow, dependencies and reason before **Apply changes**. An active workflow can start new work under its existing settings. A paused workflow stays paused.
 - Use **Search evidence** to find a sealed QC finding or failed check across mounted projects and open the exact attempt. Review the recipients before sending. One attachment allows one request to share up to six matching summaries and citations. If a reply is lost, check the conversation before attaching again.
 
 ### Graph controls and drafts
@@ -135,7 +135,7 @@ npm run studio
 
 Open the private loopback URL printed in the terminal. Start a task in Orchestra, simulate tests and QC, then inspect dependencies in Workflow and events in Journal. For a portable simulation, run `npm run demo:html` and open `dist/micromanager-demo.html`. Reloading the file clears its state.
 
-For real local work, follow [Studio setup and verification](adr/0021-standalone-studio.md) and adapt [the example configuration](../examples/studio.json). Run `npm run studio -- /absolute/path/to/config.json`. This mode can change files and start paid model runs. Keep the printed URL private.
+For real local work, follow [Studio setup and verification](adr/0021-standalone-studio.md) and adapt [the example configuration](../examples/studio.json). Run `npm run studio -- /absolute/path/to/config.json`. This mode can change files and start model runs. Keep the printed URL private.
 
 [Resume a draft or check a launch after restarting](adr/0039-standalone-restart.md). Single-project Studio autosaves drafts in plaintext in the private state directory. Keep secrets out. Reopen the printed URL to recover saved edits and check outstanding requests. Reopening does not send a new start command.
 

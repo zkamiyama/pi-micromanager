@@ -32,7 +32,7 @@ Swipe or press **←** or **→** to follow a running step. When it finishes or 
 
 [Install the plugin](roam/README.md#install) on a private Pi Roam server. From the extracted release directory, run `npm run studio:roam` and open **Micromanager** in Roam to explore the simulation without model calls.
 
-For real work, [connect a Git repository and configure your models](docs/QUICKSTART.md#launch-from-a-roam-conversation). Every owner of the connected Pi can operate the entire workspace. Agents can change files and incur model charges.
+For real work, [connect a Git repository and configure your models](docs/QUICKSTART.md#launch-from-a-roam-conversation). Every owner of the connected Pi can operate the entire workspace. Agents can change files. Micromanager uses your existing model accounts and does not bill you. Your model provider’s terms apply.
 
 Pi Roam is the primary interface. The legacy Studio web UI is optional. Its local service still runs the agents and stores their work.
 

@@ -118,8 +118,8 @@ export function Discussion({
 					/>
 					<div className={styles.meta}>
 						{ja
-							? `質問、直近のやり取り、案件の情報を ${card.planner} に送ります。料金が発生する場合があります。相談しても作業は承認されません。`
-							: `${card.planner} will receive your question, recent discussion and goal details. Charges may apply. Asking a question won’t approve work.`}
+							? `質問、直近のやり取り、案件の情報を ${card.planner} に送ります。相談しても作業は承認されません。`
+							: `${card.planner} will receive your question, recent discussion and goal details. Asking a question won’t approve work.`}
 					</div>
 					<Button
 						type="button"
