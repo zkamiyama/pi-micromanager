@@ -22,12 +22,14 @@ export function canDecide(
   selected: string,
   r: { workflowId: string; state: string },
 ): boolean {
-  return selected === r.workflowId && r.state === "pending";
+  // The UI uses an empty string while no workflow is selected.
+  return typeof selected === "string" && selected.trim().length > 0 &&
+    selected === r.workflowId && r.state === "pending";
 }
 export function editTest<T extends Record<string, unknown>>(
   config: T,
   file: string,
   args: string[],
 ) {
-  return { ...config, test: { ...(config.test as object), file, args } };
+  return { ...config, test: { ...(config.test as object), file, args: [...args] } };
 }

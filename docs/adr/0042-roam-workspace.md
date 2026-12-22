@@ -45,7 +45,7 @@ The session worker accepts only the server principal. It commits one display ent
 
 The same card serves the transcript, the goal sheet and native Inbox. Personal reminders carry opaque identifiers and a category. A stable key identifies a question across scheduling changes. Only the current post ID, workflow revision and scheduling generation can authorize a decision. Dismissing the reminder leaves the underlying request open. Studio rechecks the full review and records the answer through its existing Home path. Completion requires the host's verified report.
 
-An explicit question uses `home.ask` with a fresh request ID and up to four recent discussion lines. The original Home model can explain or recommend. Polling `home.advice` reads the pending call without replaying it. Advice jobs expire in memory after 15 minutes. Suggestions never submit a decision. Discussion drafts live only on the page.
+An explicit question uses `home.ask` with a fresh request ID and up to four recent discussion lines. The original Home model can explain or recommend. Polling `home.advice` reads the pending call without replaying it. Advice jobs expire in memory after 15 minutes. Suggestions never submit a decision. [ADR 0044](0044-roam-draft-reload.md) adds device recovery for unsent questions. Discussion history stays on the page.
 
 ## Permissions and recovery
 
@@ -60,7 +60,7 @@ The local bridge accepts only named workspace operations and checks the Studio i
 | Review a DAG change | Bind the displayed diff to project, workflow, revision, scheduling generation and a one-use Studio approval. Preserve paused scheduling. |
 | Change models or notes | Check revisions and reject conflicts. Never copy provider authentication into a page slot. |
 
-Home's durable SQLite claim and the per-project ledgers remain authoritative. The latest request ID survives a browser restart. Draft texts and preview tickets are excluded from durable Roam storage. Manual reviews are process-local. The launch tracker caches at most 128 recent jobs and accepts at most six in flight.
+Home's durable SQLite claim and the per-project ledgers remain authoritative. The latest request ID survives a browser restart. Unsent drafts now follow [ADR 0044](0044-roam-draft-reload.md). Preview tickets remain excluded from durable Roam storage. Manual reviews are process-local. The launch tracker caches at most 128 recent jobs and accepts at most six in flight.
 
 ## Verification
 

@@ -54,6 +54,7 @@ let changes: Revision[];
 let applies: unknown[];
 let closed: boolean;
 let lost: boolean;
+let atDispatch: string;
 let delayed: Promise<{ revision: number; enabled: boolean }> | undefined;
 const call = (async (op: string, input: unknown) => {
 	if (op === "dag.info") {
@@ -68,6 +69,7 @@ const call = (async (op: string, input: unknown) => {
 	}
 	if (op === "dag.apply") {
 		applies.push(input);
+		atDispatch = JSON.stringify(window.localStorage);
 		if (lost) throw Error("offline");
 		return delayed ?? { enabled: false, revision: 3 };
 	}
@@ -255,4 +257,75 @@ it("survives a switch during Apply without opening another editor or resending",
 	await page.screen.findByText(/Saved revision 3.*paused/);
 	assert.equal(page.screen.queryByRole("textbox"), null);
 	assert.equal(applies.length, 1);
+});
+
+async function reloadEditor(patch: Partial<Flow> = {}, instance = "studio-1") {
+	const storage = { ...window.localStorage };
+	await page.close(context);
+	page = await pageStandIns({ builtIns: ["things", "preferences"], storage }, context);
+	show(false, patch, instance);
+}
+it("restores only the edited DAG fields into the current plan after reload and retires them before Apply", async () => {
+	await edit();
+	const saved = JSON.stringify(window.localStorage);
+	assert.match(saved, /Audit inputs/);
+	assert.match(saved, /Validate data/);
+	assert.doesNotMatch(saved, /Import|Verify|Setup|review-1|Exact scope from host/);
+	await reloadEditor();
+	await page.screen.findByDisplayValue("Audit inputs");
+	assert.ok(page.screen.getByDisplayValue("Validate data"));
+	assert.ok(page.screen.getByText("Import", { exact: false }));
+	assert.equal(changes.length, 1);
+	assert.equal(applies.length, 0);
+	assert.ok(!page.screen.queryByRole("button", { name: "Apply changes" }));
+	await page.user.click(page.screen.getByRole("button", { name: "Preview changes" }));
+	await page.user.click(await page.screen.findByRole("button", { name: "Apply changes" }));
+	await page.screen.findByText(/Saved revision 3/);
+	assert.deepEqual(changes[1], changes[0]);
+	assert.doesNotMatch(atDispatch, /Audit inputs|Validate data/);
+	await reloadEditor();
+	await page.screen.findByRole("button", { name: "Add step" });
+	assert.ok(!page.screen.queryByDisplayValue("Audit inputs"));
+	assert.ok(!page.screen.queryByDisplayValue("Validate data"));
+	assert.equal(applies.length, 1);
+});
+
+it("keeps a stale device draft read-only, isolates Studio instances and forgets discarded edits", async () => {
+	await edit();
+	await reloadEditor({}, "studio-2");
+	await page.screen.findByRole("button", { name: "Add step" });
+	assert.ok(!page.screen.queryByDisplayValue("Validate data"));
+	await reloadEditor({ generation: 4 });
+	await page.screen.findByText(/schedule changed/);
+	await expectCopy();
+	await page.user.click(page.screen.getByRole("button", { name: "Discard copy" }));
+	const dialog = within(await page.screen.findByRole("dialog"));
+	await page.user.click(dialog.getByRole("button", { name: "Discard" }));
+	await reloadEditor();
+	await page.screen.findByRole("button", { name: "Add step" });
+	assert.ok(!page.screen.queryByDisplayValue("Validate data"));
+	assert.equal(changes.length, 1);
+	assert.equal(applies.length, 0);
+});
+
+it("a review cannot retire newer words typed in another pane", async () => {
+	page.render(
+		["left", "right"].map((pane) => (
+			<section key={pane} aria-label={pane}>
+				<DagEditor instance="studio-1" flow={flow} call={call} ja={false} onClose={() => {}} />
+			</section>
+		)),
+	);
+	const left = within(await page.screen.findByRole("region", { name: "left" }));
+	const right = within(await page.screen.findByRole("region", { name: "right" }));
+	await left.findByRole("button", { name: "Add step" });
+	await page.user.click(task("step-2").getByRole("button", { name: "Remove" }));
+	await page.user.type(left.getByRole("textbox", { name: "Reason for change" }), "Revise");
+	await page.user.click(left.getByRole("button", { name: "Preview changes" }));
+	await left.findByRole("button", { name: "Apply changes" });
+	await page.user.type(right.getByRole("textbox", { name: "Reason for change" }), " again");
+	assert.ok(!left.queryByRole("button", { name: "Apply changes" }));
+	await reloadEditor();
+	await page.screen.findByDisplayValue("Revise again");
+	assert.equal(applies.length, 0);
 });

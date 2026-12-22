@@ -19,3 +19,11 @@ Parallel.lean checks abstract launch, capacity and join guards. Run npm run test
 ## Partial completion after an automatic stop
 
 [Owner recovery](0038-owner-recovery.md) separates permission to start work from the duty to record results. A missing completion report closes admission. Independent runs already admitted may still settle against their own evidence. An explicit Pause stops scheduler transitions. An authorized retry keeps its own Start choice even if a sibling still needs a decision.
+
+## Preserve prior inputs during a join
+
+After integrating A into C, the owner can change C's branch or history before B becomes ready. A clean fast-forward to B alone could lose A. Before asking for approval or mutating C, verify every completed incoming receipt against the current dependency, workspace, branch and accepted QC attempt. Check each recorded source in the actual Git ancestry. Repeat the check on the current checkout before releasing dependent work.
+
+A reserved operation takes precedence over newly eligible siblings. After a restart, reconcile its exact recorded result first. A checkout that cannot prove the result requires human review. Final integration and publication permissions also require a current pass. Comparison workflows stay local.
+
+[ParallelBaseline.lean](../../formal/ParallelBaseline.lean) covers retained inputs and [PublicationSource.lean](../../formal/PublicationSource.lean) covers publication eligibility. The adapters compare 16,384 and 384 cases with the Core and host checks. [Git tests](../../tests/yolo-convergence.test.mjs) switch branches, reset history before and after a join and interrupt receipt recording in temporary repositories.

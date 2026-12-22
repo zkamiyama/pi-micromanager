@@ -2,9 +2,11 @@
 // come from Studio. A changing graph can never inherit an old confirmation.
 import { Button, Card, Field, Heading, Input, Notice, Stack, TextArea } from "@earendil-works/elanor-react";
 import { CheckRow, ConfirmSheet, plugin, RowList, usePageSlot } from "@earendil-works/pi-roam/v1/web";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import styles from "./dag.module.css";
 import type { DagInfo, DagScope, Review, Revision } from "./dag-api.ts";
+import { draftWarning, useDraftRecord } from "./drafts.ts";
+import { type GraphDelta, graphDraft } from "./graph-drafts.ts";
 import { criterion, requirements } from "./home-copy.ts";
 import { mmPlugin } from "./plugin.ts";
 import type { Flow } from "./wire.ts";
@@ -42,7 +44,40 @@ const drafts = plugin(mmPlugin.name).pageSlot<SavedEdit | undefined>("dag-sessio
 type Stage =
 	| { phase: "loading" | "failed" }
 	| { phase: "editing"; info: DagInfo }
-	| { phase: "review"; info: DagInfo; preview: Review };
+	| { phase: "review"; info: DagInfo; preview: Review; reviewed: SavedEdit | GraphDelta | null };
+
+// Persist only user edits. Titles and requirements of existing tasks always
+// come from a fresh read of the exact graph revision.
+function changesOnly(info: DagInfo, edits: Edits, { revision, generation }: DagScope): GraphDelta {
+	const original = new Map(info.tasks.map((row) => [row.id, row.after.join(",")]));
+	const changes = edits.steps
+		.filter((step) => step.addition || step.removed || original.get(step.id) !== step.after.join(","))
+		.map(({ id, after, removed, addition, title }) => ({
+			id,
+			after,
+			removed: !!removed,
+			addition: addition ? { title, ...addition } : null,
+		}));
+	return { revision, generation, reason: edits.reason, changes };
+}
+
+function restore(delta: GraphDelta, info?: DagInfo) {
+	const tasks = new Map<string, Draft>(info?.tasks.map((task) => [task.id, task]));
+	const seen = new Set<string>();
+	let conflict = false;
+	for (const { id, after, removed, addition } of delta.changes) {
+		const existing = tasks.get(id);
+		if (seen.has(id) || (addition ? !!existing || info?.retired.includes(id) : !existing || existing.locked))
+			conflict = true;
+		seen.add(id);
+		const base = { id, after: [...after], removed, locked: false };
+		if (addition) {
+			const { title, ...fields } = addition;
+			tasks.set(id, { ...base, title, addition: fields });
+		} else tasks.set(id, { ...base, title: existing?.title ?? "" });
+	}
+	return { conflict, edits: { steps: [...tasks.values()], reason: delta.reason } };
+}
 
 function Recovery({ steps, reason, ja }: Edits & { ja: boolean }) {
 	const fields = steps.map(({ id, title, removed, after, addition }) =>
@@ -289,23 +324,39 @@ export function DagEditor(props: Props) {
 }
 
 function Session({ instance, flow, call, ja, onClose }: Props) {
-	const [stored, remember] = usePageSlot(drafts, JSON.stringify([instance, flow.project, flow.id]));
-	const [scope] = useState<DagScope>(() => ({
-		project: flow.project,
-		workflowId: flow.id,
-		revision: stored?.revision ?? flow.revision,
-		generation: stored?.generation ?? flow.generation ?? -1,
-	}));
-	const { revision, generation } = scope;
+	const key = JSON.stringify([instance, flow.project, flow.id]);
+	const [stored, remember] = usePageSlot(drafts, key);
+	const device = useDraftRecord(graphDraft, key);
+	// Roam may finish identifying the owner after the first render.
+	const [original] = useState({ revision: flow.revision, generation: flow.generation ?? -1 });
+	const source = stored ?? device.value ?? original;
+	const { revision, generation } = source;
+	const scope = useMemo<DagScope>(
+		() => ({
+			project: flow.project,
+			workflowId: flow.id,
+			revision,
+			generation,
+		}),
+		[flow.project, flow.id, revision, generation],
+	);
 	const [editor, setStage] = useState<Stage>({ phase: "loading" });
 	const stage = stored && stored.phase !== "draft" ? stored : editor;
-	const draft = stored && "edits" in stored ? stored.edits : undefined;
-	const save = (edits: Edits) => remember({ phase: "draft", revision, generation, edits });
 	const active = stage.phase === "editing" || stage.phase === "review";
 	const info = active ? stage.info : undefined;
+	const restored = !stored && device.value ? restore(device.value, info) : undefined;
+	const draft = stored && "edits" in stored ? stored.edits : restored?.edits;
+	const save = (edits: Edits) => {
+		if (!info) return;
+		remember({ phase: "draft", revision, generation, edits });
+		const delta = changesOnly(info, edits, scope);
+		if (delta.reason || delta.changes.length) device.save(delta);
+		else device.clear();
+	};
 	const steps: Draft[] = draft?.steps ?? info?.tasks ?? [];
 	const reason = draft?.reason ?? "";
 	const clear = () => {
+		device.clear();
 		remember(undefined);
 		onClose();
 	};
@@ -320,6 +371,8 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 	const needsInfo = !changed && (!stored || stored.phase === "draft");
 	const stale =
 		changed ||
+		(stage.phase === "review" && stage.reviewed !== (stored ?? device.value)) ||
+		(!!info && !!restored?.conflict) ||
 		!!(info && draft && info.tasks.some((row) => row.locked !== draft.steps.find((t) => t.id === row.id)?.locked));
 
 	// A feed update may replace the caller. Never reset the owner's draft on refresh.
@@ -393,10 +446,11 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 			if (stage.phase === "editing") {
 				setPreviewing(true);
 				const preview = await call("dag.preview", { ...scope, change });
-				setStage({ phase: "review", info: stage.info, preview });
+				setStage({ phase: "review", info: stage.info, preview, reviewed: stored ?? device.value });
 			} else {
 				setStage({ phase: "loading" }); // Retire the one-use ticket before dispatch.
 				remember({ phase: "applying", revision, generation, edits: { steps, reason } });
+				device.clear();
 				const receipt = await call("dag.apply", { ...scope, ticket: stage.preview.ticket });
 				remember(
 					receipt.revision === stage.preview.revision
@@ -426,6 +480,7 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 				<span className={styles.caption}>
 					{scope.project} / {scope.workflowId} · {ja ? "変更前のリビジョン" : "Original revision"} {scope.revision}
 				</span>
+				{device.failed && <div role="alert">{draftWarning(ja)}</div>}
 				{stage.phase === "loading" && !stale && <output>{ja ? "工程を確認中…" : "Checking steps…"}</output>}
 				{stage.phase === "failed" && !stale && (
 					<div role="alert">

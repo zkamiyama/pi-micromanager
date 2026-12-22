@@ -135,9 +135,54 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	const wait = (expression) => observe(expression, () => browser.wait(expression));
 	const has = (selector) => wait(`document.querySelector(${JSON.stringify(selector)})`);
 	const project = "alpha";
+	// The picker's label can change before its menu finishes returning focus.
+	// Verify the keystrokes reached the new editor before testing a cold load.
+	const enterGoal = async (value) => {
+		await wait('!document.querySelector("[data-pick-option]")');
+		await has("[data-mm-goal=manual]");
+		await browser.settled("[data-mm-goal=text]");
+		await type("[data-mm-goal=text]", value);
+		assert.equal(
+			await browser.evaluate('document.querySelector("[data-mm-goal=text]").value'),
+			value,
+			"before reload",
+		);
+	};
+	const draft = async (project, expected) => {
+		await has("[data-mm-scope]");
+		const scope = `[data-mm-scope="${project}"]`;
+		if (!(await browser.evaluate(`!!document.querySelector(${JSON.stringify(scope)})`))) {
+			await click("[data-mm-scope] button");
+			await click(`[data-pick-option="${project}"]`);
+			await has(scope);
+		}
+		await wait('!document.querySelector("[data-pick-option]")');
+		await has("[data-mm-goal=manual]");
+		assert.equal(await browser.evaluate('document.querySelector("[data-mm-goal=text]").value'), expected);
+	};
 	await page.open("/?app=pi.coding.app");
 	await click("[data-mm-chat=goal]");
 	await has("[data-mm-goal=text]");
+	const sheetProject = "[data-mm-goal=project]";
+	const fromCoding = "Draft from the Coding start screen";
+	await browser.settled(sheetProject);
+	await click(sheetProject);
+	await click('[data-pick-option="bravo"]');
+	await wait('document.querySelector("[data-mm-goal=project]").textContent.includes("bravo")');
+	await enterGoal(fromCoding);
+	await browser.back();
+	await wait('!document.querySelector("[data-mm-goal=sheet]")');
+	await browser.reload();
+	await click("[data-mm-chat=goal]");
+	await has("[data-mm-goal=manual]");
+	assert.match(await browser.text(sheetProject), /bravo/);
+	assert.equal(await browser.evaluate('document.querySelector("[data-mm-goal=text]").value'), fromCoding);
+	await browser.settled(sheetProject);
+	await click(sheetProject);
+	await click('[data-pick-option="alpha"]');
+	await wait('document.querySelector("[data-mm-goal=project]").textContent.includes("alpha")');
+	await wait('!document.querySelector("[data-pick-option]")');
+	assert.equal(await browser.evaluate('document.querySelector("[data-mm-goal=text]").value'), "");
 	assert.equal(calls.length, 0);
 	// The sheet can still be sliding in when the form first appears.
 	await wait(`(() => {
@@ -171,7 +216,17 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 
 	await click("[data-mm-view=goal]");
 	const request = "Read local invoices";
-	await type("[data-mm-goal=text]", request);
+	const other = "  未送信の目標\nKeep the formatting.  ";
+	await draft(project, "");
+	await enterGoal(request);
+	await draft("bravo", "");
+	await enterGoal(other);
+	// Reload immediately, before note retrieval finishes. Neither draft may trigger planning.
+	await browser.reload();
+	await click("[data-mm-view=goal]");
+	await draft("bravo", other);
+	await draft(project, request);
+	assert.equal(calls.length, 0);
 	await wait(`document.body.innerText.includes(${JSON.stringify(note)})`);
 	await click("[data-mm-goal=send]");
 	await has("[data-mm-notice=planning]");
@@ -193,6 +248,14 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 
 	await click("[data-mm-open]");
 	await has('[data-mm-step="step-1"]');
+	// The submission was acknowledged after a reload. Only its original draft is consumed.
+	await browser.reload();
+	await click("[data-mm-view=goal]");
+	await draft(project, "");
+	await draft("bravo", other);
+	assert.equal(calls.length, 1);
+	await click("[data-mm-view=overview]");
+	await click("[data-mm-flow]");
 	const automatic = async (id) =>
 		(await read("overview", { activity: {} })).projects
 			.flatMap((p) => p.tasks)
@@ -260,6 +323,11 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	await has("[data-mm-edit=title]");
 	const title = await browser.evaluate('document.querySelector("[data-mm-edit=title]").value.trim()');
 	assert.ok(title.includes("monthly"));
+	await browser.reload();
+	await click("[data-mm-notice=review] button");
+	await has("[data-mm-edit=title]");
+	assert.equal(await browser.evaluate('document.querySelector("[data-mm-edit=title]").value.trim()'), title);
+	assert.equal(calls.length, 2);
 	await click("[data-mm-goal=updates]");
 	await click("[data-mm-goal=start]");
 	await has("[data-mm-open]");
@@ -271,7 +339,10 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	await click("[data-mm-open]");
 	await has("[data-mm-action=approve]");
 	assert.equal(await automatic(next), false);
+	await browser.reload();
 	await click("[data-mm-view=goal]");
+	await draft(project, "");
+	assert.equal(calls.length, 2);
 	await type("[data-mm-goal=text]", "Missing scope");
 	await click("[data-mm-goal=send]");
 	await click("[data-mm-notice=answer] button");

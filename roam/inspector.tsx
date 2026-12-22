@@ -20,6 +20,8 @@ import {
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Row } from "./activity.ts";
 import { CardLog } from "./card-log.tsx";
+import { draftWarning, useDraftRecord } from "./drafts.ts";
+import { investigationDraft, runDraft } from "./graph-drafts.ts";
 import { criterion, requirements } from "./home-copy.ts";
 import styles from "./inspector.module.css";
 import { useUiMessages } from "./messages.ts";
@@ -305,12 +307,17 @@ function Controls({
 	reload: () => void;
 }) {
 	const { t } = useUiMessages();
-	const [message, write] = usePageSlot(draft, id);
+	const words = useDraftRecord(runDraft, id);
+	const brief = useDraftRecord(investigationDraft, id);
+	const [localMessage, write] = usePageSlot(draft, id);
 	const [previous, keep] = usePageSlot(attempts, id);
-	const [instruction, edit] = usePageSlot(question, id);
+	const [localInstruction, edit] = usePageSlot(question, id);
+	const message = words.value ?? localMessage;
+	const instruction = brief.value || localInstruction;
 	const [receipt, report] = usePageSlot(result, id);
 	const [review, ask] = useState<NodeRequest>();
-	const [show, expand] = useState(false);
+	const [expanded, expand] = useState<boolean>();
+	const show = expanded ?? !!instruction;
 	const lock = useRef(false);
 	const allowed = info?.actions ?? [];
 	// Another step can advance the revision mid-composition. Keep the input
@@ -330,12 +337,22 @@ function Controls({
 		r.revision === scope.revision &&
 		r.generation === scope.generation &&
 		can(r.action) &&
+		(r.action !== "investigate" || r.text === instruction) &&
 		(!("amendmentId" in r) || a?.id === r.amendmentId) &&
 		(!("target" in r) || r.target === run?.target);
 	const send = async (r: NodeRequest) => {
 		if (lock.current || busy || !valid(r)) return;
 		lock.current = true;
 		const { action, requestId } = r;
+		// Transfer to page-only retry state before the host can receive anything.
+		// An unrelated draft (for example an investigation) stays on the device.
+		if (action === "steer" || action === "followUp") {
+			write({ target: r.target, mode: action, text: r.text });
+			words.clear();
+		} else if (action === "investigate") {
+			edit(r.text);
+			brief.clear();
+		}
 		report({ action, requestId, status: "sending" });
 		let status: NodeReceipt["status"] = "unconfirmed";
 		try {
@@ -434,10 +451,15 @@ function Controls({
 		}
 	}, [review, stale, report]);
 	const update = (text: string, timing: Draft["mode"] = mode) => {
-		if (run?.target) write({ target: run.target, text, mode: timing });
+		if (!run?.target) return;
+		const next = { target: run.target, text, mode: timing };
+		write(next);
+		if (text) words.save(next);
+		else words.clear();
 	};
 	return (
 		<>
+			{(words.failed || brief.failed) && <div role="alert">{draftWarning(ja)}</div>}
 			{receipt && (
 				<output data-mm-node-receipt={receipt.status} className={styles.receipt}>
 					{labels[receipt.action]} ·{" "}
@@ -474,6 +496,7 @@ function Controls({
 						disabled={busy}
 						onClick={() => {
 							write(undefined);
+							words.clear();
 							pick(undefined);
 						}}
 					>
@@ -490,6 +513,7 @@ function Controls({
 						options={active.map((r) => ({ value: r.target ?? "", label: `${r.runId} · ${r.model}` }))}
 						onPick={(value) => {
 							write(undefined);
+							words.clear();
 							pick(value);
 						}}
 					/>
@@ -599,7 +623,11 @@ function Controls({
 								maxLength={4000}
 								disabled={pending || uncertain}
 								value={instruction}
-								onValueChange={edit}
+								onValueChange={(text) => {
+									edit(text);
+									if (text) brief.save(text);
+									else brief.clear();
+								}}
 							/>
 							<Button
 								data-mm-node="review"

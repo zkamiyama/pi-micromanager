@@ -1,9 +1,12 @@
 import { Button, Card, Field, Heading, Input, Stack, TextArea } from "@earendil-works/elanor-react";
+import { arr, bool, int, obj, oneOf, type Static, str } from "@earendil-works/pi-roam/v1";
 import { CheckRow, plugin, RowList, slotOf, useHost, usePageSlot, useScreenId } from "@earendil-works/pi-roam/v1/web";
 import { type ReactNode, useEffect, useState } from "react";
 import styles from "./app.module.css";
+import { goalPart, retireWords, reviseWords } from "./draft-state.ts";
+import { draftWarning, words as savedWords, unbound, unsaved, useDraftRecord, useWords } from "./drafts.ts";
 import type { Evidence, Recall } from "./knowledge-api.ts";
-import { activity, draft, handoff, inFlight, originKey, scope, state, submitted, transferred } from "./launch.tsx";
+import { activity, handoff, inFlight, originKey, scope, state, submitted, transferred } from "./launch.tsx";
 
 import { mmPlugin } from "./plugin.ts";
 import type { Origin } from "./return-link.ts";
@@ -22,10 +25,27 @@ type Props = {
 	surface?: "inline" | "sheet" | "workspace";
 };
 
-const manualChoice = plugin(mmPlugin.name).pageSlot<boolean>("manual-review", { initial: false });
-const declinedUpdates = plugin(mmPlugin.name).pageSlot<boolean>("declined-updates", { initial: false });
-type EditedPlan = (PlanStep & { links: string; lines: string })[][];
-const edits = plugin(mmPlugin.name).pageSlot<EditedPlan | undefined>("plan-edits", { initial: undefined });
+const web = plugin(mmPlugin.name);
+// A reload must not silently undo a request for manual review or restore
+// consent which the owner withdrew. Retire these choices with the editor.
+const manualChoice = web.pageSlot<boolean>("manual-review", { initial: false, stored: { version: 1, schema: bool() } });
+const declinedUpdates = web.pageSlot<boolean>("declined-updates", {
+	initial: false,
+	stored: { version: 1, schema: bool() },
+});
+
+// The host owns the reviewed plan and one-use ticket. The device stores
+// only changed fields for that receipt, never the ticket or model response.
+const fieldPatch = obj({
+	task: int({ min: 0 }),
+	step: int({ min: 0 }),
+	name: oneOf("title", "requirements", "constraints", "nonGoals", "links", "lines"),
+	value: str(),
+});
+const edits = web.pageSlot<Static<typeof fieldPatch>[]>("review-fields", {
+	initial: [],
+	stored: { version: 1, evict: "last", schema: arr(fieldPatch) },
+});
 type Preview = { text: string; recall: Recall };
 
 function HomeUpdates({
@@ -75,8 +95,9 @@ export function Goal({
 	// Both entry points in a conversation edit the same goal. A different
 	// conversation or an independent workspace visit must have its own draft.
 	const origin = originKey(replyTo);
-	const draftKey = JSON.stringify(origin ? [instance, project, origin] : [instance, project]);
-	const [text, write] = usePageSlot(draft, draftKey);
+	const draftKey = goalPart(instance, project, replyTo);
+	const temporary = !replyTo && surface !== "workspace";
+	const { text, write, handle, failed } = useWords(draftKey, temporary);
 	const [source, sent] = usePageSlot(submitted, instance);
 	const [, setProject] = usePageSlot(scope, instance);
 	const [, restore] = usePageSlot(transferred);
@@ -84,8 +105,8 @@ export function Goal({
 	const [offer, consume] = usePageSlot(handoff);
 	const answer = offer?.origin === origin ? offer.text : undefined;
 	const [context, route] = useState<GoalContext>();
-	const [manual, setManual] = usePageSlot(manualChoice, JSON.stringify([instance, project]));
-	const [declined, decline] = usePageSlot(declinedUpdates, JSON.stringify([instance, project]));
+	const [manual, setManual] = usePageSlot(manualChoice, draftKey);
+	const [declined, decline] = usePageSlot(declinedUpdates, draftKey);
 	const [preview, show] = useState<Preview>();
 	const [error, report] = useState(false);
 
@@ -136,7 +157,10 @@ export function Goal({
 	const submit = async () => {
 		if (!ready || !context || slotOf(host, activity).read()) return;
 		const requestId = crypto.randomUUID();
-		sent({ project, text, requestId, draftKey, ...(replyTo && { replyTo }) });
+		if (!retireWords(handle, text)) return;
+		slotOf(host, manualChoice, draftKey).remove();
+		slotOf(host, declinedUpdates, draftKey).remove();
+		sent({ project, text, requestId, draftKey, temporary, ...(replyTo && { replyTo }) });
 		detach();
 		remember(requestId);
 		try {
@@ -160,9 +184,20 @@ export function Goal({
 	};
 	const clear = () => remember((current) => (current === id ? "" : current));
 	const revisit = () => {
-		if (surface === "workspace" && source?.requestId === id) {
-			setProject(source.project);
-			if (source.replyTo) restore({ instance, screen, project: source.project, replyTo: source.replyTo });
+		if (source?.requestId === id) {
+			const target = slotOf(host, source.temporary ? unbound : savedWords, source.draftKey);
+			const saved = reviseWords(target, id, slotOf(host, activity).read(), source.text);
+			if (saved !== undefined)
+				slotOf(
+					host,
+					unsaved,
+					JSON.stringify([(source.temporary ? unbound : savedWords).name, source.draftKey]),
+				).set(!saved);
+			if (surface === "workspace") {
+				setProject(source.project);
+				if (source.replyTo) restore({ instance, screen, project: source.project, replyTo: source.replyTo });
+			}
+			sent((current) => (current?.requestId === id ? undefined : current));
 		}
 		clear();
 	};
@@ -170,7 +205,7 @@ export function Goal({
 		id &&
 		surface !== "workspace" &&
 		(result?.phase === "review" || result?.phase === "answer") &&
-		(source?.requestId !== id || source.draftKey !== draftKey)
+		(source?.requestId !== id || source.draftKey !== draftKey || source.temporary !== temporary)
 	) {
 		return (
 			<Stack gap="medium" align="stretch">
@@ -185,6 +220,7 @@ export function Goal({
 		return (
 			<Review
 				key={id}
+				part={JSON.stringify([instance, id, result.tasks.map((t) => t.project)])}
 				result={result}
 				ja={ja}
 				cancel={revisit}
@@ -274,6 +310,7 @@ export function Goal({
 					)}
 				</Field.Description>
 			</Field.Root>
+			{failed && <output>{draftWarning(ja)}</output>}
 			{context && (
 				<div className={styles.caption}>
 					{context.home === context.planner ? (
@@ -415,23 +452,33 @@ export function Goal({
 }
 
 function Review({
+	part,
 	result,
 	ja,
 	start,
 	cancel,
 }: {
+	part: string;
 	result: Extract<Progress, { phase: "review" }>;
 	ja: boolean;
 	start: (steps: PlanStep[][], homeUpdates: boolean) => Promise<void>;
 	cancel: () => void;
 }) {
-	const [edited, change] = usePageSlot(edits, result.ticket);
-	const [declined, decline] = usePageSlot(declinedUpdates, result.ticket);
-	const plans =
-		edited ??
-		result.tasks.map((task) =>
-			task.steps.map((step) => ({ ...step, links: step.after.join(", "), lines: step.criteria.join("\n") })),
-		);
+	const pending = useDraftRecord(edits, part);
+	const [declined, decline] = usePageSlot(declinedUpdates, part);
+	const preference = slotOf(useHost(), declinedUpdates, part);
+	const original = result.tasks.map((task) =>
+		task.steps.map((step) => ({ ...step, links: step.after.join(", "), lines: step.criteria.join("\n") })),
+	);
+	const plans = original.map((list) => list.map((s) => ({ ...s })));
+	for (const patch of pending.value) {
+		const step = plans[patch.task]?.[patch.step];
+		if (step) step[patch.name] = patch.value;
+	}
+	const clear = () => {
+		pending.clear();
+		preference.remove();
+	};
 	const [busy, setBusy] = useState(false);
 	const steps = plans.map((list) =>
 		list.map(({ links, lines, ...step }) => ({
@@ -510,14 +557,14 @@ function Review({
 										"data-mm-edit": key,
 										value: s[key],
 										disabled: busy,
-										onValueChange: (v: string) =>
-											change((prev) =>
-												(prev ?? plans).map((list, x) =>
-													x !== k
-														? list
-														: list.map((entry, y) => (y === i ? { ...entry, [key]: v } : entry)),
-												),
-											),
+										onValueChange: (value: string) => {
+											const next = pending.handle
+												.read()
+												.filter((p) => p.task !== k || p.step !== i || p.name !== key);
+											if (value !== original[k][i][key]) next.push({ task: k, step: i, name: key, value });
+											if (next.length) pending.save(next);
+											else pending.clear();
+										},
 									};
 									return (
 										<Field.Root key={key} invalid={!!problem}>
@@ -547,6 +594,7 @@ function Review({
 					))}
 				</Stack>
 			))}
+			{pending.failed && <output>{draftWarning(ja)}</output>}
 			{!valid && (
 				<output>
 					{ja
@@ -570,13 +618,22 @@ function Review({
 					data-mm-goal="start"
 					disabled={busy || !valid}
 					onClick={() => {
+						if (pending.handle.read() !== pending.value) return;
+						clear();
 						setBusy(true);
 						void start(steps, !!result.updatesHome && !declined);
 					}}
 				>
 					{ja ? "タスクグラフを実行" : "Run Task Graph"}
 				</Button>
-				<Button hierarchy="tertiary" disabled={busy} onClick={cancel}>
+				<Button
+					hierarchy="tertiary"
+					disabled={busy}
+					onClick={() => {
+						clear();
+						cancel();
+					}}
+				>
 					{ja ? "キャンセル" : "Cancel"}
 				</Button>
 			</Stack>

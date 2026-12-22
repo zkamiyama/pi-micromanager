@@ -167,7 +167,7 @@ export function questions(state: ReportSnapshot): Question[] {
   }
   const pendingApproval = posts.length > 0;
   if("inputs" in state)for(const q of state.inputs??[]){
-    const blockedCount=impact(g.tasks,q.taskId);
+    const blockedCount=impact(g.tasks,q.taskId,g.contests);
     include("clarification",q.taskId,q.question,
       "Impact: "+q.impact+" · Alternative: "+q.alternative+" · Inspected: "+q.evidence,
       [option("clarify","Answer this step")],

@@ -212,3 +212,28 @@ test("Home ranks clarification by downstream impact and cannot offer an approval
  s.auto.status="Paused safely: Error: Pi Durable provider is not authenticated: fixture";
  assert.match(questions(s)[0].question,/authentication/);
 });
+
+test("Home counts work held by any undecided comparison candidate, not completed investigations", () => {
+  const s = snapshot();
+  const step = (id, status, ...parents) => ({
+    spec: { id, title: id, dependsOn: parents.map(taskId => ({taskId})) }, status
+  });
+  s.workflow.tasks = {
+    writer: step("writer", "passed"),
+    alternate: step("alternate", "running"),
+    prior: step("prior", "done", "alternate"),
+    audit: step("audit", "done", "prior"),
+    a: step("a", "blocked", "writer"),
+    b: step("b", "blocked", "writer"),
+    join: step("join", "blocked", "a", "b")
+  };
+  s.workflow.contests = [{target:"writer", candidates:[{id:"writer"},{id:"alternate"}]}];
+  s.inputs = [{taskId:"alternate",id:"q",criterion:1,question:"How long?",impact:"timeout",
+    category:"missing",alternative:"seconds",evidence:"read README"}];
+  const [question] = questions(s);
+  assert.equal(question.blockedCount,3);
+  assert.match(question.status,/3 downstream/);
+  assert.deepEqual(ids(question),["clarify"]);
+  delete s.workflow.contests;
+  assert.equal(questions(s)[0].blockedCount,0);
+});

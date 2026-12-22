@@ -1,7 +1,7 @@
-// A page hold follows one request across app switches. Store just an opaque
-// receipt ID on the device. Text, attachments and plans stay out of URLs.
+// A page hold follows the opaque receipt across app switches and reloads.
+// Drafts live separately. A receipt never restores input or replays a write.
 import { Notice } from "@earendil-works/elanor-react";
-import { str } from "@earendil-works/pi-roam/v1";
+import { nullable, str } from "@earendil-works/pi-roam/v1";
 import { homePath, navigate, plugin, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useState } from "react";
 import styles from "./launch.module.css";
@@ -11,13 +11,13 @@ import type { Origin, ReturnLink } from "./return-link.ts";
 import type { Progress, WorkspaceCall } from "./workspace-api.ts";
 
 const web = plugin(mmPlugin.name);
-export const draft = web.pageSlot<string>("goal-draft", { initial: "" });
 export type Transfer = { instance: string; project: string; replyTo: Origin };
 export const transferred = web.pageSlot<(Transfer & { screen: string }) | undefined>("transferred-goal", {
 	initial: undefined,
 });
 export const submitted = web.pageSlot<
-	{ project: string; text: string; requestId: string; draftKey: string; replyTo?: Origin } | undefined
+	| { project: string; text: string; requestId: string; draftKey: string; temporary: boolean; replyTo?: Origin }
+	| undefined
 >("submitted", {
 	initial: undefined,
 });
@@ -36,7 +36,10 @@ export const view = web.pageSlot<"dag" | "goal" | "models" | "memory" | "overvie
 export const originKey = (o?: Origin) => (o ? JSON.stringify([o.workspace, o.session, o.conversation]) : "");
 export const handoff = web.pageSlot<{ origin: string; text: string } | undefined>("handoff", { initial: undefined });
 export const destination = (project: string, id: string) => JSON.stringify([project, id]);
-export const scope = web.pageSlot<string | undefined>("project", { initial: undefined });
+export const scope = web.pageSlot<string | null>("project", {
+	initial: null,
+	stored: { version: 1, schema: nullable(str({ max: 128 })) },
+});
 export const attachment = web.pageSlot<
 	{ project: string; query: string; count: number; evidenceDigest: string; routing: string } | undefined
 >("evidence", { initial: undefined });
@@ -58,15 +61,12 @@ export function Tracker({
 	const [seen, hide] = useState(false);
 	const [result, update] = usePageSlot(state, instance + id);
 	const [source, sent] = usePageSlot(submitted, instance);
-	const [, write] = usePageSlot(draft, source?.draftKey ?? "");
 
 	useEffect(() => {
 		if (!source || source.requestId !== id || !result) return;
-		if (result.phase === "complete" && result.results.some((row) => row.started)) {
-			write((current) => (current === source.text ? "" : current));
-			sent(undefined);
-		}
-	}, [result, id, source, write, sent]);
+		if (!inFlight(result) && result.phase !== "review" && result.phase !== "answer")
+			sent((value) => (value?.requestId === id ? undefined : value));
+	}, [result, id, source, sent]);
 	const [, choose] = usePageSlot(selection, instance);
 	const [, setView] = usePageSlot(view);
 	const [, setProject] = usePageSlot(scope, instance);

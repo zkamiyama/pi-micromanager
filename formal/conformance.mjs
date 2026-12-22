@@ -8,7 +8,7 @@ const lines = execFileSync("lean", ["--run", "Studio.lean"], {
 })
   .trim()
   .split("\n");
-assert.equal(lines.length, 34);
+assert.equal(lines.length, 44);
 for (const line of lines) {
   const [kind, a, b, c, d, e, f] = line.split(" ");
   switch (kind) {
@@ -20,8 +20,8 @@ for (const line of lines) {
       break;
     case "decision":
       assert.equal(
-        canDecide(a, {
-          workflowId: b,
+        canDecide(a === "0" ? "" : a, {
+          workflowId: b === "0" ? "" : b,
           state: c === "true" ? "pending" : "approved",
         }),
         d === "true",
@@ -34,10 +34,12 @@ for (const line of lines) {
       const initial = {
         finalization: { autoMerge: a === "true" },
         models: { qc: { effort: "low" } },
-        test: { file: "node", timeoutMs: 109000 },
+        test: { file: "node", timeoutMs: 109000, args: ["--test"] },
         permissions: ["allow"],
       };
-      const next = editTest(initial, "npm", []);
+      const next = editTest(initial, "npm", initial.test.args);
+      next.test.args.push("case.test.js");
+      assert.deepEqual(initial.test.args, ["--test"]);
       assert.deepEqual(
         [
           next.test.file,
@@ -55,7 +57,7 @@ for (const line of lines) {
       throw Error(line);
   }
 }
-console.log("34 Lean / TypeScript conformance cases passed");
+console.log("44 Lean / TypeScript conformance cases passed");
 await import("./report-routing.mjs");
 import "./parallel.mjs";
 import "./memory.mjs";
@@ -80,3 +82,6 @@ await import("./parallel-recovery.mjs");
 await import("./recovery-choices.mjs");
 await import("./roam-intervention.mjs");
 await import("./roam-owner.mjs");
+await import("./roam-draft.mjs");
+await import("./parallel-baseline.mjs");
+await import("./publication-source.mjs");

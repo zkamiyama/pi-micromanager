@@ -254,6 +254,14 @@ export function hasCurrentPass(
   }
   return true;
 }
+/** Publication and the final integration allowlist require an accepted
+ * review of this attempt. Comparison workflows always stay local. */
+export function publicationSource(
+  g: WorkflowInstance, task: TaskState | undefined,
+): task is TaskState & { lastQc: QCRecord & { verdict: "pass" } } {
+  return !g.contests?.length && task?.spec.kind === "implementation" &&
+    (task.status === "passed" || task.status === "integrated") && hasCurrentPass(g, task);
+}
 /** The original ID is a closed gate until the owner chooses a sealed result.
  * Retain every attempt, including losing ones, for the journal. */
 export function canPropagate(g: WorkflowInstance, id: string) {

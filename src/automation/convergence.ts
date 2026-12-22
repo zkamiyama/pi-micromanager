@@ -1,7 +1,7 @@
 /** QC-evidence-gated propagation of upstream commits into dependent Worktrees.
  * Advance only to a verified source or a clean join of approved inputs.
  * Busy workers, unknown Git outcomes and conflicting approvals fail closed. */
-import {mayJoin} from "../core/parallel.js";
+import {mayJoin,priorIntegration} from "../core/parallel.js";
 import {createHash,randomUUID} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import {mkdirSync} from "node:fs";
@@ -145,6 +145,25 @@ export class AutomaticIntegrator {
     // state machine returns status 'held', so this source check rejects it.
     return binding;
   }
+  // A parent can already be marked integrated when the next one arrives.
+  // Check even a clean fast-forward before offering consent or changing Git.
+  private async checkPriorInputs(record:AutopilotRecord,workflow:WorkflowInstance,
+    target:string,workspace:string,checkout:{path:string;head:string;branch:string}):Promise<boolean>{
+    const {projectId:p,orchestraWorkspaceId:o,workflowId:w}=record;
+    const rows=this.db.prepare("SELECT "+COLS+" FROM auto_git_convergence"+
+      " WHERE scope=? AND workflow_id=? AND target_task_id=? AND state='completed'")
+      .all(automationScope(p,o),w,target) as unknown as ConvergenceRow[];
+    let tracked=false;
+    for(const row of rows){
+      const kind=priorIntegration(workflow,target,workspace,checkout.branch,checkout.head,row);
+      if(kind==="changed"||row.fingerprint!==operationKey(row))
+        throw new Error("Dependent branch or QC evidence changed since a prior integration");
+      this.source(record,workflow,workflow.tasks[row.sourceTaskId]!);
+      await requireAncestor(this.opt.host,checkout.path,row.sourceSha,checkout.head);
+      if(kind==="baseline")tracked=true;
+    }
+    return tracked;
+  }
   private ensureCurrent(record:AutopilotRecord,sourceId:string,runId:string,
     sourceSha:string,targetId:string):void{
     this.opt.host.lifetimeSignal.throwIfAborted();
@@ -223,8 +242,15 @@ export class AutomaticIntegrator {
   private async stepOne(record:AutopilotRecord,workflow:WorkflowInstance):
     Promise<"acted"|"waiting"|"denied"|"none">{
     const p=record.projectId,o=record.orchestraWorkspaceId,w=record.workflowId;
+    // Reconcile a lost acknowledgement before the next edge. A sibling may
+    // have passed QC during the interruption and appear first in DAG order.
+    const pending=this.db.prepare("SELECT "+COLS+" FROM auto_git_convergence"+
+      " WHERE scope=? AND workflow_id=? AND state='reserved' ORDER BY rowid LIMIT 1")
+      .get(automationScope(p,o),w) as ConvergenceRow|undefined;
     for(const source of Object.values(workflow.tasks)){
-      const targets=this.targets(record,workflow,source);
+      if(pending&&source.spec.id!==pending.sourceTaskId)continue;
+      const targets=this.targets(record,workflow,source)
+        .filter(t=>!pending||t.spec.id===pending.targetTaskId);
       if(!targets.length)continue;
       const binding=this.source(record,workflow,source);
       const qc=source.lastQc!;
@@ -241,9 +267,17 @@ export class AutomaticIntegrator {
         const checkout=await this.resolveTarget(p,workspaceId);
         const head=checkout.head,branch=checkout.branch;
         const old=this.get(p,o,w,source.spec.id,target.spec.id,qc.runId);
+        if(pending&&old?.id!==pending.id)
+          throw new Error("Uncertain Git fast-forward: reserved QC Run changed");
         if(old&&(old.fingerprint!==operationKey(old)||old.sourceSha!==qc.headSha||
           old.targetWorkspaceId!==workspaceId||old.branch!==branch))
           throw new Error("Dependent Git branch or QC snapshot changed after convergence reservation");
+        if(old?.state==="completed"){
+          await requireAncestor(this.opt.host,checkout.path,qc.headSha,head);
+          continue;
+        }
+        const tracked=await this.checkPriorInputs(record,workflow,target.spec.id,workspaceId,checkout);
+        this.ensureCurrent(record,source.spec.id,qc.runId,qc.headSha,target.spec.id);
         if(old?.state==="reserved"){
           // The original git merge --ff-only may have succeeded before its
           // result was persisted. Only the *exact* source SHA proves success.
@@ -251,10 +285,6 @@ export class AutomaticIntegrator {
             throw new Error("Uncertain Git fast-forward: target HEAD does not match reserved QC SHA; inspect manually");
           this.complete(old);
           return "acted";
-        }
-        if(old?.state==="completed"){
-          await requireAncestor(this.opt.host,checkout.path,qc.headSha,head);
-          continue;
         }
         const approval=this.opt.permissions.ensureIntegration(p,o,w,
           source.spec.id,qc.runId,qc.headSha,target.spec.id,workspaceId,head,branch);
@@ -286,16 +316,6 @@ export class AutomaticIntegrator {
         if(canFastForward.exitCode!==0){
           // Never absorb arbitrary local commits. The baseline must itself be
           // the recorded output of another, still approved incoming edge.
-          const tracked=target.spec.dependsOn.some(d=>{
-            const previous=workflow.tasks[d.taskId];
-            if(!previous?.lastQc||previous===source||!["passed","integrated"].includes(previous.status))return false;
-            const receipt=this.get(p,o,w,d.taskId,target.spec.id,previous.lastQc.runId);
-            if(!receipt||receipt.fingerprint!==operationKey(receipt)||receipt.state!=="completed"||receipt.branch!==branch||
-              receipt.targetWorkspaceId!==workspaceId||receipt.sourceSha!==previous.lastQc.headSha||
-              (receipt.resultSha??receipt.sourceSha)!==head)return false;
-            this.source(record,workflow,previous);
-            return true;
-          });
           if(!mayJoin(record.config.convergenceMode==="parallel",approval.decision==="allow",
               binding.phase==="sealed",canFastForward.exitCode===1,tracked))
             throw new Error("Dependent branch diverged from QC commit; safe fast-forward unavailable. Review Git integration manually");
@@ -332,16 +352,15 @@ export class AutomaticIntegrator {
         return "acted";
       }
       if(source.status==="integrated")continue;
-      // Re-resolve ALL dependent Worktrees and their current Git ancestry
-      // before declaring the upstream Task integrated; an earlier child may
-      // have changed while an independent target was being inspected.
+      // Check every completed input on each freshly resolved checkout. A
+      // reset after a join can retain this source but drop a previous parent.
       for(const target of targets){
         const workspaceId=record.config.workspaces[target.spec.id];
         if(!workspaceId)throw new Error("Dependent Worktree configuration disappeared");
         this.ensureCurrent(record,source.spec.id,qc.runId,qc.headSha,target.spec.id);
         const latestCheckout=await this.resolveTarget(p,workspaceId);
-        await requireAncestor(this.opt.host,latestCheckout.path,qc.headSha,
-          latestCheckout.head);
+        await this.checkPriorInputs(record,this.opt.workflows.get(p,o,w),
+          target.spec.id,workspaceId,latestCheckout);
       }
       this.ensureCurrent(record,source.spec.id,qc.runId,qc.headSha,targets[0]!.spec.id);
       const latest=this.opt.workflows.get(p,o,w);
@@ -350,6 +369,7 @@ export class AutomaticIntegrator {
         {type:"integrate",taskId:source.spec.id});
       return "acted";
     }
+    if(pending)throw new Error("Uncertain Git fast-forward: reserved dependency no longer eligible");
     return "none";
   }
 }

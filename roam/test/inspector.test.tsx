@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
-import { PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { waitFor, within } from "@testing-library/dom";
 import { useState } from "react";
@@ -40,17 +40,25 @@ let page: PageStandIns;
 let info: NodeInfo;
 let requests: NodeRequest[];
 let lost: boolean;
+let atDispatch: string;
 let refresh: Promise<NodeInfo> | undefined;
 const call = (async (op: string, i: NodeRequest) => {
 	if (op === "node.info") return refresh ?? info;
 	assert.equal(op, "node.act");
 	requests.push(i);
+	atDispatch = JSON.stringify(window.localStorage);
 	if (lost) throw Error("Disconnected");
 	return { requestId: i.requestId, status: "accepted" };
 }) as WorkspaceCall;
-function show(revision = 2) {
+function show(revision = 2, project = flow.project) {
 	page.render(
-		<Inspector flow={{ ...flow, revision }} instance="owner" step={flow.steps[0]} call={call} close={() => {}} />,
+		<Inspector
+			flow={{ ...flow, revision, project }}
+			instance="owner"
+			step={flow.steps[0]}
+			call={call}
+			close={() => {}}
+		/>,
 	);
 }
 const button = (name: string) => page.screen.findByRole("button", { name });
@@ -67,14 +75,24 @@ beforeEach(async () => {
 	requests = [];
 	lost = false;
 	refresh = undefined;
-	page = await pageStandIns(
+	page = await openInspectorPage();
+});
+function openInspectorPage(storage = {}, person = "anna") {
+	return pageStandIns(
 		{
+			storage,
+			as: { person: ids.person(person), name: person, owner: true },
 			builtIns: ["things", "transcript", "mentions", "preferences"],
 			facets: [{ name: "micromanager.studio", facet: web }],
 		},
 		context,
 	);
-});
+}
+async function reloadInspector(person = "anna") {
+	const storage = { ...window.localStorage };
+	await page.close(context);
+	page = await openInspectorPage(storage, person);
+}
 afterEach(async () => await page.close(context));
 it("dismisses nested confirmation first and returns to the node on Escape, Back or close", async () => {
 	function Node() {
@@ -318,4 +336,82 @@ it("suspends pending controls on a new activity state even at the same revision"
 	show();
 	await page.screen.findByDisplayValue("Keep this draft");
 	assert.equal(requests.length, 0);
+});
+
+it("restores unsent run text and investigation only to their owner and project, never a submitted instruction", async () => {
+	show();
+	await page.user.type(await page.screen.findByRole("textbox"), "Preserve zeroes");
+	await click("Next turn");
+	await click("Hold after next QC");
+	await page.user.type(await page.screen.findByRole("textbox", { name: "Investigation brief" }), "Review VAT");
+	const saved = JSON.stringify(window.localStorage);
+	assert.match(saved, /Preserve zeroes/);
+	assert.match(saved, /Review VAT/);
+	assert.doesNotMatch(saved, /Check input|Preserve totals|faux-1/);
+	await reloadInspector("lea");
+	show();
+	await page.screen.findByRole("textbox", { name: "Instruction for this run" });
+	assert.ok(!page.screen.queryByDisplayValue("Preserve zeroes"));
+	assert.ok(!page.screen.queryByDisplayValue("Review VAT"));
+	await reloadInspector();
+	show(2, "beta");
+	await page.screen.findByRole("textbox", { name: "Instruction for this run" });
+	assert.ok(!page.screen.queryByDisplayValue("Preserve zeroes"));
+	assert.ok(!page.screen.queryByDisplayValue("Review VAT"));
+	await reloadInspector();
+	show();
+	await page.screen.findByDisplayValue("Preserve zeroes");
+	await page.screen.findByDisplayValue("Review VAT");
+	assert.equal(requests.length, 0);
+	lost = true;
+	await click("Send instruction");
+	await page.screen.findByText(/Delivery is uncertain/);
+	assert.equal(requests[0].action, "followUp");
+	assert.doesNotMatch(atDispatch, /Preserve zeroes/);
+	assert.match(atDispatch, /Review VAT/);
+	await reloadInspector();
+	show();
+	await page.screen.findByDisplayValue("Review VAT");
+	assert.ok(!page.screen.queryByDisplayValue("Preserve zeroes"));
+	assert.ok(!page.screen.queryByText(/Delivery is uncertain/));
+	lost = false;
+	await click("Review investigation");
+	const dialog = within(await page.screen.findByRole("dialog", { name: "Hold after next QC" }));
+	await page.user.click(dialog.getByRole("button", { name: "Hold after next QC" }));
+	await page.screen.findByText(/Accepted/);
+	assert.doesNotMatch(atDispatch, /Review VAT/);
+	await reloadInspector();
+	show();
+	await page.screen.findByRole("textbox", { name: "Instruction for this run" });
+	await click("Hold after next QC");
+	assert.equal(
+		(await page.screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Investigation brief" })).value,
+		"",
+	);
+	assert.equal(requests.length, 2);
+});
+
+it("does not retarget a restored instruction to another worker and honors discard after a reload", async () => {
+	show();
+	await page.user.type(await page.screen.findByRole("textbox"), "For the first worker");
+	await reloadInspector();
+	info = { ...info, runs: [{ ...run, runId: "impl-2", target: "token2" }] };
+	show();
+	const warning = await page.screen.findByRole("alert");
+	within(warning).getByText("For the first worker");
+	assert.ok(!page.screen.queryByRole("textbox"));
+	await click("Discard draft and refresh");
+	await reloadInspector();
+	info = { ...info, runs: [run] };
+	show();
+	const input = await page.screen.findByRole<HTMLTextAreaElement>("textbox");
+	assert.equal(input.value, "");
+	await page.user.type(input, "For the new run");
+	await click("Send instruction");
+	await page.screen.findByText(/Accepted/);
+	assert.doesNotMatch(atDispatch, /For the new run/);
+	await reloadInspector();
+	show();
+	assert.equal((await page.screen.findByRole<HTMLTextAreaElement>("textbox")).value, "");
+	assert.equal(requests.length, 1);
 });

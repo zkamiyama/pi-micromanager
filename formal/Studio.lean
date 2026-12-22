@@ -6,8 +6,11 @@ structure Request where
   pending : Bool
   deriving DecidableEq
 
+-- Zero denotes a missing selection or an unbound request.
 def decide (selected : Nat) (r : Request) : Option Request :=
-  if selected = r.workflow ∧ r.pending then some {r with pending := false} else none
+  if selected = r.workflow ∧ selected ≠ 0 ∧ r.pending then some {r with pending := false} else none
+
+theorem no_selection (r : Request) : decide 0 r = none := by simp [decide]
 
 theorem other_workflow (s : Nat) (r : Request) (h : s ≠ r.workflow) :
     decide s r = none := by simp [decide,h]
@@ -68,8 +71,8 @@ end Studio
 -- Executable conformance examples for the TypeScript boundary.
 open Studio Studio.Phase
 def main : IO Unit := do
-  for s in [0,1] do
-    for w in [0,1] do
+  for s in [0,1,2] do
+    for w in [0,1,2] do
       for pending in [false,true] do
         IO.println s!"decision {s} {w} {pending} {(decide s ⟨w,pending⟩).isSome}"
   for p in [reserved,planning,starting,running,paused,finished,cancelled,needs_attention] do

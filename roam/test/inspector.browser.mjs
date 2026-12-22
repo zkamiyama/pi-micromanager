@@ -316,7 +316,17 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		await capture("roam-chat");
 		await click(goal);
 		await has("[data-mm-goal=sheet] [data-mm-goal=text]");
+		await b.settled("[data-mm-goal=text]");
 		await b.type("[data-mm-goal=text]", request);
+		assert.equal(await b.evaluate('document.querySelector("[data-mm-goal=text]").value'), request);
+		await b.back();
+		await b.wait('!document.querySelector("[data-mm-goal=sheet]")');
+		await b.reload();
+		await b.settled(goal);
+		await click(goal);
+		await has("[data-mm-goal=sheet] [data-mm-goal=manual]");
+		assert.equal(await b.evaluate('document.querySelector("[data-mm-goal=text]").value'), request);
+		assert.equal(plans, 0);
 		await has("[data-mm-goal=send]:enabled");
 		await capture("roam-new-goal");
 		if (process.env.MM_ROAM_SHOTS) {
@@ -349,6 +359,12 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		await has(approval);
 		assert.equal(await reminder(page, true), notice);
 		assert.equal(await b.evaluate(`document.querySelectorAll("${homeCard}").length`), 1);
+		await click(goal);
+		await has("[data-mm-goal=sheet] [data-mm-goal=manual]");
+		assert.equal(await b.evaluate('document.querySelector("[data-mm-goal=text]").value'), "");
+		await b.back();
+		await b.wait('!document.querySelector("[data-mm-goal=sheet]")');
+		assert.equal(plans, 1);
 		assert.ok((await b.text(homeCard)).includes(steps[0].title));
 		await capture("roam-home-approval");
 		if (process.env.MM_ROAM_SHOTS) {
@@ -366,8 +382,28 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		await b.settled("[data-mm-home=prompt]");
 		await b.type("[data-mm-home=prompt]", question);
 		assert.equal(await b.evaluate('document.querySelector("[data-mm-home=prompt]").value'), question);
-		await click("[data-mm-home=ask]");
-		await has("[data-mm-home=advice]");
+		// Restoring an unsent Home question must not start a consultation or authorize the worker.
+		await b.reload();
+		await has(approval);
+		const discuss = `${homeCard} [data-mm-home=discuss]`;
+		await has(discuss);
+		if ((await b.evaluate(`document.querySelector("${discuss}").getAttribute("aria-expanded")`)) === "false")
+			await click(discuss);
+		await has("[data-mm-home=prompt]");
+		assert.equal(consultations, 0);
+		assert.equal(await reminder(page, true), notice);
+		assert.equal(await b.evaluate('document.querySelector("[data-mm-home=prompt]").value'), question);
+		// After reload the transcript scrolls to its previous position. The owner
+		// can send only once the button is visible in the restored card.
+		const ask = `${homeCard} [data-mm-home=ask]`;
+		await b.evaluate(`document.querySelector("${ask}").scrollIntoView({block:"center",behavior:"instant"})`);
+		await b.settled(ask);
+		await click(ask);
+		const untilAdvice = Date.now() + 15000;
+		while (!(await b.evaluate('!!document.querySelector("[data-mm-home=advice]")'))) {
+			if (Date.now() >= untilAdvice) assert.fail(`Missing Home advice after ${consultations} consultations`);
+			await delay(100);
+		}
 		assert.ok((await b.text(homeCard)).includes(explanation));
 		assert.equal(consultations, 1);
 		assert.equal(await reminder(page, true), notice);
