@@ -1,0 +1,61 @@
+// Poll only while Roam holds the owner's dashboard. Studio owns all work and performs final command validation.
+import { setTimeout as delay } from "node:timers/promises";
+import { defineFacet } from "@earendil-works/pi-roam/v1";
+import { admitOwner, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { send, snapshot } from "./bridge.ts";
+import { Dashboard, type Feed } from "./contract.ts";
+import type { Outcome } from "./wire.ts";
+
+export default defineFacet((host) => {
+	host.serve(
+		Dashboard,
+		(_params, _principal, _admitted, self) => {
+			const home = self.registry(ServerRuntime).value.home;
+			const feed = self.writable<Feed>({ status: "loading" });
+			let reading: Promise<void> | undefined;
+			let writing = false;
+			let lifetime: AbortSignal | undefined;
+			let previous: string | undefined;
+			const refresh = async () => {
+				const value = await snapshot(home, lifetime);
+				if (lifetime?.aborted) return;
+				// Chord compares by identity. Do not broadcast an unchanged snapshot on every tick.
+				const next = JSON.stringify(value);
+				if (next === previous) return;
+				previous = next;
+				feed.set(value ? { status: "ready", snapshot: value } : { status: "offline" });
+			};
+			self.onLive(async (ctx) => {
+				lifetime = ctx.abortSignal;
+				while (!lifetime?.aborted) {
+					if (!writing) {
+						reading = refresh();
+						await reading;
+						reading = undefined;
+					}
+					await delay(3000, undefined, { signal: lifetime }).catch(() => {});
+				}
+			});
+			return {
+				feed: self.derive([feed], ([current]) => current),
+				send: async (command, ctx): Promise<Outcome> => {
+					if (writing) return "stale";
+					writing = true;
+					try {
+						// Finish any older read first. No pre-command snapshot can arrive after the write's refresh.
+						await reading;
+						const current = feed.value;
+						if (lifetime?.aborted || ctx.abortSignal?.aborted || current.status !== "ready") return "denied";
+						if (command.instance !== current.snapshot.instance) return "stale";
+						const result = await send(home, command, ctx.abortSignal);
+						if (!lifetime?.aborted) await refresh();
+						return result;
+					} finally {
+						writing = false;
+					}
+				},
+			};
+		},
+		{ admit: admitOwner, untraced: true },
+	);
+});

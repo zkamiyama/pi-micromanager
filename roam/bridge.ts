@@ -1,0 +1,77 @@
+// Unix HTTP stays on the server. Neither the socket path nor an HTTP route comes from a tab.
+import { Buffer } from "node:buffer";
+import { lstat } from "node:fs/promises";
+import { type IncomingMessage, request } from "node:http";
+import { join } from "node:path";
+import { checkValue, obj, type Schema } from "@earendil-works/pi-roam/v1";
+import { Command, Outcome, Snapshot } from "./wire.ts";
+
+const Reply = obj({ outcome: Outcome });
+const MAX_COMMAND = 8192;
+const MAX_SNAPSHOT = 512 * 1024;
+
+/** Read a complete, size-limited JSON response. Never forward HTTP diagnostics or extra fields to Roam. */
+async function read<T>(response: IncomingMessage, schema: Schema<T>): Promise<T> {
+	const chunks: Buffer[] = [];
+	let size = 0;
+	for await (const chunk of response) {
+		size += chunk.length;
+		if (size > MAX_SNAPSHOT) throw Error("Oversize Studio response");
+		chunks.push(chunk);
+	}
+	if (response.statusCode !== 200 || !response.complete) throw Error("Incomplete Studio response");
+	const result: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+	if (checkValue(schema, result) !== undefined) throw Error("Invalid Studio response");
+	return result as T;
+}
+
+async function exchange<T>(home: string, schema: Schema<T>, body?: string, abort?: AbortSignal): Promise<T> {
+	const directory = join(home, ".config", "pi-micromanager");
+	const socketPath = join(directory, "roam.sock");
+	const uid = process.getuid?.();
+	const folder = await lstat(directory);
+	if (!folder.isDirectory() || folder.uid !== uid || (folder.mode & 0o077) !== 0)
+		throw Error("Unsafe Studio directory");
+	const socket = await lstat(socketPath);
+	if (!socket.isSocket() || socket.uid !== uid || (socket.mode & 0o077) !== 0) throw Error("Unsafe Studio socket");
+
+	const timeout = AbortSignal.timeout(body === undefined ? 5000 : 15000);
+	const signal = abort ? AbortSignal.any([timeout, abort]) : timeout;
+	signal.throwIfAborted();
+	return new Promise((resolve, reject) => {
+		const req = request(
+			{
+				agent: false,
+				socketPath,
+				signal,
+				...(body === undefined
+					? { method: "GET", path: "/v1/snapshot" }
+					: { method: "POST", path: "/v1/command", headers: { "content-type": "application/json" } }),
+			},
+			(response) => read(response, schema).then(resolve, reject),
+		);
+		req.on("error", reject);
+		req.end(body);
+	});
+}
+
+/** No response, unsupported protocol and malformed data all withdraw the last visible snapshot. */
+export async function snapshot(home: string, signal?: AbortSignal): Promise<Snapshot | null> {
+	try {
+		return await exchange(home, Snapshot, undefined, signal);
+	} catch {
+		return null;
+	}
+}
+
+/** Once a write is attempted, a missing reply never justifies replay. */
+export async function send(home: string, command: Command, signal?: AbortSignal): Promise<Outcome> {
+	if (checkValue(Command, command) !== undefined) return "denied";
+	const body = JSON.stringify(command);
+	if (Buffer.byteLength(body) > MAX_COMMAND) return "denied";
+	try {
+		return (await exchange(home, Reply, body, signal)).outcome;
+	} catch {
+		return "unknown";
+	}
+}

@@ -6,11 +6,18 @@ Manage Pi agents across Git repositories, follow their work in a live graph and 
 
 | Goal | Start here |
 | --- | --- |
+| Follow work from Pi Roam on desktop or phone | [Install the Micromanager app](roam/README.md) |
 | Explore without installing anything | [Offline demo](docs/INSTALL.md#open-the-offline-demo) in the built ZIP |
 | Run the simulation locally | [Local Studio](docs/INSTALL.md#run-studio-locally) on Linux or WSL |
 | Use Home, project routing and live agents | [First workspace](docs/INSTALL.md#start-a-live-workspace) with a practice repository |
 | Connect existing repositories | [Workspace configuration](docs/INSTALL.md#use-your-own-repositories) |
 | Show tables, diagrams or media in Home | [Renderer and preview scope](docs/adr/0032-independent-studio.md) |
+
+## Pi Roam
+
+Install the [Micromanager app](roam/README.md) in a trusted Pi Roam server to monitor workflows, inspect dependencies and QC, pause or resume scheduling and review local Git decisions. Roam provides sign-in, navigation, translations and UI components. Studio keeps the execution history and approval rules.
+
+Use `npm run studio:roam -- /absolute/path/to/workspace.json` instead of the normal launcher to opt in. For a read-only simulation, omit the configuration. Every owner of a connected Pi can access the entire dashboard. The ordinary Studio launcher keeps the bridge off. See the [integration and access boundaries](docs/adr/0041-roam-frontend.md).
 
 ## Antigravity CLI workers (experimental)
 

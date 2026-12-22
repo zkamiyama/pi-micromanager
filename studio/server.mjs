@@ -11,6 +11,7 @@ import { maxEncodedImage } from "./home-image.mjs";
 import { workspace } from "./workspace.mjs";
 import { standaloneRecovery } from "./standalone-recovery.mjs";
 import { localHost } from "./host.mjs";
+import { reserveRoam } from "./roam-socket.mjs";
 
 const allowed = new Set([
   "auto.propose",
@@ -32,7 +33,7 @@ const allowed = new Set([
   "auto.worktree.preview",
   "auto.worktree.create",
 ]);
-export async function openStudio(config, port = 0) {
+export async function openStudio(config, port = 0, { roam = false } = {}) {
   const app = Fastify({ bodyLimit: 256000 }),
     peers = new Set(),
     secret = randomBytes(32).toString("hex");
@@ -45,8 +46,9 @@ export async function openStudio(config, port = 0) {
   };
   const log = demo ? { record() {} } : recorder(config.state);
   const record = log.record;
-  let engine, recovery;
+  let engine, recovery, bridge;
   try {
+    if (roam) bridge = await reserveRoam();
     engine = multi
       ? await workspace(config, notify, undefined, record)
       : demo
@@ -55,6 +57,7 @@ export async function openStudio(config, port = 0) {
     if (!multi && !demo) recovery = standaloneRecovery(config);
   } catch (error) {
     record("startup.error", { error });
+    await bridge?.close();
     await engine?.close();
     throw error;
   }
@@ -85,6 +88,7 @@ export async function openStudio(config, port = 0) {
   app.addHook("onClose", async () => {
     clearInterval(timer);
     process.off("uncaughtExceptionMonitor", monitor);
+    await bridge?.close();
     record("stop");
     recovery?.close();
     await engine.close();
@@ -347,6 +351,7 @@ export async function openStudio(config, port = 0) {
   try {
     await app.listen({ host: "127.0.0.1", port });
     app.authority = "127.0.0.1:" + app.server.address().port;
+    bridge?.attach(engine, multi ? "workspace" : demo ? "demo" : "standalone", notify);
     return app;
   } catch (e) {
     record("startup.error", { error: e });
@@ -359,11 +364,13 @@ if (
   realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
   process.umask(0o077);
-  const path = process.argv[2];
+  const roam = process.argv[2] === "--roam";
+  if (process.argv.length > (roam ? 4 : 3)) throw Error("Usage: studio [--roam] [config]");
+  const path = process.argv[roam ? 3 : 2];
   const config = path ? JSON.parse(readFileSync(path, "utf8")) : {};
   if (path && (!(config.project || config.projects) || !config.state))
     throw Error("Specify project and state");
-  const app = await openStudio(config, Number(process.env.STUDIO_PORT || 0));
+  const app = await openStudio(config, Number(process.env.STUDIO_PORT || 0), { roam });
   console.log(
     "Studio " +
       (config.projects ? "workspace" : path ? "local-owner" : "demo") +
