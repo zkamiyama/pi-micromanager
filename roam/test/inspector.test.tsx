@@ -257,3 +257,65 @@ it("only offers decisions authorized for this reviewed QC, with evidence and fil
 	assert.equal(requests[0].action, "accept_pass");
 	assert.equal(requests[0].amendmentId, "a");
 });
+
+it("stops asking for a reply as soon as the answer is queued", async () => {
+	info = { ...info, runs: [], actions: [] };
+	const display = (status: string) =>
+		page.render(
+			<Inspector flow={flow} instance="owner" step={{ ...flow.steps[0], status }} call={call} close={() => {}} />,
+		);
+	display("waiting");
+	await page.screen.findByText(/Answer in the original conversation/);
+	display("queued");
+	await page.screen.findByText(/Answer recorded/);
+	assert.equal(page.screen.queryByText(/Answer in the original conversation/), null);
+	assert.equal(requests.length, 0);
+});
+
+it("reuses each unconfirmed request ID after another instruction was sent in between", async () => {
+	show();
+	const input = await page.screen.findByRole("textbox");
+	lost = true;
+	await page.user.type(input, "Keep leading zeroes");
+	await click("Send instruction");
+	await click("I checked the history");
+	await page.user.clear(input);
+	await page.user.type(input, "Consider commas");
+	lost = false;
+	await click("Send instruction");
+	await page.screen.findByText(/Accepted/);
+	await page.user.type(input, "Keep leading zeroes");
+	await click("Send instruction");
+	assert.equal(requests.length, 3);
+	assert.notEqual(requests[1].requestId, requests[0].requestId);
+	assert.equal(requests[2].requestId, requests[0].requestId);
+	await page.user.type(input, "Keep leading zeroes");
+	await click("Send instruction");
+	assert.notEqual(requests[3].requestId, requests[0].requestId);
+});
+
+it("suspends pending controls on a new activity state even at the same revision", async () => {
+	show();
+	await page.user.type(await page.screen.findByRole("textbox"), "Keep this draft");
+	const check = Promise.withResolvers<NodeInfo>();
+	refresh = check.promise;
+	page.render(
+		<Inspector
+			flow={flow}
+			instance="owner"
+			step={{ ...flow.steps[0], status: "queued", active: 0 }}
+			call={call}
+			close={() => {}}
+		/>,
+	);
+	await page.screen.findByText(/Answer queued/);
+	assert.ok(((await button("Send instruction")) as HTMLButtonElement).disabled);
+	assert.equal(page.screen.queryByRole("button", { name: "Stop this run" }), null);
+	check.resolve({ ...info, runs: [], actions: [] });
+	await page.screen.findByText(/Answer recorded/);
+	assert.equal(page.screen.queryByText(/This run changed/), null);
+	refresh = undefined;
+	show();
+	await page.screen.findByDisplayValue("Keep this draft");
+	assert.equal(requests.length, 0);
+});

@@ -177,3 +177,46 @@ it("opens the full note, disables deletion on an unsaved edit and never overwrit
 	await page.screen.findByRole("button", { name: "New note" });
 	assert.equal((row as HTMLButtonElement).disabled, false);
 });
+
+it("waits for a pending note save on return and reads back the new revision exactly once", async () => {
+	const gate = Promise.withResolvers<void>();
+	let notes = empty;
+	let writes = 0;
+	let reads = 0;
+	const call = (async (op: string, input: KnowledgeApi["knowledge.save"][0]) => {
+		if (op === "knowledge.list") {
+			if (input.project === "red") return empty;
+			reads++;
+			return notes;
+		}
+		assert.equal(op, "knowledge.save");
+		writes++;
+		await gate.promise;
+		notes = {
+			...empty,
+			revision: "v2",
+			items: [{ id: "one", text: input.text, pinned: false, updatedAt: "2026-12-23" }],
+		};
+		return notes;
+	}) as WorkspaceCall;
+	show(call);
+	await page.user.click(await page.screen.findByRole("button", { name: "New note" }));
+	await page.user.type(await page.screen.findByRole("textbox", { name: "New note" }), "Check dates");
+	await page.user.click(page.screen.getByRole("button", { name: "Save note" }));
+	await waitFor(() => assert.equal(writes, 1));
+	const initialReads = reads;
+	show(call, "red");
+	await page.screen.findByRole("button", { name: "New note" });
+	show(call);
+	try {
+		await waitFor(() => assert.ok(reads > initialReads || page.screen.queryByText(/Saving/)));
+		assert.equal(reads, initialReads);
+		assert.ok(!page.screen.queryByRole("button", { name: "Continue draft" }));
+	} finally {
+		gate.resolve();
+	}
+	await page.screen.findByRole("button", { name: /^Check dates/ });
+	assert.equal(reads, initialReads + 1);
+	assert.equal(writes, 1);
+	assert.ok(!page.screen.queryByRole("button", { name: "Continue draft" }));
+});

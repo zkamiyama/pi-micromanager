@@ -39,12 +39,13 @@ beforeEach(async () => {
 });
 afterEach(() => page.close(context));
 
-function show(steps: Step[], activity: Row[] = []) {
+function show(steps: Step[], activity: Row[] = [], demo = false) {
 	page.render(
 		<>
 			<input aria-label="Outside graph" />
 			<Dependencies
 				steps={steps}
+				demo={demo}
 				activity={activity}
 				approvals={[{ taskId: "permission" }]}
 				onOpen={(s) => opened.push(s.id)}
@@ -260,4 +261,25 @@ it("fits automatically and keeps four distinct visible log events after collapsi
 		[...graph().querySelectorAll("[data-mm-event] b")].map((n) => n.textContent),
 		["read", "edit", "write", "bash"],
 	);
+});
+
+it("skips a running task without a worker, but honors live activity and the simulated graph", async () => {
+	const gap = { ...build, active: 0 };
+	show([gap]);
+	await page.screen.findByText("build");
+	assert.ok(!document.querySelector("[data-mm-focus=next]"));
+	await expectState("build", "inactive");
+	show([gap], [{ taskId: "build", runId: "new", seat: "implementer", model: "test", live: true, entries: [] }]);
+	await expectState("build", "running");
+	await page.user.click(control("next"));
+	await expectFocus("build");
+	show([gap]);
+	await expectState("build", "inactive");
+	await expectFocus("build");
+	await page.user.click(control("fit"));
+	show([gap], [], true);
+	await expectState("build", "running");
+	await page.user.click(control("next"));
+	await expectFocus("build");
+	assert.deepEqual(opened, []);
 });

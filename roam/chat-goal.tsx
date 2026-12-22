@@ -27,9 +27,13 @@ import {
 	destination,
 	handoff,
 	openWorkspace,
+	originKey,
 	scope,
 	selection,
+	submitted,
 	Tracker,
+	type Transfer,
+	transferred,
 	view,
 } from "./launch.tsx";
 import { messages, useUiMessages } from "./messages.ts";
@@ -62,7 +66,7 @@ function useOpenGoal() {
 	if (me?.kind !== "person" || !me.owner) return undefined;
 	return (answer: string, source?: Origin) => {
 		setOrigin(source);
-		share(answer);
+		share(answer ? { origin: originKey(source), text: answer } : undefined);
 		request(true);
 	};
 }
@@ -191,7 +195,7 @@ function OrderFields({ origin, ja, close }: { origin: Origin; ja: boolean; close
 					call={call}
 					project={project}
 					ja={ja}
-					inline
+					surface="inline"
 					evidence={undefined}
 					detach={() => {}}
 					replyTo={origin}
@@ -268,11 +272,6 @@ export function Foot(props: AnswerFootProps) {
 	);
 }
 
-type Transfer = { instance: string; project: string; replyTo: Origin };
-const transferred = plugin(mmPlugin.name).pageSlot<(Transfer & { screen: string }) | undefined>("transferred-goal", {
-	initial: undefined,
-});
-
 // An intentional move keeps the return address for this visit and draft only.
 export function useWorkspaceOrigin(instance: string, project: string, editing: boolean): Origin | undefined {
 	const [source, clear] = usePageSlot(transferred);
@@ -306,7 +305,7 @@ export function LaunchHold() {
 		open("goal", {
 			ended: () => {
 				request(false);
-				if (!transferring.current) share("");
+				if (!transferring.current) share(undefined);
 			},
 		});
 	}, [open, request, requested, share]);
@@ -407,6 +406,7 @@ function SheetContents({
 	const [evidence, attach] = usePageSlot(attachment, instance);
 	const [selected] = usePageSlot(selection, instance);
 	const [id] = usePageSlot(activity);
+	const [source] = usePageSlot(submitted, instance);
 	const [, setView] = usePageSlot(view);
 	const current = flows.find((flow) => destination(flow.project, flow.id) === selected);
 	const project = projectId ?? current?.project ?? projects[0] ?? "";
@@ -415,7 +415,7 @@ function SheetContents({
 			data-mm-goal="workspace"
 			hierarchy="tertiary"
 			onClick={() => {
-				setProject(project);
+				setProject(source?.requestId === id ? source.project : project);
 				setView("goal");
 				transfer(replyTo && !id ? { instance, project, replyTo } : undefined);
 			}}
@@ -436,7 +436,7 @@ function SheetContents({
 						]}
 						value={project}
 						onPick={(next) => {
-							if (next !== project) attach(undefined);
+							if (!replyTo && next !== project) attach(undefined);
 							setProject(next);
 						}}
 					/>
@@ -450,12 +450,13 @@ function SheetContents({
 			) : (
 				<Goal
 					key={JSON.stringify([project, refresh])}
+					surface="sheet"
 					instance={instance}
 					project={project}
 					ja={ja}
 					call={call}
-					evidence={evidence}
-					detach={() => attach(undefined)}
+					evidence={replyTo ? undefined : evidence}
+					detach={() => !replyTo && attach(undefined)}
 					onSubmitted={close}
 					replyTo={replyTo}
 					secondary={workspace}

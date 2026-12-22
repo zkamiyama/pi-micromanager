@@ -54,6 +54,7 @@ let changes: Revision[];
 let applies: unknown[];
 let closed: boolean;
 let lost: boolean;
+let delayed: Promise<{ revision: number; enabled: boolean }> | undefined;
 const call = (async (op: string, input: unknown) => {
 	if (op === "dag.info") {
 		assert.deepEqual(input, scope);
@@ -68,7 +69,7 @@ const call = (async (op: string, input: unknown) => {
 	if (op === "dag.apply") {
 		applies.push(input);
 		if (lost) throw Error("offline");
-		return { enabled: false, revision: 3 };
+		return delayed ?? { enabled: false, revision: 3 };
 	}
 	assert.fail(op);
 }) as WorkspaceCall;
@@ -115,6 +116,7 @@ beforeEach(async () => {
 	applies = [];
 	closed = false;
 	lost = false;
+	delayed = undefined;
 	page = await pageStandIns({ builtIns: ["things", "preferences"] }, context);
 	page.behavior.setViewport(PHONE);
 });
@@ -162,10 +164,37 @@ it("blocks cycles and dangling dependencies and requires consent before discardi
 	assert.deepEqual(applies, []);
 });
 
-it("withdraws the preview when scheduling changes", async () => {
+async function revisit(patch: Partial<Flow> = {}) {
+	page.render(<div>Another app</div>);
+	await page.screen.findByText("Another app");
+	show(false, patch);
+}
+
+async function expectCopy() {
+	const text = await page.screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Copy of your edits" });
+	assert.ok(text.readOnly && !text.disabled);
+	for (const field of [
+		"Validate data",
+		"Audit inputs",
+		"Read data",
+		"Offline",
+		"No publishing",
+		"Report errors",
+		"Reject bad data",
+		"step-1",
+	])
+		assert.ok(text.value.includes(field), field);
+	assert.equal(page.screen.queryByRole("button", { name: "Apply changes" }), null);
+	assert.equal(page.screen.queryByRole("button", { name: "Preview changes" }), null);
+}
+
+it("withdraws the preview but keeps a readable draft when scheduling changes", async () => {
 	await edit();
 	show(false, { generation: 4 });
 	await page.screen.findByText(/schedule changed/);
+	await expectCopy();
+	await revisit({ generation: 4 });
+	await expectCopy();
 	assert.equal(page.screen.queryByRole("button", { name: "Apply changes" }), null);
 	assert.equal(applies.length, 0);
 });
@@ -175,7 +204,20 @@ it("does not offer another apply after a lost receipt", async () => {
 	lost = true;
 	await page.user.click(page.screen.getByRole("button", { name: "Apply changes" }));
 	await page.screen.findByText(/Save not confirmed/);
+	await expectCopy();
+	await page.user.click(page.screen.getByRole("button", { name: "Back to Task Graph" }));
+	assert.ok(closed);
+	await revisit({ revision: 3 });
+	await page.screen.findByText(/Save not confirmed/);
+	await expectCopy();
 	assert.equal(page.screen.queryByRole("button", { name: "Apply changes" }), null);
+	assert.equal(applies.length, 1);
+	await page.user.click(page.screen.getByRole("button", { name: "Discard copy" }));
+	const dialog = within(await page.screen.findByRole("dialog"));
+	await page.user.click(dialog.getByRole("button", { name: "Discard" }));
+	await revisit();
+	await page.screen.findByRole("button", { name: "Add step" });
+	assert.equal(page.screen.queryByDisplayValue("Audit inputs"), null);
 	assert.equal(applies.length, 1);
 });
 
@@ -198,4 +240,19 @@ it("restores the same draft on an app switch and never restores an approval tick
 	show(false, {}, "studio-2");
 	await page.screen.findByRole("button", { name: "Add step" });
 	assert.ok(!page.screen.queryByRole("button", { name: "Restore" }));
+});
+
+it("survives a switch during Apply without opening another editor or resending", async () => {
+	const pending = Promise.withResolvers<{ revision: number; enabled: boolean }>();
+	delayed = pending.promise;
+	await edit();
+	await page.user.click(page.screen.getByRole("button", { name: "Apply changes" }));
+	await revisit({ revision: 3 });
+	await page.screen.findByText("Saving changes…");
+	assert.equal(page.screen.queryByRole("button", { name: "Add step" }), null);
+	assert.equal(page.screen.queryByRole("button", { name: "Apply changes" }), null);
+	pending.resolve({ revision: 3, enabled: false });
+	await page.screen.findByText(/Saved revision 3.*paused/);
+	assert.equal(page.screen.queryByRole("textbox"), null);
+	assert.equal(applies.length, 1);
 });

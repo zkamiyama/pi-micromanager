@@ -28,6 +28,7 @@ import styles from "./knowledge.module.css";
 import type { Evidence, Notes, Recall, SearchResults } from "./knowledge-api.ts";
 import { mmPlugin } from "./plugin.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
+import { useWorkspaceWrite } from "./write.ts";
 
 interface Props {
 	instance: string;
@@ -102,6 +103,7 @@ function memoryError(error: Error, ja: boolean) {
 }
 
 function Memory({ instance, project, call, ja }: MemoryProps) {
+	const write = useWorkspaceWrite(instance, project, "notes");
 	const [notes, setNotes] = useState<Notes>();
 	const [editing, setEditing] = usePageSlot(drafts, JSON.stringify([instance, project]));
 	const { text = "", pin = false } = editing ?? {};
@@ -114,6 +116,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 	const sheet = useSheet();
 	const [initialCall] = useState(() => call);
 	useEffect(() => {
+		if (write.waiting) return;
 		let active = true;
 		initialCall("knowledge.list", { project })
 			.then(
@@ -130,7 +133,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 		return () => {
 			active = false;
 		};
-	}, [initialCall, project]);
+	}, [initialCall, project, write.waiting]);
 
 	const count = notes?.items.filter((note) => note.pinned).length ?? 0;
 	const saved = notes?.items.find((note) => note.id === editing?.id);
@@ -165,7 +168,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 	}
 
 	async function change(action: "save" | "forget" | "reload") {
-		if (pending) return;
+		if (pending || (action !== "reload" && !write.begin())) return;
 		setPending(true);
 		setMessage(undefined);
 		setError(undefined);
@@ -199,6 +202,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 		} finally {
 			setDeleting(undefined);
 			setPending(false);
+			if (action !== "reload") write.end();
 		}
 	}
 
@@ -217,6 +221,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 		}
 	}
 
+	if (write.waiting) return <output>{ja ? "メモの変更を保存中…" : "Saving note changes…"}</output>;
 	const title = editing?.id
 		? ja
 			? "メモを編集"

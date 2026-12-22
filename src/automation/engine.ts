@@ -1,4 +1,4 @@
-import {MissingCompletion} from "../runtime/completion.js";
+import {MissingCompletion,wasInterrupted} from "../runtime/completion.js";
 import {launchFeedback} from "./launch-feedback.js";
 import {plannerTransition} from "./intervention-planner.js";
 import {canContinueInput} from "../core/clarification.js";
@@ -15,7 +15,7 @@ import { StaleControlError, AutopilotLedger, type AutopilotConfig, type ModelPro
 
 import {digest,makeContract,protocol,type Contract} from "./quality.js";
 import { cascadeContract, checkedCounsel, counselRequest, markFailure, writerAdvice, type CounselRequest, type CounselResult } from "./counsel.js";
-import {acknowledgeQc,assertDurableReview,assertRecoveryJob,assertReviewIdentity,missingQc,recoveryJob,recoveryRunId} from "./report-recovery.js";
+import {acknowledgeQc,assertDurableReview,assertRecoveryJob,assertReviewIdentity,isDurableReview,missingQc,recoveryJob,recoveryRunId} from "./report-recovery.js";
 import type {Anomaly} from "./recovery-plan.js";
 import { finalMergeShas } from "./final-sources.js";
 export type JobKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning";
@@ -93,15 +93,24 @@ function expectedRunId(task:TaskState):string {
     return internalRunId("impl",task.spec.id,task.attempts);
   return internalRunId("task",task.spec.id,task.attempts);
 }
-/** Keep Home and the scheduler tied to the same suspended attempt. */
-export function currentInputRun(g:WorkflowInstance,b:AgentBinding):boolean {
+/** Identify the current writer or review, including the single read-only
+ * replacement that can run when the original QC returned no report. */
+export function currentWorkerRun(g:WorkflowInstance,b:AgentBinding):"implementation"|"qc"|"recheck"|undefined {
   const t=g.tasks[b.taskId];
-  return b.workflowId===g.definition.id && b.phase==="running" && !b.abortRequested &&
-    b.requestId.startsWith("auto:") && t?.spec.kind==="implementation" && !t.spec.systemPurpose &&
-    ((t.status==="running" && b.seat==="implementer") ||
-      (t.status==="awaiting_qc" && b.seat==="qc" && t.pendingWork?.attempt===t.attempts)) &&
-    expectedRunId(t)===b.runId && !sidelined(g,b.taskId) &&
-    !g.amendments.some(a=>a.targetTaskId===b.taskId&&a.status==="activated");
+  if(b.workflowId!==g.definition.id || b.phase!=="running" || b.abortRequested ||
+    !b.requestId.startsWith("auto:") || t?.spec.kind!=="implementation" || t.spec.systemPurpose ||
+    sidelined(g,b.taskId) || g.amendments.some(a=>a.targetTaskId===b.taskId&&a.status==="activated"))return;
+  if(t.status==="running"&&b.seat==="implementer"&&expectedRunId(t)===b.runId)return "implementation";
+  if(t.status!=="awaiting_qc"||b.seat!=="qc"||t.pendingWork?.attempt!==t.attempts)return;
+  const original=expectedRunId(t);
+  if(b.runId===original)return "qc";
+  return b.runId===recoveryRunId(original)&&isDurableReview(b)?"recheck":undefined;
+}
+/** A replacement accepts live owner commands but has no clarification tool
+ * and cannot inherit the original reviewer's suspended input. */
+export function currentInputRun(g:WorkflowInstance,b:AgentBinding):boolean {
+  const role=currentWorkerRun(g,b);
+  return role==="implementation"||role==="qc";
 }
 function implementationWorkspace(task:TaskState,config:AutopilotConfig):string|undefined {
   return task.spec.systemPurpose==="final-integration"?
@@ -461,8 +470,7 @@ export class AutopilotEngine {
           continue;
         }
         this.port.assertCompleted?.(existing);
-        if(existing.abortRequested===1||
-          existing.latestKind==="agent_settled"&&existing.latestText==="Agent interrupted")
+        if(wasInterrupted(existing))
           throw new MissingCompletion(planRunId,"Interrupted planner cannot arm a human intervention");
         if(!this.ledger.report(existing)&&this.port.recoverReport){
           await this.port.recoverReport(existing);
@@ -887,7 +895,7 @@ export class AutopilotEngine {
       try{
         if(kind==="qc"&&task.status==="awaiting_qc"&&record.config.recovery&&
           (!this.ledger.report(binding)||this.ledger.evidence(binding)?.kind===missingQc)){
-          if(binding.abortRequested||binding.latestKind==="agent_settled"&&binding.latestText==="Agent interrupted")
+          if(wasInterrupted(binding))
             throw new MissingCompletion(binding.runId,"Run "+binding.runId+" was interrupted, not completed");
           if(!record.enabled&&!known.some(b=>b.runId===recoveryRunId(binding.runId)))
             throw new MissingCompletion(binding.runId,"QC report missing for "+binding.taskId+". Review before resuming read-only QC.");
@@ -993,8 +1001,7 @@ export class AutopilotEngine {
     if(kind!=="implementation"&&!this.ledger.report(binding)&&this.port.recoverReport)
       await this.port.recoverReport(binding);
     const report=this.ledger.report(binding);
-    if(binding.abortRequested===1||
-      (binding.latestKind==="agent_settled"&&binding.latestText==="Agent interrupted"))
+    if(wasInterrupted(binding))
       throw new MissingCompletion(binding.runId,"Run "+binding.runId+" was interrupted, not completed");
     if(kind!=="implementation"&&(!report||(kind==="qc"&&report.kind!=="qc")||
       (kind!=="qc"&&report.kind!=="task")))

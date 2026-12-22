@@ -214,3 +214,47 @@ it("changes project scope explicitly before resuming a paused workflow with the 
 	assert.equal(sent[0].action, "resume");
 	assert.equal(sent[0].project, "green");
 });
+
+const noWork: NonNullable<DashboardProps["call"]> = async () => assert.fail("Unexpected workspace call");
+
+it("never offers first-run guidance for an empty truncated workspace, including Overview", async () => {
+	const empty = { ...snapshot, flows: [], projects: ["blue"] };
+	show({ snapshot: { ...empty, truncated: true }, call: noWork });
+	await page.screen.findByText(/complete list/);
+	assert.ok(!page.screen.queryByRole("button", { name: "Create a goal" }));
+	await page.user.click(page.screen.getByRole("tab", { name: "Overview" }));
+	await page.screen.findByText(/No workflows to show/);
+	assert.equal(page.screen.queryByText(/Running 0/), null);
+	show({ snapshot: empty, call: noWork });
+	await page.screen.findByRole("button", { name: "Create a goal" });
+	assert.deepEqual(sent, []);
+});
+
+it("counts workflows doing real work, including QC after a pause, independently of scheduling", async () => {
+	const live = { ...flow.steps[0], role: "qc", status: "awaiting_qc", active: 2 };
+	const paused: Flow = { ...flow, approvals: [], scheduling: "paused", canPause: false, steps: [live] };
+	const idle = {
+		...flow,
+		id: "idle",
+		title: "Waiting for admission",
+		approvals: [],
+		steps: [
+			{ ...live, status: "running", active: 0 },
+			{ ...live, id: "hold", status: "held", active: 0 },
+		],
+	};
+	const workspace = { ...snapshot, projects: ["blue"], flows: [paused] };
+	show({ snapshot: workspace, call: noWork });
+	await page.user.click(await page.screen.findByRole("tab", { name: "Overview" }));
+	await page.screen.findByText(/Running 1/);
+	show({ snapshot: { ...workspace, flows: [idle] }, call: noWork });
+	await page.screen.findByText(/Needs input 1.*Running 0/);
+	show({ snapshot: { ...workspace, flows: [idle, paused] }, call: noWork });
+	await page.screen.findByText(/Needs input 1.*Running 1/);
+	assert.match(
+		document.querySelector('[data-mm-flow="migration"]')?.textContent ?? "",
+		/2 running.*Scheduling paused/,
+	);
+	assert.match(document.querySelector('[data-mm-flow="idle"]')?.textContent ?? "", /Needs input/);
+	assert.deepEqual(sent, []);
+});

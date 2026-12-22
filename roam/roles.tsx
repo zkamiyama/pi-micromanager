@@ -9,11 +9,12 @@ import {
 	RowNote,
 	usePageSlot,
 } from "@earendil-works/pi-roam/v1/web";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { mmPlugin } from "./plugin.ts";
 import styles from "./roles.module.css";
 import { type Conflict, type Role, type RoleSettings, roleNames, type Selection } from "./roles-api.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
+import { useWorkspaceWrite } from "./write.ts";
 
 type Props = { project: string; instance: string; call: WorkspaceCall; ja: boolean };
 type Edit = { revision: string; roles: Selection };
@@ -107,8 +108,9 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 
 	const [review, ask] = useState<"save" | "reset">();
 	const [result, show] = useState<"saving" | "saved" | "reset" | "unknown">();
-	const writing = useRef(false);
+	const write = useWorkspaceWrite(instance, project, "roles");
 	useEffect(() => {
+		if (write.waiting) return;
 		let here = true;
 		call("roles.list", { project }).then(
 			(data) => {
@@ -121,10 +123,10 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 		return () => {
 			here = false;
 		};
-	}, [call, project]);
+	}, [call, project, write.waiting]);
 	const stale = !!(edit && current && edit.revision !== current.revision);
 	useEffect(() => {
-		if (!current || !edit || stale) return;
+		if (write.waiting || !current || !edit || stale) return;
 		let here = true;
 		call("roles.check", { project, ...edit }).then(
 			({ conflict }) => {
@@ -137,7 +139,7 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 		return () => {
 			here = false;
 		};
-	}, [call, project, edit, current, stale]);
+	}, [call, project, edit, current, stale, write.waiting]);
 
 	const save = text("Save roles", "設定を保存");
 	const reset = text("Reset roles", "設定をリセット");
@@ -149,6 +151,7 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 			{text("Reload settings", "設定を再読み込み")}
 		</Button>
 	);
+	if (write.waiting) return <output>{text("Saving model settings…", "モデル設定を保存中…")}</output>;
 	if (failed || unknown)
 		return (
 			<Stack gap="medium">
@@ -181,8 +184,7 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 		show(undefined);
 	};
 	const confirm = async () => {
-		if (!review || writing.current || stale || (review === "save" && !canSave)) return;
-		writing.current = true;
+		if (!review || stale || (review === "save" && !canSave) || !write.begin()) return;
 		show("saving");
 		try {
 			const settings = await call("roles.save", {
@@ -197,7 +199,7 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 			show("unknown");
 		} finally {
 			ask(undefined);
-			writing.current = false;
+			write.end();
 		}
 	};
 	const configured = current.projectRoles.map((role) => labels[role][Number(ja)]).join(ja ? "、" : ", ");

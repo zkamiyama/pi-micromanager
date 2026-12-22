@@ -134,3 +134,46 @@ it("keeps repeated catalog names distinct in the native picker and changes nothi
 	assert.match(page.screen.getByRole("button", { name: /^Planner/ }).textContent ?? "", /#1/);
 	assert.equal(page.screen.queryByRole("button", { name: "Save roles" }), null);
 });
+
+it("waits for a save across visits before loading settings again, without blocking another project", async () => {
+	const gate = Promise.withResolvers<void>();
+	let stored = defaults;
+	let writes = 0;
+	let reads = 0;
+	const call = (async (op: string, input: RolesApi["roles.save"][0]) => {
+		if (op === "roles.list") {
+			if (input.project === "beta") return defaults;
+			reads++;
+			return stored;
+		}
+		if (op === "roles.check") return { conflict: null };
+		assert.equal(op, "roles.save");
+		writes++;
+		await gate.promise;
+		stored = { ...defaults, revision: "v2", overridden: true, roles: { ...defaults.roles, planner: 1 } };
+		return stored;
+	}) as WorkspaceCall;
+	const show = (project: string) => page.render(<Roles project={project} instance="studio" call={call} ja={false} />);
+	show("alpha");
+	await choose("Planner", "pi / second");
+	await page.screen.findByText(/pins all six/);
+	await page.user.click(page.screen.getByRole("button", { name: "Save roles" }));
+	const dialog = within(await page.screen.findByRole("dialog"));
+	await page.user.click(dialog.getByRole("button", { name: "Save roles" }));
+	await waitFor(() => assert.equal(writes, 1));
+	const initialReads = reads;
+	show("beta");
+	await page.screen.findByRole("button", { name: /^Planner/ });
+	show("alpha");
+	try {
+		await waitFor(() => assert.ok(reads > initialReads || page.screen.queryByText(/Saving/)));
+		assert.equal(reads, initialReads);
+		assert.ok(!page.screen.queryByRole("button", { name: "Save roles" }));
+	} finally {
+		gate.resolve();
+	}
+	await page.screen.findByText(/All roles are pinned/);
+	assert.match(page.screen.getByRole("button", { name: /^Planner/ }).textContent ?? "", /second/);
+	assert.equal(reads, initialReads + 1);
+	assert.equal(writes, 1);
+});

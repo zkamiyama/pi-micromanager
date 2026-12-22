@@ -931,3 +931,49 @@ test("A parked question cannot keep an automatic stop polling indefinitely", asy
   assert.equal(x.status().enabled,false);
   assert.equal(x.status().status,"Automatic stop");
 });
+
+test("A pre-QC cascade stop can record the requested plan after restart without spending a retry", async t => {
+  const def={...defOf([impl("alpha"),impl("child",[{taskId:"alpha",gate:"qc_passed"}])]),maxQcRounds:4};
+  const x=harness(def,{...configFor(def.tasks),maxAttempts:4});
+  t.after(()=>x.close());
+  const cascade={limit:3,ceiling:4,fingerprint:"a".repeat(64)};
+  for(let i=1;i<=3;i++){
+    x.act({type:"start",taskId:"alpha",cascade});
+    if(i===3){
+      x.act({type:"request_intervention",interventionId:"inspect",targetTaskId:"alpha",
+        afterQcRunId:"next",instruction:"Investigate the next review"});
+      await x.tick();
+      assert.equal(x.run("plan-inspect").phase,"running");
+    }
+    x.act({...finished("alpha",i),testsPassed:i===1});
+    if(i===1)x.act(qc("alpha",1,"fail"));
+  }
+  await x.tick();
+  const stop=x.status();
+  assert.equal(stop.enabled,false);
+  assert.equal(stop.settling,true);
+  assert.equal(x.wf().tasks.alpha.status,"needs_human");
+  x.settle("plan-inspect","planning");
+  const ledger=new AutopilotLedger(join(x.dir,"ledger.sqlite"));
+  const engine=new AutopilotEngine(x.store,x.registry,ledger,{async launch(){assert.fail("Unexpected launch");}});
+  t.after(async()=>{await engine.stop();ledger.close();});
+  for(let i=0;i<3;i++)await engine.tick(x.status());
+  assert.equal(x.run("plan-inspect").phase,"sealed",x.status().status);
+  assert.equal(x.status().enabled,false);
+  assert.equal(x.status().status,stop.status);
+  assert.equal(x.status().settling,undefined);
+  assert.equal(x.wf().amendments[0].status,"armed");
+  assert.equal(x.wf().amendments[0].afterQcRunId,"next");
+  assert.equal(x.wf().tasks.alpha.attempts,3);
+  assert.equal(x.wf().tasks.alpha.lastQc.attempt,1);
+  assert.equal(x.wf().tasks.child.status,"blocked");
+  assert.throws(()=>x.act({type:"start",taskId:"alpha",cascade}));
+  x.act({type:"resolve_cascade",taskId:"alpha",decision:"continue"});
+  x.act({type:"start",taskId:"alpha",cascade});
+  x.act(finished("alpha",4));
+  x.act(qc("alpha",4,"pass"));
+  assert.equal(x.wf().tasks.alpha.status,"held");
+  assert.equal(x.wf().amendments[0].afterQcRunId,"qc-alpha-4");
+  assert.equal(x.wf().tasks.child.status,"blocked");
+  assert.equal(x.wf().tasks["diag-inspect-architect"].status,"ready");
+});

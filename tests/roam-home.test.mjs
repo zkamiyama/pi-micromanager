@@ -163,7 +163,7 @@ async function scenario() {
     assert.ok(result.ok, result.error);
     return JSON.parse(result.value);
   };
-  return { state, task, auto, decisions, read: () => call("home.cards", scope), send: (i) => call("home.reply", i) };
+  return { state, task, auto, decisions, dashboard, read: () => call("home.cards", scope), send: (i) => call("home.reply", i) };
 }
 
 test("Clarifications follow a parked question, reject changed inputs and never echo private history", async () => {
@@ -286,4 +286,27 @@ test("Progress alone never implies completion. The host's verified result reache
   assert.equal(completed.complete, true);
   assert.deepEqual(completed.cards[0].results, [{ taskId: "step", headSha: qc.headSha, summary: "[withheld]" }]);
   assert.deepEqual(completed.cards[0].options, []);
+});
+
+test("Graph and Home invalidate the same approval when the reviewed scope changes", async () => {
+  const { state, task, dashboard, decisions, read } = await scenario();
+  state.approvals = [{ workflowId: scope.workflowId, taskId: "step", target: "local", id: "ask",
+    state: "pending", action: "git.commit", headSha: "pre-commit", runId: "run" }];
+  state.posts = questions(state);
+  const { instance, flows: [flow] } = await dashboard.snapshot();
+  const original = flow.approvals[0].token;
+  assert.ok(original);
+  const command = { instance, ...scope, revision: flow.revision, generation: flow.generation,
+    action: "approve", token: original };
+  for (const field of ["title", "description", "acceptanceCriteria"]) {
+    const value = task.spec[field];
+    task.spec[field] = Array.isArray(value) ? [...value, "New condition"] : value + " changed";
+    assert.equal((await dashboard.snapshot()).flows[0].approvals[0].token, undefined, field);
+    assert.deepEqual((await read()).cards[0].options, []);
+    assert.equal(await dashboard.command(command), "stale");
+    task.spec[field] = value;
+  }
+  assert.deepEqual(decisions, []);
+  assert.equal(await dashboard.command(command), "ok");
+  assert.equal(decisions.length, 1);
 });

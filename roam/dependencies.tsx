@@ -29,13 +29,16 @@ function finished(status: string) {
 	return ["done", "passed", "integrated", "failed", "rejected"].includes(status);
 }
 
-function nodeStatus(step: Step, logs: Row[], approval: boolean) {
+function nodeStatus(step: Step, logs: Row[], approval: boolean, demo: boolean) {
 	const paused = ["waiting", "queued", "stopping", "held", "needs_human"].includes(step.status);
 	if (paused) return step.status;
 	if (approval) return "approval";
 	if (finished(step.status)) return step.status;
-	const live = step.status === "running" || !!step.active || logs.some((r) => r.live);
-	if (!live) return step.status;
+	// A task may remain in "running" between actual worker sessions. The
+	// simulation has no sessions, and the feed can precede a dashboard poll.
+	const live =
+		!!step.active || logs.some((r) => r.live) || (step.status === "running" && (demo || step.active === undefined));
+	if (!live) return step.status === "running" ? "inactive" : step.status;
 	return step.role === "qc" || logs.some((r) => r.live && r.seat === "qc") ? "checking" : "running";
 }
 
@@ -98,7 +101,7 @@ function Node({
 	open,
 	logs,
 	loading,
-	approval,
+	status,
 	focus,
 }: {
 	step: Step;
@@ -107,13 +110,12 @@ function Node({
 	open: () => void;
 	logs: Row[];
 	loading: boolean;
-	approval: boolean;
+	status: string;
 	focus: string | undefined;
 }) {
 	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const button = useCardHeight(focus, loading);
-	const status = nodeStatus(step, logs, approval);
 	const done = ["passed", "integrated", "done"].includes(status);
 	const label =
 		status === "approval"
@@ -349,6 +351,7 @@ function animateChanges(board: HTMLElement, before: Layout, after: Layout) {
 }
 
 export function Dependencies({
+	demo = false,
 	controls,
 	activity = [],
 	loading = false,
@@ -357,6 +360,7 @@ export function Dependencies({
 	selected,
 	onOpen,
 }: {
+	demo?: boolean;
 	controls?: HTMLElement | null;
 	steps: readonly Step[];
 	activity?: readonly Row[];
@@ -371,8 +375,11 @@ export function Dependencies({
 	const board = useRef<HTMLDivElement>(null);
 	const [layout, draw] = useState<Layout>();
 	const pending = new Set(approvals.map((a) => a.taskId));
+	const states = new Map(
+		steps.map((step) => [step.id, nodeStatus(step, byStep.get(step.id) ?? [], pending.has(step.id), demo)]),
+	);
 	const order = rows.flat().map((step) => {
-		const status = nodeStatus(step, byStep.get(step.id) ?? [], pending.has(step.id));
+		const status = states.get(step.id) ?? step.status;
 		return {
 			id: step.id,
 			dependsOn: step.dependsOn,
@@ -429,7 +436,7 @@ export function Dependencies({
 									selected={step.id === selected}
 									logs={byStep.get(step.id) ?? []}
 									loading={loading}
-									approval={pending.has(step.id)}
+									status={states.get(step.id) ?? step.status}
 									focus={view.id}
 									open={() => onOpen(step)}
 								/>

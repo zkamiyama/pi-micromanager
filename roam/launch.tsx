@@ -7,13 +7,17 @@ import { useEffect, useState } from "react";
 import styles from "./launch.module.css";
 import { useUiMessages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
-import type { ReturnLink } from "./return-link.ts";
+import type { Origin, ReturnLink } from "./return-link.ts";
 import type { Progress, WorkspaceCall } from "./workspace-api.ts";
 
 const web = plugin(mmPlugin.name);
 export const draft = web.pageSlot<string>("goal-draft", { initial: "" });
+export type Transfer = { instance: string; project: string; replyTo: Origin };
+export const transferred = web.pageSlot<(Transfer & { screen: string }) | undefined>("transferred-goal", {
+	initial: undefined,
+});
 export const submitted = web.pageSlot<
-	{ project: string; text: string; requestId: string; draftKey?: string } | undefined
+	{ project: string; text: string; requestId: string; draftKey: string; replyTo?: Origin } | undefined
 >("submitted", {
 	initial: undefined,
 });
@@ -22,9 +26,15 @@ export const activity = web.pageSlot<string>("launch", {
 	initial: "",
 	stored: { version: 1, schema: str({ max: 36 }) },
 });
-export const state = web.pageSlot<Progress | undefined>("progress", { initial: undefined });
+// Studio can still return the old review while goal.start is on its way.
+// Lock all editors first, then poll the receipt once that call settles.
+type Launch = Progress | { phase: "dispatching" } | undefined;
+export const state = web.pageSlot<Launch>("progress", { initial: undefined });
+export const inFlight = (result: Launch) =>
+	!result || result.phase === "planning" || result.phase === "dispatching" || result.phase === "starting";
 export const view = web.pageSlot<"dag" | "goal" | "models" | "memory" | "overview">("section", { initial: "dag" });
-export const handoff = web.pageSlot<string>("handoff", { initial: "" });
+export const originKey = (o?: Origin) => (o ? JSON.stringify([o.workspace, o.session, o.conversation]) : "");
+export const handoff = web.pageSlot<{ origin: string; text: string } | undefined>("handoff", { initial: undefined });
 export const destination = (project: string, id: string) => JSON.stringify([project, id]);
 export const scope = web.pageSlot<string | undefined>("project", { initial: undefined });
 export const attachment = web.pageSlot<
@@ -48,7 +58,7 @@ export function Tracker({
 	const [seen, hide] = useState(false);
 	const [result, update] = usePageSlot(state, instance + id);
 	const [source, sent] = usePageSlot(submitted, instance);
-	const [, write] = usePageSlot(draft, source?.draftKey ?? JSON.stringify([instance, source?.project]));
+	const [, write] = usePageSlot(draft, source?.draftKey ?? "");
 
 	useEffect(() => {
 		if (!source || source.requestId !== id || !result) return;
@@ -63,9 +73,11 @@ export function Tracker({
 	const [, remember] = usePageSlot(activity);
 	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
-	const pending = !result || result.phase === "planning" || result.phase === "starting";
+	const pending = inFlight(result);
+	const polling = pending && result?.phase !== "dispatching";
 	useEffect(() => {
-		if (!pending) return;
+		if (!polling) return;
+		hide(false);
 		let gone = false;
 		let timer: ReturnType<typeof setTimeout>;
 		let misses = 0;
@@ -93,7 +105,7 @@ export function Tracker({
 			gone = true;
 			clearTimeout(timer);
 		};
-	}, [id, call, pending, update]);
+	}, [id, call, polling, update]);
 	const complete = result?.phase === "complete";
 	const rows = complete ? result.results : [];
 	const review = result?.phase === "review" || result?.phase === "answer";
@@ -188,7 +200,7 @@ export function Tracker({
 				)}
 				<Notice.Title>
 					{pending
-						? result?.phase === "starting"
+						? result?.phase === "starting" || result?.phase === "dispatching"
 							? ja
 								? "実行を準備中…"
 								: "Starting…"

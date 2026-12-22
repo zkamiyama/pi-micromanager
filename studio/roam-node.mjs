@@ -1,6 +1,6 @@
 // An owner's task inspector. Keep native session IDs, prompts, tool payloads,
 // raw diagnostics and private Git patches behind the Studio boundary.
-import { currentInputRun } from "../dist/automation/engine.js";
+import { currentWorkerRun } from "../dist/automation/engine.js";
 import { publicChecks, publicText } from "../dist/automation/public-evidence.js";
 import { digest } from "../dist/automation/quality.js";
 import { declinedStep } from "../dist/automation/report-projection.js";
@@ -42,7 +42,7 @@ function valid(op, i) {
 function matchesRun(g, task, amendment, run) {
   if (!run.sessionId || run.abortRequested || run.inputState || run.phase !== "running" ||
       !run.requestId.startsWith("auto:")) return false;
-  if (currentInputRun(g, run)) return true;
+  if (currentWorkerRun(g, run)) return true;
   if (task.spec.kind !== "implementation")
     return task.status === "running" && run.runId === internalRunId("task", task.spec.id, task.attempts);
   // An intervention planner can coexist with the actual implementer or QC.

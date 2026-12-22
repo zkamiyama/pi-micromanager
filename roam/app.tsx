@@ -42,6 +42,7 @@ import { Knowledge } from "./knowledge.tsx";
 import type { Evidence } from "./knowledge-api.ts";
 import { activity, attachment, destination, scope, selection, view } from "./launch.tsx";
 import { useUiMessages } from "./messages.ts";
+import { listState, workSummary } from "./owner-state.ts";
 import { mmPlugin } from "./plugin.ts";
 import { Roles } from "./roles.tsx";
 import type { Approval, Command, DashboardProps, Flow, Outcome, Snapshot, Step } from "./wire.ts";
@@ -99,7 +100,7 @@ function Picker({
 
 function Warning({ text }: { text: string }) {
 	return (
-		<Notice.Root semantic="warning">
+		<Notice.Root semantic="warning" live>
 			<Notice.Icon />
 			<Notice.Title>{text}</Notice.Title>
 		</Notice.Root>
@@ -338,7 +339,7 @@ function Workflow({
 	const ja = t("locale") === "ja";
 	const passes = steps.filter((s) => s.qc?.verdict === "pass").length;
 	const [outcome, report] = usePageSlot(receipt, JSON.stringify([instance, project, workflowId]));
-	const running = steps.reduce((n, s) => n + (s.active ?? Number(s.status === "running")), 0);
+	const { running } = workSummary(steps);
 	const watch = connected && !demo && !editing && steps.some((s) => s.active !== undefined);
 	const activityHold = useHeld(
 		Activity,
@@ -533,6 +534,7 @@ function Workflow({
 			{!editing && (
 				<>
 					<Dependencies
+						demo={demo}
 						key={JSON.stringify([instance, project, workflowId])}
 						controls={graphControls}
 						activity={currentRows ?? []}
@@ -627,9 +629,23 @@ function Desk({
 		["models", ja ? "モデル" : "Models"],
 		["memory", narrow ? (ja ? "記憶" : "Memory") : ja ? "記憶と検索" : "Memory & search"],
 	] as const;
+	const listing = listState(flows.length, snapshot.truncated);
+	const summaries = flows.map((f) => workSummary(f.steps));
 	const approvals = flows.reduce((total, f) => total + f.approvals.length, 0);
-	const running = flows.filter((f) => f.steps.some((s) => s.status === "running")).length;
-	const held = flows.filter((f) => f.steps.some((s) => ["waiting", "held", "needs_human"].includes(s.status))).length;
+	const running = summaries.filter((s) => s.running > 0).length;
+	const held = summaries.filter((s) => s.attention).length;
+	const needsInput = ja ? "要対応" : "Needs input";
+	function description(f: Flow, summary: ReturnType<typeof workSummary>) {
+		return [
+			f.project,
+			f.approvals.length && (ja ? "承認待ち " : "Approvals ") + f.approvals.length,
+			summary.attention && needsInput,
+			summary.running && t("runningCount", summary.running),
+			t(f.scheduling === "running" ? "active" : f.scheduling),
+		]
+			.filter(Boolean)
+			.join(" · ");
+	}
 	function receive(data: Evidence) {
 		attach(data);
 		go("goal");
@@ -661,40 +677,39 @@ function Desk({
 				</Tabs.Root>
 			</div>
 			{snapshot.truncated && <Warning text={t("limited")} />}
-			{tab === "overview" && (
+			{tab === "overview" && (listing === "listed" || listing === "partial") && (
 				<div className={styles.content}>
 					<RowHeading>
-						{ja ? "ワークフロー" : "Workflows"} · {flows.length}
+						{listing === "partial"
+							? ja
+								? "表示中のワークフロー"
+								: "Visible workflows"
+							: ja
+								? "ワークフロー"
+								: "Workflows"}{" "}
+						· {flows.length}
 					</RowHeading>
-					<p className={styles.caption}>
-						{ja ? "承認待ち" : "Awaiting approval"} {approvals} · {ja ? "要対応" : "Needs input"} {held} ·{" "}
+					<output className={styles.caption} aria-atomic="true">
+						{ja ? "承認待ち" : "Awaiting approval"} {approvals} · {needsInput} {held} ·{" "}
 						{ja ? "実行中" : "Running"} {running}
-					</p>
-					{flows.length > 0 && (
-						<RowList>
-							{flows.map((f) => (
-								<ChoiceRow
-									key={keyOf(f)}
-									data={{ "data-mm-flow": f.id }}
-									Icon={CallSplitIcon}
-									name={f.title}
-									description={
-										f.project +
-										" · " +
-										(f.approvals.length
-											? (ja ? "承認待ち " : "Approvals ") + f.approvals.length
-											: t(f.scheduling === "running" ? "active" : f.scheduling))
-									}
-									end={
-										<span className={styles.caption}>
-											QC {f.steps.filter((s) => s.qc?.verdict === "pass").length}/{qcCount(f.steps)}
-										</span>
-									}
-									onChoose={() => show(f)}
-								/>
-							))}
-						</RowList>
-					)}
+					</output>
+					<RowList>
+						{flows.map((f, i) => (
+							<ChoiceRow
+								key={keyOf(f)}
+								data={{ "data-mm-flow": f.id }}
+								Icon={CallSplitIcon}
+								name={f.title}
+								description={description(f, summaries[i])}
+								end={
+									<span className={styles.caption}>
+										QC {f.steps.filter((s) => s.qc?.verdict === "pass").length}/{qcCount(f.steps)}
+									</span>
+								}
+								onChoose={() => show(f)}
+							/>
+						))}
+					</RowList>
 				</div>
 			)}
 			{(tab === "overview" || tab === "dag") && flows.length === 0 && (
@@ -702,9 +717,11 @@ function Desk({
 					<Heading level={2} size={4}>
 						{t(snapshot.truncated ? "partial" : "empty")}
 					</Heading>
-					<Button data-mm-empty="goal" onClick={() => go("goal")}>
-						{ja ? "最初の目標を作る" : "Create a goal"}
-					</Button>
+					{listing === "empty" && (
+						<Button data-mm-empty="goal" onClick={() => go("goal")}>
+							{ja ? "最初の目標を作る" : "Create a goal"}
+						</Button>
+					)}
 				</Stack>
 			)}
 			{tab === "dag" && flows.length > 0 && <Workspace snapshot={snapshot} call={call} {...actions} />}
@@ -760,8 +777,8 @@ function Desk({
 							instance={instance}
 							call={call}
 							ja={ja}
-							evidence={evidence}
-							detach={() => attach(undefined)}
+							evidence={replyTo ? undefined : evidence}
+							detach={() => !replyTo && attach(undefined)}
 						/>
 					)}
 				</div>
