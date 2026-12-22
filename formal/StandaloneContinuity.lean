@@ -6,6 +6,20 @@ import Lean
    as distinct naturals. The host separately enforces reservation uniqueness. -/
 namespace StandaloneContinuity
 
+-- Receiving the first workflow is a live update on an idle page. Opening
+-- an editor or typing a draft first changes who controls selection.
+inductive BeforeFirst where
+  | idle | settings | draft | explicitlyUnassigned
+  deriving DecidableEq
+
+def followFirst (page : BeforeFirst) : Bool := page == .idle
+
+theorem first_visible : followFirst .idle = true := by decide
+theorem keep_editor (page : BeforeFirst) (active : page ≠ .idle) :
+    followFirst page = false := by simp [followFirst, active]
+
+def arrivals := [BeforeFirst.idle, .settings, .draft, .explicitlyUnassigned].map followFirst
+
 structure Visit where
   create : Bool
   history : Nat
@@ -85,4 +99,6 @@ end StandaloneContinuity
 open StandaloneContinuity
 
 def main : IO Unit :=
-  IO.println (Lean.Json.mkObj [("visits", Lean.toJson visits), ("quick", Lean.toJson quick)]).compress
+  IO.println (Lean.Json.mkObj [
+    ("arrivals", Lean.toJson arrivals), ("visits", Lean.toJson visits),
+    ("quick", Lean.toJson quick)]).compress

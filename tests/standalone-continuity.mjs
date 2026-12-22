@@ -42,7 +42,7 @@ async function delayed(p, op, action, during, respond = (r) => r.continue()) {
   return res.json();
 }
 
-export const observed = { visits: [], quick: [] };
+export const observed = { arrivals: [], visits: [], quick: [] };
 const errors = [];
 async function check(name, exercise) {
   try {
@@ -65,12 +65,41 @@ async function check(name, exercise) {
   }
 }
 
+await check("an idle page follows the first workflow created in another tab", async (p, q, start) => {
+  await start(q);
+  const id = await create(q, "first live task");
+  await p.getByTitle("更新").click();
+  await select(p).locator('option[value="' + id + '"]').waitFor({ state: "attached" });
+  observed.arrivals.push((await select(p).inputValue()) === id);
+  assert.equal(await select(p).inputValue(), id);
+  await p.locator(".taskcard").filter({ hasText: "first live task" }).waitFor();
+  await button(p, "Journal").click();
+  await p.getByRole("heading", { name: "作業記録", exact: true }).waitFor();
+});
+
+await check("editing project settings keeps the unassigned view when work arrives", async (p, q, start) => {
+  await settings(p);
+  const editor = p.getByLabel("目標の設定（JSON）");
+  await editor.fill('{"unfinished":');
+  await start(q);
+  const id = await create(q, "new work");
+  await p.getByTitle("更新").click();
+  await select(p).locator('option[value="' + id + '"]').waitFor({ state: "attached" });
+  observed.arrivals.push((await select(p).inputValue()) === id);
+  assert.equal(await select(p).inputValue(), "");
+  assert.equal(await editor.inputValue(), '{"unfinished":');
+  await select(p).selectOption(id);
+  await settings(p);
+  assert.equal(await editor.inputValue(), '{"unfinished":');
+});
+
 await check("an empty workspace does not swallow an edit when another tab creates the first workflow", async (p, q, start) => {
   await task(p).fill("draft before any workflow");
   await start(q);
   const id = await create(q, "another task");
   await p.getByTitle("更新").click();
   await select(p).locator('option[value="' + id + '"]').waitFor({ state: "attached" });
+  observed.arrivals.push((await select(p).inputValue()) === id);
   assert(await task(p).isVisible());
   assert.equal(await task(p).inputValue(), "draft before any workflow");
   assert(await p.getByTitle("更新").evaluate((e) => e === document.activeElement));
@@ -78,6 +107,11 @@ await check("an empty workspace does not swallow an edit when another tab create
   await button(p, newTask).click();
   assert.equal(await task(p).inputValue(), "");
   await select(p).selectOption("");
+  const refresh = p.waitForResponse("**/api/snapshot");
+  await p.getByTitle("更新").click();
+  await refresh;
+  await task(p).waitFor();
+  observed.arrivals.push((await select(p).inputValue()) === id);
   assert.equal(await task(p).inputValue(), "draft before any workflow");
 });
 

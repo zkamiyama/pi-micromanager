@@ -32,7 +32,8 @@ See [browser races](../../tests/draft-policy.mjs), [storage tests](../../tests/w
 
 | Situation | What the owner should see |
 |---|---|
-| A workflow arrives in another tab while I am writing the first goal. | My editor stays open. I can return to the unassigned draft after selecting a workflow. |
+| I am waiting on an empty page while another tab creates the first workflow. | Show the arriving tasks and any approval requests. I can open Journal without reloading. |
+| A workflow arrives in another tab while I am writing the first goal or editing settings. | My editor stays open. I can return to the unassigned draft after selecting a workflow. |
 | I leave the page during creation or a settings save, even if I later return. | The operation can finish. Its response cannot navigate away from my later choice. Only the matching creation result can consume my description. |
 | I request a Sol proposal and revisit New Task. | Track the same draft workflow and run. A mismatched observation cannot authorize acceptance. |
 | Quick Start loses its reply. | The same trimmed goal and profile can reuse the pending request ID. A matching snapshot offers the recorded workflow. A changed intent requires confirmation of possible duplication. |
@@ -64,7 +65,7 @@ Run `npm run check`, `npm run test:lean`, `npm run test:ux` and `npm run test:st
 * [DraftRetention](../../formal/DraftRetention.lean) proves that an obsolete policy cannot authorize a write and that switching off and on cannot revive an old edit. The adapter compares all 2,401 four-event histories from seven actions, reopening SQLite midway. The model uses one key. Separate browser and store tests cover multiple keys, expiry, cancellation and a lost reply.
 * [LaunchReceipts](../../formal/LaunchReceipts.lean) checks target order, completeness and known outcomes. Chromium exercises 112 replies for two destinations, including nine accepted combinations.
 * [ParallelRecovery](../../formal/ParallelRecovery.lean) checks retry eligibility and explicit restart. The adapter checks 480 combinations of decisions, budgets, controls and branches against the workflow, scheduler and Home projection.
-* [StandaloneContinuity](../../formal/StandaloneContinuity.lean) separates a navigation visit from the visible page. The browser comparison checks six navigation histories and three observations of one quick request.
+* [StandaloneContinuity](../../formal/StandaloneContinuity.lean) separates a navigation visit from the visible page. The browser comparison checks four selection outcomes, six navigation histories and three observations of one quick request.
 
 The proofs apply to the models. Adapters exercise finite scenarios in the implementation. The tests use disposable repositories, simulated providers and selected delayed or malformed responses. They do not establish exhaustive state discovery, network liveness, assistive technology compatibility, actual billing or human usability.
 

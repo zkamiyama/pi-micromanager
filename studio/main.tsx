@@ -268,8 +268,8 @@ function App() {
       socket.close();
     };
   }, []);
-  // An empty page is an editor in its own right. Do not replace it, or
-  // project a different workflow's controls, when another tab creates work.
+  // An idle page follows the first arriving workflow. Pin only an editor
+  // the owner actually opened or changed, or an explicit unassigned selection.
   const s = blank && q.data
     ? { ...q.data, workflow: undefined, auto: undefined, permissions: undefined, runs: [], journal: undefined }
     : q.data,
@@ -277,17 +277,13 @@ function App() {
     workflowId = w?.definition.id;
   useEffect(() => {
     if (preview || blank || !s) return;
-    if (selection) {
-      // A quick reservation can precede its workflow. Keep any edits made
-      // while waiting in the same unassigned editor.
-      if (!workflowId && unassignedDraft) set({ blank: true });
-      return;
-    }
-    if (workflowId) {
+    if (!workflowId) {
+      if (unassignedDraft || page === "設定" || page === "新規作成") set({ blank: true });
+    } else if (!selection) {
       sessionStorage.setItem("workflow", workflowId);
       set({ selection: workflowId });
-    } else set({ blank: true });
-  }, [workflowId, selection, blank, s, unassignedDraft]);
+    }
+  }, [workflowId, selection, blank, s, unassignedDraft, page]);
   const current =
     s?.quick.goals.find((g) => !available(g.phase)) || s?.quick.goals[0];
   if (!s)
