@@ -5,6 +5,7 @@ import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { fireEvent, waitFor } from "@testing-library/dom";
+import { Discussion } from "../discussion.tsx";
 import { Goal } from "../goal.tsx";
 import { activity, Tracker } from "../launch.tsx";
 import type { Origin } from "../return-link.ts";
@@ -214,6 +215,82 @@ it("warns on storage refusal without losing the open draft or launching a goal",
 		assert.ok(JSON.stringify(window.localStorage).includes("Now saved"));
 	} finally {
 		proto.setItem = original;
+		await page.close(context);
+	}
+});
+
+it("restores a Home question only to its original recipient and polls once without reviving the sent draft", async () => {
+	let page = await visit();
+	const ops: string[] = [];
+	const call = (async (op: string, input: { text?: string }) => {
+		ops.push(op);
+		if (op === "home.ask") {
+			assert.equal(input.text, "Which risks?");
+			assert.ok(!JSON.stringify(window.localStorage).includes("Which risks?"));
+			return { status: "pending" };
+		}
+		assert.equal(op, "home.advice");
+		return { status: "answered", message: "Review the report.", recommend: "none" };
+	}) as WorkspaceCall;
+	const show = async (planner: string, expected: string) => {
+		const card = {
+			id: "post",
+			key: "key",
+			kind: "permission" as const,
+			question: "OK?",
+			advice: "",
+			planner,
+			options: [],
+		};
+		const frame = {
+			project: "site",
+			workflowId: "alpha",
+			revision: 1,
+			generation: 0,
+			title: "task",
+			enabled: true,
+			complete: false,
+			total: 1,
+			passed: 0,
+			running: 0,
+			cards: [card],
+			truncated: false,
+		};
+		page.render(
+			<Discussion
+				instance="studio"
+				call={call}
+				binding="target"
+				frame={frame}
+				card={card}
+				ja={false}
+				disabled={false}
+			/>,
+		);
+		await page.user.click(await page.screen.findByRole("button", { name: "Ask Home" }));
+		const el = (await page.screen.findByRole("textbox", { name: "Ask Home" })) as HTMLTextAreaElement;
+		assert.equal(el.value, expected);
+		return el;
+	};
+	const reload = async () => {
+		const saved = { ...window.localStorage };
+		await page.close(context);
+		page = await visit(saved);
+	};
+	try {
+		fireEvent.change(await show("Home", ""), { target: { value: "Which risks?" } });
+		await reload();
+		await show("another", "");
+		await reload();
+		await show("Home", "Which risks?");
+		assert.deepEqual(ops, []);
+		await page.user.click(page.screen.getByRole("button", { name: "Send question" }));
+		await waitFor(() => assert.match(document.body.textContent, /Review the report/), { timeout: 5500 });
+		assert.deepEqual(ops, ["home.ask", "home.advice"]);
+		await reload();
+		await show("Home", "");
+		assert.deepEqual(ops, ["home.ask", "home.advice"]);
+	} finally {
 		await page.close(context);
 	}
 });

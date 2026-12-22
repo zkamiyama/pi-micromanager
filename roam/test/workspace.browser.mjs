@@ -135,6 +135,19 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	const wait = (expression) => observe(expression, () => browser.wait(expression));
 	const has = (selector) => wait(`document.querySelector(${JSON.stringify(selector)})`);
 	const project = "alpha";
+	// The picker's label can change before its menu finishes returning focus.
+	// Verify the keystrokes reached the new editor before testing a cold load.
+	const enterGoal = async (value) => {
+		await wait('!document.querySelector("[data-pick-option]")');
+		await has("[data-mm-goal=manual]");
+		await browser.settled("[data-mm-goal=text]");
+		await type("[data-mm-goal=text]", value);
+		assert.equal(
+			await browser.evaluate('document.querySelector("[data-mm-goal=text]").value'),
+			value,
+			"before reload",
+		);
+	};
 	const draft = async (project, expected) => {
 		await has("[data-mm-scope]");
 		const scope = `[data-mm-scope="${project}"]`;
@@ -143,6 +156,7 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 			await click(`[data-pick-option="${project}"]`);
 			await has(scope);
 		}
+		await wait('!document.querySelector("[data-pick-option]")');
 		await has("[data-mm-goal=manual]");
 		assert.equal(await browser.evaluate('document.querySelector("[data-mm-goal=text]").value'), expected);
 	};
@@ -155,7 +169,7 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	await click(sheetProject);
 	await click('[data-pick-option="bravo"]');
 	await wait('document.querySelector("[data-mm-goal=project]").textContent.includes("bravo")');
-	await type("[data-mm-goal=text]", fromCoding);
+	await enterGoal(fromCoding);
 	await browser.back();
 	await wait('!document.querySelector("[data-mm-goal=sheet]")');
 	await browser.reload();
@@ -167,6 +181,7 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	await click(sheetProject);
 	await click('[data-pick-option="alpha"]');
 	await wait('document.querySelector("[data-mm-goal=project]").textContent.includes("alpha")');
+	await wait('!document.querySelector("[data-pick-option]")');
 	assert.equal(await browser.evaluate('document.querySelector("[data-mm-goal=text]").value'), "");
 	assert.equal(calls.length, 0);
 	// The sheet can still be sliding in when the form first appears.
@@ -203,9 +218,9 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	const request = "Read local invoices";
 	const other = "  未送信の目標\nKeep the formatting.  ";
 	await draft(project, "");
-	await type("[data-mm-goal=text]", request);
+	await enterGoal(request);
 	await draft("bravo", "");
-	await type("[data-mm-goal=text]", other);
+	await enterGoal(other);
 	// Reload immediately, before note retrieval finishes. Neither draft may trigger planning.
 	await browser.reload();
 	await click("[data-mm-view=goal]");
