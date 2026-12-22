@@ -325,3 +325,87 @@ test("Revoking approval during planning prevents an automatic launch", async (t)
   assert.equal(calls, 1);
   assert.deepEqual((await w.execute("overview")).projects, []);
 });
+
+test("Tabs cannot spend twice on one saved revision, including across launch and restart", async (t) => {
+  const cfg = config(t);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let calls = 0;
+  const open = () =>
+    workspace(
+      cfg,
+      () => {},
+      async () => {
+        calls++;
+        started.resolve();
+        await release.promise;
+        return {
+          message: "Planning",
+          tasks: [
+            {
+              project: "example",
+              goal: "Review the file",
+              steps: [
+                {
+                  title: "Read",
+                  requirements: "Read existing files",
+                  constraints: "Local",
+                  nonGoals: "No publishing",
+                  criteria: ["Read", "No writes"],
+                  after: [],
+                },
+              ],
+            },
+          ],
+        };
+      },
+    );
+  let w = await open();
+  t.after(() => w.close());
+  await w.execute("drafts.settings", { days: 7 });
+  const { version } = await w.execute("drafts.put", home);
+  const payload = {
+    current: "",
+    text: home.value.text,
+    draftVersion: version,
+    requestId: crypto.randomUUID(),
+    autoStart: true,
+  };
+  const submit = (overrides = {}) =>
+    w.execute("plan", { ...payload, ...overrides });
+  const other = () => submit({ requestId: crypto.randomUUID() });
+  const first = submit();
+  await started.promise;
+  try {
+    await assert.rejects(other(), /already being planned/);
+    assert.equal(calls, 1);
+    // The newer edit can even be byte-for-byte identical.
+    const newer = await w.execute("drafts.put", { ...home, version });
+    assert.notEqual(newer.version, version);
+    release.resolve();
+    const startedPlan = await first;
+    assert.ok(startedPlan.launch.results[0].started);
+    await w.close();
+    w = await open();
+    const { items } = await w.execute("drafts.list", {});
+    assert.deepEqual(
+      items.map((d) => d.version),
+      [newer.version],
+    );
+    assert.equal((await submit()).replayed, true);
+    await assert.rejects(other(), /already submitted/);
+    await assert.rejects(
+      submit({
+        requestId: crypto.randomUUID(),
+        draftVersion: newer.version,
+        text: "different",
+      }),
+      /Draft changed/,
+    );
+    assert.equal(calls, 1);
+    assert.equal((await w.execute("overview")).projects[0].tasks.length, 1);
+  } finally {
+    release.resolve();
+    await first.catch(() => {});
+  }
+});

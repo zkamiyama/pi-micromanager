@@ -18,6 +18,11 @@ function fields(value, keys) {
 }
 
 const id = (x) => typeof x === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(x);
+const versionId = (s) =>
+  typeof s === "string" &&
+  /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+    s,
+  );
 const text = (x) =>
   typeof x === "string" && x.length <= 16000 && !x.includes("\0");
 
@@ -36,7 +41,16 @@ function validate(kind, value) {
         (value.runId === null || id(value.runId)),
     );
   } else {
-    fields(value, ["tasks"]);
+    const keys = ["tasks"];
+    if (value?.project !== undefined) {
+      keys.push("project");
+      check(value.project === "" || id(value.project));
+      if (value.sourceVersion !== undefined) {
+        keys.push("sourceVersion");
+        check(versionId(value.sourceVersion));
+      }
+    }
+    fields(value, keys);
     check(
       Array.isArray(value.tasks) &&
         value.tasks.length &&
@@ -68,7 +82,11 @@ function validate(kind, value) {
   }
 }
 
-export function draftStore({ state, projects, newProjectRoot }, hasProject) {
+export function draftStore(
+  { state, projects, newProjectRoot },
+  hasProject,
+  submitted = () => false,
+) {
   // Dynamically created projects share the same creation root. Adding one
   // must not invalidate unrelated drafts on the next Studio restart.
   const scope = digest(
@@ -148,6 +166,32 @@ export function draftStore({ state, projects, newProjectRoot }, hasProject) {
     (SELECT days FROM retention WHERE scope=drafts.scope)`);
   expire.run(Date.now());
 
+  function source(key, version) {
+    check(typeof key === "string" && key.length <= 180 && versionId(version));
+    return digest(JSON.stringify([scope, key, version]));
+  }
+  function retire(key, version) {
+    db.prepare("DELETE FROM drafts WHERE scope=? AND key=? AND version=?").run(
+      scope,
+      key,
+      version,
+    );
+  }
+  function checkSource(project, version, text) {
+    const key = "home/" + project;
+    const row = db
+      .prepare("SELECT value FROM drafts WHERE scope=? AND key=? AND version=?")
+      .get(scope, key, version);
+    if (
+      !row ||
+      submitted(source(key, version)) ||
+      JSON.parse(row.value).text !== text
+    )
+      throw Error(
+        "Draft changed, expired or already submitted. Compare copies in Drafts and check the inbox.",
+      );
+  }
+
   function put(input, now) {
     fields(input, ["key", "version", "value"]);
     const { key, version, value } = input;
@@ -174,7 +218,7 @@ export function draftStore({ state, projects, newProjectRoot }, hasProject) {
       .get(scope, key);
     if ((saved?.version ?? null) !== version)
       throw Error(
-        "Draft changed or expired. Reopen Studio before saving again.",
+        "Draft changed or expired. Compare both copies in Drafts before saving.",
       );
     if (value === null) {
       db.prepare("DELETE FROM drafts WHERE scope=? AND key=?").run(scope, key);
@@ -233,12 +277,21 @@ export function draftStore({ state, projects, newProjectRoot }, hasProject) {
         "SELECT key,version,at,value FROM drafts WHERE scope=? ORDER BY at DESC,rowid DESC",
       )
       .all(scope)
+      .filter(({ key, version }) => {
+        if (!submitted(source(key, version))) return true;
+        // Admission and its draft claims committed before a possible crash.
+        retire(key, version);
+        return false;
+      })
       .map((row) => ({ ...row, value: JSON.parse(row.value) }));
     return { days, items };
   }
   return {
     close: () => db.close(),
     preferences,
+    source,
+    checkSource,
+    retire,
     execute(op, input) {
       db.exec("BEGIN IMMEDIATE");
       try {

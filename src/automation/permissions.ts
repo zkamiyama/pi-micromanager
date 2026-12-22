@@ -6,6 +6,7 @@ import {randomUUID,createHash} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import {mkdirSync} from "node:fs";
 import {dirname} from "node:path";
+import type {WorkflowInstance} from "../core/workflow.js";
 import type {WorkflowStore} from "../core/store.js";
 import {permissionDecision,type PermissionAction} from "../core/permissions.js";
 import type {AutopilotLedger,PublicationConfig} from "./ledger.js";
@@ -21,10 +22,19 @@ export interface ApprovalRequest {
 export interface PermissionOutcome {
   decision:"allow"|"ask"|"deny";approval?:ApprovalRequest;
 }
-interface ApprovalRow extends ApprovalRequest {scope:string;fingerprint:string}
+interface ApprovalRow extends ApprovalRequest {scope:string;fingerprint:string;declinedPlan?:number|null}
+function blocksAttempt(row:ApprovalRow,g:WorkflowInstance):boolean{
+  if(row.state!=="rejected"||row.action!=="git.commit")return false;
+  // Pre-upgrade decisions only identify their original Workflow revision.
+  if(row.declinedPlan==null)return commitSubject(row.taskId,row.runId,g.revision,row.target)===row.fingerprint;
+  const task=g.tasks[row.taskId];
+  return !!task&&row.runId===internalRunId("impl",row.taskId,task.attempts+1)&&
+    row.declinedPlan===(g.changes?.at(-1)?.revision??0);
+}
 const ROWS="id,scope,workflow_id AS workflowId,task_id AS taskId,"+
   "action,run_id AS runId,head_sha AS headSha,target,state,fingerprint,"+
   "created_at AS createdAt,updated_at AS updatedAt";
+const DECISION_ROWS=ROWS+",(SELECT plan_revision FROM declined_attempts WHERE approval_id=id) AS declinedPlan";
 const supported=new Set<PermissionAction>(["git.push","github.pr.create","github.pr.merge"]);
 /** An exact host-resolved publication destination; never authorize a remote alias alone. */
 export interface PublicationTarget {
@@ -74,7 +84,9 @@ export class PermissionLedger {
         task_id TEXT NOT NULL,action TEXT NOT NULL,run_id TEXT NOT NULL,
         head_sha TEXT NOT NULL,target TEXT NOT NULL,fingerprint TEXT NOT NULL,
         state TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
-        UNIQUE(scope,workflow_id,task_id,action,fingerprint));`);
+        UNIQUE(scope,workflow_id,task_id,action,fingerprint));
+      CREATE TABLE IF NOT EXISTS declined_attempts(
+        approval_id TEXT PRIMARY KEY, plan_revision INTEGER NOT NULL);`);
   }
   close():void{this.db.close();}
   hasPendingTarget(p:string,o:string,w:string,taskId:string):boolean {
@@ -107,25 +119,26 @@ export class PermissionLedger {
     return counts;
   }
   list(p:string,o:string,workflowId:string,includePending=false):ApprovalRequest[]{
-    const {revision}=this.workflows.get(p,o,workflowId);
-    const rows=this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals"+
+    const workflow=this.workflows.get(p,o,workflowId),{revision}=workflow;
+    const rows=this.db.prepare("SELECT "+DECISION_ROWS+" FROM workflow_approvals"+
       " WHERE scope=? AND workflow_id=? ORDER BY created_at DESC,rowid DESC LIMIT 100")
       .all(automationScope(p,o),workflowId) as unknown as ApprovalRow[];
     if(includePending&&rows.length===100){
       const seen=new Set(rows.map(a=>a.id));
-      const pending=this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals"+
-        " WHERE scope=? AND workflow_id=? AND state='pending'").iterate(automationScope(p,o),workflowId);
+      const pending=this.db.prepare("SELECT "+DECISION_ROWS+" FROM workflow_approvals"+
+        " WHERE scope=? AND workflow_id=? AND (state='pending' OR (action='git.commit' AND state='rejected'))")
+        .iterate(automationScope(p,o),workflowId);
       for(const a of pending){
         const row=a as unknown as ApprovalRow;
-        if(!seen.has(row.id)&&approvalState(row,revision)==="pending")rows.push(row);
+        if(!seen.has(row.id)&&(approvalState(row,revision)==="pending"||blocksAttempt(row,workflow)))rows.push(row);
       }
     }
-    // Historical rejections remain receipts. Only this exact revision can
-    // block the next attempt after the owner reviews a plan change.
-    return rows.map(row=>({...row,state:approvalState(row,revision),
-      ...(row.state==="rejected"&&row.action==="git.commit"&&
-        commitSubject(row.taskId,row.runId,revision,row.target)===row.fingerprint?
-        {rejectedAtCurrentRevision:true as const}:{})}));
+    // Worker progress cannot substitute for an owner-reviewed plan change.
+    return rows.map(row=>{
+      const {declinedPlan:_,...request}=row;
+      return {...request,state:approvalState(row,revision),
+        ...(blocksAttempt(row,workflow)?{rejectedAtCurrentRevision:true as const}:{})};
+    });
   }
   /** The commit permission is admitted before a fresh implementation attempt,
    * not after code has already been changed. A newer Workflow revision
@@ -142,6 +155,11 @@ export class PermissionLedger {
     const decision=permissionDecision(workflow.definition.permissions,"git.commit");
     if(decision!=="ask")return {decision};
     const scope=automationScope(p,o),runId=internalRunId("impl",taskId,nextAttempt);
+    const refusal=this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals "+
+      "WHERE scope=? AND workflow_id=? AND task_id=? AND run_id=? AND target=? AND state='rejected' "+
+      "AND action='git.commit' AND id IN (SELECT approval_id FROM declined_attempts WHERE plan_revision=?) LIMIT 1")
+      .get(scope,workflowId,taskId,runId,workspaceId,workflow.changes?.at(-1)?.revision??0) as ApprovalRow|undefined;
+    if(refusal)return {decision:"deny",approval:refusal};
     const mark=commitSubject(taskId,runId,workflow.revision,workspaceId);
     const current=this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals"+
       " WHERE scope=? AND workflow_id=? AND task_id=? AND action='git.commit'"+
@@ -298,10 +316,25 @@ export class PermissionLedger {
       if(row.state!==decision)throw new Error("An approval decision cannot be changed");
       return row;
     }
-    const updated=this.db.prepare("UPDATE workflow_approvals SET state=?,updated_at=?"+
-      " WHERE id=? AND scope=? AND state='pending'")
-      .run(decision,new Date().toISOString(),id,automationScope(p,o));
-    if(updated.changes!==1)throw new Error("Approval changed concurrently");
-    return {...row,state:decision,updatedAt:new Date().toISOString()};
+    const declineCommit=decision==="rejected"&&row.action==="git.commit";
+    // Separate SQLite files: close the admission gate FIRST. Even a crash
+    // between these writes leaves the workflow paused and the question open.
+    if(declineCommit)this.settings.setStatus(p,o,row.workflowId,false,
+      "Implementation permission denied for "+row.taskId,true);
+    if(decision==="rejected"&&row.action==="git.integrate")
+      this.settings.setStatus(p,o,row.workflowId,false,
+        "Automatic dependent Git integration denied by owner; manual reconciliation required",true);
+    const updatedAt=new Date().toISOString();
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      const updated=this.db.prepare("UPDATE workflow_approvals SET state=?,updated_at=?"+
+        " WHERE id=? AND scope=? AND state='pending'")
+        .run(decision,updatedAt,id,automationScope(p,o));
+      if(updated.changes!==1)throw new Error("Approval changed concurrently");
+      if(declineCommit)this.db.prepare("INSERT INTO declined_attempts VALUES (?,?)")
+        .run(id,workflow.changes?.at(-1)?.revision??0);
+      this.db.exec("COMMIT");
+    }catch(error){this.db.exec("ROLLBACK");throw error;}
+    return {...row,state:decision,updatedAt};
   }
 }

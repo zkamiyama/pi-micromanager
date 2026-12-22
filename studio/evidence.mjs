@@ -146,16 +146,36 @@ export function searchProject(directory, project, workspace, needle, limit) {
         row.counterexample,
         ...(row.failures ?? []),
         ...(row.checks ?? []).flatMap((x) => [x.file, x.evidence]),
-      ]
-        .join(" ")
-        .toLowerCase();
-      if (searchable.includes(needle)) rows.push(row);
+      ];
+      if (searchable.some((value) => value?.toLowerCase().includes(needle))) rows.push(row);
       if (rows.length >= limit) break;
     }
     return rows;
   } finally {
     db.close();
   }
+}
+
+// Bound the payload while keeping the reason each public result matched.
+// Never send a raw search query: it can contain private owner input.
+export function evidenceExcerpt(rows, needle) {
+  const matches = (s) => !!s && s.toLowerCase().includes(needle);
+  const first = (list, limit, hit) =>
+    list?.toSorted((a, b) => Number(hit(b)) - Number(hit(a))).slice(0, limit);
+  return rows.slice(0, 6).map((row) => ({
+    project: row.project,
+    workflowId: row.workflowId,
+    taskId: row.taskId,
+    runId: row.runId,
+    headSha: row.headSha,
+    attempt: row.attempt,
+    kind: row.kind,
+    outcome: row.outcome,
+    summary: row.summary,
+    checks: first(row.checks, 2, (c) => matches(c.file) || matches(c.evidence)),
+    failures: first(row.failures, 3, matches),
+    ...(matches(row.counterexample) ? { counterexample: row.counterexample } : {}),
+  }));
 }
 
 export function searchWorkspace(hosts, { query, project }) {
@@ -178,5 +198,11 @@ export function searchWorkspace(hosts, { query, project }) {
         matches.push({ project: id, ...row });
     }
   matches.sort((a, b) => b.at.localeCompare(a.at));
-  return { rows: matches.slice(0, 30), more: matches.length > 30 };
+  const excerpt = evidenceExcerpt(matches, needle);
+  return {
+    rows: matches.slice(0, 30),
+    more: matches.length > 30,
+    excerpt,
+    evidenceDigest: digest(JSON.stringify(excerpt)),
+  };
 }

@@ -128,8 +128,13 @@ export class RecoverySupervisor {
     if(saved.status==="pause"&&saved.generation===r.generation)return {action:"pause",advice:saved.advice};
     // Start after an explicit stop acknowledges the pause. Never label a
     // rejected, late or missing provider response as advice from that model.
-    if((c.level===undefined||saved.status==="pause")&&saved.generation<r.generation&&r.enabled&&g.tasks[c.taskId])
+    if((c.level===undefined||saved.status==="pause")&&saved.generation<r.generation&&r.enabled&&g.tasks[c.taskId]){
+      if(saved.status==="pause"){
+        this.deps.ledger.assertCurrent(r);
+        this.deps.ledger.recovery.acknowledgePause(r,rework(c));
+      }
       return {action:"advise",source:"operator-resume",advice:"The owner resumed after a recovery stop. Reassess the original failed checks."};
+    }
     throw Error("Unresolved recovery receipt. Review the task before explicitly resuming.");
   }
   async consult(r:AutopilotRecord,g:WorkflowInstance,c:CounselRequest):Promise<CounselResult> {
@@ -139,8 +144,10 @@ export class RecoverySupervisor {
     let audit;
     if(c.level!==undefined&&c.level>0){
       const previousLevel=c.level-1;
-      const previous=this.deps.ledger.recovery.lookup(r,rework({...c,level:previousLevel,failures:c.failures.slice(0,-1)}));
-      if(previous?.status!=="advise")throw Error("Missing prior tier receipt");
+      // Apply the same pause/resume rule used by the preceding writer. Never
+      // recast a pause as the model's recommendation or invent a lost receipt.
+      const previous=this.result(r,g,{...c,level:previousLevel,failures:c.failures.slice(0,-1)});
+      if(previous?.action!=="advise")throw Error("Missing prior tier receipt for "+c.taskId);
       const step=async(request:CounselRequest)=>{
         const incident=rework(request);
         const saved=this.deps.ledger.recovery.lookup(r,incident);
@@ -150,7 +157,7 @@ export class RecoverySupervisor {
       };
       const returning=await step({...c,level:previousLevel,phase:"return"});
       const independent=await step({...c,phase:"blind"});
-      audit={previous:previous.advice,returning:returning.advice,independent:independent.advice,
+      audit={previous:previous.source==="operator-resume"?"Host recovery notice. "+previous.advice:previous.advice,returning:returning.advice,independent:independent.advice,
         stop:returning.action==="pause"||independent.action==="pause"};
     }
     const plan=await this.decide(r,g,rework(c),undefined,audit);

@@ -78,12 +78,13 @@ const toolEvent = (isError, id) => ({
 });
 await run(
   async ({ p, errors }) => {
-    p.setDefaultTimeout(7500);
+    p.setDefaultTimeout(15000);
+    let listed = true;
     await p.route("**/api/overview", async (r) => {
       const json = await (await r.fetch()).json();
-      json.projects.find((x) => x.id === "alpha").tasks = [
-        structuredClone(task),
-      ];
+      json.projects.find((x) => x.id === "alpha").tasks = listed
+        ? [structuredClone(task)]
+        : [];
       await r.fulfill({ json });
     });
     const update = () => p.evaluate(() => window.refresh());
@@ -96,6 +97,23 @@ await run(
     assert.match(inbox, /0 running.*1 awaiting answer/);
     assert.match(summary, /Running\s*0/);
     assert.match(summary, /Awaiting answer\s*1/);
+    const answer = p.locator('textarea[aria-label^="Clarify "]');
+    const answerText = "a".repeat(700) + "!";
+    await answer.focus();
+    await p.keyboard.insertText(answerText);
+    assert.equal(await answer.inputValue(), answerText);
+    assert.equal(await answer.getAttribute("aria-invalid"), "true");
+    await p
+      .getByRole("button", { name: "Answer this step", exact: true })
+      .click();
+    assert.equal(await p.locator("#actions button:visible").count(), 0);
+    await p.getByRole("button", { name: "Reply to Home", exact: true }).click();
+    const reply = p.locator('textarea[aria-label^="Reply to Home"]');
+    await p.keyboard.insertText("b".repeat(1000) + "!");
+    assert.equal((await reply.inputValue()).length, 1001);
+    assert.equal(await reply.getAttribute("aria-invalid"), "true");
+    await reply.press("Enter");
+    assert.equal(await p.locator("#hubChat .reply").locator("p").count(), 0);
     await p.click("#backDAG");
     assert.match(
       await p.innerText("#scheduleStatus"),
@@ -140,6 +158,12 @@ await run(
       await p.innerText('#homeDisplay [data-openui="ProjectOverview"]'),
       /Awaiting answer\s*0/,
     );
+    listed = false;
+    await update();
+    assert.ok(
+      await p.isDisabled("#manageDag"),
+      "A dropped workflow must leave the editor list too",
+    );
     assert.deepEqual(errors, []);
   },
   undefined,
@@ -173,13 +197,19 @@ await run(
     const input = p.locator("textarea[aria-label=Constraints]");
     const start = p.getByRole("button", { name: "Start", exact: true });
     await input.fill("");
-    const constraints = "Limit. ".repeat(48)+"x" + "Do not publish";
+    const constraints = "Limit. ".repeat(48) + "x" + "Do not publish";
     assert.equal(constraints.length, 351);
     await p.keyboard.insertText(constraints);
     assert.equal(await input.inputValue(), constraints);
     assert.ok(await start.isDisabled());
     assert.match(await input.locator("..").innerText(), /Shorten by 1 /);
     await input.fill(constraints.slice(1));
+    const criteria = p.getByLabel("Criteria · one per line", { exact: true });
+    const original = await criteria.inputValue();
+    await criteria.fill("x".repeat(351) + "\nOther check");
+    assert.ok(await start.isDisabled());
+    assert.match(await criteria.locator("..").innerText(), /Line 1/);
+    await criteria.fill(original);
     const launched = p.waitForResponse("**/api/launch");
     await start.click();
     const response = await launched;

@@ -8,6 +8,13 @@ await run(async ({ p, calls, errors }) => {
   await p.check("#autoStart");
   await p.uncheck("#autoFollow");
 
+  // A restored tab has different local context, even with unchanged text.
+  await input.fill("What files should I check?");
+  const question = p.waitForResponse("**/api/plan");
+  await input.press("Enter");
+  await question;
+  await ready();
+
   const submissions = [],
     replies = [],
     lookups = [];
@@ -16,8 +23,7 @@ await run(async ({ p, calls, errors }) => {
     const result = await route.fetch({ timeout: 60000 });
     replies.push(await result.json());
     // Drop the return path only, after the real workspace started its DAG.
-    if (replies.length === 2) await route.fulfill({ response: result });
-    else await route.abort("connectionreset");
+    await route.abort("connectionreset");
   });
   await p.route("**/api/plan.receipt", async (route) => {
     lookups.push(route.request().postDataJSON());
@@ -46,13 +52,15 @@ await run(async ({ p, calls, errors }) => {
   await p.check("#autoStart");
   await p.uncheck("#autoFollow");
   await input.fill(text);
-  const retry = p.waitForResponse("**/api/plan");
+  const retry = p.waitForResponse("**/api/plan.receipt");
   await input.press("Enter");
-  await retry;
+  const prior = await (await retry).json();
   await ready();
-  assert.deepEqual(submissions[1], submissions[0]);
-  assert.equal(replies[1].replayed, true);
-  assert.deepEqual(replies[1].launch, replies[0].launch);
+  assert.equal(submissions[0].context.length, 2);
+  assert.equal(submissions.length, 1);
+  assert.deepEqual(lookups[1], lookups[0]);
+  assert.equal(prior.replayed, true);
+  assert.deepEqual(prior.launch, replies[0].launch);
   assert.equal(calls.filter((c) => c.input.request === text).length, 1);
   await p.waitForFunction(() =>
     snapshot.projects
@@ -77,10 +85,10 @@ await run(async ({ p, calls, errors }) => {
   await input.press("Enter");
   const recovered = await (await receipt).json();
   await ready();
-  assert.equal(submissions.length, 3);
-  assert.notEqual(submissions[2].requestId, submissions[0].requestId);
-  assert.deepEqual(lookups[1], { requestId: submissions[2].requestId });
-  assert.deepEqual(recovered.launch, replies[2].launch);
+  assert.equal(submissions.length, 2);
+  assert.notEqual(submissions[1].requestId, submissions[0].requestId);
+  assert.deepEqual(lookups[2], { requestId: submissions[1].requestId });
+  assert.deepEqual(recovered.launch, replies[1].launch);
   assert.notEqual(recovered.batch, replies[0].batch);
   assert.equal(calls.filter((c) => c.input.request === text).length, 2);
   assert.equal(await input.inputValue(), "");

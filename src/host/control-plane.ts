@@ -1,4 +1,5 @@
 import {maySuggestSearch} from "../core/clarification.js";
+import {declinedStep} from "../automation/report-projection.js";
 import {WorkflowReports,type ReportPort,reportCommand} from "../automation/workflow-reports.js";
 import {productionPolicy} from "../security/policy.js";
 import {requireCleanGit} from "../automation/git.js";
@@ -243,7 +244,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   function scheduleAutopilot(projectId:string,workspaceId:string,workflowId:string):void {
     if(host.lifetimeSignal.aborted||!automationReady)return;
     const cfg=ledger.get(projectId,workspaceId,workflowId);
-    if(cfg?.enabled&&autopilot)queueMicrotask(()=>{
+    if((cfg?.enabled||cfg?.settling)&&autopilot)queueMicrotask(()=>{
       if(!host.lifetimeSignal.aborted)void autopilot!.tick(cfg).then(()=>{
         reportChange(projectId,workspaceId,workflowId);
         scheduleLocalMaintenance(projectId,workspaceId,workflowId);
@@ -432,10 +433,10 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
     return flight;
   }
   async function restoreEnabledAutopilots():Promise<void>{
-    for(const cfg of ledger.listEnabled()){
+    for(const cfg of ledger.listEnabled(true)){
       try{
         await reconcileWorkflow(cfg);
-        if(cfg.config.recovery&&ledger.recovery.interrupted(cfg))
+        if(cfg.enabled&&cfg.config.recovery&&ledger.recovery.interrupted(cfg))
           ledger.setProgress(cfg,false,"Paused after interrupted recovery review. Inspect the original incident before resuming.");
       }
       catch(error){
@@ -603,6 +604,8 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             const configured=ledger.get(p,o,workflowId);
             if(!configured)throw new WorkflowError("not_configured","Configure Autopilot first");
             validateExecutionPlan(workflow,configured.config);
+            if(declinedStep(configured,permissions.list(p,o,workflowId,true)))
+              throw Error("A declined attempt requires a reviewed plan change before restarting this DAG");
             if(bootstrap)await bootstrap;
             ledger.assertCurrent(configured,false);
             const fresh=ledger.get(p,o,workflowId);
@@ -832,7 +835,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
         await reports?.restore();
         if(host.lifetimeSignal.aborted)return;
         // Validate persisted configuration before enabling a background timer.
-        const enabled=ledger.listEnabled();
+        const enabled=ledger.listEnabled(true);
         automationReady=true;
         if(localJournal)for(const cfg of ledger.listMaintenanceCandidates())
           scheduleLocalMaintenance(cfg.projectId,cfg.orchestraWorkspaceId,cfg.workflowId);
@@ -840,7 +843,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
           if(host.lifetimeSignal.aborted)return;
           try{
             void reports?.retry().catch(()=>host.logger.error("Workflow report retry deferred"));
-            for(const cfg of ledger.listEnabled())
+            for(const cfg of ledger.listEnabled(true))
               scheduleAutopilot(cfg.projectId,cfg.orchestraWorkspaceId,cfg.workflowId);
             for(const job of quick.pending())scheduleQuick(job);
           }catch(error){

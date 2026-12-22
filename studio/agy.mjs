@@ -21,7 +21,7 @@ description: Advise the workspace owner and propose plans for review.
 excludeDefaultComponents: true
 tools: []
 ---
-${instructions.replace(/Use (?:propose_workspace_plan exactly|home_update) once\./, "Return one JSON object matching the supplied schema.")}
+${instructions.replace(/Use (?:propose_workspace_plan exactly|home_update|diagnose_workspace) once\./, "Return one JSON object matching the supplied schema.")}
 `,
       );
       return await run(file, cwd, schema, payload);

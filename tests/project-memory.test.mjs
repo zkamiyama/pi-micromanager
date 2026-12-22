@@ -197,7 +197,10 @@ test("Home recall reaches the actual Pi Durable provider boundary only on the cu
       text: "認証方式はQuartzRainを使う",
     });
     const plan = (text) => w.execute("plan", { current: project, text });
-    await plan("認証の確認");
+    const { memoryDigest } = await w.execute("memory.preview", {
+      project, revision: data.revision, text: "認証の確認", bind: true,
+    });
+    await w.execute("plan", {current:project,text:"認証の確認",memoryDigest});
     assert.match(seen[0], /QuartzRain/);
     await plan("画像処理");
     assert.doesNotMatch(seen[1], /QuartzRain/);
@@ -206,6 +209,11 @@ test("Home recall reaches the actual Pi Durable provider boundary only on the cu
       revision: data.revision,
       id: data.items[0].id,
     });
+    await assert.rejects(
+      w.execute("plan", {current:project,text:"認証の確認",memoryDigest}),
+      /selected notes changed/,
+    );
+    assert.equal(faux.state.callCount, 2);
     await plan("認証の確認");
     assert.doesNotMatch(seen[2], /QuartzRain/);
     assert.match(seen[2], /画像処理/);

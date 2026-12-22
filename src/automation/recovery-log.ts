@@ -8,7 +8,7 @@ import type { Incident, RecoveryPlan } from "./recovery-plan.js";
 type Scope=Pick<AutopilotRecord,"projectId"|"orchestraWorkspaceId"|"workflowId">;
 interface Entry {
   at:number; role:"host"|Incident["role"]; taskId:string; runId?:string;
-  event:"nudge"|"review"|"failed"|"stale"|"progress"|RecoveryPlan["action"];
+  event:"nudge"|"review"|"resume"|"failed"|"stale"|"progress"|RecoveryPlan["action"];
   summary:string;
 }
 interface Receipt {
@@ -17,8 +17,17 @@ interface Receipt {
 }
 const scope=(r:Scope)=>JSON.stringify([r.projectId,r.orchestraWorkspaceId,r.workflowId]);
 export function incidentId(r:AutopilotRecord,i:Incident) {
-  // No mutable progress text, tick time, generation, or unrelated DAG revision.
-  return digest(JSON.stringify([scope(r),r.config,i]));
+  // A started task has an immutable spec. Binding another task's worktree
+  // changes neither this review's evidence nor its writer and QC worktrees.
+  const config={...r.config};
+  if(i.reason==="rework"){
+    for(const field of ["workspaces","reviewWorkspaces"] as const){
+      const paths=config[field],own=paths?.[i.taskId];
+      if(field==="reviewWorkspaces"&&!own)delete config.reviewWorkspaces;
+      else if(paths)config[field]=own?{[i.taskId]:own}:{};
+    }
+  }
+  return digest(JSON.stringify([scope(r),config,i]));
 }
 const run=(i:Incident)=>i.reason==="rework"?i.failures.at(-1)?.runId:i.runId;
 
@@ -33,6 +42,12 @@ export class RecoveryLog {
       CREATE INDEX IF NOT EXISTS recovery_by_scope ON recovery_calls(scope);
       CREATE TABLE IF NOT EXISTS recovery_events(
         scope TEXT NOT NULL, token TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY(scope,token));
+      -- Retain the config used by pre-upgrade, whole-DAG receipt hashes.
+      -- This snapshot is taken once, before subsequent project edits.
+      CREATE TABLE IF NOT EXISTS recovery_legacy_profiles AS
+        SELECT json_insert(scope,'$[#]',workflow_id) AS workflow,config_json
+        FROM autopilots WHERE json_insert(scope,'$[#]',workflow_id) IN (SELECT scope FROM recovery_calls);
+      CREATE INDEX IF NOT EXISTS recovery_legacy_scope ON recovery_legacy_profiles(workflow);
     `);
   }
   private transaction<T>(fn:()=>T):T {
@@ -54,8 +69,20 @@ export class RecoveryLog {
       event:"nudge",summary:"Queued reminder "+n+" of 2. Awaiting evidence of progress."});
   }
   lookup(r:AutopilotRecord,i:Incident):Receipt|undefined {
-    return this.db.prepare("SELECT status,advice,generation FROM recovery_calls WHERE scope=? AND id=?")
-      .get(scope(r),incidentId(r,i)) as Receipt|undefined;
+    const query=this.db.prepare("SELECT status,advice,generation FROM recovery_calls WHERE scope=? AND id=?");
+    const key=scope(r),id=incidentId(r,i);
+    const direct=query.get(key,id) as Receipt|undefined;
+    if(direct||i.reason!=="rework")return direct;
+    const legacy=this.db.prepare("SELECT config_json FROM recovery_legacy_profiles WHERE workflow=?").get(key);
+    if(!legacy)return;
+    const config=JSON.parse(String(legacy.config_json)) as AutopilotRecord["config"];
+    if(incidentId({...r,config},i)!==id)return;
+    return query.get(key,digest(JSON.stringify([key,config,i]))) as Receipt|undefined;
+  }
+  acknowledgePause(r:AutopilotRecord,i:Incident){
+    const runId=run(i);
+    this.add(r,incidentId(r,i)+":resume",{role:"host",taskId:i.taskId,...(runId?{runId}:{}),
+      event:"resume",at:Date.now(),summary:"Owner resumed after review. Original pause retained. All admission gates still apply."});
   }
   claim(r:AutopilotRecord,g:WorkflowInstance,i:Incident):string {
     return this.transaction(()=>{

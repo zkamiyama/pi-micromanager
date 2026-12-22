@@ -125,36 +125,12 @@ function actionFor(info, change, source) {
     plan: { reason, add, remove: change.remove, rewire: change.rewire },
   };
 }
-export function evidenceFor(hosts, query) {
+export function evidenceFor(hosts, query, expected) {
   if (!query) return [];
   const result = searchWorkspace(hosts, { query });
-  return result.rows
-    .slice(0, 6)
-    .map(
-      ({
-        project,
-        workflowId,
-        taskId,
-        runId,
-        headSha,
-        attempt,
-        outcome,
-        summary,
-        checks,
-        failures,
-      }) => ({
-        project,
-        workflowId,
-        taskId,
-        runId,
-        headSha,
-        attempt,
-        outcome,
-        summary,
-        checks: checks?.slice(0, 2),
-        failures: failures?.slice(0, 3),
-      }),
-    );
+  requireValue(expected === undefined || expected === result.evidenceDigest,
+    "Evidence changed. Search again and review the attachment.");
+  return result.excerpt;
 }
 function choices(info) {
   const open = info.tasks.some((t) => !t.blocked);

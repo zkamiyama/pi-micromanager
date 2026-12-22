@@ -1924,6 +1924,12 @@ SOFTWARE.
     #previewTray [data-attached] {border-color:var(--accent);background:var(--sel)}
     #previewTray .attachImage {max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere}
     #imageStatus {padding:4px 6px;font-size:12px;overflow-wrap:anywhere;color:var(--accent)}
+    #homeHistory {font:inherit;color:var(--accent);padding:2px 4px;height:auto}
+    #homeHistory[hidden] {display:none}
+    #chatDialog {width:min(540px,96vw);max-height:85dvh;background:var(--feed);overflow-wrap:anywhere}
+    #chatDialog p {white-space:pre-wrap;line-height:1.5}
+    #chatDialog article {border-top:1px solid var(--line);padding-top:8px}
+    #chatDialog button {min-height:38px}
     #requestLength {margin-left:auto;font-variant-numeric:tabular-nums}
     #requestLength[data-warning], small[data-warning] {color:#ffca99}
     textarea[aria-invalid="true"] {box-shadow:inset 0 0 0 1px var(--wait)}
@@ -2611,6 +2617,7 @@ SOFTWARE.
           <label><input type="checkbox" id="autoStart" disabled /><span id="autoLabel">Auto-start new DAGs</span></label>
           <label id="autoFollowOption"><input type="checkbox" id="autoFollow" disabled /><span id="autoFollowLabel">Home updates (may incur charges)</span></label>
           <small id="launchStatus" role="status" class="danger"></small>
+          <button type="button" id="homeHistory" hidden aria-haspopup="dialog"></button>
           <span id="requestLength" class="muted" role="status"></span>
         </div>
         <div id="imageStatus" hidden>
@@ -2710,6 +2717,16 @@ SOFTWARE.
     <p class="muted">Messages return to their original project or node. Review plans against current settings. Nothing sends or starts automatically.</p>
     <div id="draftList"></div>
   </dialog>
+  <dialog id="chatDialog" aria-labelledby="chatTitle">
+    <div class="flex">
+      <b id="chatTitle" class="grow"></b>
+      <button type="button" id="chatClose"><i data-i="x"></i></button>
+    </div>
+    <p id="chatHelp" class="muted"></p>
+    <button type="button" id="chatNew" class="outline"></button>
+    <p id="chatError" role="status"></p>
+    <div id="chatTurns"></div>
+  </dialog>
   <dialog id="memoryDialog" aria-labelledby="memoryTitle">
     <div class="flex">
       <b id="memoryTitle" class="grow"></b>
@@ -2726,9 +2743,10 @@ SOFTWARE.
       <details id="memoryPreview">
         <summary id="memoryPreviewLabel"></summary>
         <form id="memoryPreviewForm" class="flex" autocomplete="off">
-          <input type="search" id="memoryQuery" class="grow" maxlength="1000" required spellcheck="false" />
+          <textarea id="memoryQuery" rows="2" class="grow" required spellcheck="false"></textarea>
           <button id="memoryCheck" class="outline" disabled></button>
         </form>
+        <button type="button" id="previewHome" class="outline"></button>
         <div id="memoryMatches" role="status" aria-atomic="true"></div>
       </details>
       <form id="memoryForm" autocomplete="off">

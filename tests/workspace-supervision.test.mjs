@@ -316,13 +316,13 @@ function finishCandidates(x) {
             at: Date.now(),
             verdict: "pass",
             summary: "Parser boundary",
-            counterexample: "Bearer never-return-this",
+            counterexample: taskId === "step-1" ? "Check ShiftJIS boundary" : "Bearer never-return-this",
             checks: [1, 2, 3].map((id) => ({
               verdict: "pass",
               id,
               file: "result.txt",
               line: 1,
-              evidence: "Handles Unicode",
+              evidence: id === 3 ? "Handles CRLF" : "Handles Unicode",
             })),
           });
         agents.record(b, {
@@ -360,8 +360,8 @@ function finishCandidates(x) {
     safety.close();
   }
 }
-async function settled(t) {
-  const x = await fixture(t);
+async function settled(t, planner) {
+  const x = await fixture(t, planner);
   await x.apply(await x.preview(fork));
   await x.call("auto.start");
   await x.call("auto.pause");
@@ -374,6 +374,26 @@ const pick = {
   winner: "step-1-alt-2",
   reason: "Bounded memory",
 };
+test("The preview and sent citations preserve the matching check or counterexample", async (t) => {
+  const seen = [];
+  const x = await settled(t, async (_, payload) => {
+    seen.push(payload.evidence);
+    return { message: "answer", tasks: [] };
+  });
+  for (const query of ["CRLF", "ShiftJIS", "Unicode"]) {
+    const { excerpt, rows, evidenceDigest } = await x.call("evidence.search", { query });
+    assert.ok(rows.length);
+    assert.ok(excerpt.every(row => JSON.stringify(row).includes(query)));
+    assert.equal(excerpt[0].runId, rows[0].runId);
+    if (query === "CRLF") assert.equal(excerpt[0].checks[0].id, 3);
+    assert.doesNotMatch(JSON.stringify(excerpt), /NEVER_INCLUDE|never-return-this/);
+    const request = { query, current: "alpha", text: "Explain these results", evidenceDigest };
+    await x.call("plan", request);
+    assert.deepEqual(seen.at(-1), excerpt);
+    await assert.rejects(x.call("plan", { ...request, evidenceDigest: "stale" }), /Evidence changed/);
+  }
+  assert.equal(seen.length, 3);
+});
 test("Sealed citations can be searched across mounted projects and only the reviewed winner reaches Git", async (t) => {
   const x = await settled(t);
   const search = (query) => x.call("evidence.search", { query, project: "" });

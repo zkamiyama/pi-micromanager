@@ -63,3 +63,8 @@ await import("./cascade.mjs");
 await import("./clarification.mjs");
 await import("./home-launch.mjs");
 await import("./user-comparison.mjs");
+await import("./user-consent.mjs");
+await import("./user-views.mjs");
+await import("./user-control.mjs");
+await import("./user-memory.mjs");
+await import("./user-draft.mjs");
