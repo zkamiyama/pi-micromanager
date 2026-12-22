@@ -146,3 +146,67 @@ it("never treats a partial snapshot as empty or invites duplicate work", async (
 	await page.screen.findByText(/complete list/);
 	assert.equal(page.screen.queryByText(/Start a workflow/), null);
 });
+
+it("localizes the QC count and distinguishes valid integration targets from Studio-only actions", async () => {
+	page.behavior.setLanguage("ja");
+	const integration = {
+		...flow.approvals[0],
+		action: "git.integrate",
+		target: JSON.stringify(["release", "workspace-id", "base-sha", "fixes"]),
+		headSha: "source-sha",
+	};
+	const approvals = [
+		integration,
+		{ ...integration, id: "push", action: "git.push", target: "[withheld]", token: undefined },
+	];
+	show({ snapshot: { ...snapshot, flows: [{ ...flow, approvals }] } });
+	await page.screen.findByText("全 2 件のうち 1 件が QC 合格");
+	assert.ok(page.screen.getByText("この依頼は Studio で確認してください。"));
+	await page.user.click(page.screen.getByRole("button", { name: "承認" }));
+	const dialog = within(await page.screen.findByRole("dialog"));
+	for (const field of ["source-sha", "release", "workspace-id", "base-sha", "fixes"]) {
+		assert.ok(dialog.getByText(field));
+	}
+	await page.user.click(dialog.getByRole("button", { name: "承認" }));
+	await page.screen.findByText("Studio が操作を受け付けました。");
+	assert.equal(sent[0].action, "approve");
+	assert.equal(sent[0].token, "review-token");
+});
+
+it("keeps an uncertain result visible across reconnection to the same Studio", async () => {
+	show({ send: async () => "unknown" });
+	await page.user.click(await page.screen.findByRole("button", { name: "Pause" }));
+	const dialog = within(await page.screen.findByRole("dialog"));
+	await page.user.click(dialog.getByRole("button", { name: "Pause" }));
+	await page.screen.findByText(/Delivery is uncertain/);
+	show({ status: "offline", snapshot: null });
+	await page.screen.findByText("Studio is unavailable");
+	show();
+	await page.screen.findByText(/Delivery is uncertain/);
+	show({ snapshot: { ...snapshot, instance: "studio-2", flows: [{ ...flow, title: "New reports" }] } });
+	await page.screen.findByText("New reports");
+	assert.equal(page.screen.queryByText(/Delivery is uncertain/), null);
+});
+
+it("changes project scope explicitly before resuming a paused workflow with the same id", async () => {
+	const paused: Flow = {
+		...flow,
+		project: "green",
+		title: "Import reports",
+		scheduling: "paused",
+		canPause: false,
+		canResume: true,
+	};
+	show({ snapshot: { ...snapshot, flows: [flow, paused] } });
+	await page.user.click(await page.screen.findByRole("combobox"));
+	await page.user.click(await page.screen.findByRole("option", { name: "green" }));
+	await page.user.click(await page.screen.findByRole("button", { name: "Resume" }));
+	const dialog = within(await page.screen.findByRole("dialog"));
+	assert.ok(dialog.getByText("green"));
+	assert.ok(dialog.getByText("Import reports"));
+	assert.ok(dialog.getByText(/charges/));
+	await page.user.click(dialog.getByRole("button", { name: "Resume" }));
+	await page.screen.findByText("Studio accepted the request.");
+	assert.equal(sent[0].action, "resume");
+	assert.equal(sent[0].project, "green");
+});

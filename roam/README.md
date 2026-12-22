@@ -42,4 +42,4 @@ Stop Studio with Ctrl+C and start it with `npm run studio -- /absolute/path/to/w
 
 ## Development
 
-Use Node.js 26.15.1 or later for plugin development. From this directory run `npm ci --ignore-scripts`, `npm run check`, `npm test` and `npm run test:page`. Run `CHROMIUM_BIN=/absolute/path/to/chromium npm run test:browser` on Linux after building Studio. It starts an isolated Pi and a Studio demo with a temporary home. Use **Apply** on Roam's Plugins page after editing a linked folder.
+Use Node.js 26.15.1 or later for plugin development. From this directory run `npm ci --ignore-scripts`, `npm run check`, `npm test` and `npm run test:page`. Run `CHROMIUM_BIN=/absolute/path/to/chromium npm run test:browser` on Linux after building Studio. It starts an isolated Pi and Studio in a temporary home, then verifies a local decision without starting a model. Use **Apply** on Roam's Plugins page after editing a linked folder.

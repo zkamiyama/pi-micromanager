@@ -35,6 +35,6 @@ Studio retains Home, planning, draft recovery, model and account settings, chang
 
 ## Verification
 
-The Studio tests use the real ledger, local Git and scripted model plans. The plugin tests use the public [Pi Roam testing APIs](https://github.com/earendil-works/pi/blob/main/apps/roam/docs/testing.md). The Linux CI job requires the Unix transport and an isolated Roam server with Chromium in desktop and phone viewports. It observes a Studio change, disconnect, replacement and reload. These tests do not contact a paid model or test an external relay.
+The Studio tests use the real ledger, local Git and scripted model plans. The plugin tests use the public [Pi Roam testing APIs](https://github.com/earendil-works/pi/blob/main/apps/roam/docs/testing.md). The Linux CI job requires the Unix transport and an isolated Roam server with Chromium in desktop and phone viewports. It observes a Studio change, disconnect, replacement and reload, then checks that declining a real local Git request on a phone leaves the agent idle. These tests do not contact a paid model or test an external relay.
 
 Run `npm run check` and `node --test tests/roam.required.mjs` from Studio. Follow the [plugin checks](../../roam/README.md#development) with Node 26. Keep the official [plugin contract](https://github.com/earendil-works/pi/blob/main/apps/roam/docs/plugins.md) and [app registration](https://github.com/earendil-works/pi/blob/main/apps/roam/docs/apps.md) as the integration points.

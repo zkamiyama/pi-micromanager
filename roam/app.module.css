@@ -2,17 +2,22 @@
 .dashboard {
 	flex: 1;
 	min-block-size: 0;
+	min-inline-size: 0;
+	container-type: inline-size;
 	overflow: auto;
 	inline-size: 100%;
 	max-inline-size: var(--semantic-dimension-size-max-width-content-medium);
 	margin-inline: auto;
-	padding: var(--semantic-dimension-space-padding-x-large);
+	padding: clamp(var(--semantic-dimension-space-padding-medium), 2vw, var(--semantic-dimension-space-padding-x-large));
 	padding-block-end: max(
 		var(--semantic-dimension-space-padding-x-large),
 		var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))
 	);
 	font: var(--semantic-typography-ui-primary);
 	overflow-wrap: anywhere;
+}
+.dashboard:has(.requests) {
+	max-inline-size: var(--semantic-dimension-size-max-width-content-large);
 }
 .filters,
 .panes {
@@ -64,6 +69,9 @@
 	stroke-width: var(--semantic-dimension-border-width-default);
 	fill: none;
 }
+.graph {
+	container-type: inline-size;
+}
 .stage {
 	display: grid;
 	grid-auto-flow: column;
@@ -87,9 +95,13 @@
 	inline-size: 100%;
 	padding: var(--semantic-dimension-space-padding-medium);
 	text-align: start;
+	border: 0;
+	background: transparent;
+	cursor: pointer;
 	border-radius: inherit;
 	font: inherit;
 	color: inherit;
+	overflow-wrap: anywhere;
 }
 .open:hover {
 	background: var(--semantic-color-background-fill-ghost-neutral-hover);
@@ -115,7 +127,7 @@
 	padding-inline: var(--semantic-dimension-space-padding-medium);
 	padding-block-end: var(--semantic-dimension-space-padding-medium);
 }
-@media (width >= 48rem) {
+@container (width >= 46rem) {
 	.filters:has(> :nth-child(2)) {
 		grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
 	}
@@ -126,10 +138,7 @@
 		grid-area: 1 / 2;
 	}
 }
-@media (width < 48rem) {
-	.dashboard {
-		padding: var(--semantic-dimension-space-padding-medium);
-	}
+@container (width < 38rem) {
 	.stage:has(> :nth-child(2)) .details {
 		grid-template-columns: minmax(0, 1fr);
 		gap: var(--semantic-dimension-space-gap-xx-small);
