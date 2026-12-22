@@ -212,9 +212,12 @@ test("An owner opens the goal sheet over Coding, follows the graph and steers th
 		// Observe the first frame in the page. A poll from the driver can miss the entire transition.
 		await b.evaluate(`(() => {
 			const board = document.querySelector("[data-mm-board]");
+			const worker = board.querySelector("[data-mm-step=step-1]");
+			const height = worker.offsetHeight;
 			const observer = new MutationObserver(() => {
 				if (!board.querySelector("[data-mm-step=step-5]")) return;
 				observer.disconnect();
+				window.workerHeightChange = worker.offsetHeight - height;
 				const targets = board.getAnimations({subtree:true}).map(a => a.effect.target);
 				window.graphUpdate = ["[data-mm-step=step-5] button","[data-mm-step=step-4] button","path[data-active]"]
 					.every(selector => targets.some(target => target.matches(selector)));
@@ -224,6 +227,7 @@ test("An owner opens the goal sheet over Coding, follows the graph and steers th
 		await extendPlan(studio, workflowId);
 		await has('[data-mm-step="step-5"]');
 		assert.equal(await b.evaluate("window.graphUpdate"), true);
+		assert.ok(await b.evaluate("window.workerHeightChange >= -1"), "Reloading activity collapsed the running card");
 		await has(`${card}[data-mm-event=tool_finished]`);
 		await capture("roam-dark-after");
 		assert.equal(await b.evaluate('document.querySelectorAll("[data-mm-board] path[data-active]").length'), 5);
