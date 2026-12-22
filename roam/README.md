@@ -1,6 +1,6 @@
 # Micromanager
 
-Create goals, edit workflows, assign models and use Home memory in Pi Roam. The app uses the same running Studio as the browser UI. The Roam owner can use it from any device signed into that Pi.
+Create goals, edit workflows, assign models and use Home memory in Pi Roam. Roam is the primary interface. The local Studio service runs the agents. You can leave the legacy Studio web UI closed.
 
 See the [illustrated quick start](../docs/QUICKSTART.md#launch-from-a-roam-conversation) to try the workflow. Micromanager defaults to English. Choose **日本語** explicitly in Roam’s language settings for Japanese. Returning to automatic language selection restores English in Micromanager. Studio has a separate **EN / JA** selector.
 
@@ -8,9 +8,9 @@ See the [illustrated quick start](../docs/QUICKSTART.md#launch-from-a-roam-conve
 
 Run Pi Roam and Studio as the same trusted Linux user on the same machine or inside the same WSL distribution. Use a private Pi whose **every owner** may control the entire Studio workspace. A Roam workspace or project selection does not restrict this dashboard. Only install trusted plugins. A server plugin runs with your operating system account's authority.
 
-Use a Pi Roam 1.11.0 server and its `pi-roam` command. Extract the [built Studio ZIP](https://github.com/zkamiyama/pi-micromanager/releases/latest) and run `OPENUI_TELEMETRY_DISABLED=1 npm ci` once in its root to install Studio's dependencies. For a source checkout, also [build Studio](../docs/INSTALL.md#run-studio-locally).
+Use a Pi Roam 1.11.0 server and its `pi-roam` command. Extract the [built release ZIP](https://github.com/zkamiyama/pi-micromanager/releases/latest) and run `OPENUI_TELEMETRY_DISABLED=1 npm ci` once in its root to install Studio's dependencies. For a source checkout, also [build Studio](../docs/INSTALL.md#run-studio-locally).
 
-Start the Pi, then run the following command from the Studio root. Keep the directory where it is. Roam links to the source folder.
+Start Pi Roam, then run the following command from the extracted directory. Keep the directory where it is. Roam links to the source folder.
 
 ```sh
 pi-roam plugin install "$PWD/roam"
@@ -72,11 +72,13 @@ On the graph, swipe left or press **→** to focus the next running step. Swipe 
 
 The graph centers the card and enlarges it while keeping its proportions and the original text size. Live activity appears above the step description. Scroll inside the card to read longer output.
 
-With multiple active steps, the counter shows your position. Navigation wraps around, includes running QC and skips steps waiting for a decision. When the focused step stops, the graph returns to the full view.
+With multiple active steps, the counter shows your position. Navigation wraps around, includes running QC and skips steps waiting for a decision.
+
+Once you focus a step, the graph follows that branch. If the step finishes or waits, its card stays centered until the next connected step starts. QC on the same step keeps the card in place. When several connected steps are running, the nearest one wins, with ties resolved in graph order. Unrelated work never takes focus. When the branch ends, the graph returns to the full view.
 
 ![The invoice worker centered in the graph with its live output above the requirements and adjacent steps dimmed](../docs/images/roam-focused.png)
 
-Choose **Fit graph** (the diagonal arrows) or press **Esc** while focused to see the whole workflow. Tapping the enlarged card or pressing **Enter** opens the step details. Focusing a step leaves the agent running.
+Choose **Fit graph** (the diagonal arrows) or press **Esc** while focused to stop following and see the whole workflow. Tapping the enlarged card or pressing **Enter** opens the step details. Focusing a step leaves the agent running.
 
 ## Intervene in a step
 

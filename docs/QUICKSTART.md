@@ -1,28 +1,8 @@
 # Quick start
 
-[Try the demo](#try-studio-without-a-model) to see how one task moves from implementation through tests and independent quality control (QC). [Start in Roam](#launch-from-a-roam-conversation) if you already have a workspace and want to manage a goal from chat.
+[Install Micromanager in Pi Roam](../roam/README.md#install) to manage coding agents from chat. To explore the graph without model calls, [try the Roam simulation](../roam/README.md#try-the-demo). The [legacy Studio demo](#try-studio-without-a-model) also works offline.
 
 This guide follows the source in this checkout. For a released version, use the instructions included in its ZIP. The [historical PI WEB guide](QUICKSTART-PI-WEB.md) is still available for older installations.
-
-## Try Studio without a model
-
-Open `dist/micromanager-demo.html` in the [verified release ZIP](INSTALL.md#open-the-offline-demo) after extracting it. Reloading resets the simulation. No sign-in, repository or model calls are needed.
-
-From a source checkout on Linux or WSL, use Node.js 22.19+ and npm. Run these commands in the repository root and open the private URL printed by Studio.
-
-```sh
-OPENUI_TELEMETRY_DISABLED=1 npm ci
-npm run build
-npm run studio
-```
-
-![Studio's Orchestra shows four invoice tasks and the selected task, Wrap long addresses, ready to start.](images/studio-demo.png)
-
-1. In **Orchestra**, select **Wrap long addresses**. The task details show what must fit on the invoice.
-2. Choose **Start task**, **Pass tests**, then **QC passed**. The progress count goes from **1 / 4** to **2 / 4**.
-3. Open **Workflow** to see dependencies. **Journal** shows the recorded actions.
-
-To make a portable copy from source, run `npm run demo:html` after the build. Open `dist/micromanager-demo.html` in a browser.
 
 ## Launch from a Roam conversation
 
@@ -66,7 +46,7 @@ The original conversation gets a Home card for each destination. Return to **Goa
 
 Use **Open DAG** on the notification or Home card when you need the graph. Active steps show public text and tool activity.
 
-Swipe left on the graph or press **→** to focus the next running step. The card expands and the text stays the same size. Swipe right or press **←** to go back. The diagonal arrows (**Fit graph**) restore the full view.
+Swipe left on the graph or press **→** to focus the next running step. The card expands and the text stays the same size. Swipe right or press **←** to go back. If the step finishes or waits, focus follows the next connected step when it starts. The diagonal arrows (**Fit graph**) end tracking and restore the full view.
 
 Select a step to see its checks or [guide the worker](../roam/README.md#intervene-in-a-step). **Edit DAG** lets you preview and apply changes to eligible future steps.
 
@@ -84,3 +64,23 @@ English is the default, including on a Japanese device.
 - **Studio** — Choose **JA** or **EN** in the header. If browser storage is available, Studio remembers the choice for that browser and address.
 
 Changing the interface language leaves project names, goal text, model replies and evidence as written.
+
+## Try Studio without a model
+
+Open `dist/micromanager-demo.html` in the [verified release ZIP](INSTALL.md#open-the-offline-demo) after extracting it. Reloading resets the simulation. No sign-in, repository or model calls are needed.
+
+From a source checkout on Linux or WSL, use Node.js 22.19+ and npm. Run these commands in the repository root and open the private URL printed by Studio.
+
+```sh
+OPENUI_TELEMETRY_DISABLED=1 npm ci
+npm run build
+npm run studio
+```
+
+![Studio's Orchestra shows four invoice tasks and the selected task, Wrap long addresses, ready to start.](images/studio-demo.png)
+
+1. In **Orchestra**, select **Wrap long addresses**. The task details show what must fit on the invoice.
+2. Choose **Start task**, **Pass tests**, then **QC passed**. The progress count goes from **1 / 4** to **2 / 4**.
+3. Open **Workflow** to see dependencies. **Journal** shows the recorded actions.
+
+To make a portable copy from source, run `npm run demo:html` after the build. Open `dist/micromanager-demo.html` in a browser.

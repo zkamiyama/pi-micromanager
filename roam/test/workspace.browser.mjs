@@ -139,6 +139,11 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	await click("[data-mm-chat=goal]");
 	await has("[data-mm-goal=text]");
 	assert.equal(calls.length, 0);
+	// The sheet can still be sliding in when the form first appears.
+	await wait(`(() => {
+		const button = document.querySelector("[data-mm-goal=workspace]");
+		return button && !document.getAnimations().some(a => a.effect?.target?.contains(button));
+	})()`);
 	await click("[data-mm-goal=workspace]");
 	await click("[data-mm-view=models]");
 	await click("[data-mm-role=planner]");

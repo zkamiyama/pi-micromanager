@@ -18,7 +18,7 @@ These are adoption hypotheses. A product manual establishes a capability. A user
 
 ## The first five minutes and the next interruption
 
-[Home, Inbox, Now and Next](../README.md#multi-project-studio) already exist. The [current Inbox](../studio/workspace.js) lists pending approvals, takes the first failed or held task per workflow and also checks status text. It can miss a second blocked sibling. Extend that view.
+[Home, Inbox, Now and Next](REFERENCE.md#multi-project-studio) already exist. The [current Inbox](../studio/workspace.js) lists pending approvals, takes the first failed or held task per workflow and also checks status text. It can miss a second blocked sibling. Extend that view.
 
 1. **Connect.** Show available Pi providers and what each requires. Separate installed, owner-allowed, credential present and successfully tested. A paid test needs an explicit action. Give an unavailable model a reason and a next step. Preserve the offline demo and manual planning route.
 2. **Preview.** Show destination, role, runtime, provider, model, permissions and budget in a compact summary. Reveal overrides on demand. Label inherited settings and show what will change before Start. [Existing workflows keep their frozen profile](adr/0022-workspace-quality.md). Show the effective settings for an old attempt even after defaults change.

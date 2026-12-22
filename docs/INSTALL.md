@@ -1,6 +1,8 @@
-# Install and run Studio
+# Install pi-micromanager
 
-Studio runs locally for one owner. The ZIP includes the offline simulation. For live projects, follow **Run Studio locally** and **Start a live workspace**. Keep any PI WEB state directory separate.
+Start with [Pi Roam](../roam/README.md#install). The plugin connects to a local Studio service running under the same Linux account. The legacy Studio web UI is optional. Keep any PI WEB state directory separate.
+
+For a real project, follow **Start a live workspace** below to configure a repository and models, then [start the Roam bridge](QUICKSTART.md#connect-once). The ZIP also includes an offline simulation.
 
 For a walkthrough, see the [illustrated quick start](QUICKSTART.md). It follows the source in this checkout. When using a stable ZIP, follow the documentation inside that ZIP for the matching controls.
 
@@ -95,7 +97,13 @@ NODE
 echo "$lab/workspace.json"
 ```
 
-Check the generated file. Adjust `models` and `modelAuthFile` to match your Pi setup. Store only the path to the credentials. In the same shell, run
+Check the generated file. Adjust `models` and `modelAuthFile` to match your Pi setup. Store only the path to the credentials.
+
+**For Pi Roam**, [install the plugin](../roam/README.md#install) and run `npm run studio:roam -- "$lab/workspace.json"` in the same shell. Continue in [your Coding conversation](QUICKSTART.md#create-a-goal).
+
+### Legacy Studio web UI
+
+To use the standalone web UI without the Roam bridge, run this command in the same shell.
 
 ```sh
 npm run studio -- "$lab/workspace.json"
@@ -107,7 +115,7 @@ Scroll to zoom, drag to rearrange or double-click a node to maximize it. Open th
 
 ## Use Pi Roam on a phone or desktop
 
-[Install the optional Micromanager app](../roam/README.md) on a trusted Pi running as the same Linux user. Stop Studio before switching to `npm run studio:roam -- /absolute/path/to/workspace.json`. Use the same private configuration and state directory. Sign into Roam as an owner. Do not forward the Studio URL or expose its HTTP port. Each owner of the connected Pi can see and operate the entire workspace, including starting paid work, reading notes across projects and changing role assignments.
+[Install the Micromanager app](../roam/README.md) on a trusted Pi running as the same Linux user. Stop Studio before switching to `npm run studio:roam -- /absolute/path/to/workspace.json`. Use the same private configuration and state directory. Sign into Roam as an owner. Do not forward the Studio URL or expose its HTTP port. Each owner of the connected Pi can see and operate the entire workspace, including starting paid work, reading notes across projects and changing role assignments.
 
 Use a configuration with `projects` to [create goals and manage the workspace in Roam](../roam/README.md#start-a-goal). Start with **New goal** in an existing Coding conversation to receive progress and requests there. Open Micromanager from the app switcher for the full workspace. Using `project` instead starts the single-project monitor.
 

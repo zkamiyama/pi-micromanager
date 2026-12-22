@@ -15,6 +15,8 @@ The composer contributes a control next to Send. Roam owns the attachment picker
 
 The graph matches steps by ID and connections by their endpoints within one workflow. A change to the dependency graph triggers motion unless the device requests reduced motion. Activity updates can resize a card without replaying that transition.
 
+Focus is local to the displayed workflow. Only an explicit selection starts tracking. Across snapshots the graph keeps a running step, follows the nearest active descendant when the step stops, or holds its position while the branch has unfinished work. Ties follow graph order. A missing step or an exhausted branch restores the overview. Fit and Escape cancel tracking. A handoff can move keyboard focus inside the graph but must leave other controls and dialogs alone. It never opens an inspector or sends a command.
+
 Workspace API version 3 adds `node.info` and `node.act` for owners of a multi-project host, including workspaces with one configured project. The selected step can expose 24 recent runs, 40 activity entries from the latest four runs and 40 filenames from a sealed QC commit. The response excludes raw patches, session IDs, private prompts and tool payloads.
 
 The host checks the workflow revision and scheduling generation again on each action. A live command binds to one run, session and model through an opaque target. A changed target invalidates the draft. An explicit retry of the same instruction after an uncertain response reuses the request ID. A reconnect never submits a command.

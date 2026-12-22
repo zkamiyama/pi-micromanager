@@ -60,6 +60,8 @@ function element(selector: string) {
 }
 const graph = () => element("[data-mm-graph]");
 const expectFocus = (id?: string) => waitFor(() => assert.equal(graph().dataset.focus, id));
+const expectState = (id: string, state: string) =>
+	waitFor(() => assert.equal(element(`[data-mm-step="${id}"]`).dataset.state, state));
 const control = (name: string) => element(`[data-mm-focus="${name}"]`);
 
 it("cycles through live steps in graph order, including active QC, without opening the inspector", async () => {
@@ -120,8 +122,14 @@ it("keeps the live step by ID across updates and returns to overview when work s
 	show([build, { ...review, title: "Checking tests" }], [row]);
 	await page.screen.findByText("Checking tests");
 	await expectFocus("review");
-	// Losing the current run must not silently switch the view to another worker.
+	// A gap between QC runs must not send the viewer to the unrelated build.
 	show([build, review], [{ ...row, live: false }]);
+	await expectState("review", "awaiting_qc");
+	await expectFocus("review");
+	show([build, review], [{ ...row, runId: "qc-2" }]);
+	await expectState("review", "checking");
+	await expectFocus("review");
+	show([build, step("review", "done")]);
 	await expectFocus();
 	await page.user.click(control("next"));
 	await expectFocus("build");
@@ -138,5 +146,105 @@ it("keeps the live step by ID across updates and returns to overview when work s
 	await expectFocus();
 	await page.user.click(control("next"));
 	await expectFocus("build");
+	assert.deepEqual(opened, []);
+});
+
+it("follows the next connected run across a scheduling gap and a wait, never an unrelated worker", async () => {
+	const parallel = [step("docs", "running", 1), step("icons", "running", 1)];
+	const review = { ...check, dependsOn: ["build"], active: 0 };
+	const publish = { ...step("publish", "blocked"), dependsOn: ["check"] };
+	show([build, ...parallel, review, publish]);
+	await expectFocus();
+	await page.user.click(control("next"));
+	await expectFocus("build");
+
+	const done = step("build", "done");
+	show([done, ...parallel, review, publish]);
+	await expectState("build", "done");
+	await expectFocus("build");
+	assert.ok(!page.screen.queryByText("0 / 2"));
+	assert.match(element('[data-mm-step="build"] button').textContent, /Next 04 check/);
+	show([done, ...parallel, { ...review, active: 1 }, publish]);
+	await expectFocus("check");
+	assert.ok(page.screen.getByText("3 / 3"));
+	assert.ok(document.activeElement === element('[data-mm-step="check"] button'));
+	assert.match(document.activeElement.textContent, /Depends on 01 build/);
+	const waiting = { ...review, status: "waiting", active: 1 };
+	show([done, ...parallel, waiting, { ...publish, status: "running", active: 1 }]);
+	await expectFocus("publish");
+	show([done, ...parallel, waiting, { ...publish, status: "done" }]);
+	await expectFocus();
+	assert.equal(graph().dataset.mmGraph, "fit");
+	assert.deepEqual(opened, []);
+});
+
+it("prefers the nearest active dependent in graph order, even when snapshots skip completed steps", async () => {
+	const bridge = { ...step("bridge", "done"), dependsOn: ["build"] };
+	const far = { ...step("far", "running", 1), dependsOn: ["bridge"] };
+	// The extra prerequisite puts the direct children in the same row as far.
+	const setup = step("setup", "done");
+	const ready = { ...step("ready", "done"), dependsOn: ["setup"] };
+	const child = (id: string) => ({ ...step(id, "running", 1), dependsOn: ["build", "ready"] });
+	show([build, setup, ready]);
+	await expectFocus();
+	await page.user.click(control("next"));
+	await expectFocus("build");
+	const done = step("build", "done");
+	show([done, setup, ready, bridge, far, child("permission"), child("z"), child("a")]);
+	await expectFocus("z");
+	show([done, setup, ready, bridge, far, child("permission"), { ...child("a"), title: "Moved" }, child("z")]);
+	await page.screen.findByText("Moved");
+	await expectFocus("z");
+	await page.user.click(control("fit"));
+	show([build, { ...bridge, status: "blocked" }, { ...far, status: "blocked", active: 0 }]);
+	await expectState("build", "running");
+	await page.user.click(control("next"));
+	await expectFocus("build");
+	show([done, bridge, far]);
+	await expectFocus("far");
+	assert.deepEqual(opened, []);
+});
+
+it("respects Fit, Escape and an explicit change of branch while waiting for a successor", async () => {
+	const next = { ...step("next", "blocked"), dependsOn: ["build"] };
+	const running = { ...next, status: "running", active: 1 };
+	const done = step("build", "done");
+	for (const cancel of ["fit", "escape", "switch"]) {
+		show([build, next]);
+		await expectState("build", "running");
+		await page.user.click(control("next"));
+		await expectFocus("build");
+		const others = cancel === "switch" ? [step("docs", "running", 1)] : [];
+		show([done, next, ...others]);
+		await expectState("build", "done");
+		await expectFocus("build");
+		if (cancel === "fit") await page.user.click(control("fit"));
+		else await page.user.keyboard(cancel === "escape" ? "{Escape}" : "{ArrowRight}");
+		const target = cancel === "switch" ? "docs" : undefined;
+		await expectFocus(target);
+		show([done, running, ...others]);
+		await expectState("next", "running");
+		await expectFocus(target);
+	}
+	assert.deepEqual(opened, []);
+});
+
+it("keeps typing outside the graph uninterrupted and drops focus when a revision removes the step", async () => {
+	const next = { ...step("next", "running", 1), dependsOn: ["build"] };
+	show([build]);
+	await expectFocus();
+	await page.user.click(control("next"));
+	await expectFocus("build");
+	const input = page.screen.getByRole<HTMLInputElement>("textbox");
+	await page.user.type(input, "a");
+	show([step("build", "done"), next]);
+	await expectFocus("next");
+	assert.ok(document.activeElement === input);
+	await page.user.keyboard("b");
+	assert.equal(input.value, "ab");
+	show([step("replacement", "running", 1)]);
+	await expectFocus();
+	assert.equal(graph().dataset.mmGraph, "fit");
+	assert.ok(document.activeElement === input);
 	assert.deepEqual(opened, []);
 });

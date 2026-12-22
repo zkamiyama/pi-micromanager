@@ -25,11 +25,15 @@ function levels(steps: readonly Step[]) {
 	return rows;
 }
 
+function finished(status: string) {
+	return ["done", "passed", "integrated", "failed", "rejected"].includes(status);
+}
+
 function nodeStatus(step: Step, logs: Row[], approval: boolean) {
 	const paused = ["waiting", "queued", "stopping", "held", "needs_human"].includes(step.status);
 	if (paused) return step.status;
 	if (approval) return "approval";
-	if (["done", "passed", "integrated", "failed", "rejected"].includes(step.status)) return step.status;
+	if (finished(step.status)) return step.status;
 	const live = step.status === "running" || !!step.active || logs.some((r) => r.live);
 	if (!live) return step.status;
 	return step.role === "qc" || logs.some((r) => r.live && r.seat === "qc") ? "checking" : "running";
@@ -45,17 +49,17 @@ function focusedDescription(step: Step, ja: boolean) {
 
 function Node({
 	step,
+	steps,
 	selected,
 	open,
-	index,
 	logs,
 	approval,
 	focus,
 }: {
 	step: Step;
+	steps: readonly Step[];
 	selected: boolean;
 	open: () => void;
-	index: number;
 	logs: Row[];
 	approval: boolean;
 	focus: string | undefined;
@@ -77,6 +81,10 @@ function Node({
 	const running = step.active && (status === "running" || status === "checking");
 	const focused = focus === step.id;
 	const description = focused && focusedDescription(step, ja);
+	const next = focused ? steps.filter((s) => s.dependsOn.includes(step.id)) : [];
+	const needs = focused ? steps.filter((s) => step.dependsOn.includes(s.id)) : [];
+	const number = (s: Step) => String(steps.indexOf(s) + 1).padStart(2, "0");
+	const names = (linked: Step[]) => linked.map((s) => `${number(s)} ${s.title}`).join(" · ");
 	return (
 		<div
 			data-mm-step={step.id}
@@ -88,7 +96,7 @@ function Node({
 			<button type="button" aria-haspopup="dialog" aria-expanded={selected} onClick={open} className={styles.open}>
 				<span className={styles.line}>
 					<span className={styles.identity}>
-						<span className={styles.ordinal}>{String(index + 1).padStart(2, "0")}</span>
+						<span className={styles.ordinal}>{number(step)}</span>
 						{t("status", step.role)}
 					</span>
 					<span className={styles.badge}>
@@ -109,6 +117,20 @@ function Node({
 					<span className={styles.muted}>{ja ? "実行状況を確認中…" : "Checking activity…"}</span>
 				)}
 				{description && <span className={styles.brief}>{description}</span>}
+				{(needs.length > 0 || next.length > 0) && (
+					<span className={styles.connections}>
+						{needs.length > 0 && (
+							<span>
+								<b>{t("needs")}</b> {names(needs)}
+							</span>
+						)}
+						{next.length > 0 && (
+							<span>
+								<b>{ja ? "後続の工程" : "Next"}</b> {names(next)}
+							</span>
+						)}
+					</span>
+				)}
 				<span className={styles.line}>
 					<span className={styles.meta}>
 						{step.attempts > 0 && (
@@ -136,7 +158,7 @@ function Node({
 					</span>
 					<ChevronRightIcon />
 				</span>
-				{step.dependsOn.length > 0 && (
+				{!needs.length && step.dependsOn.length > 0 && (
 					<span className={styles.accessible}>
 						{t("needs")} · {step.dependsOn.join(", ")}
 					</span>
@@ -293,11 +315,16 @@ export function Dependencies({
 	const board = useRef<HTMLDivElement>(null);
 	const [layout, draw] = useState<Layout>();
 	const pending = new Set(approvals.map((a) => a.taskId));
-	const live = rows
-		.flat()
-		.filter((s) => ["running", "checking"].includes(nodeStatus(s, byStep.get(s.id) ?? [], pending.has(s.id))))
-		.map((s) => s.id);
-	const view = useGraphView(board, layout, live, t("locale") === "ja", controls);
+	const order = rows.flat().map((step) => {
+		const status = nodeStatus(step, byStep.get(step.id) ?? [], pending.has(step.id));
+		return {
+			id: step.id,
+			dependsOn: step.dependsOn,
+			active: status === "running" || status === "checking",
+			finished: finished(status),
+		};
+	});
+	const view = useGraphView(board, layout, order, t("locale") === "ja", controls);
 	const previous = useRef<Layout>(undefined);
 	const cancel = useRef<(() => void) | undefined>(undefined);
 	useLayoutEffect(() => {
@@ -342,8 +369,8 @@ export function Dependencies({
 								<Node
 									key={step.id}
 									step={step}
+									steps={steps}
 									selected={step.id === selected}
-									index={steps.indexOf(step)}
 									logs={byStep.get(step.id) ?? []}
 									approval={pending.has(step.id)}
 									focus={view.id}

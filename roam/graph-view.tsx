@@ -15,7 +15,34 @@ import styles from "./app.module.css";
 
 type Box = { x: number; y: number; width: number; height: number };
 type Geometry = { width: number; height: number; bounds: Map<string, Box> };
-type Position = { mode: "focus"; id: string; slotHeight: number | undefined } | { mode: "fit" } | { mode: "natural" };
+type GraphStep = { id: string; dependsOn: readonly string[]; active: boolean; finished: boolean };
+type Position =
+	| { mode: "focus"; id: string; slotHeight: number | undefined; follow?: "card" | "view" }
+	| { mode: "fit" }
+	| { mode: "natural" };
+
+// Steps are in display order, prerequisites first. A snapshot can skip several
+// completed steps. Prefer the shortest path, then the first card in graph order.
+function followStep(id: string, steps: GraphStep[]) {
+	const distances = new Map<string, number>();
+	let next: string | undefined;
+	let nearest = Infinity;
+	let pending = false;
+	for (const step of steps) {
+		let distance = step.id === id ? 0 : Infinity;
+		for (const parent of step.dependsOn) distance = Math.min(distance, (distances.get(parent) ?? Infinity) + 1);
+		if (distance === Infinity) continue;
+		distances.set(step.id, distance);
+		if (!step.finished) pending = true;
+		if (step.active && distance < nearest) {
+			if (distance === 0) return id;
+			next = step.id;
+			nearest = distance;
+		}
+	}
+	// Hold the last card across a scheduling gap, including QC on that same step.
+	return next ?? (pending ? id : undefined);
+}
 
 function frameBoard(graph: HTMLElement, board: HTMLElement, layout: Geometry, focus?: Box) {
 	const dashboard = graph.closest<HTMLElement>("[data-mm-dashboard]");
@@ -51,13 +78,15 @@ function frameBoard(graph: HTMLElement, board: HTMLElement, layout: Geometry, fo
 export function useGraphView(
 	board: RefObject<HTMLDivElement | null>,
 	layout: Geometry | undefined,
-	active: string[],
+	steps: GraphStep[],
 	ja: boolean,
 	host: HTMLElement | null | undefined,
 ) {
 	const graph = useRef<HTMLElement>(null);
 	const [view, setView] = useState<Position>({ mode: "natural" });
-	const id = view.mode === "focus" && active.includes(view.id) ? view.id : undefined;
+	const active = steps.filter((step) => step.active).map((step) => step.id);
+	const id = view.mode === "focus" ? view.id : undefined;
+	const nextId = id && followStep(id, steps);
 	const fit = () => setView({ mode: "fit" });
 	const move = (delta: number) => {
 		if (!active.length) return;
@@ -71,11 +100,23 @@ export function useGraphView(
 			return { mode: "focus", id, slotHeight: layout?.bounds.get(id)?.height };
 		});
 	};
-	// When the run ends, leave the user at the graph instead of switching
-	// unexpectedly to another worker or following a later retry.
 	useLayoutEffect(() => {
-		if (view.mode === "focus" && !id) setView({ mode: "fit" });
-	}, [id, view]);
+		if (!id || nextId === id) return;
+		if (!nextId) {
+			setView({ mode: "fit" });
+			return;
+		}
+		// A new step and its incoming edges may arrive together. Measure its
+		// natural slot before expanding it. Leave keyboard focus in any other UI.
+		const slot = layout?.bounds.get(nextId);
+		if (!slot) return;
+		setView({
+			mode: "focus",
+			id: nextId,
+			slotHeight: slot.height,
+			follow: graph.current?.contains(document.activeElement) ? "card" : "view",
+		});
+	}, [id, nextId, layout]);
 	useLayoutEffect(() => {
 		const el = graph.current;
 		const node = board.current;
@@ -94,7 +135,7 @@ export function useGraphView(
 	}, [board, layout, view, id]);
 	useLayoutEffect(() => {
 		const el = graph.current;
-		if (!el || view.mode === "natural") return;
+		if (!el || view.mode === "natural" || (view.mode === "focus" && view.follow === "view")) return;
 		const parent = el.closest<HTMLElement>("[data-mm-dashboard]");
 		if (parent) {
 			const frame = parent.getBoundingClientRect(),
@@ -174,7 +215,7 @@ export function useGraphView(
 			)}
 			{active.length > 1 && (
 				<span className={styles.viewCount} aria-live="polite">
-					{id ? `${active.indexOf(id) + 1} / ${active.length}` : null}
+					{id && active.includes(id) ? `${active.indexOf(id) + 1} / ${active.length}` : null}
 				</span>
 			)}
 			{!!active.length && (
@@ -213,6 +254,7 @@ export function useGraphView(
 			tabIndex: 0,
 			"data-mm-graph": view.mode,
 			"data-focus": id,
+			"data-follow": view.mode === "focus" && view.follow ? "" : undefined,
 			"data-swipe": active.length > 0,
 			onKeyDown,
 			onPointerDown,

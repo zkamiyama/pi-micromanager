@@ -228,6 +228,62 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 	await sameTextSize("api", phoneText);
 	await overview();
 	await sameTextSize("api", phoneText);
+
+	// Exercise real workflow transitions through Studio's demo host. Only the
+	// first focus is manual. "ui" is running in parallel, not downstream.
+	const act = async (action) => {
+		const { workflow } = await api("snapshot", {});
+		await api("act", {
+			workflowId: workflow.definition.id,
+			expectedRevision: workflow.revision,
+			commandId: randomUUID(),
+			action,
+		});
+	};
+	const finish = (taskId) =>
+		act({
+			type: "implementation_finished",
+			taskId,
+			headSha: `demo-${taskId}`,
+			criteriaRevision: 0,
+			testsPassed: true,
+		});
+	const pass = (taskId) =>
+		act({
+			type: "qc_finalized",
+			taskId,
+			headSha: `demo-${taskId}`,
+			criteriaRevision: 0,
+			attempt: 1,
+			runId: `review-${taskId}`,
+			verdict: "pass",
+		});
+	await browser.click("[data-mm-focus=next]");
+	await focused("api");
+	await finish("api");
+	await has("[data-mm-step=api][data-status=awaiting_qc]");
+	await focused("api");
+	await pass("api");
+	await has("[data-mm-step=api][data-status=passed]");
+	await focused("api");
+	await browser.evaluate(`(() => {
+		const graph = document.querySelector("[data-mm-graph]");
+		graph.addEventListener("transitionrun", (event) => {
+			if (event.target.matches("[data-mm-board]") && event.propertyName === "transform")
+				window.movedTo = graph.dataset.focus;
+		});
+	})()`);
+	await finish("ui");
+	await pass("ui");
+	await act({ type: "start", taskId: "tests" });
+	await focused("tests");
+	assert.equal(await browser.evaluate("window.movedTo"), "tests");
+	assert.equal(await browser.evaluate('document.activeElement.closest("[data-mm-step]")?.dataset.mmStep'), "tests");
+	await finish("tests");
+	await pass("tests");
+	await has("[data-mm-step=tests][data-status=passed]");
+	await focused();
+	await fits();
 	await studio.close();
 	studio = undefined;
 	await has('[data-mm-dashboard="offline"]');
