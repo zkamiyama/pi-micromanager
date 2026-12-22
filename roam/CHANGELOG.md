@@ -1,3 +1,9 @@
+## [1.2.1]
+
+### Fixed
+
+- **New goal** passes the original request to Planner even when Home handles chat separately. A request to fix code now creates a plan for the workers. If Planner returns no tasks, you can revise your draft.
+
 ## [1.2.0]
 
 ### Added

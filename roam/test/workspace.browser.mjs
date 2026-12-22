@@ -79,7 +79,10 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 			const input = JSON.parse(request.messages[0].content);
 			calls.push({ model: model.id, input });
 			await planner.promise;
-			const answer = { message: "Ready", tasks: [{ project: input.current, goal: input.request, steps: [step] }] };
+			const answer =
+				input.request === "Missing scope"
+					? { message: "Specify the desired change", tasks: [] }
+					: { message: "Ready", tasks: [{ project: input.current, goal: input.request, steps: [step] }] };
 			return {
 				role: "assistant",
 				provider: model.provider,
@@ -175,6 +178,7 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	await has("[data-mm-open]");
 	const workflowId = await browser.evaluate('document.querySelector("[data-mm-open]").getAttribute("data-mm-open")');
 	assert.equal(calls.length, 1);
+	assert.equal(calls[0].input.intent, "new-goal");
 	assert.equal(calls[0].input.current, project);
 	assert.equal(calls[0].input.request, request);
 	assert.equal(calls[0].input.projectMemory[0].text, note);
@@ -228,6 +232,16 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	assert.notEqual(next, workflowId);
 	assert.equal((await read("dag.info", { project, workflowId: next })).tasks[0].title, title);
 	assert.equal(calls.length, 2);
+	assert.equal(calls[1].input.intent, "new-goal");
+	await click("[data-mm-open]");
+	await click("[data-mm-view=goal]");
+	await type("[data-mm-goal=text]", "Missing scope");
+	await click("[data-mm-goal=send]");
+	await click("[data-mm-notice=answer] button");
+	await click("[data-mm-goal=revise]");
+	await has("[data-mm-goal=text]");
+	assert.equal(await browser.evaluate('document.querySelector("[data-mm-goal=text]").value'), "Missing scope");
+	assert.equal(calls.length, 3);
 	await browser.leave();
 	assert.deepEqual(browser.errors, []);
 	assert.deepEqual(server.errors, []);

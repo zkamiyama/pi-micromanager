@@ -36,8 +36,8 @@ Keep this process running. All the following workspace operations work in Roam w
 
 1. In Coding, choose **Use answer as goal** under a response. Check the exact text and choose **Use as goal** or **Append**. You can also open **New goal** from a composer or from Micromanager. Sending a regular chat message never starts a workflow.
 2. Select the project explicitly. The first project is selected initially. **All projects** lets Home route to multiple projects and propose new ones if configured. Check which models and notes will receive your request. Only the text you choose and the displayed Home context are submitted. This does not copy a Coding session or its attachments.
-3. **Plan and run** authorizes Home and Planner to call models and schedule the validated plan. Usage can incur charges. Fresh workspaces allow automatic starts. Existing manual settings still require review. To review once, select **Review and edit the DAG before starting**. Edit the generated steps and prerequisites, then start or cancel.
-4. Continue using Roam while the indicator shows progress. Select **Open DAG** on the in-app notification to follow a started workflow. Each destination has its own link. A question or an unclear request can produce a Home reply without starting work.
+3. **Plan and run** requests a new DAG, even for a direct instruction such as “Fix the bug now.” If you configured a separate Home model, it summarizes the request for Planner. Both models can incur charges. The host validates the plan before scheduling it. Fresh workspaces allow automatic starts. Existing manual settings still require review. To review once, select **Review and edit the DAG before starting**. Edit the generated steps and prerequisites, then start or cancel.
+4. Continue using Roam while the indicator shows progress. Select **Open DAG** on the in-app notification to follow a started workflow. Each destination has its own link. If Planner returns no tasks, no work starts. Choose **Revise goal** to clarify the draft.
 
 ## Manage the workspace
 

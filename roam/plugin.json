@@ -1,7 +1,7 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "micromanager.studio",
-	"version": "1.2.0",
+	"version": "1.2.1",
 	"title": "Micromanager",
 	"description": "Review agent workflows, inspect QC results and manage local Git decisions as the Studio owner."
 }

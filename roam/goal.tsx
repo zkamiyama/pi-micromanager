@@ -136,10 +136,12 @@ export function Goal({ project, instance, call, ja, evidence, detach }: Props) {
 		return (
 			<Stack align="stretch" gap="medium">
 				<Heading level={2} size={4}>
-					{ja ? "Home の回答 · 実行なし" : "Home reply · no work started"}
+					{ja ? "DAG を生成できませんでした。実行は開始していません。" : "No DAG generated. No work started."}
 				</Heading>
 				<div className={styles.description}>{result.message}</div>
-				<Button onClick={clear}>{ja ? "続ける" : "Continue"}</Button>
+				<Button data-mm-goal="revise" onClick={clear}>
+					{ja ? "目標を見直す" : "Revise goal"}
+				</Button>
 			</Stack>
 		);
 	return (
