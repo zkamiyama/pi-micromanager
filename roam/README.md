@@ -38,13 +38,13 @@ Keep this process running. All the following workspace operations work in Roam w
 
 1. In Coding, use the branching arrow beside Send to open **New goal** over the chat. The **+** button still attaches files. To start from a response, choose the same arrow under the answer. Review the text and choose **Use as goal** or **Append**. You can also start from Micromanager. Sending a regular chat message never starts a workflow.
 2. Select the project explicitly. The first project is selected initially. **All projects** lets Home route to multiple projects and propose new ones if configured. Check which models and notes will receive your request. Only the text you choose and the displayed Home context are submitted. This does not copy a Coding session or its attachments.
-3. **Plan and run** requests a new DAG, even for a direct instruction such as “Fix the bug now.” If you configured a separate Home model, it summarizes the request for Planner. The host validates the plan before scheduling it. Fresh workspaces allow automatic starts. Existing manual settings still require review. To review once, select **Review DAG before running**, then **Generate DAG**. Edit the generated steps and prerequisites, then select **Run DAG** or cancel.
+3. **Plan and run** requests a new Task Graph, even for a direct instruction such as “Fix the bug now.” If you configured a separate Home model, it summarizes the request for Planner. The host validates the plan before scheduling it. Fresh workspaces allow automatic starts. Existing manual settings still require review. To review once, select **Review Task Graph before running**, then **Generate Task Graph**. Edit the generated steps and prerequisites, then select **Run Task Graph** or cancel.
 4. **Home updates in Studio** inherits your Studio preference. Clear it before submitting or starting a reviewed plan to opt out. Opening Studio can send context to the displayed model for explanations. Reading the live graph in Roam does not request explanations.
-5. Continue using Roam while the indicator shows progress. Select **Open DAG** on the in-app notification to follow a started workflow. Each destination has its own link. If Planner returns no tasks, no work starts. Choose **Revise goal** to clarify the draft.
+5. Continue using Roam while the indicator shows progress. Select **Open Task Graph** on the in-app notification to follow a started workflow. Each destination has its own link. If Planner returns no tasks, no work starts. Choose **Revise goal** to clarify the draft.
 
 ## Manage a goal in its original chat
 
-Launch from an existing Coding conversation to receive one live Home card there. Each destination shows its own progress, active steps, QC count and pending decisions. Use **Goals** below the composer to find the card again in a long conversation. **Open DAG** takes you to the graph when you need a closer look.
+Launch from an existing Coding conversation to receive one live Home card there. Each destination shows its own progress, active steps, QC count and pending decisions. Use **Goals** below the composer to find the card again in a long conversation. **Open Task Graph** takes you to the graph when you need a closer look.
 
 - **Review a request.** Check what the worker wants to change, the target and the acceptance criteria. Confirm an approval or rejection, answer a worker's question, or choose an available recovery action. Pause new work from the card. A completion report appears after Studio verifies the results.
 - **Ask Home.** Open the discussion on a request and send a question to the displayed model. Home receives the question, recent discussion and case context. Advice never approves work. A normal Coding message stays in Coding. Reading the card and receiving notifications do not call a model.
@@ -58,7 +58,7 @@ If you start from Coding before a conversation exists, use **Goals** on that sta
 On a narrow screen, **Overview**, **New goal** and **Memory & search** appear as **All**, **Goal** and **Memory**.
 
 - **Overview** lists workflows across projects with scheduling status, pending decisions and QC counts. Select a workflow to see its steps.
-- **DAG** shows dependencies and current QC. Choose **Edit DAG** to add, remove, replace or reconnect eligible future steps. Select **Preview changes** to compare the old and new steps, then **Apply changes**. An intervening edit or scheduling change invalidates the preview.
+- **Task Graph** shows dependencies and current QC. Choose **Edit Task Graph** to add, remove, replace or reconnect eligible future steps. Select **Preview changes** to compare the old and new steps, then **Apply changes**. An intervening edit or scheduling change invalidates the preview.
 - **Models** assigns Home, Planner, Implementer, QC, Architect and Supervisor. Select workspace defaults or an individual project. Use the configured Studio model catalog. Provider accounts and credentials remain on the host. A Roam chat model and a Studio role model can differ. Changes apply to future uses. Existing workflows keep their configured execution profiles.
 - **Memory & search** manages the same notes as Home. Edit, pin, forget or preview matching notes privately. Search execution evidence across all projects. Review the excerpt and attach it to one goal. Attached evidence can include information from another project. Check the destination before sending.
 - Pause prevents new scheduling. Work already running continues. Resume may run every eligible step. It does not clear a hold.
@@ -93,11 +93,11 @@ Select a step to open its full-screen details. On a wide screen, you can guide t
 | Guide a running agent | Choose the run if several are active. Enter your instruction and select **Send now** or **Next turn**, then press the send arrow. A receipt confirms acceptance. Check activity for the outcome. |
 | Investigate before continuing | Choose **Hold after next QC** and describe what to check. Independent tasks can continue. You can cancel before the investigation takes effect. |
 | Decide after investigation | Review the findings and QC result. Depending on the evidence, you can approve rework, accept a pass or close without retry. If the QC limit is exhausted, pause scheduling and let active runs settle before adding a round. |
-| Stop one run | Choose **Stop this run** and confirm the run and model. Partial changes can remain. Stopping can pause the entire DAG and may require recovery in Studio. |
+| Stop one run | Choose **Stop this run** and confirm the run and model. Partial changes can remain. Stopping can pause the entire Task Graph and may require recovery in Studio. |
 
 The same invoice example in dark mode shows a running step, its instruction box and the graph in a separate Japanese test run. The browser test uses scripted Pi SDK responses.
 
-| Follow the DAG | Guide a worker | Japanese interface |
+| Follow the Task Graph | Guide a worker | Japanese interface |
 | --- | --- | --- |
 | <img src="../docs/images/roam-dark-phone.png" width="275" alt="Invoice steps arranged vertically with the running step highlighted"> | <img src="../docs/images/roam-dark-inspector-phone.png" width="275" alt="A worker received one instruction and a second is ready for its next turn"> | <img src="../docs/images/roam-dark-phone-ja.png" width="275" alt="The invoice example with Japanese controls and a Japanese sample request"> |
 

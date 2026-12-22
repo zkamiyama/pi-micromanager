@@ -103,6 +103,9 @@ for (const separateHome of [false, true]) {
     assert.equal(planner.tool.name, "propose_workspace_plan");
     assert.equal(planner.tool.parameters.properties.tasks.minItems, 1);
     assert.deepEqual(planner.input.capabilities.allowed, ["propose_workspace_plan"]);
+    assert.match(planner.input.scheduling, /Maximize safe parallelism/);
+    assert.match(planner.input.scheduling, /disjoint files/);
+    assert.match(planner.input.scheduling, /after only for genuine prerequisites or conflicting edits/);
     assert.equal(planner.input.capabilities.unavailable.edit, undefined);
     assert.match(planner.instructions, /new DAG/i);
     const { flows } = await dashboard.snapshot();

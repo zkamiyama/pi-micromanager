@@ -385,7 +385,7 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 		>
 			<Stack align="stretch" gap="medium">
 				<Heading level={2} size={3}>
-					{ja ? "DAG を編集" : "Edit DAG"} · {flow.title}
+					{ja ? "タスクグラフを編集" : "Edit Task Graph"} · {flow.title}
 				</Heading>
 				<span className={styles.caption}>
 					{scope.project} / {scope.workflowId} · {ja ? "変更前のリビジョン" : "Original revision"} {scope.revision}
@@ -394,15 +394,15 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 				{stage.phase === "failed" && (
 					<div role="alert">
 						{ja
-							? "編集できません。最新の DAG を開き直してください。"
-							: "Editing unavailable. Reopen from the current DAG."}
+							? "編集できません。最新のタスクグラフを開き直してください。"
+							: "Editing unavailable. Reopen from the current Task Graph."}
 					</div>
 				)}
 				{active && stale && !busy && (
 					<div role="alert">
 						{ja
-							? "DAG または実行状態が変わりました。最新の DAG から開き直してください。"
-							: "The DAG or its schedule changed. Reopen the current DAG."}
+							? "タスクグラフまたは実行状態が変わりました。最新のタスクグラフから開き直してください。"
+							: "The Task Graph or its schedule changed. Reopen the current Task Graph."}
 					</div>
 				)}
 				{info?.barrier && (
@@ -532,8 +532,8 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 				{stage.phase === "uncertain" && (
 					<div role="alert">
 						{ja
-							? "保存を確認できません。再編集する前に最新の DAG を確認してください。"
-							: "Save not confirmed. Check the current DAG before making another edit."}
+							? "保存を確認できません。再編集する前に最新のタスクグラフを確認してください。"
+							: "Save not confirmed. Check the current Task Graph before making another edit."}
 					</div>
 				)}
 				<Button
@@ -542,7 +542,7 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 					disabled={busy}
 					onClick={() => (dirty ? setDiscard(true) : clear())}
 				>
-					{ja ? "DAG に戻る" : "Back to DAG"}
+					{ja ? "タスクグラフに戻る" : "Back to Task Graph"}
 				</Button>
 				{discard && (
 					<ConfirmSheet

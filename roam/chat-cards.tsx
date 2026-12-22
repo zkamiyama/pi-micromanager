@@ -271,7 +271,7 @@ function LiveCard({
 						openWorkspace();
 					}}
 				>
-					{ja ? "DAG を開く" : "Open DAG"}
+					{ja ? "タスクグラフを開く" : "Open Task Graph"}
 				</Button>
 			</div>
 			<strong>{flow.title}</strong>

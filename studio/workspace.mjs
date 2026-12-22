@@ -844,7 +844,7 @@ export async function workspace(config, notify, planner, record) {
         ...request,
         ...(!separate ? hints : {}),
         scheduling:
-          "For multi-part work, split independent edits into separate steps with disjoint files. Use after only for genuine prerequisites or conflicting edits. Independent roots have after=[]. List all required predecessors for each join. When outputs must ship together, include a final step that consumes them and adds integration tests. Never select worker counts. Host executes tests; ask QC to inspect coverage and behavior.",
+          "Maximize safe parallelism while respecting dependencies and avoiding conflicting edits. For multi-part work, split independent edits into separate steps with disjoint files. Use after only for genuine prerequisites or conflicting edits. Independent roots have after=[]. List all required predecessors for each join. When outputs must ship together, include a final step that consumes them and adds integration tests. Never select worker counts. Host executes tests; ask QC to inspect coverage and behavior.",
         capabilities: {
           allowed: [proposal.name, ...(request.allowNew ? ["propose new projects"] : [])],
           unavailable: {

@@ -438,7 +438,7 @@ function Workflow({
 								edit(true);
 							}}
 						>
-							{ja ? "DAG を編集" : "Edit DAG"}
+							{ja ? "タスクグラフを編集" : "Edit Task Graph"}
 						</Button>
 					)}
 					<div ref={attachControls} className={styles.graphControls} />
@@ -595,7 +595,7 @@ function Desk({
 	const narrow = useNarrowViewport();
 	const views = [
 		["overview", ja ? "一覧" : narrow ? "All" : "Overview"],
-		["dag", "DAG"],
+		["dag", narrow ? (ja ? "グラフ" : "Graph") : ja ? "タスクグラフ" : "Task Graph"],
 		["goal", narrow ? (ja ? "目標" : "Goal") : ja ? "新しい目標" : "New goal"],
 		["models", ja ? "モデル" : "Models"],
 		["memory", narrow ? (ja ? "記憶" : "Memory") : ja ? "記憶と検索" : "Memory & search"],

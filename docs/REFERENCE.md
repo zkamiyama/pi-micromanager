@@ -8,6 +8,8 @@ For workspace settings, see [project memory](#project-memory), [experimental CLI
 
 ## Pi Roam
 
+The **Task Graph** shows a directed acyclic graph (DAG) of step dependencies. QC retries repeat work within a step without adding a reverse dependency.
+
 | Goal | Start here |
 | --- | --- |
 | Run a workspace from Pi Roam on desktop or phone | [Install the Micromanager app](../roam/README.md#install) |
@@ -27,9 +29,9 @@ npm run studio:roam -- /absolute/path/to/workspace.json
 
 For a read-only simulation, omit the configuration. The ordinary `npm run studio` launcher leaves the bridge off.
 
-In an existing Coding conversation, choose **New goal** beside Send. In a new workspace, **Plan and run** starts a validated plan automatically. Existing manual settings still require review. Select **Review DAG before running** to edit the dependency graph (DAG) first. Git approvals still apply.
+In an existing Coding conversation, choose **New goal** beside Send. In a new workspace, **Plan and run** starts a validated plan automatically. Existing manual settings still require review. Select **Review Task Graph before running** to edit the dependency graph (Task Graph) first. Git approvals still apply.
 
-Return to **Goals** under the composer for pending requests and verified results. Use **Ask Home** for advice or **Open DAG** to [guide a running agent](../roam/README.md#intervene-in-a-step). On the graph, swipe sideways or use the arrow keys to [focus a running step](../roam/README.md#follow-running-steps). **Overview** lists work across projects. **Models** and **Memory & search** share Studio's settings, notes and execution history.
+Return to **Goals** under the composer for pending requests and verified results. Use **Ask Home** for advice or **Open Task Graph** to [guide a running agent](../roam/README.md#intervene-in-a-step). On the graph, swipe sideways or use the arrow keys to [focus a running step](../roam/README.md#follow-running-steps). **Overview** lists work across projects. **Models** and **Memory & search** share Studio's settings, notes and execution history.
 
 ## Interface language
 

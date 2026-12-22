@@ -30,13 +30,13 @@ In an **existing Coding conversation**, choose the branching arrow beside Send t
 | `sample` from the installation guide | Fix add.cjs so it adds two numbers. Cover positive and negative inputs with node:test. |
 | `invoices` in the screenshots | Let customers preview and download invoices as PDFs. Add tests for both outputs. |
 
-Choose **Plan and run** to generate a plan and start eligible work automatically. Git approvals still apply. To inspect the plan first, select **Review DAG before running**, then **Generate DAG**. Check the steps and their prerequisites before choosing **Run DAG**. A workspace that requires review already uses this path.
+Choose **Plan and run** to generate a plan and start eligible work automatically. Git approvals still apply. To inspect the plan first, select **Review Task Graph before running**, then **Generate Task Graph**. Check the steps and their prerequisites before choosing **Run Task Graph**. A workspace that requires review already uses this path.
 
 ### Handle a request in chat
 
 The original conversation gets a Home card for each destination. Return to **Goals** under the composer to find it. **Inbox** also lists outstanding requests.
 
-![A Home card in the original invoice conversation asks for permission to edit and commit. The card shows scope, checks, Ask Home and Open DAG.](images/roam-home-approval.png)
+![A Home card in the original invoice conversation asks for permission to edit and commit. The card shows scope, checks, Ask Home and Open Task Graph.](images/roam-home-approval.png)
 
 - Read the step, target and checks. **Ask Home** can explain the request. Advice and ordinary chat messages never grant approval.
 - If you agree, choose **Allow edit and commit** and confirm the specific attempt. Integration and publication are separate decisions. You can also decline or answer a worker's question on the card.
@@ -44,11 +44,11 @@ The original conversation gets a Home card for each destination. Return to **Goa
 
 ### Inspect or change the plan
 
-Use **Open DAG** on the notification or Home card when you need the graph. Active steps show public text and tool activity.
+Use **Open Task Graph** on the notification or Home card when you need the graph. Active steps show public text and tool activity.
 
 Swipe left on the graph or press **→** to focus the next running step. The card expands and the text stays the same size. Swipe right or press **←** to go back. If the step finishes or waits, focus follows the next connected step when it starts. The diagonal arrows (**Fit graph**) end tracking and restore the full view.
 
-Select a step to see its checks or [guide the worker](../roam/README.md#intervene-in-a-step). **Edit DAG** lets you preview and apply changes to eligible future steps.
+Select a step to see its checks or [guide the worker](../roam/README.md#intervene-in-a-step). **Edit Task Graph** lets you preview and apply changes to eligible future steps.
 
 | New goal in Coding | Running workflow in dark mode |
 | --- | --- |

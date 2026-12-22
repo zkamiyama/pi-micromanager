@@ -47,7 +47,7 @@ it("keeps the draft when changing language, localizes the invalid field and acce
 		const field = (await screen.findAllByRole("textbox", { name: "Prerequisite step numbers" }))[2];
 		await user.type(field, "1,1");
 		await screen.findByText(/without duplicates/);
-		assert.ok((screen.getByRole("button", { name: "Run DAG" }) as HTMLButtonElement).disabled);
+		assert.ok((screen.getByRole("button", { name: "Run Task Graph" }) as HTMLButtonElement).disabled);
 		page.render(<Editor ja={true} />);
 		const jp = (await screen.findAllByRole("textbox", { name: "前提工程の番号" }))[2] as HTMLInputElement;
 		assert.equal(jp.value, "1,1");
@@ -56,7 +56,7 @@ it("keeps the draft when changing language, localizes the invalid field and acce
 		await user.clear(jp);
 		await user.type(jp, "1、2");
 		assert.equal(launches.length, 0);
-		await user.click(screen.getByRole("button", { name: "DAG を実行" }));
+		await user.click(screen.getByRole("button", { name: "タスクグラフを実行" }));
 		assert.deepEqual(
 			launches.map((v) => v[0][2].after),
 			[[1, 2]],

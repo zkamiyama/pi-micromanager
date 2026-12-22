@@ -24,19 +24,19 @@ const labels = {
 	implementer: ["Implementer", "実装"],
 	qc: ["QC", "品質確認（QC）"],
 	architect: ["Architect", "設計"],
-	supervisor: ["DAG supervisor", "DAG 監督"],
+	supervisor: ["Task supervisor", "タスクの監督"],
 };
 const issues = {
 	qc: ["Choose different models for Implementer and QC.", "実装と QC には別のモデルを選んでください。"],
 	architect: [
-		"Use different models for Architect and QC, or turn off DAG supervision.",
-		"設計と QC に異なるモデルを指定するか、DAG 監督をオフにしてください。",
+		"Use different models for Architect and QC, or turn off task supervision.",
+		"設計と QC に異なるモデルを指定するか、タスクの監督をオフにしてください。",
 	],
 	unassigned: [
 		"Set an Architect for this project or turn off supervision.",
-		"この案件の設計モデルを指定するか、DAG 監督をオフにしてください。",
+		"この案件の設計モデルを指定するか、タスクの監督をオフにしてください。",
 	],
-	supervisor: ["Cascade requires a DAG supervisor.", "Cascade には DAG 監督が必要です。"],
+	supervisor: ["Cascade requires a task supervisor.", "Cascade にはタスクの監督が必要です。"],
 };
 
 function name(settings: RoleSettings, role: Role, value: number | null, ja: boolean) {
@@ -239,7 +239,7 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 						? text("All roles are pinned to this project.", "この案件ではすべての役割のモデルを固定しています。")
 						: text("Using saved workspace defaults.", "保存済みの共通設定を使います。")
 					: origin}{" "}
-				{text("Existing workflows keep their models.", "既存の DAG のモデルは変わりません。")}
+				{text("Existing workflows keep their models.", "既存のタスクグラフのモデルは変わりません。")}
 			</RowNote>
 			{stale ? (
 				<div role="alert">
