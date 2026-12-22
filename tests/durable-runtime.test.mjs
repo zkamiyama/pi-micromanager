@@ -121,6 +121,12 @@ test("Pi Durable observation strips hidden thinking and never forwards tool argu
    toolName:"bash",args:{command:"cat private.secret"}},original,2);
  assert.equal(tool.event.text,"bash");
  assert.ok(!JSON.stringify(tool).includes("private.secret"));
+ const commit=(role,content)=>durableActivity({type:"message_end",entry:{model:[{role,content}]}},"partial",3);
+ assert.equal(commit("assistant",[{type:"thinking",thinking:"private"},{type:"text",text:"結果"},
+    {type:"toolCall",args:{cmd:"secret"}},{type:"text",text:"です。"}]).event.text,"結果です。");
+ for(const role of ["user","toolResult","system"])
+    assert.equal(commit(role,[{type:"text",text:"private"}]).event.text,"Assistant message committed");
+ assert.equal(commit("assistant",[{type:"text",text:"Bearer private " + "文".repeat(600)}]).event.text,"[withheld]");
 });
 test("Durable real Harness rejects unsupported models without allocating Pi Session IDs",async()=>{
  const x=fixture();

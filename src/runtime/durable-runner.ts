@@ -97,7 +97,15 @@ export function durableActivity(event:AgentEvent,text:string,sequence:number):{e
     if(!delta)return;const updated=bounded(text+delta);
     return {event:{kind:"message_delta",at,sequence,text:updated},text:updated};
   }
-  if(event.type==="message_end")return {event:{kind:"message_completed",at,sequence,text:bounded(text||"Assistant message committed")},text:""};
+  if(event.type==="message_end"){
+    // Pi can coalesce the final delta with the commit. Use the authoritative
+    // assistant text, excluding user input, tool arguments and reasoning.
+    const message=event.entry.model?.[0];
+    const committed=message?.role==="assistant"
+      ? message.content.map(part=>part.type==="text"?part.text:"").join("") : "";
+    return {event:{kind:"message_completed",at,sequence,
+      text:committed?bounded(publicText(committed,committed.length)):"Assistant message committed"},text:""};
+  }
   if(event.type==="tool_execution_start")return {event:{kind:"tool_started",at,sequence,text:event.toolName.slice(0,100)},text};
   if(event.type==="tool_execution_end"){
     const failed=event.entry?.model?.[0]?.role==="toolResult"&&event.entry.model[0].isError;

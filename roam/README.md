@@ -37,7 +37,8 @@ Keep this process running. All the following workspace operations work in Roam w
 1. In Coding, use the branching arrow beside Send to open **New goal** over the chat. The **+** button still attaches files. To start from a response, choose the same arrow under the answer. Review the text and choose **Use as goal** or **Append**. You can also start from Micromanager. Sending a regular chat message never starts a workflow.
 2. Select the project explicitly. The first project is selected initially. **All projects** lets Home route to multiple projects and propose new ones if configured. Check which models and notes will receive your request. Only the text you choose and the displayed Home context are submitted. This does not copy a Coding session or its attachments.
 3. **Plan and run** requests a new DAG, even for a direct instruction such as “Fix the bug now.” If you configured a separate Home model, it summarizes the request for Planner. Both models can incur charges. The host validates the plan before scheduling it. Fresh workspaces allow automatic starts. Existing manual settings still require review. To review once, select **Review and edit the DAG before starting**. Edit the generated steps and prerequisites, then start or cancel.
-4. Continue using Roam while the indicator shows progress. Select **Open DAG** on the in-app notification to follow a started workflow. Each destination has its own link. If Planner returns no tasks, no work starts. Choose **Revise goal** to clarify the draft.
+4. **Home updates in Studio** inherits your Studio preference. Clear it before submitting or starting a reviewed plan to opt out. Opening Studio can send context to the displayed model for paid explanations. Reading the live graph in Roam does not request explanations.
+5. Continue using Roam while the indicator shows progress. Select **Open DAG** on the in-app notification to follow a started workflow. Each destination has its own link. If Planner returns no tasks, no work starts. Choose **Revise goal** to clarify the draft.
 
 ## Manage the workspace
 
@@ -51,6 +52,8 @@ Keep this process running. All the following workspace operations work in Roam w
 - Use Studio for comparisons, provider sign-in, detailed logs, publication and diagnostics.
 
 ## Intervene in a step
+
+Follow dependencies from left to right on a wide screen or from top to bottom on a narrow screen. Step numbers follow the plan order. Each active card can show the model, attempt, QC round, tool activity and the latest public text as it arrives. The graph shows up to three recent entries per run. A tool name shows what ran. Only a verified QC result counts toward the pass total. Investigation steps do not increase that total.
 
 Select a step on the DAG to open its details on the right or in a sheet on a phone. Check its criteria, model, recent activity and QC history. The latest available QC commit can include up to 40 changed filenames. Open Studio to review the patch.
 

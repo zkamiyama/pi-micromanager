@@ -188,6 +188,13 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 
 	await click("[data-mm-open]");
 	await has('[data-mm-step="step-1"]');
+	const automatic = async (id) =>
+		(await read("overview", { activity: {} })).projects
+			.flatMap((p) => p.tasks)
+			.find((t) => t.workflow.definition.id === id)
+			.home.posts.find((p) => p.kind === "permission")?.automatic;
+	await has("[data-mm-action=approve]");
+	assert.equal(await automatic(workflowId), true);
 	await click("[data-mm-action=pause]");
 	await click("[data-things-confirm-go]");
 	await has("[data-mm-action=resume]");
@@ -241,6 +248,7 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	await has("[data-mm-edit=title]");
 	const title = await browser.evaluate('document.querySelector("[data-mm-edit=title]").value.trim()');
 	assert.ok(title.includes("monthly"));
+	await click("[data-mm-goal=updates]");
 	await click("[data-mm-goal=start]");
 	await has("[data-mm-open]");
 	const next = await browser.evaluate('document.querySelector("[data-mm-open]").getAttribute("data-mm-open")');
@@ -249,6 +257,8 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	assert.equal(calls.length, 2);
 	assert.equal(calls[1].input.intent, "new-goal");
 	await click("[data-mm-open]");
+	await has("[data-mm-action=approve]");
+	assert.equal(await automatic(next), false);
 	await click("[data-mm-view=goal]");
 	await type("[data-mm-goal=text]", "Missing scope");
 	await click("[data-mm-goal=send]");

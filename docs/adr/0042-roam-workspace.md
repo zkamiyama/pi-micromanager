@@ -19,6 +19,14 @@ The host checks the workflow revision and scheduling generation again on each ac
 
 Investigation requests use the workflow transition checks. Home supplies the available decisions. For decisions that depend on a synthesis, Studio checks the sealed report against the evidence for the same run and supplies its full summary. If the required text cannot be shown, the action is unavailable.
 
+### Live activity and Home updates
+
+Dashboard version 4 includes short step requirements, active run counts and QC eligibility. A separate owner-only Roam hold subscribes to the selected DAG through the private socket. Studio coalesces worker events for 220 ms and rechecks idle streams every three seconds. The streamed data is bound to the Studio instance, project, workflow, revision and scheduling generation. A disconnected stream withdraws its data and never sends a command.
+
+Studio limits each update to 128 KiB, 32 runs and three entries per run. Only filtered public text and recognized tool names are eligible. The current partial replaces the previous partial. Pi Durable can combine the final text fragment with the commit, so the completed entry uses the assistant's committed text blocks. User messages, hidden reasoning, tool arguments and tool results are excluded. The feed cannot grant approval or establish a QC verdict.
+
+Home updates follow the saved launch preference. The goal sheet discloses the recipient and possible charges. A review can withdraw consent. Missing consent leaves updates off. Only the Studio client requests the automatic explanation.
+
 ### New goal and chat
 
 As of 1.2.1, Studio marks every Roam goal submission as a planning request. The host sets the intent separately from the original text and includes it in the durable request claim. A separate Home model summarizes context for Planner. Only regular Home chat asks it whether to delegate. The planner proposes a fresh DAG within the reviewed scope. An empty proposal leaves the draft available and starts no work.

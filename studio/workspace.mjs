@@ -1112,6 +1112,8 @@ export async function workspace(config, notify, planner, record) {
     close,
     // Kept off the generic HTTP execute route. Only the owner socket can invoke it.
     node: nodeOperations(hosts, home, isStarting, notify),
+    activityHost: (project) => hosts.get(project),
+    activityHome: (project, state) => home.present(project, state),
     recordReviewed: batches.recordReviewed,
     projectMedia: (project, path) => readProjectMedia(hosts.has(project) && roots.get(project), path),
     diagnosticProjects: () => [...hosts.keys()],

@@ -1,9 +1,12 @@
 // Unix HTTP stays on the server. Neither the socket path nor an HTTP route comes from a tab.
+
 import { Buffer } from "node:buffer";
+import { once } from "node:events";
 import { lstat } from "node:fs/promises";
 import { type IncomingMessage, request } from "node:http";
 import { join } from "node:path";
 import { checkValue, obj, type Schema } from "@earendil-works/pi-roam/v1";
+import { Batch, Scope } from "./activity.ts";
 import { Command, Outcome, Snapshot } from "./wire.ts";
 import { Work, WorkReply } from "./workspace-api.ts";
 
@@ -26,13 +29,7 @@ async function read<T>(response: IncomingMessage, schema: Schema<T>): Promise<T>
 	return result as T;
 }
 
-async function exchange<T>(
-	home: string,
-	schema: Schema<T>,
-	body?: string,
-	abort?: AbortSignal,
-	workspace = false,
-): Promise<T> {
+async function socketFor(home: string) {
 	const config = join(home, ".config");
 	const directory = join(config, "pi-micromanager");
 	const socketPath = join(directory, "roam.sock");
@@ -47,6 +44,60 @@ async function exchange<T>(
 	const socket = await lstat(socketPath);
 	if (!socket.isSocket() || socket.uid !== uid || (socket.mode & 0o077) !== 0) throw Error("Unsafe Studio socket");
 
+	return socketPath;
+}
+
+/** Decode a bounded frame before updating the held value. A partial line never reaches Roam. */
+export async function watchActivity(home: string, scope: Scope, signal: AbortSignal, show: (batch: Batch) => void) {
+	const socketPath = await socketFor(home);
+	if (checkValue(Scope, scope) !== undefined) throw Error("Invalid activity scope");
+	signal.throwIfAborted();
+	const req = request({
+		agent: false,
+		socketPath,
+		signal,
+		method: "POST",
+		path: "/v1/activity",
+		headers: { "content-type": "application/json" },
+	});
+	req.on("error", () => {}); // The signal can abort after the response has already started.
+	req.setTimeout(8000, () => req.destroy(Error("Activity timeout")));
+	const response = once(req, "response");
+	req.end(JSON.stringify(scope));
+	const [incoming] = (await response) as [IncomingMessage];
+	try {
+		if (incoming.statusCode !== 200 || incoming.headers["content-type"] !== "application/x-ndjson")
+			throw Error("No activity");
+		let pending = Buffer.alloc(0);
+		const decode = new TextDecoder("utf-8", { fatal: true });
+		for await (const chunk of incoming) {
+			pending = Buffer.concat([pending, chunk]);
+			let end = pending.indexOf(10);
+			while (end !== -1) {
+				if (end > 131072) throw Error("Oversize activity");
+				if (end) {
+					const data: unknown = JSON.parse(decode.decode(pending.subarray(0, end)));
+					if (checkValue(Batch, data) !== undefined) throw Error("Invalid activity");
+					if (!signal.aborted) show(data as Batch);
+				}
+				pending = pending.subarray(end + 1);
+				end = pending.indexOf(10);
+			}
+			if (pending.length > 131072) throw Error("Oversize activity");
+		}
+	} finally {
+		incoming.destroy();
+	}
+}
+
+async function exchange<T>(
+	home: string,
+	schema: Schema<T>,
+	body?: string,
+	abort?: AbortSignal,
+	workspace = false,
+): Promise<T> {
+	const socketPath = await socketFor(home);
 	const timeout = AbortSignal.timeout(body === undefined ? 5000 : 15000);
 	const signal = abort ? AbortSignal.any([timeout, abort]) : timeout;
 	signal.throwIfAborted();

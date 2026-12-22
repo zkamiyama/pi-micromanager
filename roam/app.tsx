@@ -23,12 +23,14 @@ import {
 	plugin,
 	RowHeading,
 	RowList,
+	useHeld,
 	useMessages,
 	useNarrowViewport,
 	usePageSlot,
 	usePopup,
 } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef, useState } from "react";
+import { Activity } from "./activity.ts";
 import styles from "./app.module.css";
 import { DagEditor } from "./dag.tsx";
 import { Dependencies } from "./dependencies.tsx";
@@ -108,7 +110,7 @@ export function Dashboard({ status, snapshot, pending, send, call }: DashboardPr
 	const unavailable = status === "denied" || status === "loading" || snapshot === null;
 	return (
 		<div className={styles.dashboard} data-mm-dashboard={status}>
-			<Stack gap="medium" align="stretch" className={styles.frame}>
+			<Stack gap="small" align="stretch" className={styles.frame}>
 				{(snapshot?.mode !== "workspace" || unavailable || !call) && (
 					<div className={styles.brand}>
 						<CallSplitIcon />
@@ -285,6 +287,9 @@ function Subject({ approval, step }: { approval: Approval; step?: Step }) {
 
 type Review = { command: Command; approval?: Approval; step?: Step };
 
+const activityRead = ["latest"] as const;
+const qcCount = (steps: readonly Step[]) => steps.filter((s) => s.qcEligible !== false).length;
+
 function Workflow({
 	flow,
 	instance,
@@ -303,7 +308,15 @@ function Workflow({
 	const ja = t("locale") === "ja";
 	const passes = steps.filter((s) => s.qc?.verdict === "pass").length;
 	const [outcome, report] = usePageSlot(receipt, JSON.stringify([instance, project, workflowId]));
-	const running = steps.filter((s) => s.status === "running").length;
+	const running = steps.reduce((n, s) => n + (s.active ?? Number(s.status === "running")), 0);
+	const watch = connected && !demo && !editing && steps.some((s) => s.active !== undefined);
+	const activityHold = useHeld(
+		Activity,
+		watch ? { instance, project, workflowId, revision, generation: generation ?? -1 } : undefined,
+		activityRead,
+	);
+	const currentRows = watch && activityHold.kind === "ready" ? activityHold.held.data.latest?.rows : undefined;
+
 	const closePanel = () => select(undefined);
 	useEffect(() => {
 		if (outcome !== "ok") return;
@@ -363,7 +376,7 @@ function Workflow({
 					</Heading>
 					<div className={styles.progress}>
 						<span title={workflowId}>{t("revision", revision)}</span>
-						<span>{t("passedCount", passes, steps.length)}</span>
+						<span>{t("passedCount", passes, qcCount(steps))}</span>
 						{running > 0 && <span>{t("runningCount", running)}</span>}
 						{!demo && (
 							<span className={styles.badge} data-state={flow.scheduling}>
@@ -473,6 +486,8 @@ function Workflow({
 					)}
 					<div className={styles.panes}>
 						<Dependencies
+							activity={currentRows ?? []}
+							approvals={approvals}
 							steps={steps}
 							selected={chosen?.id}
 							onOpen={(step) => {
@@ -482,6 +497,7 @@ function Workflow({
 						/>
 						{chosen && (
 							<Inspector
+								activity={currentRows?.filter((r) => r.taskId === chosen.id && r.live)}
 								key={chosen.id}
 								step={chosen}
 								flow={flow}
@@ -621,7 +637,7 @@ function Desk({
 									}
 									end={
 										<span className={styles.caption}>
-											QC {f.steps.filter((s) => s.qc?.verdict === "pass").length}/{f.steps.length}
+											QC {f.steps.filter((s) => s.qc?.verdict === "pass").length}/{qcCount(f.steps)}
 										</span>
 									}
 									onChoose={() => show(f)}

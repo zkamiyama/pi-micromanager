@@ -2,7 +2,7 @@
 	position: sticky;
 	top: var(--semantic-dimension-space-padding-large);
 	border-inline-start: 1px solid var(--semantic-color-border-secondary);
-	padding-inline: clamp(0.85rem, 1.6vw, 1.5rem) 0.4rem;
+	padding-inline: 0.8rem 0.2rem;
 	max-block-size: calc(100dvh - 7rem);
 	overflow: auto;
 	min-inline-size: 0;
@@ -24,12 +24,12 @@
 }
 .head strong {
 	display: block;
-	margin-block-start: 0.35rem;
+	margin-block-start: 0.1rem;
 }
 .body {
 	display: flex;
 	flex-direction: column;
-	gap: var(--semantic-dimension-space-gap-medium);
+	gap: 0.5rem;
 	min-inline-size: 0;
 	font: var(--semantic-typography-ui-primary);
 	overflow-wrap: anywhere;
@@ -43,7 +43,7 @@
 .body details,
 .section {
 	border-block-start: 1px solid var(--semantic-color-border-secondary);
-	padding-block: 0.65rem 0;
+	padding-block: 0.4rem 0;
 }
 .body summary {
 	cursor: pointer;
@@ -100,13 +100,14 @@
 }
 .event[data-owner="true"] {
 	background: var(--semantic-color-background-fill-secondary);
-	padding: 0.65rem 0.8rem;
+	padding: 0.4rem 0.6rem;
+	font-size: 0.86rem;
 	border-radius: var(--semantic-dimension-radius-medium);
 	margin-inline-start: 1.1rem;
 }
 .copy {
 	white-space: pre-wrap;
-	margin-block-start: 0.35rem;
+	margin-block-start: 0.1rem;
 }
 .copy,
 .body li,
@@ -127,7 +128,7 @@
 }
 @media (width < 48rem) {
 	.body {
-		max-block-size: 62dvh;
+		max-block-size: 68dvh;
 		overflow: auto;
 		padding: 0.5rem;
 		overscroll-behavior: contain;

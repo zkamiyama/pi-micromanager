@@ -48,10 +48,15 @@ export function goalOperations(engine, notify) {
     const { project: current, requestId, text, routing, autoStart, version, query, evidenceDigest, memoryDigest } = input;
     const data = await overview();
     const policy = await prefs();
-    check(profile(data, current).routing === routing && version === policy.version && (!autoStart || policy.autoStart));
+    const route = profile(data, current);
+    // An older client may never have shown the owner the cost or recipient.
+    // Missing consent always means no additional Home calls.
+    const homeUpdates = input.homeUpdates === true;
+    check(route.routing === routing && version === policy.version && (!autoStart || policy.autoStart) &&
+      (!homeUpdates || policy.autoFollow));
     const result = await engine.execute("plan", {
       requestId, text, current, routing, autoStart, preferenceVersion: version,
-      intent: "new-goal", follow: false, restrictProject: !!current,
+      intent: "new-goal", follow: autoStart && homeUpdates, restrictProject: !!current,
       ...(query && { query, evidenceDigest }), ...(current && { memoryDigest }),
     });
     if (result.replayed) return result.launch ? launchProgress(requestId, result) : unknown;
@@ -60,17 +65,21 @@ export function goalOperations(engine, notify) {
     check(!autoStart);
     const ticket = randomUUID();
     job.review = {
-      origin: result.origin, current, routing,
+      origin: result.origin, current, routing, version, homeUpdates,
       tasks: result.tasks.map(t => ({ ...t, reviewedProfile: (data.profiles[t.project] ?? data.defaultProfile).version })),
     };
-    return { phase: "review", ticket, tasks: result.tasks, message: result.message };
+    return { phase: "review", ticket, tasks: result.tasks, message: result.message,
+      ...(homeUpdates && { updatesHome: label(route.home) }) };
   }
-  async function start(job, { requestId, steps }) {
-    const { current, routing, tasks, origin } = job.review;
+  async function start(job, { requestId, steps, homeUpdates }) {
+    const { current, routing, tasks, origin, version } = job.review;
     check(profile(await overview(), current).routing === routing);
+    const policy = await prefs();
+    const follow = homeUpdates === true;
+    check(version === policy.version && (!follow || (policy.autoFollow && job.review.homeUpdates)));
     const batch = "b" + requestId;
     const launch = await engine.execute("launch", {
-      batch, origin, tasks: tasks.map((task, i) => ({ ...task, steps: steps[i] })), follow: false,
+      batch, origin, tasks: tasks.map((task, i) => ({ ...task, steps: steps[i] })), follow,
     });
     job.review = undefined;
     const result = launchProgress(requestId, { batch, launch }, tasks);
@@ -84,8 +93,8 @@ export function goalOperations(engine, notify) {
       check(only(i, "project"));
       const data = await overview();
       const p = profile(data, i.project);
-      const { autoStart, version } = await prefs();
-      return { autoStart, version, routing: p.routing, home: label(p.home),
+      const { autoStart, autoFollow, version } = await prefs();
+      return { autoStart, autoFollow, version, routing: p.routing, home: label(p.home),
         planner: data.homePlanner || label(p.models.planner), canCreate: data.canCreate };
     }
     const { requestId } = i;
@@ -98,16 +107,19 @@ export function goalOperations(engine, notify) {
       return receipt?.replayed && receipt.requestId === requestId ? launchProgress(requestId, receipt) : unknown;
     }
     if (op === "goal.start") {
-      check(only(i, "requestId", "ticket", "steps") && job?.progress.phase === "review" &&
+      check(only(i, "requestId", "ticket", "steps", "homeUpdates") && job?.progress.phase === "review" &&
+        (i.homeUpdates === undefined || typeof i.homeUpdates === "boolean") &&
+        (!i.homeUpdates || job.review.homeUpdates) &&
         i.ticket === job.progress.ticket && Array.isArray(i.steps) && i.steps.length === job.review.tasks.length &&
         i.steps.every(list => Array.isArray(list) && list.length > 0 && list.length <= 8 &&
           list.every(step => only(step, "title", "requirements", "constraints", "nonGoals", "criteria", "after"))));
       job.finished = undefined;
       return begin(job, "starting", () => start(job, i));
     }
-    check(op === "goal.submit" && only(i, "requestId", "project", "text", "routing", "version", "autoStart",
+    check(op === "goal.submit" && only(i, "requestId", "project", "text", "routing", "version", "autoStart", "homeUpdates",
       "query", "evidenceDigest", "memoryDigest") && project(i.project) && text(i.text, 3000) &&
       hash(i.routing) && uuid(i.version) && typeof i.autoStart === "boolean" &&
+      (i.homeUpdates === undefined || typeof i.homeUpdates === "boolean") &&
       (i.project ? hash(i.memoryDigest) : i.memoryDigest === undefined) &&
       (i.query === undefined ? i.evidenceDigest === undefined : text(i.query, 120) && hash(i.evidenceDigest)));
     const signature = digest(JSON.stringify(i));

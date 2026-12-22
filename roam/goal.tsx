@@ -20,9 +20,40 @@ type Props = {
 };
 
 const manualChoice = plugin(mmPlugin.name).pageSlot<boolean>("manual-review", { initial: false });
+const declinedUpdates = plugin(mmPlugin.name).pageSlot<boolean>("declined-updates", { initial: false });
 type EditedPlan = (PlanStep & { links: string; lines: string })[][];
 const edits = plugin(mmPlugin.name).pageSlot<EditedPlan | undefined>("plan-edits", { initial: undefined });
 type Preview = { text: string; recall: Recall };
+
+function HomeUpdates({
+	ja,
+	recipient,
+	checked,
+	disabled,
+	onChange,
+}: {
+	ja: boolean;
+	recipient: string;
+	checked: boolean;
+	disabled: boolean;
+	onChange: (value: boolean) => void;
+}) {
+	return (
+		<CheckRow
+			data={{ "data-mm-goal": "updates" }}
+			checked={checked}
+			disabled={disabled}
+			onChange={onChange}
+			label={ja ? "Studio の Home で自動報告" : "Home updates in Studio"}
+			description={
+				ja
+					? `Studio を開くと依頼の抜粋・目標・選択した根拠を ${recipient} に送ります。追加料金が発生する場合があります。`
+					: `Opening Studio can send the request excerpt, goal and selected evidence to ${recipient} for updates. Additional charges may apply.`
+			}
+		/>
+	);
+}
+
 export function Goal({ project, instance, call, ja, evidence, detach, onSubmitted, secondary }: Props) {
 	const [id, remember] = usePageSlot(activity);
 	const [result, update] = usePageSlot(state, instance + id);
@@ -31,11 +62,13 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 	const [answer, consume] = usePageSlot(handoff);
 	const [context, route] = useState<GoalContext>();
 	const [manual, setManual] = usePageSlot(manualChoice, JSON.stringify([instance, project]));
+	const [declined, decline] = usePageSlot(declinedUpdates, JSON.stringify([instance, project]));
 	const [preview, show] = useState<Preview>();
 	const [error, report] = useState("");
 
 	const busy = useRef(false);
 	const autoStart = !!context?.autoStart && !manual;
+	const homeUpdates = context?.autoFollow === true && !declined;
 	const waiting = !!id && (!result || result.phase === "planning" || result.phase === "starting");
 	const words = text.trim();
 	const issue = ja
@@ -90,6 +123,7 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 				project,
 				text: words,
 				autoStart,
+				homeUpdates,
 				routing: context.routing,
 				version: context.version,
 				...(recall && { memoryDigest: recall.memoryDigest }),
@@ -111,11 +145,16 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 				result={result}
 				ja={ja}
 				cancel={clear}
-				start={async (steps) => {
+				start={async (steps, updates) => {
 					if (busy.current) return;
 					busy.current = true;
 					try {
-						const receipt = call("goal.start", { requestId: id, ticket: result.ticket, steps });
+						const receipt = call("goal.start", {
+							requestId: id,
+							ticket: result.ticket,
+							steps,
+							homeUpdates: updates,
+						});
 						onSubmitted?.();
 						await receipt;
 						update({ phase: "starting" });
@@ -233,24 +272,34 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 					</Button>
 				</Stack>
 			)}
-			{context?.autoStart ? (
+			{context && !context.autoStart && (
+				<span>
+					{ja
+						? "ワークスペースの設定に従い、開始前に確認します。"
+						: "Workspace settings require review before launch."}
+				</span>
+			)}
+			{context && (context.autoStart || context.autoFollow) && (
 				<RowList>
-					<CheckRow
-						data={{ "data-mm-goal": "manual" }}
-						checked={manual}
-						disabled={!!id}
-						onChange={setManual}
-						label={ja ? "開始前に DAG を確認・編集する" : "Review and edit the DAG before starting"}
-					/>
+					{context.autoStart && (
+						<CheckRow
+							data={{ "data-mm-goal": "manual" }}
+							checked={manual}
+							disabled={!!id}
+							onChange={setManual}
+							label={ja ? "開始前に DAG を確認・編集する" : "Review and edit the DAG before starting"}
+						/>
+					)}
+					{context.autoFollow && (
+						<HomeUpdates
+							ja={ja}
+							recipient={context.home}
+							checked={homeUpdates}
+							disabled={!!id}
+							onChange={(enabled) => decline(!enabled)}
+						/>
+					)}
 				</RowList>
-			) : (
-				context && (
-					<span>
-						{ja
-							? "ワークスペースの設定に従い、開始前に確認します。"
-							: "Workspace settings require review before launch."}
-					</span>
-				)
 			)}
 			{error && <div role="alert">{error}</div>}
 			{error && (
@@ -308,10 +357,11 @@ function Review({
 }: {
 	result: Extract<Progress, { phase: "review" }>;
 	ja: boolean;
-	start: (steps: PlanStep[][]) => Promise<void>;
+	start: (steps: PlanStep[][], homeUpdates: boolean) => Promise<void>;
 	cancel: () => void;
 }) {
 	const [edited, change] = usePageSlot(edits, result.ticket);
+	const [declined, decline] = usePageSlot(declinedUpdates, result.ticket);
 	const plans =
 		edited ??
 		result.tasks.map((task) =>
@@ -410,6 +460,17 @@ function Review({
 						: "Check all fields, acceptance criteria and dependencies."}
 				</output>
 			)}
+			{result.updatesHome && (
+				<RowList>
+					<HomeUpdates
+						ja={ja}
+						recipient={result.updatesHome}
+						checked={!declined}
+						disabled={busy}
+						onChange={(enabled) => decline(!enabled)}
+					/>
+				</RowList>
+			)}
 			<span>{ja ? "実行には利用料が発生する場合があります。" : "Execution may incur model charges."}</span>
 			<Stack direction="row" gap="small">
 				<Button
@@ -417,7 +478,7 @@ function Review({
 					disabled={busy || !valid}
 					onClick={() => {
 						setBusy(true);
-						void start(steps);
+						void start(steps, !!result.updatesHome && !declined);
 					}}
 				>
 					{ja ? "実行を開始" : "Start execution"}

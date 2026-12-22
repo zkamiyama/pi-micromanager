@@ -45,6 +45,7 @@ it("opens a goal over chat, keeps the draft on Back, and sends the chosen answer
 												routing: "r",
 												version: "v",
 												autoStart: true,
+												autoFollow: true,
 												home: "Luna",
 												planner: "Sol",
 											});
@@ -97,6 +98,8 @@ it("opens a goal over chat, keeps the draft on Back, and sends the chosen answer
 		);
 		await user.click(await screen.findByRole("button", { name: "New goal" }));
 		await user.type(await screen.findByRole("textbox"), "Fix increment");
+		await screen.findByText(/Luna for updates.*Additional charges/);
+		await user.click(screen.getByText("Home updates in Studio"));
 		assert.equal(page.history.url, chat);
 		page.back();
 		await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
@@ -121,6 +124,7 @@ it("opens a goal over chat, keeps the draft on Back, and sends the chosen answer
 			routing: "r",
 			version: "v",
 			autoStart: true,
+			homeUpdates: false,
 		});
 		await user.click(screen.getByRole("button", { name: "Open DAG" }));
 		await waitFor(() => assert.notEqual(page.history.url, chat));

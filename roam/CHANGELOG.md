@@ -2,12 +2,15 @@
 
 ### Added
 
+- Follow public text as it streams into the DAG, including timestamped tool activity. The selected step shares the same live feed.
 - Open a goal sheet directly over Coding using the branching arrow beside Send or below an answer.
 - Select a DAG step to see activity, changed filenames and QC history. Guide a running agent now or on its next turn, or stop the selected run.
 - Request an investigation at QC, cancel a pending hold and review findings before deciding how to continue.
 
 ### Changed
 
+- Read the DAG left to right on desktop and top to bottom on narrow screens. Compact cards show requirements, attempts and QC rounds. QC counts exclude investigation steps.
+- New goals inherit Studio's Home update preference. You can opt out before submission or when reviewing a plan.
 - Overview, model settings and Home memory use Roam lists, pickers and sheets. The DAG opens beside step details on desktop and behind a sheet on phones.
 
 ## [1.2.1]

@@ -1,4 +1,4 @@
-// A single owner-only remote. The tab never receives the Studio URL or its bearer.
+// The tab never receives the Studio URL or its bearer.
 import { lit, method, obj, Server, type Static, union } from "@earendil-works/pi-roam/v1";
 import { mmPlugin } from "./plugin.ts";
 import { Command, Outcome, Snapshot } from "./wire.ts";
@@ -15,7 +15,7 @@ export type Feed = Static<typeof Feed>;
 export const Dashboard = mmPlugin.remote(
 	"dashboard",
 	{
-		version: 3,
+		version: 4,
 		params: {},
 		hostAddress: () => Server(),
 		admission: obj({}),

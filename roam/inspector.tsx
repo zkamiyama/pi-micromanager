@@ -18,7 +18,9 @@ import {
 	useNarrowViewport,
 	usePageSlot,
 } from "@earendil-works/pi-roam/v1/web";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Row } from "./activity.ts";
+import { CardLog } from "./card-log.tsx";
 import styles from "./inspector.module.css";
 import { messages } from "./messages.ts";
 import type { NodeAction, NodeInfo, NodeReceipt, NodeRequest, NodeRun, NodeScope } from "./node-api.ts";
@@ -26,7 +28,14 @@ import { mmPlugin } from "./plugin.ts";
 import type { Flow, Step } from "./wire.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
 
-type Props = { step: Step; flow: Flow; instance: string; call: WorkspaceCall | undefined; close: () => void };
+type Props = {
+	activity?: Row[] | undefined;
+	step: Step;
+	flow: Flow;
+	instance: string;
+	call: WorkspaceCall | undefined;
+	close: () => void;
+};
 type Intent = NodeAction["action"];
 const web = plugin(mmPlugin.name);
 type Draft = { text: string; target: string; mode: "steer" | "followUp" };
@@ -86,7 +95,7 @@ export function Inspector(props: Props) {
 	);
 }
 
-function Details({ step, flow, instance, call }: Props) {
+function Details({ step, flow, instance, call, activity }: Props) {
 	const { t } = useMessages(messages);
 	const ja = t("locale") === "ja";
 	const { id: workflowId, project, revision, generation } = flow;
@@ -151,6 +160,7 @@ function Details({ step, flow, instance, call }: Props) {
 			) : null}
 			{call && scope && (
 				<Controls
+					activity={activity}
 					id={key}
 					step={step}
 					info={info}
@@ -253,6 +263,7 @@ function Event({ entry }: { entry: NodeInfo["activity"][number] }) {
 }
 
 function Controls({
+	activity,
 	step,
 	info,
 	editor,
@@ -264,6 +275,7 @@ function Controls({
 }: {
 	step: Step;
 	info: NodeInfo | undefined;
+	activity: Row[] | undefined;
 	editor: NodeInfo | undefined;
 	scope: NodeScope;
 	id: string;
@@ -460,7 +472,15 @@ function Controls({
 			)}
 			{run?.target && editor && (
 				<>
-					{info && <Live run={run} info={info} ja={ja} sent={receipt?.sent} />}
+					{info && (
+						<Live
+							row={activity?.find((r) => r.runId === run.runId)}
+							run={run}
+							info={info}
+							ja={ja}
+							sent={receipt?.sent}
+						/>
+					)}
 					{(editor.actions.includes("steer") || editor.actions.includes("followUp")) && (
 						<div className={styles.composer}>
 							<TextArea
@@ -641,26 +661,56 @@ function Controls({
 	);
 }
 
-function Live({ run, info, ja, sent }: { run: NodeRun; info: NodeInfo; ja: boolean; sent: Draft | undefined }) {
+function Live({
+	row,
+	run,
+	info,
+	ja,
+	sent,
+}: {
+	row: Row | undefined;
+	run: NodeRun;
+	info: NodeInfo;
+	ja: boolean;
+	sent: Draft | undefined;
+}) {
 	const { t } = useMessages(messages);
-	const events = info.activity
-		.filter(
-			(entry) =>
-				entry.runId === run.runId && entry.text !== "Assistant message committed" && entry.kind !== "agent_started",
-		)
-		.slice(-3);
+	const feed = useRef<HTMLDivElement>(null);
+	const pinned = useRef(true);
+	useLayoutEffect(() => {
+		const el = feed.current;
+		if (row && el && pinned.current) el.scrollTop = el.scrollHeight;
+	}, [row]);
+	const events = row
+		? []
+		: info.activity
+				.filter(
+					(entry) =>
+						entry.runId === run.runId &&
+						entry.text !== "Assistant message committed" &&
+						entry.kind !== "agent_started",
+				)
+				.slice(-3);
 	return (
-		<div className={styles.chat}>
+		<div className={styles.chat} data-mm-stream={row?.runId}>
 			<div className={styles.label}>
 				<SmartToyIcon />
 				{t("status", run.seat)} · {run.model}
 			</div>
 			<div className={styles.muted}>{run.runId}</div>
-			{events.length > 0 || sent?.target === run.target ? (
-				<div className={styles.feed}>
+			{row || events.length > 0 || sent?.target === run.target ? (
+				<div
+					ref={feed}
+					className={styles.feed}
+					onScroll={(e) => {
+						const el = e.currentTarget;
+						pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 8;
+					}}
+				>
 					{sent && sent.target === run.target && (
 						<Event entry={{ kind: sent.mode, text: sent.text, runId: run.runId }} />
 					)}
+					{row && <CardLog row={row} expanded />}
 					{events.map((entry, i) => (
 						<Event key={String(i) + entry.kind} entry={entry} />
 					))}

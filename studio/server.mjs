@@ -40,6 +40,7 @@ export async function openStudio(config, port = 0, { roam = false } = {}) {
   const multi = !!config.projects;
   const demo = !config.project && !multi;
   const notify = () => {
+    bridge?.changed();
     for (const socket of peers)
       if (socket.readyState === 1 && socket.bufferedAmount < 4096)
         socket.send("refresh");

@@ -1,24 +1,23 @@
 // Exercise the built plugin with Roam's actual owner admission and an isolated device home.
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { once } from "node:events";
 import { chmod, mkdir } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
-import { it } from "node:test";
+import { it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { checkValue, BACKGROUND_CONTEXT as context, type PiRoamPrincipal, until } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { ids, owner, person, refused, testPlugin, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
+import { Activity, type Batch } from "../activity.ts";
 import { Dashboard } from "../contract.ts";
 import { Command, Snapshot } from "../wire.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+const graph = { instance: "live", project: "website", workflowId: "fix", revision: 3, generation: 1 };
 const command: Command = {
-	instance: "live",
-	project: "website",
-	workflowId: "fix",
-	revision: 3,
-	generation: 1,
+	...graph,
 	action: "pause",
 };
 const work = { instance: "live", op: "knowledge.list", payload: '{"project":"website"}' } as const;
@@ -42,6 +41,24 @@ const snapshot: Snapshot = {
 		},
 	],
 };
+
+async function listen(t: TestContext, studio: Server, home: string) {
+	const dir = join(home, ".config", "pi-micromanager");
+	const file = join(dir, "roam.sock");
+	await mkdir(dir, { recursive: true, mode: 0o700 });
+	try {
+		studio.listen(file);
+		await once(studio, "listening");
+	} catch (error) {
+		if (!process.env.CI && (error as NodeJS.ErrnoException).code === "EPERM") {
+			t.skip("Local environment blocks Unix sockets; CI requires this round trip.");
+			return false;
+		}
+		throw error;
+	}
+	await chmod(file, 0o600);
+	return true;
+}
 
 it("accepts only the versioned projection and the four bounded operations", () => {
 	assert.equal(checkValue(Snapshot, snapshot), undefined);
@@ -75,6 +92,19 @@ it("refuses other people, agents and server calls, withdraws revoked access and 
 		await refused(hold(guest));
 		await refused(hold({ kind: "worker", session: ids.session("review") }));
 		await refused(hold({ kind: "server" }));
+		const activity = (principal: PiRoamPrincipal) =>
+			host.root(
+				async (ctx) => {
+					const ref = await ctx.get(Activity, graph);
+					assert.equal(ref.latest.value, null);
+				},
+				context,
+				{ principal },
+			);
+		await refused(activity(guest));
+		await refused(activity({ kind: "worker", session: ids.session("review") }));
+		await refused(activity({ kind: "server" }));
+		await activity(await owner(app, context));
 		await hold(await owner(app, context));
 		const store = await thingsStore(host, context);
 		await store.setOwner({ person: guest.person, owner: true }, context);
@@ -89,6 +119,7 @@ it("refuses other people, agents and server calls, withdraws revoked access and 
 			{ principal: guest },
 		);
 		await refused(hold(guest));
+		await refused(activity(guest));
 		assert.deepEqual(app.errors, []);
 	} finally {
 		await app.close(context);
@@ -118,18 +149,7 @@ it("reads privately, pins the instance, refreshes after one command and never re
 	});
 	try {
 		const home = (await app.host.registry(ServerRuntime, context)).value.home;
-		const dir = join(home, ".config", "pi-micromanager");
-		const file = join(dir, "roam.sock");
-		await mkdir(dir, { recursive: true, mode: 0o700 });
-		try {
-			studio.listen(file);
-			await once(studio, "listening");
-		} catch (error) {
-			if (!process.env.CI && (error as NodeJS.ErrnoException).code === "EPERM")
-				return t.skip("Local environment blocks Unix sockets; CI requires this round trip.");
-			throw error;
-		}
-		await chmod(file, 0o600);
+		if (!(await listen(t, studio, home))) return;
 		await app.host.root(
 			async (ctx) => {
 				const ref = await ctx.get(Dashboard, {});
@@ -150,6 +170,85 @@ it("reads privately, pins the instance, refreshes after one command and never re
 		);
 		assert.deepEqual(app.errors, []);
 	} finally {
+		if (studio.listening) await new Promise<void>((resolve) => studio.close(() => resolve()));
+		await app.close(context);
+	}
+});
+
+it("publishes whole activity frames, withdraws malformed data and closes an idle hold", async (t) => {
+	const app = await testPlugin(root, { kind: "server" }, context);
+	const batch: Batch = {
+		rows: [
+			{
+				taskId: "step-1",
+				runId: "impl-1",
+				seat: "implementer",
+				model: "local/model",
+				live: true,
+				entries: [{ kind: "message_delta", text: "請求書を確認", at: 1234 }],
+			},
+		],
+	};
+	const frame = Buffer.from(`${JSON.stringify(batch)}\n`);
+	const split = frame.indexOf("請") + 1;
+	assert.ok(split > 0);
+	const streams: ServerResponse[] = [];
+	const scopes: unknown[] = [];
+	const studio = createServer(async (req, res) => {
+		assert.equal(req.method, "POST");
+		assert.equal(req.url, "/v1/activity");
+		assert.equal(req.headers.authorization, undefined);
+		assert.equal(req.headers["content-type"], "application/json");
+		let body = "";
+		for await (const chunk of req) body += chunk;
+		scopes.push(JSON.parse(body));
+		streams.push(res);
+		res.setHeader("content-type", "application/x-ndjson");
+		// One complete batch, a heartbeat, and a partial UTF-8 character.
+		res.write(Buffer.concat([Buffer.from('{"rows":[]}\n\n'), frame.subarray(0, split)]));
+	});
+	try {
+		const home = (await app.host.registry(ServerRuntime, context)).value.home;
+		if (!(await listen(t, studio, home))) return;
+		const extra = JSON.stringify({ rows: [{ ...batch.rows[0], sessionId: "private" }] });
+		const principal = await owner(app, context);
+		for (const [index, invalid] of [extra, "{broken", null].entries()) {
+			const params = { ...graph, revision: graph.revision + index, generation: index === 2 ? -1 : graph.generation };
+			let closed: Promise<unknown> | undefined;
+			await app.host.root(
+				async (ctx) => {
+					const ref = await ctx.get(Activity, params);
+					await until(ref.latest, (v) => v !== null, within("first batch", ctx));
+					assert.deepEqual(ref.latest.value, { rows: [] });
+					assert.deepEqual(scopes[index], {
+						...params,
+						generation: params.generation === -1 ? null : params.generation,
+					});
+					const stream = streams[index];
+					closed = once(stream, "close", { signal: t.signal });
+					stream.write(frame.subarray(split));
+					await until(ref.latest, (v) => !!v?.rows.length, within("whole UTF-8 frame", ctx));
+					assert.deepEqual(ref.latest.value, batch);
+					if (invalid !== null) {
+						// A valid trailing frame cannot recover the now untrusted stream.
+						stream.write(`${invalid}\n{"rows":[]}\n`);
+						const next = await until(
+							ref.latest,
+							(v) => !v?.rows.length,
+							within("withdraw invalid activity", ctx),
+						);
+						assert.equal(next, null);
+					}
+				},
+				context,
+				{ principal },
+			);
+			await closed;
+		}
+		assert.equal(streams.length, 3);
+		assert.deepEqual(app.errors, []);
+	} finally {
+		studio.closeAllConnections();
 		if (studio.listening) await new Promise<void>((resolve) => studio.close(() => resolve()));
 		await app.close(context);
 	}

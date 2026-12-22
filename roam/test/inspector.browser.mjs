@@ -2,14 +2,14 @@
 // Only model responses are scripted. Requires Linux with Bubblewrap.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { BACKGROUND_CONTEXT as context, LocaleChoice } from "@earendil-works/pi-roam/v1";
 import { DESKTOP, openPage, owner, PHONE } from "@earendil-works/pi-roam/v1/testing";
@@ -61,6 +61,8 @@ test("An owner opens the goal sheet over Coding, follows the graph and steers th
 		filter: (p) => basename(p) !== "node_modules",
 	});
 	execFileSync("git", ["init", "-q", "-b", "main", project]);
+	await writeFile(join(project, "invoice.txt"), "2026-12-23, A-101, 3500\n");
+	execFileSync("git", ["-C", project, "add", "invoice.txt"]);
 	execFileSync("git", [
 		"-C",
 		project,
@@ -80,13 +82,16 @@ test("An owner opens the goal sheet over Coding, follows the graph and steers th
 		principal: page.as,
 	});
 	const models = createModels(),
-		faux = fauxProvider({ tokensPerSecond: 100000 });
+		faux = fauxProvider({ tokensPerSecond: 3, tokenSize: { min: 1, max: 1 } });
 	models.setProvider(faux.provider);
 	let transcript = "";
+	const progress =
+		"請求書の日付と金額を読み取りました。通貨の表記をそろえ、PDF と印刷プレビューで同じ形式になるか、空欄を含むデータで確かめています。";
 	faux.setResponses([
+		fauxAssistantMessage([fauxToolCall("read", { path: "invoice.txt" })], { stopReason: "toolUse" }),
 		async () => {
 			await first.promise;
-			return fauxAssistantMessage("請求書の入力形式を確認しています。");
+			return fauxAssistantMessage(progress);
 		},
 		async ({ messages }) => {
 			transcript = JSON.stringify(messages.filter((m) => m.role === "user"));
@@ -162,24 +167,46 @@ test("An owner opens the goal sheet over Coding, follows the graph and steers th
 		await click("[data-mm-action=approve]");
 		await click("[data-things-confirm-go]");
 		await has('[data-mm-step="step-1"][data-status=running]');
+		const card = '[data-mm-step="step-1"] ';
+		const delta = `${card}[data-mm-event=message_delta] bdi`;
+		await has(`${card}[data-mm-event=tool_finished]`);
+		first.resolve();
+		await has(delta);
+		const early = await b.evaluate(`document.querySelector('${delta}').textContent`);
+		assert.ok(early.length > 0 && progress.startsWith(early) && early !== progress);
+		await b.wait(`document.querySelector('${delta}')?.textContent.length>=${Math.max(24, early.length + 1)}`);
+		const later = await b.evaluate(`document.querySelector('${delta}').textContent`);
+		assert.ok(later.length > early.length && progress.startsWith(later));
+		assert.equal(
+			await b.evaluate('document.querySelectorAll("[data-mm-step] [data-mm-event=message_delta]").length'),
+			1,
+		);
+		await capture("live-desktop");
+		const direction = () => b.evaluate("getComputedStyle(document.querySelector('[data-mm-board]')).flexDirection");
+		assert.equal(await direction(), "row");
 		await click('[data-mm-step="step-1"] button');
 		await has("[data-mm-node=message]");
 		await b.type("[data-mm-node=message]", instruction);
-		await capture("roam-node");
+		await has("[data-mm-node=details] [data-mm-stream]");
+		await capture("live-inspector");
 		await click("[data-mm-node=send]");
 		await has("[data-mm-node-receipt=accepted]");
-		first.resolve();
 		for (let i = 0; i < 150 && !transcript; i++) await delay(100);
 		assert.equal(transcript.split(instruction).length, 2);
 		await click("[data-mm-node=close]");
-		await capture("roam-graph");
+		await b.wait(
+			`document.querySelector('${card}[data-mm-event=message_completed] bdi')?.textContent===${JSON.stringify(progress)}`,
+		);
+		assert.ok(!(await b.evaluate(`document.querySelector('${delta}')!==null`)));
+		await capture("live-completed");
 		await b.size(PHONE);
-		await capture("roam-graph-phone");
+		await capture("live-phone");
+		assert.equal(await direction(), "column");
 		await click('[data-mm-step="step-1"] button');
 		await has("[role=dialog] [data-mm-node=message]");
 		await click("[data-mm-node=followUp]");
 		await b.type("[data-mm-node=message]", "郵便番号の先頭の 0 を保持してください。");
-		await capture("roam-node-phone");
+		await capture("live-panel-phone");
 		await click("[data-mm-node=abort]");
 		await has("[data-things-confirm-go]");
 		await capture("roam-abort-phone");

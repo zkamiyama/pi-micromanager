@@ -2,11 +2,35 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { defineFacet } from "@earendil-works/pi-roam/v1";
 import { admitOwner, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
-import { send, snapshot, work } from "./bridge.ts";
+import { Activity, type Batch } from "./activity.ts";
+import { send, snapshot, watchActivity, work } from "./bridge.ts";
 import { Dashboard, type Feed } from "./contract.ts";
 import type { Outcome } from "./wire.ts";
 
 export default defineFacet((host) => {
+	host.serve(
+		Activity,
+		(params, _principal, _admitted, self) => {
+			const home = self.registry(ServerRuntime).value.home;
+			const latest = self.writable<Batch | null>(null);
+			self.onLive(async ({ abortSignal: signal }) => {
+				if (!signal) return;
+				const scope = { ...params, generation: params.generation === -1 ? null : params.generation };
+				while (!signal.aborted) {
+					try {
+						await watchActivity(home, scope, signal, (batch) => latest.set(batch));
+					} catch {
+						/* Lost, stale or malformed streams all withdraw the preview. */
+					}
+					if (signal.aborted) return;
+					latest.set(null);
+					await delay(1200, undefined, { signal }).catch(() => {});
+				}
+			});
+			return { latest: self.derive([latest], ([value]) => value) };
+		},
+		{ admit: admitOwner, untraced: true },
+	);
 	host.serve(
 		Dashboard,
 		(_params, _principal, _admitted, self) => {

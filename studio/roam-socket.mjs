@@ -18,14 +18,65 @@ function send(res, status, data = {}) {
   res.end(JSON.stringify(data));
 }
 
-async function serve(req, res, dashboard, owner) {
+// One selected DAG per owner hold. Studio already signals every agent event.
+// Coalesce bursts and read only public activity, never the event payload.
+async function stream(res, scope, read, owner, listeners, stopped) {
+  let timer, last, dirty = false, resume;
+  const wake = () => {
+    if (dirty) return;
+    dirty = true;
+    if (resume) {
+      clearTimeout(timer);
+      timer = setTimeout(resume, 220);
+    }
+  };
+  const stop = () => resume?.();
+  listeners.add(wake);
+  res.once("close", stop);
+  stopped.addEventListener("abort", stop);
+  try {
+    while (!res.destroyed && !stopped.aborted) {
+      dirty = false;
+      owner.assertHeld();
+      const data = JSON.stringify(await read(scope));
+      if (res.destroyed || stopped.aborted) break;
+      if (Buffer.byteLength(data) > 128 * 1024) throw Error("Activity too large");
+      if (!res.headersSent) res.writeHead(200, {
+        "content-type": "application/x-ndjson", "cache-control": "no-store", connection: "close",
+      });
+      // A blank line is a heartbeat. A slow reader reconnects to the latest
+      // projection instead of building up a queue of obsolete text fragments.
+      if (res.writableNeedDrain) break;
+      res.write((data === last ? "" : data) + "\n");
+      last = data;
+      await new Promise(resolve => {
+        resume = resolve;
+        timer = setTimeout(resolve, dirty ? 220 : 3000);
+      });
+      clearTimeout(timer);
+      resume = undefined;
+    }
+  } finally {
+    clearTimeout(timer);
+    res.off("close", stop);
+    stopped.removeEventListener("abort", stop);
+    listeners.delete(wake);
+    if (!res.writableEnded && !res.destroyed) {
+      if (res.headersSent) res.end();
+      else send(res, 409);
+    }
+  }
+}
+
+async function serve(req, res, dashboard, owner, listeners, stopped) {
   owner.assertHeld();
   if (!dashboard) return send(res, 503);
   if (req.method === "GET" && req.url === "/v1/snapshot")
     return send(res, 200, await dashboard.snapshot());
   const work = req.url === "/v1/workspace" && dashboard.owner;
+  const activity = req.url === "/v1/activity";
   const limit = work ? 196608 : 8192;
-  if (req.method !== "POST" || (!work && req.url !== "/v1/command"))
+  if (req.method !== "POST" || (!work && !activity && req.url !== "/v1/command"))
     return send(res, 404);
   if (req.headers["content-type"]?.split(";")[0].trim() !== "application/json")
     return send(res, 415);
@@ -44,6 +95,7 @@ async function serve(req, res, dashboard, owner) {
     return send(res, 400);
   }
   owner.assertHeld();
+  if (activity) return stream(res, command, dashboard.activity(), owner, listeners, stopped);
   if (work) return send(res, 200, await work.request(command));
   return send(res, 200, { outcome: await dashboard.command(command) });
 }
@@ -61,9 +113,11 @@ export async function reserveRoam() {
     throw Error("Roam requires a private or read-only parent configuration directory");
   const owner = await acquireStateOwner(dir);
   let dashboard;
+  const listeners = new Set();
+  const stopped = new AbortController();
   const pending = new Set();
   const server = createServer({ requestTimeout: 10000, headersTimeout: 5000 }, (req, res) => {
-    const job = serve(req, res, dashboard, owner)
+    const job = serve(req, res, dashboard, owner, listeners, stopped.signal)
       .catch(() => { if (!res.headersSent) send(res, 503); })
       .finally(() => pending.delete(job));
     pending.add(job);
@@ -72,6 +126,7 @@ export async function reserveRoam() {
   async function close() {
     const ownerOps = dashboard?.owner;
     dashboard = undefined;
+    stopped.abort();
     if (server.listening) await new Promise((done) => server.close(done));
     // A disconnect does not cancel a command already admitted to the host.
     await Promise.allSettled(pending);
@@ -98,6 +153,9 @@ export async function reserveRoam() {
     await once(server, "listening");
     chmodSync(socket, 0o600);
     return {
+      changed() {
+        for (const wake of listeners) wake();
+      },
       attach(engine, mode, notify) {
         dashboard = roamDashboard(engine, mode, notify);
       },

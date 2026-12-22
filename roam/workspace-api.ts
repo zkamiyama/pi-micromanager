@@ -9,6 +9,7 @@ export interface GoalContext {
 	routing: string;
 	version: string;
 	autoStart: boolean;
+	autoFollow: boolean;
 	home: string;
 	planner: string;
 	canCreate: boolean;
@@ -26,7 +27,7 @@ export type Destination = { project: string; workflowId: string; started: boolea
 export type Progress =
 	| { phase: "planning" | "starting" | "unknown" | "failed" }
 	| { phase: "answer"; message: string }
-	| { phase: "review"; ticket: string; tasks: Task[]; message: string }
+	| { phase: "review"; ticket: string; tasks: Task[]; message: string; updatesHome?: string }
 	| { phase: "complete"; results: Destination[] };
 export interface GoalInput {
 	project: string;
@@ -35,6 +36,7 @@ export interface GoalInput {
 	routing: string;
 	version: string;
 	autoStart: boolean;
+	homeUpdates: boolean;
 	memoryDigest?: string;
 	query?: string;
 	evidenceDigest?: string;
@@ -43,7 +45,7 @@ interface GoalsApi {
 	"goal.context": [{ project: string }, GoalContext];
 	"goal.submit": [GoalInput, Progress];
 	"goal.status": [{ requestId: string }, Progress];
-	"goal.start": [{ requestId: string; ticket: string; steps: PlanStep[][] }, Progress];
+	"goal.start": [{ requestId: string; ticket: string; steps: PlanStep[][]; homeUpdates: boolean }, Progress];
 }
 export type WorkspaceApi = GoalsApi & KnowledgeApi & RolesApi & DagApi & NodeApi;
 export type WorkspaceCall = <K extends keyof WorkspaceApi>(

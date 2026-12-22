@@ -91,6 +91,9 @@ test("Workspace uses Home receipts, enforces generations and rejects cross-proje
     assert.equal(f.canPause, true);
     assert.equal(f.canResume, false);
     assert.equal(f.approvals[0].action, "git.commit");
+    assert.equal(f.steps[0].brief, "Read local files");
+    assert.equal(f.steps[0].active, 0);
+    assert.equal(f.steps[0].qcBudget, 3);
     assert.match(f.steps[0].description, /No releases\nReads files\nPreserves bytes/);
     assert.doesNotMatch(JSON.stringify(first), /Never expose|summary|diagnostics|history|faux|sqlite/);
     const decline = command(first, "decline");

@@ -1,6 +1,7 @@
 // Owner dashboard for one running Studio. Reuse the Studio read models and
 // commands. No raw control-plane request or stored history crosses this boundary.
 import { ownerOperations } from "./roam-workspace.mjs";
+import { activityReader } from "./roam-activity.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { publicText } from "../dist/automation/public-evidence.js";
 import { managedBranch } from "../dist/core/identifiers.js";
@@ -54,7 +55,7 @@ function projectFlow(instance, project, data, workspace, questions) {
   const { archived, pausedTasks, active } = workflowActivity(data);
   const { qc } = overviewRows([{ id: project, tasks: [data] }], { project });
   const current = new Map(qc.map((q) => [q.taskId, q.verdict]));
-  const seats = new Map(active.map((r) => [r.taskId, r.seat]));
+  const live = Map.groupBy(active, (r) => r.taskId);
   const configured = version(generation) && typeof enabled === "boolean";
   const controls = configured && !starting && !declinedStep;
   const posts = data.home?.posts ?? [];
@@ -69,8 +70,11 @@ function projectFlow(instance, project, data, workspace, questions) {
     approvals: [],
   };
   const hidden = new Set();
-  for (const [id, task] of Object.entries(workflow.tasks)) {
+  const order = new Set([...definition.tasks.map(t => t.id), ...Object.keys(workflow.tasks)]);
+  for (const id of order) {
     if (archived.has(id)) continue;
+    const task = workflow.tasks[id];
+    if (!task) continue;
     const { spec, lastQc } = task;
     const approach = posts.find((p) => p.approval && p.taskId === id)?.approach;
     const description = [approach, spec.description, ...(spec.acceptanceCriteria ?? [])]
@@ -78,8 +82,15 @@ function projectFlow(instance, project, data, workspace, questions) {
     const title = publicText(spec.title);
     if (description.includes(withheld) || title === withheld) hidden.add(id);
     const verdict = current.get(id);
+    const runs = live.get(id) ?? [];
+    const lines = spec.description?.split("\n") ?? [];
+    // Studio plans prefix each step with the shared goal and the title.
+    // Keep the full decision text above and pick a distinct requirement for the card.
+    const brief = lines[1] === spec.title && lines[2] ? lines[2] : spec.acceptanceCriteria?.[0] || lines[0];
     flow.steps.push({
-      id, title, role: seats.get(id) ?? spec.role,
+      id, title, role: runs[0]?.seat ?? spec.role, active: runs.length,
+      ...(brief && !hidden.has(id) && brief !== title && { brief: publicText(brief, 240) }),
+      ...(current.has(id) ? { qcBudget: task.qcBudget ?? definition.maxQcRounds } : { qcEligible: false }),
       status: pausedTasks.get(id) ?? task.status,
       dependsOn: spec.dependsOn.map((d) => d.taskId),
       attempts: task.attempts, qcRounds: task.qcRounds,
@@ -196,5 +207,6 @@ export function roamDashboard(engine, mode, notify) {
     return "ok";
   }
   const owner = workspace ? ownerOperations(engine, instance, notify) : undefined;
-  return { snapshot: async () => (await read()).snapshot, command, owner };
+  return { snapshot: async () => (await read()).snapshot, command, owner,
+    activity: () => activityReader(engine, mode, instance) };
 }

@@ -125,7 +125,7 @@ test("Roam dispatches through Home once, recovers a lost receipt after restart a
   for (const [op, payload, instance] of [
     ["pi.auth", {}], ["launch", {}], ["goal.submit", { ...input, follow: true }],
     ["goal.submit", { ...input, memoryDigest: undefined }], ["goal.submit", input, "old"],
-    ["goal.submit", { ...input, query: "private" }],
+    ["goal.submit", { ...input, query: "private" }], ["goal.submit", { ...input, homeUpdates: "yes" }],
   ]) assert.equal((await host.rpc(op, payload, instance)).ok, false);
   assert.equal(calls.length, 0);
   const send = () => host.call("goal.submit", input);
@@ -146,6 +146,71 @@ test("Roam dispatches through Home once, recovers a lost receipt after restart a
   assert.deepEqual(await status(), received);
   assert.equal(calls.length,1);
   assert.equal((await host.dashboard.snapshot()).flows.length,1);
+});
+
+test("Only explicitly selected Home updates make a Studio explanation eligible, with Git approval still pending", async t => {
+  const { open, calls } = await fixture(t);
+  const host = await open();
+  t.after(() => host.close());
+  const { call, goal, engine, drain, rpc } = host;
+  const context = await call("goal.context", { project: "alpha" });
+  assert.equal(context.autoFollow, true);
+  for (const [autoStart, selected, reviewed, expected] of [
+    [true, undefined, undefined, false], // older client
+    [true, false, undefined, false],
+    [true, true, undefined, true],
+    [false, true, true, true],
+    [false, true, false, false],
+    [false, true, undefined, false],
+    [false, false, false, false],
+  ]) {
+    const input = { ...await goal(), autoStart, homeUpdates: selected };
+    const { requestId } = input;
+    await call("goal.submit", input);
+    await drain();
+    if (!autoStart) {
+      const review = await call("goal.status", { requestId });
+      assert.equal(review.phase, "review");
+      assert.equal(review.updatesHome, selected ? context.home : undefined);
+      const start = { requestId, ticket: review.ticket, steps: [review.tasks[0].steps] };
+      if (!selected) assert.equal((await rpc("goal.start", { ...start, homeUpdates: true })).ok, false);
+      await call("goal.start", { ...start, homeUpdates: reviewed });
+      await drain();
+    }
+    const result = await call("goal.status", { requestId });
+    assert.equal(result.phase, "complete");
+    const { projects } = await engine.execute("overview", { activity: {} });
+    const task = projects[0].tasks.find(t => t.workflow.definition.id === result.results[0].workflowId);
+    const approval = task.home.posts.find(p => p.kind === "permission");
+    assert.equal(approval.approval.action, "git.commit");
+    assert.equal(approval.automatic, expected);
+    assert.equal(task.workflow.tasks["step-1"].attempts, 0);
+  }
+  assert.equal(calls.length, 7); // Roam never requests a Studio explanation on its own.
+});
+
+test("Home update consent must remain current through a reviewed launch", async t => {
+  const { open, calls } = await fixture(t);
+  const host = await open();
+  t.after(() => host.close());
+  const { call, goal, engine, dashboard, drain } = host;
+  const input = { ...await goal(), autoStart: false, homeUpdates: true };
+  const { requestId, version } = input;
+  await call("goal.submit", input);
+  await drain();
+  const review = await call("goal.status", { requestId });
+  const pref = await engine.execute("launch.preferences", { version, autoStart: true, autoFollow: false });
+  assert.equal((await call("goal.context", { project: "alpha" })).autoFollow, false);
+  const forced = { ...await goal(), homeUpdates: true };
+  await call("goal.submit", forced);
+  await drain();
+  assert.equal((await call("goal.status", { requestId: forced.requestId })).phase, "failed");
+  await engine.execute("launch.preferences", { ...pref, autoFollow: true });
+  await call("goal.start", { requestId, ticket: review.ticket, steps: [[step]], homeUpdates: true });
+  await drain();
+  assert.equal((await call("goal.status", { requestId })).phase, "failed");
+  assert.equal(calls.length, 1);
+  assert.equal((await dashboard.snapshot()).flows.length, 0);
 });
 
 test("Manual Home consent survives in Roam, edits use a single ticket and never bypass Git approval", async t => {
