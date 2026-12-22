@@ -107,59 +107,63 @@ it("uses the original chat form to answer just the selected Inbox question throu
 	const forbidden = async (): Promise<never> => {
 		throw Error("Unexpected native action");
 	};
-	const page = await pageStandIns(
-		{
-			as: viewer,
-			builtIns: ["things", "transcript", "mentions", "preferences"],
-			facets: [{ name: "micromanager.studio", facet: web }],
-			serve: [
-				{
-					serve: (host) => {
-						host.serve(
-							Dashboard,
-							(_p, _o, _a, self) => ({
-								feed: projection.watch(self),
-								send: forbidden,
-								work: async ({ op, payload }) => {
-									if (op === "home.cards") {
-										assert.deepEqual(JSON.parse(payload), { project, workflowId });
-										return { ok: true as const, value: JSON.stringify(frame) };
-									}
-									assert.equal(op, "home.reply");
-									replies.push(JSON.parse(payload));
-									frame.cards.shift();
-									return { ok: true as const, value: JSON.stringify({ status: "accepted" }) };
-								},
-							}),
-							{ admit: () => constant(allow({})) },
-						);
-						host.serve(
-							Request,
-							() => ({ read: async () => view, answer: forbidden, decline: forbidden, withdraw: forbidden }),
-							{ admit: () => constant(allow({ granted: ["view", "respond", "ask"] })) },
-						);
-						host.serve(
-							RequestInbox,
-							(_params, _principal, _admitted, self) => ({
-								revision: revision.watch(self),
-								count: async () => 1,
-								page: forbidden,
-								actionablePage: forbidden,
-							}),
-							{ admit: () => constant(allow({})) },
-						);
+	const open = (storage: Record<string, string> = {}) =>
+		pageStandIns(
+			{
+				storage,
+				as: viewer,
+				builtIns: ["things", "transcript", "mentions", "preferences"],
+				facets: [{ name: "micromanager.studio", facet: web }],
+				serve: [
+					{
+						serve: (host) => {
+							host.serve(
+								Dashboard,
+								(_p, _o, _a, self) => ({
+									feed: projection.watch(self),
+									send: forbidden,
+									work: async ({ op, payload }) => {
+										if (op === "home.cards") {
+											assert.deepEqual(JSON.parse(payload), { project, workflowId });
+											return { ok: true as const, value: JSON.stringify(frame) };
+										}
+										assert.equal(op, "home.reply");
+										assert.ok(!JSON.stringify(window.localStorage).includes("Tokyo"));
+										replies.push(JSON.parse(payload));
+										frame.cards.shift();
+										return { ok: true as const, value: JSON.stringify({ status: "accepted" }) };
+									},
+								}),
+								{ admit: () => constant(allow({})) },
+							);
+							host.serve(
+								Request,
+								() => ({ read: async () => view, answer: forbidden, decline: forbidden, withdraw: forbidden }),
+								{ admit: () => constant(allow({ granted: ["view", "respond", "ask"] })) },
+							);
+							host.serve(
+								RequestInbox,
+								(_params, _principal, _admitted, self) => ({
+									revision: revision.watch(self),
+									count: async () => 1,
+									page: forbidden,
+									actionablePage: forbidden,
+								}),
+								{ admit: () => constant(allow({})) },
+							);
+						},
 					},
-				},
-			],
-		},
-		context,
-	);
+				],
+			},
+			context,
+		);
+	let page = await open();
 	try {
 		function Sheet() {
 			return <RequestSheet state={useRequest(request)} />;
 		}
 		page.render(<Sheet />);
-		const { screen, user } = page;
+		let { screen, user } = page;
 		await screen.findByText(card.question);
 		assert.ok(!screen.queryByText("Other question"));
 		const person = { ...viewer, machineOwner: false, firstRole: null, roleCount: 0 };
@@ -182,6 +186,16 @@ it("uses the original chat form to answer just the selected Inbox question throu
 		const answer = "Tokyo";
 		await user.type(await screen.findByRole("textbox", { name: "Answer" }), answer);
 		const act = { name: "Review reply" };
+		await user.click(screen.getByRole("button", act));
+		await screen.findByRole("dialog");
+		const saved = { ...window.localStorage };
+		await page.close(context);
+		page = await open(saved);
+		({ screen, user } = page);
+		page.render(<Sheet />);
+		await screen.findByDisplayValue(answer);
+		assert.equal(screen.queryByRole("dialog"), null);
+		assert.deepEqual(replies, []);
 		await user.click(screen.getByRole("button", act));
 		const confirm = within(await screen.findByRole("dialog"));
 		await confirm.findByText(answer);

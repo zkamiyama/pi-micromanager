@@ -107,11 +107,21 @@ Available actions depend on the current run and Studio's checks. A draft stays b
 
 The app uses Roam's owner check. It never needs a Studio link, bearer token or model credential. The opt-in launcher creates a private Unix socket at `~/.config/pi-micromanager/roam.sock`. One shared Studio can run per OS account. Other users, non-owner Roam members and session agents cannot use the dashboard. A process with the same OS account can access the socket. Use separate accounts for separate trust domains.
 
-Roam keeps an opaque request ID on the device for launch recovery. The Pi stores the original owner and conversation address separately. The Coding transcript stores only a reference. The plugin checks the signed-in owner and current Studio state before displaying the card. It does not copy workflow data into the Coding model's context. A reload checks the receipt and never resends a goal. Switch apps freely. Unsaved edits are held in memory, and a full reload can lose them. Manual previews expire after 30 minutes and on Studio restart. If a result is uncertain, use **Check again** and inspect **Overview** before submitting a new request.
+Roam keeps an opaque request ID on the device for launch recovery. The Pi stores the original owner and conversation address separately. The Coding transcript stores only a reference. The plugin checks the signed-in owner and current Studio state before displaying the card. It does not copy workflow data into the Coding model's context. A reload checks the receipt and never resends a goal. Manual previews expire after 30 minutes and on Studio restart. If a result is uncertain, use **Check again** and inspect **Overview** before submitting a new request.
 
 If Studio appears offline, check that both servers use the same home directory and user, that Studio started with `--roam`, and that its private directory is owned by that user with mode 0700. Keep the socket on a Linux filesystem. The view reconnects automatically. If a large workspace is marked incomplete, inspect omitted workflows in Studio.
 
 Stop Studio with Ctrl+C and start it with `npm run studio -- /absolute/path/to/workspace.json` to turn off access. Remove the source through Roam's Plugins page to uninstall the app. This leaves Studio data intact.
+
+### Resume an unsent draft
+
+Reopen the same conversation and project in the same browser. The inline DAG composer and **New goal** sheet share that conversation’s text. A goal opened directly in Micromanager has its own draft. To move a chat draft into the workspace, use **Open Micromanager** from the sheet.
+
+Roam also keeps unsent Home replies and questions, edits to a proposed plan or future graph, instructions, investigation requests and note edits. Reopen the matching item to continue. Review the current recipients, evidence and run before you send. You may need to reattach evidence. Approvals and confirmation dialogs never reopen from a draft.
+
+- **When you send**, Roam removes those words from device storage before contacting Studio. If the result is unclear, check the original request. Reloading cannot retry it. If no plan was made, **Revise goal** can reuse the submitted wording while the original page remains open.
+- **Where drafts live**. Roam uses the signed-in person’s browser storage on this device. Use a private browser profile and keep secrets out of drafts. Replacing the Studio process changes the draft scope. Another device cannot retrieve the text.
+- **If storage is unavailable**, copy your words before leaving. Browser data cleanup and storage limits can remove records. A chat answer without a known source stays on the open page.
 
 ## Development
 

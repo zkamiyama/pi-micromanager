@@ -109,6 +109,25 @@ test("No decision is transferable across Workflows, publication targets or chang
     assert.notEqual(changed.approval.id,a.id);
   }finally{x.close();}
 });
+test("A stale PASS cannot authorize publication from a restored workflow, even at the same SHA",()=>{
+  const x=fixture({actions:{"git.push":"ask"}});
+  try{
+    const scope=["p","o","feature"];
+    const current=x.workflows.get(...scope);
+    const pub=x.ledger.get(...scope).config.publication;
+    const request=ledger=>ledger.ensure(...scope,"code","git.push","qc-code-1",HEAD,pub,TARGET);
+    const {id}=request(x.permission).approval;
+    // Model an old snapshot with a retained verdict from the preceding attempt.
+    current.tasks.code.attempts++;
+    const restored=new PermissionLedger(join(x.dir,"permissions.sqlite"),{get:()=>current},x.ledger);
+    try{
+      assert.throws(()=>request(restored),/QC-passed/);
+      assert.throws(()=>restored.decide("p","o",id,"approved"),/no longer matches/);
+      assert.equal(restored.recorded(...scope,id,"approved"),false);
+    }finally{restored.close();}
+  }finally{x.close();}
+});
+
 test("Deny never creates approval or authorizes a later operation",()=>{
   const x=fixture({actions:{"git.push":"deny","github.pr.create":"ask"}});
   try{

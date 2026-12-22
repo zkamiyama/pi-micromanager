@@ -151,7 +151,7 @@ one more explicit restart after reviewing the evidence.
 
 ## Lean boundaries
 
-The gate in [Studio.lean](../../formal/Studio.lean) requires all four admitted Boolean inputs. The executable conformance check covers all 16 combinations and the previous 18 UI cases. These theorems address the decision rule, not the operating system, database or entire scheduler.
+The gate in [Studio.lean](../../formal/Studio.lean) requires all four admitted Boolean inputs. The executable conformance check covers all 16 combinations and 28 UI cases, including missing workflow selections. These theorems address the decision rule, not the operating system, database or entire scheduler.
 
 To require a project theorem, set `MM_LEAN_ROOT` to a dedicated trusted Lean distribution directory containing `bin/lean` and `lib/lean`. Studio mounts it read-only for the proof checker. Configure a single standalone source file with an exact name and a closed type in the project profile. Every step of that project must meet the obligation. Lean 4.19.0 checks an additional typed example and the printed dependencies. Only propext, Classical.choice and Quot.sound are allowed. Keep the file simple. Source screening rejects directives, additional axioms, proof holes, native evaluation and several metaprogramming constructs, even in comments. There is no project Lake environment. This check does not implement a separate trusted kernel or prove a correspondence between Lean and arbitrary production code.
 

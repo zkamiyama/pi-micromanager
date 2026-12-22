@@ -25,7 +25,7 @@ function commit(cwd,filename,message){
 }
 const models=Object.fromEntries(["planner","implementer","qc","architect"]
   .map(role=>[role,{provider:"mock",model:"mock"}]));
-function fixture({policy,fanout=1,joinMode=false,conflict=false}={}){
+function fixture({policy,fanout=1,joinMode=false,conflict=false,deferQc=false}={}){
   const root=mkdtempSync(join(tmpdir(),"mm-yolo-convergence-"));
   const main=join(root,"project"),data=join(root,"plugin");
   const sourcePath=join(root,"source");
@@ -77,7 +77,7 @@ function fixture({policy,fanout=1,joinMode=false,conflict=false}={}){
   current=workflows.act("p","o","flow",current.revision,"finish",
     {type:"implementation_finished",taskId:"source",headSha:sourceSha,
       criteriaRevision:0,testsPassed:true});
-  current=workflows.act("p","o","flow",current.revision,"qc",
+  if(!deferQc)current=workflows.act("p","o","flow",current.revision,"qc",
     {type:"qc_finalized",taskId:"source",runId:"qc-source-1",headSha:sourceSha,
       criteriaRevision:0,attempt:1,verdict:"pass"});
   const reservation={projectId:"p",orchestraWorkspaceId:"o",workspaceId:"wt-source",
@@ -388,6 +388,82 @@ test("an integrated parent sends its approved SHA only to a newly added edge",as
   assert.equal(await x.tick(),"none");
   assert.equal(git(x.children[1].path,"rev-parse","HEAD"),x.sourceSha);
   assert.equal(x.mergeCount,2);
+});
+
+for(const change of ["reset","branch"])test("A parallel join checks the first dependency before a new approval after "+change,async t=>{
+  const x=fixture({joinMode:true,policy:{actions:{"git.integrate":"ask"}}});
+  t.after(()=>x.close());
+  const path=x.children[0].path,scope=["p","o","flow"];
+  assert.equal(await x.tick(),"waiting");
+  const [first]=x.permissions.list(...scope);
+  x.permissions.decide("p","o",first.id,"approved");
+  await x.tick();
+  await x.tick();
+  assert.equal(x.workflows.get(...scope).tasks.source.status,"integrated");
+  if(change==="reset")git(path,"reset","--hard",x.baseline);
+  else git(path,"switch","-c","feature/other");
+  x.reopen();
+  await assert.rejects(x.tick(),/prior integration|does not contain QC-passed source/);
+  assert.equal(x.permissions.list(...scope).length,1,"Do not ask the owner to approve a broken baseline");
+  assert.equal(x.mergeCount,1);
+  assert.equal(x.workflows.get(...scope).tasks.consumer0.status,"blocked");
+});
+
+test("A lost parent cannot be silently replaced by a clean fast-forward of its sibling",async t=>{
+  const x=fixture({joinMode:true});
+  t.after(()=>x.close());
+  const path=x.children[0].path;
+  await x.tick();
+  await x.tick();
+  git(path,"reset","--hard",x.baseline);
+  x.reopen();
+  await assert.rejects(x.tick(),/does not contain QC-passed source/);
+  assert.equal(x.mergeCount,1);
+  assert.equal(git(path,"rev-parse","HEAD"),x.baseline);
+  git(path,"merge","--ff-only",x.sourceSha);
+  assert.equal(await x.tick(),"acted");
+  assert.equal(x.mergeCount,2);
+  assert.equal(await x.tick(),"acted");
+  assert.equal(x.workflows.get("p","o","flow").tasks.consumer0.status,"ready");
+});
+
+test("A completed join must retain both parents before releasing the consumer",async t=>{
+  const x=fixture({joinMode:true});
+  t.after(()=>x.close());
+  const scope=["p","o","flow"],path=x.children[0].path;
+  for(let i=0;i<3;i++)assert.equal(await x.tick(),"acted");
+  assert.equal(x.integrator.list(...scope).filter(r=>r.state==="completed").length,2);
+  const joined=git(path,"rev-parse","HEAD");
+  // A reset can preserve the newest parent but lose the one marked integrated.
+  git(path,"reset","--hard","feature/sibling");
+  x.reopen();
+  await assert.rejects(x.tick(),/does not contain QC-passed source/);
+  const {tasks}=x.workflows.get(...scope);
+  assert.equal(tasks.sibling.status,"passed");
+  assert.equal(tasks.consumer0.status,"blocked");
+  git(path,"merge","--ff-only",joined);
+  assert.equal(await x.tick(),"acted");
+  assert.equal(x.workflows.get(...scope).tasks.consumer0.status,"ready");
+  assert.equal(x.mergeCount,2);
+});
+
+test("A pending Git receipt is reconciled before a newly ready parent, independent of DAG order",async t=>{
+  const x=fixture({joinMode:true,deferQc:true});
+  t.after(()=>x.close());
+  const scope=["p","o","flow"];
+  x.loseMergeOnce();
+  await assert.rejects(x.tick(),/lost response/);
+  x.reopen();
+  x.workflows.act(...scope,x.workflows.get(...scope).revision,"qc",{
+    type:"qc_finalized",taskId:"source",runId:"qc-source-1",headSha:x.sourceSha,
+    criteriaRevision:0,attempt:1,verdict:"pass"});
+  assert.equal(await x.tick(),"acted");
+  assert.equal(x.mergeCount,1);
+  assert.equal(x.integrator.list(...scope)[0].state,"completed");
+  assert.equal(await x.tick(),"acted");
+  assert.equal(x.mergeCount,2);
+  for(let i=0;i<2;i++)await x.tick();
+  assert.equal(x.workflows.get(...scope).tasks.consumer0.status,"ready");
 });
 
 test("a reviewed parallel join survives lost acknowledgement without remerging",async t=>{

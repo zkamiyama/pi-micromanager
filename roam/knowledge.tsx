@@ -1,5 +1,6 @@
-// The note draft stays in this page, scoped to its Studio and project. Never persist notes or searches in the browser.
+// Persist only edits. Reading a note, suggestion, search or preview must not copy it into browser storage.
 import { Button, Field, Form, IconButton, Search as SearchBox, Stack, TextArea } from "@earendil-works/elanor-react";
+import { bool, nullable, obj, type Static, str } from "@earendil-works/pi-roam/v1";
 import {
 	ActionRow,
 	AddIcon,
@@ -18,12 +19,15 @@ import {
 	RowList,
 	RowNote,
 	SheetFrame,
+	slotOf,
 	TextRow,
+	useHost,
 	usePageSlot,
 	useSheet,
 	VisibilityIcon,
 } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useState } from "react";
+import { draftWarning, unsaved } from "./drafts.ts";
 import styles from "./knowledge.module.css";
 import type { Evidence, Notes, Recall, SearchResults } from "./knowledge-api.ts";
 import { mmPlugin } from "./plugin.ts";
@@ -64,6 +68,37 @@ type Note = Notes["items"][number];
 type MemoryProps = Pick<Props, "instance" | "project" | "call" | "ja">;
 type Draft = { revision: string; id?: string; runId?: string; source?: string; text: string; pin: boolean };
 const drafts = plugin(mmPlugin.name).pageSlot<Draft | undefined>("note-drafts", { initial: undefined });
+const reference = str({ min: 1, max: 128 });
+const delta = obj({
+	revision: reference,
+	id: nullable(reference),
+	runId: nullable(reference),
+	pin: bool(),
+	text: nullable(str()),
+});
+type Delta = Static<typeof delta>;
+const changes = plugin(mmPlugin.name).pageSlot<Delta | null>("unsent-note", {
+	initial: null,
+	stored: { version: 1, evict: "last", schema: nullable(delta) },
+});
+
+// A pin-only change borrows the server's words only on the original revision.
+function resume(change: Delta | null, notes?: Notes): Draft | undefined {
+	if (!change || !notes) return;
+	const { revision, id, runId, pin } = change;
+	const base =
+		revision === notes.revision
+			? (notes.items.find((n) => n.id === id) ?? notes.suggestions.find((n) => n.runId === runId))
+			: undefined;
+	return {
+		revision,
+		pin,
+		text: change.text ?? base?.text ?? "",
+		...(id && { id }),
+		...(runId && { runId }),
+		...(base?.source && { source: base.source }),
+	};
+}
 
 function mode(search: Notes["search"], ja: boolean) {
 	if (search === "local") return ja ? "キーワードと意味で検索" : "Keyword and semantic search";
@@ -105,7 +140,13 @@ function memoryError(error: Error, ja: boolean) {
 function Memory({ instance, project, call, ja }: MemoryProps) {
 	const write = useWorkspaceWrite(instance, project, "notes");
 	const [notes, setNotes] = useState<Notes>();
-	const [editing, setEditing] = usePageSlot(drafts, JSON.stringify([instance, project]));
+	const key = JSON.stringify(["note", instance, project]);
+	const host = useHost();
+	const [local, setEditing] = usePageSlot(drafts, key);
+	const [stored] = usePageSlot(changes, key);
+	const device = slotOf(host, changes, key);
+	const [storageError, warn] = usePageSlot(unsaved, key);
+	const editing = local ?? resume(stored, notes);
 	const { text = "", pin = false } = editing ?? {};
 	const [question, setQuestion] = useState("");
 	const [recall, setRecall] = useState<Recall>();
@@ -137,7 +178,14 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 
 	const count = notes?.items.filter((note) => note.pinned).length ?? 0;
 	const saved = notes?.items.find((note) => note.id === editing?.id);
-	const stale = !!(notes && editing && notes.revision !== editing.revision);
+	const suggested = notes?.suggestions.find((note) => note.runId === editing?.runId);
+	const stale = !!(
+		notes &&
+		editing &&
+		(notes.revision !== editing.revision ||
+			(editing.id && (!saved || editing.runId)) ||
+			(editing.runId && !suggested))
+	);
 	const draft = !!editing && (stale || !saved || saved.text !== text || saved.pinned !== pin);
 	const valid = draft && !stale && text.trim() && text.length <= 360 && (saved || (notes && notes.items.length < 128));
 	function edit(note?: Edit) {
@@ -164,7 +212,29 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 		setEditing(
 			text || pin || editing?.id || editing?.runId ? { revision: notes.revision, ...editing, text, pin } : undefined,
 		);
+		const original = saved?.text ?? suggested?.text ?? "";
+		if (text === original && pin === (saved?.pinned ?? false)) {
+			device.remove();
+			warn(false);
+		} else {
+			const kept = device.set({
+				revision: notes.revision,
+				id: editing?.id ?? null,
+				runId: editing?.runId ?? null,
+				text: text === original ? null : text,
+				pin,
+			});
+			if (!kept) device.remove();
+			warn(!kept);
+		}
 		setRecall(undefined);
+	}
+
+	function retire() {
+		if (device.read() !== stored || slotOf(host, drafts, key).read() !== local) return false;
+		device.remove();
+		warn(false);
+		return true;
 	}
 
 	async function change(action: "save" | "forget" | "reload") {
@@ -184,7 +254,9 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 				if (!deleting) return;
 				setNotes(await call("knowledge.forget", { ...scope, id: deleting.id }));
 			} else {
-				if (!valid) return;
+				if (!valid || !retire()) return;
+				// Keep a failed submission available on this page. A late reply never retires a new edit.
+				setEditing(editing);
 				setNotes(
 					await call("knowledge.save", {
 						...scope,
@@ -237,6 +309,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 	const status = (
 		<>
 			{pending && <output>{ja ? "処理中…" : "Working…"}</output>}
+			{storageError && <ErrorLine text={draftWarning(ja)} />}
 			{error && <ErrorLine text={memoryError(error, ja)} />}
 			{stale && (
 				<ErrorLine
@@ -410,7 +483,13 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 							/>
 						)}
 						<Stack direction="row" gap="auto" wrap="wrap">
-							<Button hierarchy="tertiary" disabled={pending} onClick={() => edit()}>
+							<Button
+								hierarchy="tertiary"
+								disabled={pending}
+								onClick={() => {
+									if (retire()) edit();
+								}}
+							>
 								{draft ? (ja ? "下書きを破棄" : "Discard draft") : ja ? "キャンセル" : "Cancel"}
 							</Button>
 							<Button data-mm-memory="save" disabled={!valid || pending} onClick={() => void change("save")}>

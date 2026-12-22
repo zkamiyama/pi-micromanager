@@ -1,7 +1,7 @@
 // One page-level sheet outlives the chat button that opened it. Roam can recycle
 // a transcript row or move a control into its phone overflow menu at any time.
 import { Button, IconButton, Stack, Tooltip } from "@earendil-works/elanor-react";
-import { str } from "@earendil-works/pi-roam/v1";
+import { nullable, str } from "@earendil-works/pi-roam/v1";
 import {
 	CallSplitIcon,
 	type Command,
@@ -41,6 +41,14 @@ import { mmPlugin } from "./plugin.ts";
 import type { Origin } from "./return-link.ts";
 import type { Snapshot } from "./wire.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
+
+const projectChoice = plugin(mmPlugin.name).pageSlot<string | null>("chat-project", {
+	initial: null,
+	stored: { version: 1, schema: nullable(str({ max: 128 })) },
+});
+function useChatProject(instance: string, origin?: Origin) {
+	return usePageSlot(projectChoice, JSON.stringify([instance, originKey(origin)]));
+}
 
 const quick = plugin(mmPlugin.name).pageSlot<boolean>("chat-goal", { initial: false });
 
@@ -161,7 +169,7 @@ function InlineOrder({ origin }: { origin: Origin }) {
 function OrderFields({ origin, ja, close }: { origin: Origin; ja: boolean; close: () => void }) {
 	const { snapshot, call, status } = useDashboard();
 	const projects = snapshot?.projects ?? [];
-	const [choice, pick] = useState<string>();
+	const [choice, pick] = useChatProject(snapshot?.instance ?? "", origin);
 	const [refresh, reload] = useState(0);
 	const project = choice ?? (projects.length === 1 ? projects[0] : "");
 	if (!snapshot || !call || snapshot.mode !== "workspace" || !projects.length)
@@ -403,13 +411,14 @@ function SheetContents({
 	const [refresh, reload] = useState(0);
 	const [replyTo] = usePageSlot(address);
 	const [projectId, setProject] = usePageSlot(scope, instance);
+	const [choice, pick] = useChatProject(instance, replyTo);
 	const [evidence, attach] = usePageSlot(attachment, instance);
 	const [selected] = usePageSlot(selection, instance);
 	const [id] = usePageSlot(activity);
 	const [source] = usePageSlot(submitted, instance);
 	const [, setView] = usePageSlot(view);
 	const current = flows.find((flow) => destination(flow.project, flow.id) === selected);
-	const project = projectId ?? current?.project ?? projects[0] ?? "";
+	const project = (replyTo ? choice : projectId) ?? current?.project ?? projects[0] ?? "";
 	const workspace = (
 		<Button
 			data-mm-goal="workspace"
@@ -437,7 +446,8 @@ function SheetContents({
 						value={project}
 						onPick={(next) => {
 							if (!replyTo && next !== project) attach(undefined);
-							setProject(next);
+							if (replyTo) pick(next);
+							else setProject(next);
 						}}
 					/>
 				</RowList>

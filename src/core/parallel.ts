@@ -1,3 +1,4 @@
+import { canPropagate } from "./future-plan.js";
 import type { WorkflowInstance } from "./workflow.js";
 
 // A queued review needs an unreserved slot. A running task already owns
@@ -21,6 +22,37 @@ export function mayJoin(
 ) {
   return parallel && approved && sealed && clean && tracked;
 }
+
+/** A new input must preserve every earlier integration into this checkout.
+ * Git ancestry and the sealed reviewer session are checked separately by the host. */
+export function priorIntegration(
+  g: WorkflowInstance,
+  target: string,
+  workspace: string,
+  branch: string,
+  head: string,
+  receipt: {
+    state: "completed" | "reserved";
+    sourceTaskId: string;
+    targetTaskId: string;
+    targetWorkspaceId: string;
+    branch: string;
+    qcRunId: string;
+    sourceSha: string;
+    resultSha?: string | null;
+  },
+) {
+  const source = g.tasks[receipt.sourceTaskId];
+  const child = g.tasks[target];
+  if (receipt.state !== "completed" || receipt.targetTaskId !== target ||
+      receipt.targetWorkspaceId !== workspace || receipt.branch !== branch ||
+      !child?.spec.dependsOn.some(d => d.taskId === receipt.sourceTaskId) ||
+      source?.spec.kind !== "implementation" || !["passed","integrated"].includes(source.status) ||
+      !canPropagate(g,receipt.sourceTaskId) || source.lastQc?.runId !== receipt.qcRunId ||
+      source.lastQc.headSha !== receipt.sourceSha) return "changed";
+  return (receipt.resultSha ?? receipt.sourceSha) === head ? "baseline" : "ancestor";
+}
+
 export function criticalOrder(g: WorkflowInstance) {
   const tasks = Object.values(g.tasks);
   const children = new Map<string, string[]>();

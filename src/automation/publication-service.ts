@@ -10,7 +10,7 @@ import {dirname} from "node:path";
 import type {WorkspaceResolver} from "../host/contract.js";
 import type {WorkflowStore} from "../core/store.js";
 import type {WorkflowInstance} from "../core/workflow.js";
-import {hasCurrentPass} from "../core/future-plan.js";
+import {publicationSource} from "../core/future-plan.js";
 import type {AgentRegistry} from "../runtime/registry.js";
 import type {AutopilotLedger,AutopilotRecord,PublicationConfig} from "./ledger.js";
 import {automationScope} from "./ledger.js";
@@ -484,7 +484,7 @@ export class PublicationManager {
       if(record.config.finalization&&
         task.spec.systemPurpose!=="final-integration")continue;
       if(task.spec.kind!=="implementation"||!["passed","integrated"].includes(task.status))continue;
-      if(!hasCurrentPass(workflow,task))throw new Error("Publication requires a current QC PASS");
+      if(!publicationSource(workflow,task))throw new Error("Publication requires a current QC PASS");
       const qc=task.lastQc,session=this.options.agents.getRun(p,o,w,qc.runId);
       if(!session||session.taskId!==task.spec.id||session.phase!=="sealed"||
         session.seat!=="qc"||!session.evidenceRef||!session.sessionId||
@@ -511,7 +511,7 @@ export class PublicationManager {
         for(const source of Object.values(workflow.tasks)){
           if(source.spec.kind!=="implementation"||
             source.spec.systemPurpose==="final-integration")continue;
-          if(!["passed","integrated"].includes(source.status)||!hasCurrentPass(workflow,source))
+          if(!publicationSource(workflow,source))
             throw new Error("Final publish source Task has no current QC PASS");
           await requireAncestor(this.options.host,target.path,
             source.lastQc.headSha,sha);

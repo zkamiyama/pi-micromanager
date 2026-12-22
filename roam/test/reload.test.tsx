@@ -1,0 +1,219 @@
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { ids } from "@earendil-works/pi-roam/v1/testing";
+import { pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
+import { usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { fireEvent, waitFor } from "@testing-library/dom";
+import { Goal } from "../goal.tsx";
+import { activity, Tracker } from "../launch.tsx";
+import type { Origin } from "../return-link.ts";
+import type { WorkspaceCall } from "../workspace-api.ts";
+
+function visit(storage: Record<string, string> = {}, name = "amy") {
+	return pageStandIns(
+		{
+			as: { name, person: ids.person(name), owner: true },
+			builtIns: ["things", "preferences"],
+			storage,
+		},
+		context,
+	);
+}
+
+const chat = { workspace: "project", session: "coding", conversation: "a" };
+const text = "  調査の続き\n明細を修正する  ";
+type Destination = { instance?: string; project?: string; origin?: Origin; sheet?: boolean };
+const targets: [Destination, string][] = [
+	[{ origin: chat }, text],
+	[{ origin: { ...chat, conversation: "b" } }, "conversation"],
+	[{ origin: { ...chat, session: "different" } }, "session"],
+	[{ origin: { ...chat, workspace: "other" } }, "workspace"],
+	[{ origin: chat, project: "bravo" }, "project"],
+	[{ origin: chat, project: "" }, "all projects"],
+	[{ origin: chat, instance: "other" }, "other Studio"],
+	[{}, "independent editor"],
+];
+function Scene({ instance = "studio", project = "alpha", origin, sheet, call }: Destination & { call: WorkspaceCall }) {
+	const [id] = usePageSlot(activity);
+	return (
+		<>
+			{id && <Tracker id={id} instance={instance} call={call} />}
+			<Goal
+				key={JSON.stringify([instance, project, origin, sheet])}
+				ja={false}
+				project={project}
+				instance={instance}
+				call={call}
+				surface={sheet ? "sheet" : origin ? "inline" : "workspace"}
+				replyTo={origin}
+				evidence={undefined}
+				detach={() => {}}
+			/>
+		</>
+	);
+}
+
+it("restores only the owner's exact unsent draft after a cold page load and retires it before dispatch", async () => {
+	let page = await visit();
+	const writes: string[] = [];
+	const reads: string[] = [];
+	let storedAtDispatch = "";
+	const call = (async (op: string, input: { requestId: string }) => {
+		switch (op) {
+			case "goal.context":
+				return { autoStart: true, routing: "route", version: "one" };
+			case "knowledge.list":
+				return { revision: "now" };
+			case "knowledge.preview":
+				return { memoryDigest: "digest", hints: [] };
+			case "goal.submit":
+				writes.push(input.requestId);
+				storedAtDispatch = JSON.stringify(window.localStorage);
+				throw Error("Lost acknowledgement");
+			case "goal.status":
+				reads.push(input.requestId);
+				return {
+					phase: "complete",
+					results: [{ project: "alpha", workflowId: "job", started: true, existing: false }],
+				};
+			default:
+				throw Error(op);
+		}
+	}) as WorkspaceCall;
+	const field = async (to: Destination, expected: string) => {
+		const stamp = JSON.stringify(to);
+		page.render(
+			<div data-target={stamp}>
+				<Scene {...to} call={call} />
+			</div>,
+		);
+		await waitFor(() => assert.equal(document.querySelector("[data-target]")?.getAttribute("data-target"), stamp));
+		const input = (await page.screen.findByRole("textbox")) as HTMLTextAreaElement;
+		await waitFor(() => assert.equal(input.value, expected), { timeout: 1800 });
+		return input;
+	};
+	const reload = async (person = "amy") => {
+		const storage = { ...window.localStorage };
+		await page.close(context);
+		page = await visit(storage, person);
+	};
+	try {
+		for (const [to, value] of targets) fireEvent.change(await field(to, ""), { target: { value } });
+		await reload("bob");
+		await field({ origin: chat }, "");
+		await reload();
+		for (const [to, value] of targets) await field(to, value);
+		await field({ origin: chat, sheet: true }, text);
+		assert.deepEqual(writes, []);
+		const button = await page.screen.findByRole("button", { name: "Plan and run" });
+		await waitFor(() => assert.equal(button.hasAttribute("disabled"), false), { timeout: 4000 });
+		await page.user.click(button);
+		assert.equal(writes.length, 1);
+		assert.ok(!storedAtDispatch.includes("明細を修正"));
+		await reload();
+		await field({ origin: chat }, "");
+		await page.screen.findByRole("button", { name: "Open Task Graph" }, { timeout: 4000 });
+		await page.user.click(page.screen.getByRole("button", { name: "Dismiss" }));
+		assert.deepEqual(reads, writes);
+		assert.equal(writes.length, 1);
+		await reload();
+		await field({ origin: chat }, "");
+		for (const [to, value] of targets.slice(1)) await field(to, value);
+		const other = await field({ origin: chat, project: "bravo" }, "project");
+		fireEvent.change(other, { target: { value: "" } });
+		await reload();
+		await field({ origin: chat, project: "bravo" }, "");
+		assert.equal(writes.length, 1);
+		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(context);
+	}
+});
+
+it("keeps only the changed review fields for one receipt and erases them before the run", async () => {
+	let page = await visit();
+	let phase = "review";
+	const starts: string[] = [];
+	const receipt = "review-id";
+	const ticket = "never-store-this-ticket";
+	const step = {
+		title: "Original title",
+		requirements: "Private model words",
+		constraints: "Local",
+		nonGoals: "Deploy",
+		after: [],
+		criteria: ["test", "review"],
+	};
+	const call = (async (op: string, input: { steps: { title: string }[][] }) => {
+		if (op === "goal.context") return {};
+		if (op === "goal.start") {
+			assert.ok(!JSON.stringify(window.localStorage).includes("Edited title"));
+			starts.push(input.steps[0][0].title);
+			phase = "complete";
+			return { phase: "starting" };
+		}
+		assert.equal(op, "goal.status");
+		return phase === "complete"
+			? { phase, results: [{ project: "alpha", workflowId: "workflow", started: true, existing: false }] }
+			: { phase, ticket, tasks: [{ project: "alpha", goal: "Plan", steps: [step] }], message: "Ready" };
+	}) as WorkspaceCall;
+	function Start() {
+		const [, launch] = usePageSlot(activity);
+		return (
+			<button type="button" onClick={() => launch(receipt)}>
+				Show review
+			</button>
+		);
+	}
+	try {
+		page.render(
+			<>
+				<Start />
+				<Scene call={call} />
+			</>,
+		);
+		await page.user.click(await page.screen.findByRole("button", { name: "Show review" }));
+		const field = await page.screen.findByRole("textbox", { name: "Step title" }, { timeout: 4000 });
+		fireEvent.change(field, { target: { value: "Edited title" } });
+		const storage = { ...window.localStorage };
+		assert.ok(!JSON.stringify(storage).includes(ticket));
+		assert.ok(!JSON.stringify(storage).includes(step.requirements));
+		await page.close(context);
+		page = await visit(storage);
+		page.render(<Scene call={call} />);
+		await page.screen.findByDisplayValue("Edited title", {}, { timeout: 4000 });
+		assert.deepEqual(starts, []);
+		await page.user.click(page.screen.getByRole("button", { name: "Run Task Graph" }));
+		await page.screen.findByRole("button", { name: "Open Task Graph" }, { timeout: 4000 });
+		assert.deepEqual(starts, ["Edited title"]);
+		assert.ok(!JSON.stringify(window.localStorage).includes("Edited title"));
+	} finally {
+		await page.close(context);
+	}
+});
+
+it("warns on storage refusal without losing the open draft or launching a goal", async () => {
+	const page = await visit();
+	const proto = Object.getPrototypeOf(window.localStorage);
+	const original = proto.setItem;
+	try {
+		page.render(<Scene call={(async () => ({})) as WorkspaceCall} project="" />);
+		const field = (await page.screen.findByRole("textbox")) as HTMLTextAreaElement;
+		fireEvent.change(field, { target: { value: "Saved first" } });
+		await waitFor(() => assert.ok(JSON.stringify(window.localStorage).includes("Saved first")));
+		proto.setItem = () => {
+			throw new Error("unavailable");
+		};
+		fireEvent.change(field, { target: { value: "Still visible" } });
+		await waitFor(() => assert.match(document.body.textContent, /won’t survive a reload/));
+		assert.equal(field.value, "Still visible");
+		proto.setItem = original;
+		fireEvent.change(field, { target: { value: "Now saved" } });
+		await waitFor(() => assert.ok(!page.screen.queryByText(/won’t survive a reload/)));
+		assert.ok(JSON.stringify(window.localStorage).includes("Now saved"));
+	} finally {
+		proto.setItem = original;
+		await page.close(context);
+	}
+});

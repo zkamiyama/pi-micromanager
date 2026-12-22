@@ -37,7 +37,7 @@ Run `npm run test:lean` after the root build, using the version in `formal/lean-
 
 The Lean proofs establish properties of the models. The comparisons cover the enumerated inputs. The SDK page tests exercise actual React controls, simulated key events and delayed replies. The Linux browser suites run the Roam server, Chromium and Studio with scripted models. See [development](../../roam/README.md#development) for the commands.
 
-Drafts and unresolved instruction text live in the open page. After a full reload, Roam can query the last launch ID. It cannot recover unsent text. Separate devices rely on the host's revision and identity checks. These tests do not measure usability with participants, exercise every OS input method or verify a paid provider.
+[ADR 0044](0044-roam-draft-reload.md) supersedes the original page-only draft policy. A reload can recover unsent edits and query the last launch ID. Unresolved instruction retries stay on the open page. Separate devices rely on the host's revision and identity checks. These tests do not measure usability with participants, exercise every OS input method or verify a paid provider.
 
 ## Design references
 

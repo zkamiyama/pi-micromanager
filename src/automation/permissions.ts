@@ -1,6 +1,6 @@
 /** Durable, exact-subject approvals for autonomous publication.
  * These records authorize one QC commit+destination, never arbitrary shell access. */
-import {canPropagate} from "../core/future-plan.js";
+import {canPropagate,publicationSource} from "../core/future-plan.js";
 import {internalRunId} from "../core/identifiers.js";
 import {randomUUID,createHash} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
@@ -240,9 +240,8 @@ export class PermissionLedger {
     if(!supported.has(action))throw new Error("Unsupported autonomously gated operation");
     const workflow=this.workflows.get(p,o,workflowId);
     const task=workflow.tasks[taskId];
-    if(!task||task.spec.kind!=="implementation"||
-      !["passed","integrated"].includes(task.status)||
-      task.lastQc?.verdict!=="pass"||task.lastQc.runId!==runId||
+    if(!publicationSource(workflow,task)||
+      task.lastQc.runId!==runId||
       task.lastQc.headSha!==headSha)
       throw new Error("Approval subject must be the currently QC-passed Task commit");
     const decision=permissionDecision(workflow.definition.permissions,action);
@@ -315,8 +314,8 @@ export class PermissionLedger {
         throw new Error("Integration approval no longer matches QC and dependent Task/Workspace");
     }else {
       const pub=config.publication;
-      if(!pub||!task||!["passed","integrated"].includes(task.status)||
-        task.lastQc?.runId!==row.runId||task.lastQc.headSha!==row.headSha||
+      if(!pub||!publicationSource(workflow,task)||
+        task.lastQc.runId!==row.runId||task.lastQc.headSha!==row.headSha||
         subject(row.action,row.taskId,row.runId,row.headSha,pub,
           publicationTarget(JSON.parse(row.target)))!==row.fingerprint)
         throw new Error("Approval no longer matches the exact Workflow QC commit and publication target");

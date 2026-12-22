@@ -4,6 +4,8 @@ import { Button, TextArea } from "@earendil-works/elanor-react";
 import { plugin, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef } from "react";
 import styles from "./chat-cards.module.css";
+import { homePart, retireWords } from "./draft-state.ts";
+import { draftWarning, useWords } from "./drafts.ts";
 import type { HomeAdvice, HomeAdviceRequest, HomeCard, HomeCards } from "./home-api.ts";
 import { mmPlugin } from "./plugin.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
@@ -11,19 +13,19 @@ import type { WorkspaceCall } from "./workspace-api.ts";
 type Exchange = { text: string; message: string };
 type Thread = {
 	open: boolean;
-	draft: string;
+	sent: string;
 	history: Exchange[];
 	pending?: { [K in keyof HomeAdviceRequest]: HomeAdviceRequest[K] };
 	failed?: boolean;
 };
-const initial: Thread = { open: false, draft: "", history: [] };
+const initial: Thread = { open: false, sent: "", history: [] };
 const discussion = plugin(mmPlugin.name).pageSlot<Thread>("home-discussion", { initial });
 
 function settle(thread: Thread, requestId: string, result: HomeAdvice): Thread {
 	if (thread.pending?.requestId !== requestId || result.status === "pending") return thread;
-	const { draft, history, open } = thread;
-	if (result.status !== "answered") return { open, draft, history, failed: true };
-	return { open, draft: "", history: [...history, { text: draft, message: result.message }].slice(-2) };
+	const { sent, history, open } = thread;
+	if (result.status !== "answered") return { open, sent, history, failed: true };
+	return { open, sent: "", history: [...history, { text: sent, message: result.message }].slice(-2) };
 }
 
 export function Discussion({
@@ -43,8 +45,11 @@ export function Discussion({
 	ja: boolean;
 	disabled: boolean;
 }) {
-	const [thread, edit] = usePageSlot(discussion, JSON.stringify([instance, binding, card.id, card.planner]));
-	const { draft, open, pending, history, failed } = thread;
+	const part = homePart("discussion", instance, frame.project, frame.workflowId, binding, card.id, card.planner);
+	const [thread, edit] = usePageSlot(discussion, part);
+	const { open, pending, history, failed, sent } = thread;
+	const { text, handle, write, failed: unsaved } = useWords(part);
+	const draft = text || sent;
 	const sending = useRef(false);
 	useEffect(() => {
 		if (!pending) return;
@@ -64,10 +69,11 @@ export function Discussion({
 	}, [pending, call, edit]);
 	const send = async () => {
 		if (pending || disabled || !draft.trim() || sending.current) return;
+		if (text ? !retireWords(handle, text) : !failed) return;
 		sending.current = true;
 		const { project, workflowId, revision, generation } = frame;
 		const request = { project, workflowId, revision, generation, id: card.id, requestId: crypto.randomUUID() };
-		edit({ history, draft, open, pending: request });
+		edit({ history, sent: draft, open, pending: request });
 		try {
 			const result = await call("home.ask", {
 				...request,
@@ -113,9 +119,13 @@ export function Discussion({
 						maxLength={1000}
 						value={draft}
 						disabled={!!pending || disabled}
-						onValueChange={(draft) => edit((t) => ({ ...t, draft }))}
+						onValueChange={(value) => {
+							write(value);
+							if (failed) edit({ open, history, sent: "" });
+						}}
 						placeholder={ja ? "この作業のリスクは？" : "What are the risks of this action?"}
 					/>
+					{unsaved && <output>{draftWarning(ja)}</output>}
 					<div className={styles.meta}>
 						{ja
 							? `質問、直近のやり取り、案件の情報を ${card.planner} に送ります。相談しても作業は承認されません。`

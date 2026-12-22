@@ -10,7 +10,7 @@ Access questions go directly to Home. With recovery configured, the Supervisor m
 
 ## Answer and recovery
 
-Home shows the impact, local evidence and alternative. The owner can review an earlier reply to an identical question in this workflow. Sharing across projects requires review of the destinations. Each delivery independently checks the current report, revision, generation and run. Partial delivery is possible.
+Home shows the impact, local evidence and alternative. Count each blocked descendant once. During a comparison the original task holds the downstream edges until all candidates settle. An unanswered alternative blocks those consumers too. Completed investigations no longer contribute to the count. [Blocked.lean](../../formal/Blocked.lean) checks these counts against the Core projection. The owner can review an earlier reply to an identical question in this workflow. Sharing across projects requires review of the destinations. Each delivery independently checks the current report, revision, generation and run. Partial delivery is possible.
 
 The runtime records the answer before scheduling. On admission it checks the current task, worktree, ancestors, QC snapshot when applicable, policy and capacity. A transaction consumes the answer once, charges an input and restores elapsed waiting time. Pi continues in its existing session. An unproved submission needs reconciliation. Only owner answers from completed and sealed runs can inform later implementation and QC of the same task. Up to three recent answers travel as data. Permissions, acceptance criteria, attempts and request counters remain unchanged.
 

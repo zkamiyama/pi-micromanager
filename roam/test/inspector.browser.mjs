@@ -317,6 +317,14 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		await click(goal);
 		await has("[data-mm-goal=sheet] [data-mm-goal=text]");
 		await b.type("[data-mm-goal=text]", request);
+		await b.back();
+		await b.wait('!document.querySelector("[data-mm-goal=sheet]")');
+		await b.reload();
+		await b.settled(goal);
+		await click(goal);
+		await has("[data-mm-goal=sheet] [data-mm-goal=manual]");
+		assert.equal(await b.evaluate('document.querySelector("[data-mm-goal=text]").value'), request);
+		assert.equal(plans, 0);
 		await has("[data-mm-goal=send]:enabled");
 		await capture("roam-new-goal");
 		if (process.env.MM_ROAM_SHOTS) {
@@ -349,6 +357,12 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		await has(approval);
 		assert.equal(await reminder(page, true), notice);
 		assert.equal(await b.evaluate(`document.querySelectorAll("${homeCard}").length`), 1);
+		await click(goal);
+		await has("[data-mm-goal=sheet] [data-mm-goal=manual]");
+		assert.equal(await b.evaluate('document.querySelector("[data-mm-goal=text]").value'), "");
+		await b.back();
+		await b.wait('!document.querySelector("[data-mm-goal=sheet]")');
+		assert.equal(plans, 1);
 		assert.ok((await b.text(homeCard)).includes(steps[0].title));
 		await capture("roam-home-approval");
 		if (process.env.MM_ROAM_SHOTS) {
@@ -365,6 +379,16 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		await b.evaluate('document.querySelector("[data-mm-home=prompt]").scrollIntoView({block:"center"})');
 		await b.settled("[data-mm-home=prompt]");
 		await b.type("[data-mm-home=prompt]", question);
+		// Restoring an unsent Home question must not start a consultation or authorize the worker.
+		await b.reload();
+		await has(approval);
+		const discuss = `${homeCard} [data-mm-home=discuss]`;
+		await has(discuss);
+		if ((await b.evaluate(`document.querySelector("${discuss}").getAttribute("aria-expanded")`)) === "false")
+			await click(discuss);
+		await has("[data-mm-home=prompt]");
+		assert.equal(consultations, 0);
+		assert.equal(await reminder(page, true), notice);
 		assert.equal(await b.evaluate('document.querySelector("[data-mm-home=prompt]").value'), question);
 		await click("[data-mm-home=ask]");
 		await has("[data-mm-home=advice]");

@@ -1,24 +1,23 @@
 // Conversation entries and personal requests resolve a live, owner-only
 // projection. The transcript is neither an authorization nor model input.
 import { Button, Notice, TextArea } from "@earendil-works/elanor-react";
-import { ConfirmSheet, plugin, SheetFrame, usePageSlot, useSheet } from "@earendil-works/pi-roam/v1/web";
+import { ConfirmSheet, SheetFrame, slotOf, useHost, usePageSlot, useSheet } from "@earendil-works/pi-roam/v1/web";
 import type { ComposerButtonProps, EntryRendererProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useRef, useState } from "react";
 import styles from "./chat-cards.module.css";
 import { originOf, ReturnSource } from "./chat-goal.tsx";
 import { Discussion } from "./discussion.tsx";
+import { homePart, retireWords } from "./draft-state.ts";
+import { draftWarning, useWords, words } from "./drafts.ts";
 import type { HomeCard, HomeCards, HomeReceipt } from "./home-api.ts";
 import { criterion, requirements, wording } from "./home-copy.ts";
 import { useDashboard } from "./hook.ts";
 import toast from "./launch.module.css";
 import { activity, destination, openCard, openWorkspace, scope, selection, view } from "./launch.tsx";
 import { useUiMessages } from "./messages.ts";
-import { mmPlugin } from "./plugin.ts";
 import type { ReturnLink } from "./return-link.ts";
 import type { DashboardProps, Flow } from "./wire.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
-
-const drafts = plugin(mmPlugin.name).pageSlot<string>("home-answer", { initial: "" });
 
 export function ChatEntry({
 	entry,
@@ -191,6 +190,7 @@ function LiveCard({
 	const [, setProject] = usePageSlot(scope, instance);
 	const [, setView] = usePageSlot(view);
 	const { project, workflowId, stamp } = link;
+	const host = useHost();
 	const [result, set] = useState<{ stamp: string; frame: HomeCards | null }>();
 	const [refresh, reload] = useState(0);
 	const token = stamp + refresh;
@@ -228,6 +228,14 @@ function LiveCard({
 			: cards.some((c) => c.id === selected?.card.id && c.options.some((o) => o.id === selected?.choice)));
 	const submit = async () => {
 		if (!current || !review || !valid || running.current) return;
+		if (review !== "pause" && review.answer !== undefined) {
+			const part = homePart("answer", instance, project, workflowId, link.binding, review.card.key);
+			if (!retireWords(slotOf(host, words, part), review.answer)) {
+				ask(undefined);
+				note("stale");
+				return;
+			}
+		}
 		running.current = true;
 		lock(true);
 		ask(undefined);
@@ -452,7 +460,11 @@ function Question({
 	ja: boolean;
 	ask: (v: Review) => void;
 }) {
-	const [answer, edit] = usePageSlot(drafts, JSON.stringify([instance, binding, c.key]));
+	const {
+		text: answer,
+		write: edit,
+		failed,
+	} = useWords(homePart("answer", instance, frame.project, frame.workflowId, binding, c.key));
 	const clarify = c.options.some((o) => o.id === "clarify");
 	const commit = c.approval?.action === "git.commit";
 	const labels: Record<string, string> = {
@@ -491,6 +503,7 @@ function Question({
 					onValueChange={edit}
 				/>
 			)}
+			{clarify && failed && <output>{draftWarning(ja)}</output>}
 			<div className={styles.actions}>
 				{c.options.map((o) => {
 					const label = ja

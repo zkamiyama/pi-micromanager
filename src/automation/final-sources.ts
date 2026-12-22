@@ -1,3 +1,4 @@
+import { publicationSource } from "../core/future-plan.js";
 import type { TaskState, WorkflowInstance } from "../core/workflow.js";
 
 /** Every final dependency must be satisfied. Only implementations supply Git commits. */
@@ -10,8 +11,7 @@ export function finalMergeShas(workflow: WorkflowInstance, final: TaskState): st
         throw new Error("Final integration requires completed diagnoses and synthesis");
       continue;
     }
-    if (source?.spec.kind !== "implementation" || source.lastQc?.verdict !== "pass" ||
-        !["passed", "integrated"].includes(source.status))
+    if (dep.gate !== "qc_passed" || !publicationSource(workflow, source))
       throw new Error("Final integration source no longer has accepted QC evidence");
     shas.push(source.lastQc.headSha);
   }

@@ -1,3 +1,5 @@
+import type { Contest } from "./future-plan.js";
+
 /** A clarification is data only. It cannot authorize an operation. */
 export function canContinueInput(
   parked: boolean,
@@ -17,11 +19,22 @@ export function failureRoute(
   return kind === "transient" && safe && retries < 2 ? "retry" : "review";
 }
 export function impact(
-  tasks: Record<string, { spec: { dependsOn?: { taskId: string }[] } }>,
+  tasks: Record<string, { status?: string; spec: { dependsOn?: { taskId: string }[] } }>,
   id: string,
+  contests: readonly Contest[] = [],
 ) {
+  // Every candidate must settle before the owner can redirect the original
+  // edges. An unanswered alternative therefore holds the same consumers.
+  const gates = new Map<string, string>();
+  for (const contest of contests) {
+    if (!contest.winner)
+      for (const candidate of contest.candidates)
+        gates.set(candidate.id, contest.target);
+  }
   const children = new Map<string, string[]>();
   for (const [key, task] of Object.entries(tasks)) {
+    // Old diagnosis and synthesis edges are retained in the journal.
+    if (task.status !== undefined && task.status !== "blocked") continue;
     for (const { taskId } of task.spec.dependsOn ?? []) {
       const list = children.get(taskId);
       if (list) list.push(key);
@@ -29,8 +42,14 @@ export function impact(
     }
   }
   const seen = new Set([id]);
-  for (const target of seen)
-    for (const child of children.get(target) ?? []) seen.add(child);
+  const visited = new Set<string>();
+  for (const target of seen) {
+    for (const parent of [target, gates.get(target)]) {
+      if (!parent || visited.has(parent)) continue;
+      visited.add(parent);
+      for (const child of children.get(parent) ?? []) seen.add(child);
+    }
+  }
   return seen.size - 1;
 }
 /** Only one search suggestion per run. A new question always gets an owner decision. */

@@ -56,12 +56,15 @@ test('#92 local transport refuses wrong branch before executing any mutation',as
  }finally{rmSync(root,{recursive:true,force:true});}
 });
 test('#92 final merge authority rechecks QC sources and excludes ordinary workers',()=>{
- const current={tasks:{a:{spec:{kind:'implementation'},status:'passed',lastQc:{verdict:'pass',headSha:sha}},
-  final:{spec:{systemPurpose:'final-integration',dependsOn:[{taskId:'a'}]}}}};
+ const current={tasks:{a:{spec:{kind:'implementation'},status:'passed',attempts:1,lastQc:{verdict:'pass',headSha:sha,attempt:1}},
+  final:{spec:{systemPurpose:'final-integration',dependsOn:[{taskId:'a',gate:'qc_passed'}]}}}};
  const job={kind:'implementation',taskId:'final',allowedMergeShas:[sha]};
  assert.doesNotThrow(()=>assertFinalMergeSources(job,current));
  for(const j of [{...job,allowedMergeShas:[]},{...job,allowedMergeShas:['b'.repeat(40)]},{...job,taskId:'a'}])
   assert.throws(()=>assertFinalMergeSources(j,current));
+ current.tasks.a.attempts++;
+ assert.throws(()=>assertFinalMergeSources(job,current),/QC evidence/);
+ current.tasks.a.attempts--;
  current.tasks.a.lastQc.verdict='fail';assert.throws(()=>assertFinalMergeSources(job,current));
 });
 
