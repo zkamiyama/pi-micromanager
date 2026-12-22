@@ -212,6 +212,7 @@ function App() {
   const { page, task, selection, notice, busy, online, expanded, blank } = useUI();
   const unassignedDraft = useUnassigned();
   const recovery = useRecovery();
+  const outstanding = useRecord<QuickAttempt>(quickSlot);
   const profileDraft = useRecord<SettingsDraft>(slot("settings", "project"));
   const autoDraft = useRecord<SettingsDraft>(slot("settings", "workflow:" + selection));
   const q = useQuery<Snapshot>({
@@ -446,6 +447,12 @@ function App() {
           </aside>
         )}
         <fieldset disabled={locked} key={workflowId || "empty"}>
+          {outstanding && (page === "設定" || (w && page !== "新規作成")) && (
+            <aside>
+              前回の目標の受付状況を確認できます。{outstanding.goal}
+              <button onClick={() => select(outstanding.origin ?? "", "新規作成")}>元の依頼に戻る</button>
+            </aside>
+          )}
           {current && (
             <aside>
               {current.phase} · {current.goal}　{current.message}

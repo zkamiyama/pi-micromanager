@@ -71,12 +71,10 @@ export async function recover(api: Api) {
   apply(live.map(({ key, value }) => [key, value]));
   // The host returns newest edits first. Include an explicit null origin,
   // even if another tab created the first workflow in the meantime.
-  const pending = readQuick();
-  if (pending) return { origin: pending.origin, page: "新規作成" };
   for (const { key, value } of live) {
     const [kind, workflow, task] = JSON.parse(key);
-    if (kind === "plan")
-      return { origin: (value as PlanAttempt).origin, page: "新規作成" };
+    if (kind === "plan" || kind === "quick")
+      return { origin: (value as QuickAttempt | PlanAttempt).origin, page: "新規作成" };
     if (["localGoal", "goal", "import", "creation", "planner"].includes(kind))
       return { origin: workflow, page: "新規作成" };
     if (["message", "investigation", "reason", "budget"].includes(kind))
