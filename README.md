@@ -10,7 +10,7 @@
 
 <p align="center">
   <img src="docs/images/roam-goal.png" width="31%" alt="New goal in Roam with a request for invoice previews and PDF downloads">
-  <img src="docs/images/roam-approval.png" width="31%" alt="Home asks for permission to edit and commit in the original chat">
+  <img src="docs/images/roam-approval.png" width="31%" alt="Home requests approval for an invoice change">
   <img src="docs/images/roam-dark-phone.png" width="31%" alt="A running agent checks the invoice data while dependent steps wait">
 </p>
 
@@ -28,7 +28,7 @@ Swipe or press **←** or **→** to follow a running step. When it finishes or 
 
 ![Focus stays on address wrapping through quality control, moves to the dependent test, then returns to the full graph](docs/images/roam-follow.gif)
 
-*Captured in Pi Roam. The phone screens use a scripted model. The animation shows the built-in simulation.*
+*The goal form and Home card show Pi Roam components rendered in Chromium with sample data. The running graph uses a scripted model. The animation shows the built-in simulation.*
 
 ## Try it locally
 

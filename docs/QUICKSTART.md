@@ -36,10 +36,10 @@ Choose **Plan and run** to generate a plan and start eligible work automatically
 
 The original conversation gets a Home card for each destination. Return to **Goals** under the composer to find it. **Inbox** also lists outstanding requests.
 
-![A Home card in the original invoice conversation asks for permission to edit and commit. The card shows scope, checks, Ask Home and Open Task Graph.](images/roam-home-approval.png)
+<img src="images/roam-approval.png" width="350" alt="Home asks for approval and offers Open Task Graph">
 
 - Read the step, target and checks. **Ask Home** can explain the request. Advice and ordinary chat messages never grant approval.
-- If you agree, choose **Allow edit and commit** and confirm the specific attempt. Integration and publication are separate decisions. You can also decline or answer a worker's question on the card.
+- If you agree, choose the approval button for the requested action and confirm the specific attempt. Integration and publication are separate decisions. You can also decline or answer a worker's question on the card.
 - Follow progress and the final verified report in the conversation. A goal created directly in Micromanager has no originating chat.
 
 ### Inspect or change the plan
@@ -52,7 +52,7 @@ Select a step to see its checks or [guide the worker](../roam/README.md#interven
 
 | New goal in Coding | Running workflow in dark mode |
 | --- | --- |
-| <img src="images/roam-new-goal-phone.png" width="300" alt="The invoice request with optional plan review and the Plan and run button"> | <img src="images/roam-dark-phone.png" width="300" alt="The running invoice step streams an update above gray dependent steps"> |
+| <img src="images/roam-goal.png" width="300" alt="The invoice request with optional plan review and the Plan and run button"> | <img src="images/roam-dark-phone.png" width="300" alt="The running invoice step streams an update above gray dependent steps"> |
 
 Open **Models** to assign models by role for future work. Under **Memory & search**, save project notes or search across projects for prior results. Check the destination before attaching an excerpt to a new goal.
 

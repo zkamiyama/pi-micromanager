@@ -11,7 +11,7 @@
 [Pi Roam にインストール](roam/README.md#install) · [クイックスタート](docs/QUICKSTART.md#launch-from-a-roam-conversation) · [最新版](https://github.com/zkamiyama/pi-micromanager/releases/latest)
 
 <p align="center">
-  <img src="docs/images/roam-goal-ja.png" width="31%" alt="請求書の PDF 出力と印刷プレビューを新しい目標として入力する画面">
+  <img src="docs/images/roam-goal-ja.png" width="31%" alt="請求書の PDF 出力とプレビューを新しい目標として入力する画面">
   <img src="docs/images/roam-approval-ja.png" width="31%" alt="依頼したチャットで Home が編集とコミットの許可を求める画面">
   <img src="docs/images/roam-dark-phone-ja.png" width="31%" alt="請求書のデータを確認中の工程と、その結果を待つ後続の工程">
 </p>
@@ -30,7 +30,7 @@
 
 ![住所の折り返し処理が品質チェックに合格し、後続のテストへ表示が移ったあと、グラフ全体に戻る様子](docs/images/roam-follow-ja.gif)
 
-*Pi Roam で収録しました。スマホ画面はテスト用モデルでの実行例です。GIF は内蔵シミュレーションでの動作です。*
+*目標の入力欄と承認カードは、Pi Roam の画面部品にサンプルデータを入れて Chromium で撮影しました。実行中のタスクグラフにはテスト用モデルを使っています。GIF は内蔵シミュレーションでの動作です。*
 
 ## 手元で試す
 
