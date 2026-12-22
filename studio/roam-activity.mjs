@@ -79,7 +79,7 @@ async function sample(h, r, old) {
     }
     lastId = history.at(-1)?.id ?? lastId;
     entries = history.filter((e) => e.kind !== "message_delta" &&
-      (e.kind !== "message_completed" || e.id > hideThrough)).map(entry).filter(Boolean).slice(-3);
+      (e.kind !== "message_completed" || e.id > hideThrough)).map(entry).filter(Boolean).slice(-8);
     expires = now + 5000;
   }
   let current;
@@ -88,7 +88,7 @@ async function sample(h, r, old) {
     if (!blocked) current = entry({ kind: r.latestKind, text: r.latestText, at: Date.parse(r.updatedAt) });
   }
   return { cache: { entries, stamp, lastId, blocked, hideThrough, expires },
-    entries: current ? [...entries.slice(-2), current] : entries.slice() };
+    entries: current ? [...entries.slice(-7), current] : entries.slice() };
 }
 
 export function activityReader(engine, mode, instance) {

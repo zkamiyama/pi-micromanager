@@ -154,6 +154,7 @@ export function roamDashboard(engine, mode, notify) {
     const questions = new Map();
     const snapshot = { version: 1, instance, mode, flows: [], truncated: false };
     if (workspace) {
+      if (engine.localModes) snapshot.localModes = engine.localModes();
       snapshot.projects = projects.slice(0, 1024).map((p) => p.id);
       snapshot.truncated = projects.length > snapshot.projects.length;
     }

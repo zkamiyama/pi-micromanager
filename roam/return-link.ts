@@ -1,5 +1,5 @@
 // The source is captured on the click, never inferred from the active app when planning ends.
-import { bool, int, obj, type Static, str } from "@earendil-works/pi-roam/v1";
+import { bool, int, obj, opt, type Static, str } from "@earendil-works/pi-roam/v1";
 
 const part = str({ max: 128 });
 export const Origin = obj({ workspace: str({ min: 1, max: 128 }), session: part, conversation: part });
@@ -14,5 +14,6 @@ export const ReturnLink = obj({
 	stamp: part,
 	attention: int({ min: 0 }),
 	complete: bool(),
+	summary: opt(str({ max: 700 })),
 });
 export type ReturnLink = Static<typeof ReturnLink>;

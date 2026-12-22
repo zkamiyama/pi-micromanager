@@ -12,7 +12,9 @@ import type { Progress, WorkspaceCall } from "./workspace-api.ts";
 
 const web = plugin(mmPlugin.name);
 export const draft = web.pageSlot<string>("goal-draft", { initial: "" });
-export const submitted = web.pageSlot<{ project: string; text: string; requestId: string } | undefined>("submitted", {
+export const submitted = web.pageSlot<
+	{ project: string; text: string; requestId: string; draftKey?: string } | undefined
+>("submitted", {
 	initial: undefined,
 });
 export const selection = web.pageSlot<string>("selection", { initial: "" });
@@ -46,7 +48,7 @@ export function Tracker({
 	const [seen, hide] = useState(false);
 	const [result, update] = usePageSlot(state, instance + id);
 	const [source, sent] = usePageSlot(submitted, instance);
-	const [, write] = usePageSlot(draft, JSON.stringify([instance, source?.project]));
+	const [, write] = usePageSlot(draft, source?.draftKey ?? JSON.stringify([instance, source?.project]));
 
 	useEffect(() => {
 		if (!source || source.requestId !== id || !result) return;

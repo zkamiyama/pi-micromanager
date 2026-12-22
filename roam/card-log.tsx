@@ -21,6 +21,16 @@ export function CardLog({
 }) {
 	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
+	// A tool start and its receipt use a single visible line.
+	const visible = row.entries.filter(({ kind, text }, i) => {
+		const next = row.entries[i + 1];
+		return !(
+			kind === "tool_started" &&
+			next?.text === text &&
+			(next.kind === "tool_finished" || next.kind === "error")
+		);
+	});
+	const entries = expanded ? visible : visible.slice(-4);
 	return (
 		<span
 			className={styles.log}
@@ -40,14 +50,7 @@ export function CardLog({
 			{row.entries.length === 0 && row.live && (
 				<span className={styles.muted}>{ja ? "応答を待っています…" : "Waiting for output…"}</span>
 			)}
-			{row.entries.map(({ at, kind, text }, i) => {
-				const next = row.entries[i + 1];
-				if (
-					kind === "tool_started" &&
-					next?.text === text &&
-					(next.kind === "tool_finished" || next.kind === "error")
-				)
-					return null;
+			{entries.map(({ at, kind, text }, i) => {
 				const tool = kind === "tool_started" || kind === "tool_finished" || kind === "error";
 				return (
 					<span key={kind + String(i)} data-mm-event={kind} className={styles.record}>

@@ -28,7 +28,7 @@ import {
 	usePageSlot,
 	usePopup,
 } from "@earendil-works/pi-roam/v1/web";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Activity } from "./activity.ts";
 import styles from "./app.module.css";
 import { useWorkspaceOrigin } from "./chat-goal.tsx";
@@ -219,35 +219,43 @@ function Workspace({ snapshot, ...actions }: Actions & { snapshot: Snapshot }) {
 			</Stack>
 		);
 	return (
-		<>
-			<div className={styles.filters}>
-				{projects.length > 1 ? (
-					<Picker
-						label={t("project")}
-						selected={flow.project}
-						options={projects.map((project) => ({ value: project, label: project }))}
-						pick={(project) => {
-							const first = flows.find((item) => item.project === project);
-							if (first) choose(keyOf(first));
-						}}
-					/>
-				) : (
-					<Stack direction="row" gap="small" align="center">
-						<FolderIcon />
-						<bdi className={styles.copy}>{flow.project}</bdi>
-					</Stack>
-				)}
-				{group.length > 1 && (
-					<Picker
-						label={t("workflow")}
-						selected={key}
-						pick={choose}
-						options={group.map((item) => ({ value: keyOf(item), label: `${item.title} · ${item.id}` }))}
-					/>
-				)}
-			</div>
-			<Workflow key={key} flow={flow} instance={snapshot.instance} demo={snapshot.mode === "demo"} {...actions} />
-		</>
+		<div className={styles.canvas}>
+			<Workflow
+				key={key}
+				flow={flow}
+				instance={snapshot.instance}
+				demo={snapshot.mode === "demo"}
+				{...actions}
+				filters={
+					<div className={styles.filters}>
+						{projects.length > 1 ? (
+							<Picker
+								label={t("project")}
+								selected={flow.project}
+								options={projects.map((project) => ({ value: project, label: project }))}
+								pick={(project) => {
+									const first = flows.find((item) => item.project === project);
+									if (first) choose(keyOf(first));
+								}}
+							/>
+						) : (
+							<Stack direction="row" gap="small" align="center">
+								<FolderIcon />
+								<bdi className={styles.copy}>{flow.project}</bdi>
+							</Stack>
+						)}
+						{group.length > 1 && (
+							<Picker
+								label={t("workflow")}
+								selected={key}
+								pick={choose}
+								options={group.map((item) => ({ value: keyOf(item), label: `${item.title} · ${item.id}` }))}
+							/>
+						)}
+					</div>
+				}
+			/>
+		</div>
 	);
 }
 
@@ -311,6 +319,7 @@ const activityRead = ["latest"] as const;
 const qcCount = (steps: readonly Step[]) => steps.filter((s) => s.qcEligible !== false).length;
 
 function Workflow({
+	filters,
 	flow,
 	instance,
 	demo,
@@ -318,7 +327,7 @@ function Workflow({
 	pending,
 	connected,
 	send,
-}: Actions & { flow: Flow; instance: string; demo: boolean }) {
+}: Actions & { filters: ReactNode; flow: Flow; instance: string; demo: boolean }) {
 	const { t } = useUiMessages();
 	const { id: workflowId, project, revision, generation, steps, approvals } = flow;
 	const [review, ask] = useState<Review>();
@@ -390,67 +399,128 @@ function Workflow({
 	};
 	return (
 		<>
-			<div className={styles.toolbar}>
-				<div className={styles.title}>
-					<Heading level={2} size={4} className={styles.copy}>
-						{flow.title}
-					</Heading>
-					<div className={styles.progress}>
-						<span title={workflowId}>{t("revision", revision)}</span>
-						<span>{t("passedCount", passes, qcCount(steps))}</span>
-						{running > 0 && <span>{t("runningCount", running)}</span>}
-						{!demo && (
-							<span className={styles.badge} data-state={flow.scheduling}>
-								<span className={styles.dot} />
-								{t(flow.scheduling === "running" ? "active" : flow.scheduling)}
-							</span>
+			<div className={styles.overlay} data-mm-overlay="">
+				{filters}
+				<div className={styles.toolbar}>
+					<div className={styles.title}>
+						<Heading level={2} size={4} className={styles.copy}>
+							{flow.title}
+						</Heading>
+						<div className={styles.progress}>
+							<span title={workflowId}>{t("revision", revision)}</span>
+							<span>{t("passedCount", passes, qcCount(steps))}</span>
+							{running > 0 && <span>{t("runningCount", running)}</span>}
+							{!demo && (
+								<span className={styles.badge} data-state={flow.scheduling}>
+									<span className={styles.dot} />
+									{t(flow.scheduling === "running" ? "active" : flow.scheduling)}
+								</span>
+							)}
+						</div>
+					</div>
+					<Stack direction="row" gap="small" align="center" wrap="wrap">
+						{!demo && flow.canPause && (
+							<Button
+								hierarchy="tertiary"
+								disabled={!available || pending}
+								data-mm-action="pause"
+								onClick={() => prompt("pause")}
+							>
+								{t("pause")}
+							</Button>
+						)}
+						{!demo && flow.canResume && (
+							<Button
+								hierarchy="tertiary"
+								disabled={!available || pending}
+								data-mm-action="resume"
+								onClick={() => prompt("resume")}
+							>
+								{t("resume")}
+							</Button>
+						)}
+						{call && generation !== null && !editing && (
+							<Button
+								hierarchy="tertiary"
+								iconStart={<EditIcon />}
+								data-mm-action="edit"
+								onClick={() => {
+									closeInspector();
+									edit(true);
+								}}
+							>
+								{ja ? "タスクグラフを編集" : "Edit Task Graph"}
+							</Button>
+						)}
+						<div ref={attachControls} className={styles.graphControls} />
+					</Stack>
+				</div>
+				<div className={styles.reviewBar}>
+					{!editing && approvals.length > 0 && (
+						<details
+							key={JSON.stringify([instance, project, workflowId])}
+							onKeyDown={(event) => {
+								if (event.key === "Escape" && event.currentTarget.open && !review) {
+									event.currentTarget.open = false;
+									event.currentTarget.querySelector("summary")?.focus();
+								}
+							}}
+						>
+							<summary data-mm-action="requests">
+								{t("approvals")} · {approvals.length}
+							</summary>
+							<Stack align="stretch" gap="medium" className={styles.requests}>
+								{approvals.map((approval) => {
+									const step = steps.find((s) => s.id === approval.taskId);
+									const actionable =
+										!demo &&
+										step &&
+										approval.token &&
+										(approval.action === "git.commit" || integrationTarget(approval));
+									return (
+										<Card key={approval.id}>
+											<Stack gap="medium" align="stretch">
+												<Subject approval={approval} step={step} />
+												{actionable ? (
+													<Stack direction="row" gap="small" align="center" wrap="wrap">
+														<Button
+															disabled={!available || pending}
+															data-mm-action="approve"
+															onClick={() => prompt("approve", approval, step)}
+														>
+															{t("approve")}
+														</Button>
+														<Button
+															hierarchy="tertiary"
+															semantic="negative"
+															disabled={!available || pending}
+															data-mm-action="decline"
+															onClick={() => prompt("decline", approval, step)}
+														>
+															{t("decline")}
+														</Button>
+													</Stack>
+												) : (
+													<div className={styles.caption}>{t("studioOnly")}</div>
+												)}
+											</Stack>
+										</Card>
+									);
+								})}
+							</Stack>
+						</details>
+					)}
+					<div className={styles.feedback}>
+						{pending ? (
+							<output>{t("pending")}</output>
+						) : outcome === "ok" ? (
+							<output>{t("ok")}</output>
+						) : (
+							outcome && <Warning text={t(outcome)} />
 						)}
 					</div>
 				</div>
-				<Stack direction="row" gap="small" align="center" wrap="wrap">
-					{!demo && flow.canPause && (
-						<Button
-							hierarchy="tertiary"
-							disabled={!available || pending}
-							data-mm-action="pause"
-							onClick={() => prompt("pause")}
-						>
-							{t("pause")}
-						</Button>
-					)}
-					{!demo && flow.canResume && (
-						<Button
-							hierarchy="tertiary"
-							disabled={!available || pending}
-							data-mm-action="resume"
-							onClick={() => prompt("resume")}
-						>
-							{t("resume")}
-						</Button>
-					)}
-					{call && generation !== null && !editing && (
-						<Button
-							hierarchy="tertiary"
-							iconStart={<EditIcon />}
-							data-mm-action="edit"
-							onClick={() => {
-								closeInspector();
-								edit(true);
-							}}
-						>
-							{ja ? "タスクグラフを編集" : "Edit Task Graph"}
-						</Button>
-					)}
-					<div ref={attachControls} className={styles.graphControls} />
-				</Stack>
 			</div>
-			{pending ? (
-				<output>{t("pending")}</output>
-			) : outcome === "ok" ? (
-				<output>{t("ok")}</output>
-			) : (
-				outcome && <Warning text={t(outcome)} />
-			)}
 			{editing && call && (
 				<DagEditor
 					flow={flow}
@@ -462,54 +532,11 @@ function Workflow({
 			)}
 			{!editing && (
 				<>
-					{approvals.length > 0 && (
-						<Stack align="stretch" gap="medium" className={styles.requests}>
-							<Heading level={3} size={4}>
-								{t("approvals")} · {approvals.length}
-							</Heading>
-							{approvals.map((approval) => {
-								const step = steps.find((s) => s.id === approval.taskId);
-								const actionable =
-									!demo &&
-									step &&
-									approval.token &&
-									(approval.action === "git.commit" || integrationTarget(approval));
-								return (
-									<Card key={approval.id}>
-										<Stack gap="medium" align="stretch">
-											<Subject approval={approval} step={step} />
-											{actionable ? (
-												<Stack direction="row" gap="small" align="center" wrap="wrap">
-													<Button
-														disabled={!available || pending}
-														data-mm-action="approve"
-														onClick={() => prompt("approve", approval, step)}
-													>
-														{t("approve")}
-													</Button>
-													<Button
-														hierarchy="tertiary"
-														semantic="negative"
-														disabled={!available || pending}
-														data-mm-action="decline"
-														onClick={() => prompt("decline", approval, step)}
-													>
-														{t("decline")}
-													</Button>
-												</Stack>
-											) : (
-												<div className={styles.caption}>{t("studioOnly")}</div>
-											)}
-										</Stack>
-									</Card>
-								);
-							})}
-						</Stack>
-					)}
 					<Dependencies
 						key={JSON.stringify([instance, project, workflowId])}
 						controls={graphControls}
 						activity={currentRows ?? []}
+						loading={watch && currentRows === undefined}
 						approvals={approvals}
 						steps={steps}
 						selected={chosen?.id}

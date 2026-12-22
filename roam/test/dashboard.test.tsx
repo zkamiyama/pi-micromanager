@@ -98,6 +98,7 @@ it("labels simulation, puts prerequisites first and opens QC details on a phone"
 
 it("opens an exact review before sending and never submits an approval on cancel", async () => {
 	show();
+	await page.user.click(await page.screen.findByText("Awaiting approval · 1"));
 	await page.user.click(await page.screen.findByRole("button", { name: "Approve" }));
 	const dialog = within(await page.screen.findByRole("dialog"));
 	assert.ok(dialog.getByText("Run node --test"));
@@ -163,6 +164,7 @@ it("keeps QC and approval controls in English on a Japanese device with no langu
 	];
 	show({ snapshot: { ...snapshot, flows: [{ ...flow, approvals }] } });
 	await page.screen.findByText("QC passed · 1/2");
+	await page.user.click(await page.screen.findByText("Awaiting approval · 2"));
 	assert.ok(page.screen.getByText("Review this request in Studio."));
 	await page.user.click(page.screen.getByRole("button", { name: "Approve" }));
 	const dialog = within(await page.screen.findByRole("dialog"));

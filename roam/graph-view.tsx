@@ -18,8 +18,7 @@ type Geometry = { width: number; height: number; bounds: Map<string, Box> };
 type GraphStep = { id: string; dependsOn: readonly string[]; active: boolean; finished: boolean };
 type Position =
 	| { mode: "focus"; id: string; slotHeight: number | undefined; follow?: "card" | "view" }
-	| { mode: "fit" }
-	| { mode: "natural" };
+	| { mode: "fit" };
 
 // Steps are in display order, prerequisites first. A snapshot can skip several
 // completed steps. Prefer the shortest path, then the first card in graph order.
@@ -45,24 +44,20 @@ function followStep(id: string, steps: GraphStep[]) {
 }
 
 function frameBoard(graph: HTMLElement, board: HTMLElement, layout: Geometry, focus?: Box) {
-	const dashboard = graph.closest<HTMLElement>("[data-mm-dashboard]");
-	const rect = graph.getBoundingClientRect();
-	const top = Math.max(0, dashboard?.getBoundingClientRect().top ?? 0);
-	const bottom = Math.min(window.innerHeight, dashboard?.getBoundingClientRect().bottom ?? window.innerHeight);
 	const width = graph.clientWidth;
-	const available = bottom - top;
-	const header = rect.top + (dashboard?.scrollTop ?? 0) - top;
-	const height = Math.floor(Math.max(Math.min(210, available * 0.5), available - header - 16));
+	const height = graph.clientHeight;
+	const overlay = graph.parentElement?.querySelector<HTMLElement>("[data-mm-overlay]");
+	const top = overlay?.offsetHeight ?? 0;
+	const safeHeight = height - top - (focus && height > top * 3 ? top : 0);
 	const target = focus ?? { x: layout.width / 2, y: layout.height / 2, width: layout.width, height: layout.height };
-	if (width <= 0 || height <= 0 || !target.width || !target.height) return;
+	if (width <= 0 || safeHeight <= 0 || !target.width || !target.height) return;
 	const inset = focus ? Math.min(18, width * 0.02) : 0;
 	const scale = Math.min(
 		(width - 2 * inset) / target.width,
-		(height - 2 * inset) / target.height,
+		(safeHeight - 2 * inset) / target.height,
 		focus ? Infinity : 1,
 	);
-	const visible = focus ? height : Math.min(height, Math.ceil(layout.height * scale));
-	graph.style.height = `${visible + 2}px`;
+
 	graph.scrollLeft = 0;
 	graph.scrollTop = 0;
 	if (focus) {
@@ -71,7 +66,9 @@ function frameBoard(graph: HTMLElement, board: HTMLElement, layout: Geometry, fo
 	}
 	const zoom = focus ? 1 : scale;
 	const x = width / 2 - target.x * zoom;
-	const y = visible / 2 - target.y * zoom;
+	// Keep the overview centered unless the upper edge needs to clear the controls.
+	const center = Math.max(height / 2, top + inset + (target.height * scale) / 2);
+	const y = center - target.y * zoom;
 	board.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
 }
 
@@ -83,7 +80,7 @@ export function useGraphView(
 	host: HTMLElement | null | undefined,
 ) {
 	const graph = useRef<HTMLElement>(null);
-	const [view, setView] = useState<Position>({ mode: "natural" });
+	const [view, setView] = useState<Position>({ mode: "fit" });
 	const active = steps.filter((step) => step.active).map((step) => step.id);
 	const id = view.mode === "focus" ? view.id : undefined;
 	const nextId = id && followStep(id, steps);
@@ -120,22 +117,24 @@ export function useGraphView(
 	useLayoutEffect(() => {
 		const el = graph.current;
 		const node = board.current;
-		if (!el || !node || !layout || view.mode === "natural") return;
+		if (!el || !node || !layout) return;
 		const update = () => frameBoard(el, node, layout, id ? layout.bounds.get(id) : undefined);
 		update();
 		const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : undefined;
 		const dashboard = el.closest<HTMLElement>("[data-mm-dashboard]");
 		if (dashboard) resize?.observe(dashboard);
-		if (el.parentElement) resize?.observe(el.parentElement);
+		resize?.observe(el);
+		const overlay = el.parentElement?.querySelector("[data-mm-overlay]");
+		if (overlay) resize?.observe(overlay);
 		window.addEventListener("resize", update);
 		return () => {
 			resize?.disconnect();
 			window.removeEventListener("resize", update);
 		};
-	}, [board, layout, view, id]);
+	}, [board, layout, id]);
 	useLayoutEffect(() => {
 		const el = graph.current;
-		if (!el || view.mode === "natural" || (view.mode === "focus" && view.follow === "view")) return;
+		if (!el || (view.mode === "focus" && view.follow === "view")) return;
 		const parent = el.closest<HTMLElement>("[data-mm-dashboard]");
 		if (parent) {
 			const frame = parent.getBoundingClientRect(),

@@ -248,3 +248,16 @@ it("keeps typing outside the graph uninterrupted and drops focus when a revision
 	assert.ok(document.activeElement === input);
 	assert.deepEqual(opened, []);
 });
+
+it("fits automatically and keeps four distinct visible log events after collapsing tool receipts", async () => {
+	const entries: Row["entries"] = ["read", "edit", "write", "bash"].flatMap((text, i) => [
+		{ kind: "tool_started" as const, text, at: i * 2 },
+		{ kind: "tool_finished" as const, text, at: i * 2 + 1 },
+	]);
+	show([build], [{ taskId: build.id, runId: "one", seat: "implementer", model: "test", live: true, entries }]);
+	await waitFor(() => assert.equal(graph().dataset.mmGraph, "fit"));
+	assert.deepEqual(
+		[...graph().querySelectorAll("[data-mm-event] b")].map((n) => n.textContent),
+		["read", "edit", "write", "bash"],
+	);
+});

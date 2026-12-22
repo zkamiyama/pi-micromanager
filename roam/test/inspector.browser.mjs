@@ -15,6 +15,7 @@ import { BACKGROUND_CONTEXT as context, LocaleChoice, RequestInbox, until } from
 import { makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
+	callAnswer,
 	DESKTOP,
 	openPage,
 	owner,
@@ -73,11 +74,11 @@ const steps = [
 
 // A real conversation already exists when the owner opens the goal sheet.
 // This session needs no model or paid turn to receive its passive reply.
-async function codingSession(page) {
+async function codingSession(page, script) {
 	return page.server.host.root(async (ctx) => {
 		const things = await ctx.get(Things, {});
 		const pi = await things.pi({}, ctx);
-		const provider = await testModelProvider(page.server, { workspace: pi, by: page.as }, ctx);
+		const provider = await testModelProvider(page.server, { workspace: pi, by: page.as, script }, ctx);
 		const { workspace } = await makeWorkspace(
 			things,
 			SessionWorkspace,
@@ -542,4 +543,85 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		t.diagnostic(JSON.stringify([b.errors, page.server.errors, page.server.pageErrors]).slice(0, 700));
 		throw e;
 	}
+});
+
+test("Coding dispatches only an explicit owner order and returns the graph to that conversation", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "mm-chat-orders-")),
+		plugin = join(root, "roam"),
+		project = join(root, "invoices");
+	const previous = ModelRuntime.create,
+		home = process.env.HOME;
+	let page, studio;
+	t.after(async () => {
+		ModelRuntime.create = previous;
+		if (home === undefined) delete process.env.HOME;
+		else process.env.HOME = home;
+		await studio?.close();
+		await page?.close(context);
+		await rm(root, { recursive: true, force: true });
+	});
+	await cp(fileURLToPath(new URL("../", import.meta.url)), plugin, {
+		recursive: true,
+		filter: (p) => basename(p) !== "node_modules",
+	});
+	execFileSync("git", ["init", "-q", "-b", "main", project]);
+	execFileSync("git", [
+		"-C",
+		project,
+		"-c",
+		"user.name=Demo",
+		"-c",
+		"user.email=demo@example.org",
+		"commit",
+		"--allow-empty",
+		"-qm",
+		"init",
+	]);
+	page = await openPage({ plugins: [plugin, TEST_MODEL_PROVIDER], as: owner, viewport: DESKTOP }, context);
+	process.env.HOME = page.server.home;
+	let plans = 0;
+	ModelRuntime.create = async () => ({
+		getModel: (provider, id) => ({ provider, id, input: ["text"] }),
+		async completeSimple() {
+			plans++;
+			return {
+				role: "assistant",
+				provider: "faux",
+				model: "faux-1",
+				stopReason: "stop",
+				content: [
+					{
+						type: "text",
+						text: JSON.stringify({ message: "Ready", tasks: [{ project: "invoices", goal: request, steps }] }),
+					},
+				],
+			};
+		},
+	});
+	studio = await openStudio(
+		{
+			projects: { invoices: project },
+			state: join(root, "state"),
+			semanticMemory: false,
+			models: [{ provider: "faux", model: "faux-1" }],
+		},
+		0,
+		{ roam: true },
+	);
+	const b = page.browser;
+	const dispatch = callAnswer("micromanager_dispatch", { goal: request });
+	await page.open(await codingSession(page, [dispatch, "No action taken.", dispatch, "Check Home."]));
+	const send = async (text) => {
+		const s = "[data-composer-field] [contenteditable=true]";
+		await b.settled(s);
+		await b.type(s, text);
+		await b.click("[data-composer-send]");
+	};
+	await send("How do I run a task graph?");
+	await b.wait('document.body.innerText.includes("No action taken.")');
+	assert.equal(plans, 0);
+	await send(`Create a task graph and run this with multiple agents. ${request}`);
+	await b.wait('document.querySelector("[data-mm-home=transcript] [data-mm-home=dag]")');
+	assert.equal(plans, 1);
+	assert.equal(await b.evaluate('document.querySelectorAll("[data-mm-home=transcript]").length'), 1);
 });

@@ -4,9 +4,11 @@ import { allow, constant, defineFacet, deny, until } from "@earendil-works/pi-ro
 import { conversationId, conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import { SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
+import { codingTools } from "./order-worker.ts";
 import { HomeEntry, ReturnEntry } from "./return-entry.ts";
 
 export default defineFacet((host) => {
+	codingTools(host);
 	host.serve(
 		ReturnEntry,
 		({ session }, _principal, _admitted, self) => {
@@ -14,7 +16,7 @@ export default defineFacet((host) => {
 			const harness = self.registry(SessionHarness);
 			const settings = self.registry(SessionSettings);
 			return {
-				place: async ({ conversation, receipt }, ctx) => {
+				place: async ({ conversation, receipt, result }, ctx) => {
 					const id = conversationId(conversation);
 					if (
 						worker.value.session !== session ||
@@ -28,7 +30,7 @@ export default defineFacet((host) => {
 					if (open.closing) return false;
 					const target = await open.durable.conversation(id, ctx);
 					if (!target) return false;
-					const requestId = `${HomeEntry.kind}:${receipt}`;
+					const requestId = `${HomeEntry.kind}:${receipt}${result ? `:${result}` : ""}`;
 					return target.commit(async (tx) => {
 						const previous = await tx.submissionByRequest(id, requestId);
 						if (previous) return previous.type === "write" && previous.entry !== undefined;
@@ -39,7 +41,7 @@ export default defineFacet((host) => {
 						await target.admit(tx, {
 							type: "write",
 							requestId,
-							entry: { kind: HomeEntry.kind, data: { receipt } },
+							entry: { kind: HomeEntry.kind, data: { receipt, ...(result && { result }) } },
 						});
 						return true;
 					}, ctx);
