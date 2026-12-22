@@ -279,6 +279,9 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 	await focused("tests");
 	assert.equal(await browser.evaluate("window.movedTo"), "tests");
 	assert.equal(await browser.evaluate('document.activeElement.closest("[data-mm-step]")?.dataset.mmStep'), "tests");
+	const target = await browser.box("[data-mm-step=tests] button");
+	const meta = await browser.box("[data-mm-step=tests] [data-mm-step-meta]");
+	assert.ok(meta.y >= target.y && meta.y + meta.height <= target.y + target.height, "Keep QC in view on handoff");
 	await finish("tests");
 	await pass("tests");
 	await has("[data-mm-step=tests][data-status=passed]");

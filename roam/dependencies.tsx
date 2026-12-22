@@ -132,7 +132,7 @@ function Node({
 					</span>
 				)}
 				<span className={styles.line}>
-					<span className={styles.meta}>
+					<span className={styles.meta} data-mm-step-meta="">
 						{step.attempts > 0 && (
 							<span>
 								{ja ? "試行 " : "Attempt "}

@@ -545,6 +545,13 @@
 .connections b {
 	margin-inline-end: 0.3rem;
 }
+/* A full-width phone card gains very little height. Keep the original
+   attempt and QC line in view before scrolling to the linked steps. */
+@container (width < 42rem) {
+	.stage[data-width="1"] .connections {
+		order: 1;
+	}
+}
 @container (width >= 42rem) {
 	.graph[data-focus] .step:not([inert]) > .open {
 		padding: 1.25rem;
