@@ -16,6 +16,7 @@ This extends [owner expectations](0034-owner-expectations.md), [actions in fligh
 | A question changes after I confirm a group reply. | Recheck each identity at dispatch. Stop at the first uncertain recipient. Distinguish confirmed answers from the one to check and those never sent. Keep unsent drafts editable. | [Shared answer observations](../../formal/review-continuity.mjs) |
 | I edit a DAG and then switch, refresh, dismiss or submit another change. | Ask before discarding other edits. A declined prompt leaves the workflow, fields and focus usable. Going back from review returns to the preview button. | [Review tests](../../tests/review-continuity.mjs) |
 | A new run arrives while I inspect the initial selection. | Remember the selected run ID even if I never used the menu. Never silently switch evidence on refresh. | [Inspector tests](../../tests/review-continuity.mjs) |
+| I press Escape as a node finishes expanding, or reopen it during a refresh. | Close the intended view and return focus to its opener. Ignore old animation and close events after reopening. Keep the new view live. | [Node messages](../../tests/owner-messages.mjs) |
 
 A group reply consists of independent writes. If two out of three are recorded, the first two may already have resumed real work. Studio must preserve their receipts. It cannot promise rollback across projects.
 

@@ -1199,24 +1199,32 @@ function morphNode(opening) {
     fill: "both",
   });
 }
+function clearMorph() {
+  restoring = false;
+  if (!morph) return;
+  // Its last frame can precede the finish event. A retired animation must
+  // never cancel its successor or close a later visit to the same node.
+  morph.onfinish = morph.oncancel = null;
+  morph.cancel();
+  morph = null;
+}
 function restoreNode() {
   if (restoring || !overlay.open) return;
-  restoring = true;
   hideTip();
-  const finish = () => {
-    overlay.close();
-    morph?.cancel();
-    morph = null;
-    restoring = false;
-  };
-  if (morph?.playState === "running" && !reduced.matches) {
-    morph.onfinish = finish;
-    morph.reverse();
-    return;
+  const reverse = morph?.playState === "running" && !reduced.matches;
+  if (!reverse) {
+    clearMorph();
+    morph = morphNode(false);
   }
-  morph = morphNode(false);
-  if (morph) morph.onfinish = finish;
-  else finish();
+  if (!morph) return overlay.close();
+  restoring = true;
+  const closing = morph;
+  closing.onfinish = closing.oncancel = () => {
+    if (closing !== morph) return;
+    clearMorph();
+    overlay.close();
+  };
+  if (reverse) closing.reverse();
 }
 overlay.oncancel = (e) => {
   e.preventDefault();
@@ -1240,6 +1248,7 @@ function full(j) {
   if (!drawn.includes(j)) return;
   hideTip();
   if (!overlay.open) {
+    clearMorph();
     const cell = $("cell" + j);
     focusReturn = cell.contains(document.activeElement)
       ? document.activeElement
@@ -1343,10 +1352,10 @@ function full(j) {
   focusEnd();
   if (opening) {
     morph = morphNode(true);
-    if (morph)
-      morph.onfinish = () => {
-        morph.cancel();
-        morph = null;
+    const entrance = morph;
+    if (entrance)
+      entrance.onfinish = entrance.oncancel = () => {
+        if (entrance === morph) clearMorph();
       };
   }
   if (innerWidth > 760) input.focus({ preventScroll: true });
@@ -1409,6 +1418,8 @@ function updateFocus(j, m) {
   else $("focusMore").hidden = false;
 }
 overlay.onclose = () => {
+  if (overlay.open) return;
+  clearMorph();
   hideTip();
   document.body.append(tip);
   focusJob = -1;
