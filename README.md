@@ -2,9 +2,9 @@
 
 # pi-micromanager
 
-[![Watch Pi Roam run a task graph in YOLO mode](docs/images/roam-autofit.png)](docs/images/roam-autofit.mp4)
+https://github.com/user-attachments/assets/ea372fb0-f8e0-4d68-813d-806ef163a5df
 
-[Watch the real 42-second demo (MP4)](docs/images/roam-autofit.mp4) · Coding chat → parallel implementation → independent QC → Home AI summary. Captured in Pi Roam with GPT-6.1 Sol Low; idle time is shortened.
+[Download the 42-second demo (MP4)](docs/images/roam-autofit.mp4) · Coding chat → parallel implementation → independent QC → Home AI summary. Captured in Pi Roam with GPT-6.1 Sol Low; idle time is shortened.
 
 > See everything. Hear everything. Steer anything. Welcome to Cognitive Overload!
 
