@@ -37,6 +37,11 @@ function validate(kind, value) {
   } else if (kind === "step") {
     // Older drafts have no timing preference. Never persist a command or session.
     const keys = ["text", "revision", "runId"];
+    // A delivery ID is an opaque retry token. It cannot initiate a send.
+    if (value?.deliveryId !== undefined) {
+      keys.push("deliveryId");
+      check(versionId(value.deliveryId));
+    }
     if (value?.next !== undefined) {
       keys.push("next");
       check(typeof value.next === "boolean");
@@ -198,13 +203,16 @@ export function draftStore(
       version,
     );
   }
-  function checkRevision(key, version, matches) {
+  function matchesRevision(key, version, matches) {
     // A tab can remain open beyond the retention period without listing drafts.
     expire.run(Date.now());
     const row = db
       .prepare("SELECT value FROM drafts WHERE scope=? AND key=? AND version=?")
       .get(scope, key, version);
-    if (!row || !matches(JSON.parse(row.value)))
+    return !!row && matches(JSON.parse(row.value));
+  }
+  function checkRevision(key, version, matches) {
+    if (!matchesRevision(key, version, matches))
       throw Error(
         "Draft changed, expired or already submitted. Compare copies in Drafts and check the inbox.",
       );
@@ -219,6 +227,15 @@ export function draftStore(
     );
   }
 
+  // A saved edit supplies the Durable request ID. Only the exact message
+  // and timing in the same project, workflow and step may use it.
+  function matchesMessage({ project, workflowId, taskId, draftVersion, requestId, text, action }) {
+    return versionId(draftVersion) && [project, workflowId, taskId].every(id) &&
+      matchesRevision("step/" + project + "/" + workflowId + "/" + taskId, draftVersion,
+        (value) => requestId === (value.deliveryId ?? draftVersion) &&
+          value.text === text && action === (value.next ? "followUp" : "steer"));
+  }
+
   function checkPlan({
     batch,
     planVersion,
@@ -231,7 +248,11 @@ export function draftStore(
     const editable = ({ project, goal, steps }) => ({
       project: project.trim(),
       goal: goal.trim(),
-      steps: steps.map(normalizeStep),
+      // Drafts keep incomplete lines and indentation. Compare exactly the
+      // fields used by the launch parser after dropping empty criteria.
+      steps: steps.map(step => normalizeStep({
+        ...step, criteria: step.criteria.filter(line => line.trim()),
+      })),
     });
     checkRevision(
       "plan/" + batch,
@@ -366,6 +387,7 @@ export function draftStore(
     preferences,
     source,
     checkSource,
+    matchesMessage,
     checkPlan,
     retire,
     execute(op, input) {

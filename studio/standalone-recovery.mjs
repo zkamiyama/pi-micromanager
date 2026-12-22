@@ -19,7 +19,7 @@ function shape(value, fields) {
 
 const arity = {
   goal: 2, localGoal: 2, planner: 2, import: 2, settings: 2,
-  message: 5, delivery: 5, investigation: 3, reason: 5, budget: 5,
+  message: 5, delivery: 5, instruction: 5, investigation: 3, reason: 5, budget: 5,
   quick: 1, plan: 1, creation: 2,
 };
 function validate({ key, value, base }) {
@@ -43,6 +43,11 @@ function validate({ key, value, base }) {
       shape(value.ref, ["draftWorkflowId", "runId"]);
       requireValid(text(value.ref.draftWorkflowId, 128) && text(value.ref.runId, 128));
     }
+  } else if (kind === "instruction") {
+    shape(value, ["requestId", "mode", "textHash"]);
+    requireValid(parts.every(Boolean) && uuid(value.requestId) &&
+      ["steer", "followUp"].includes(value.mode) && text(value.textHash, 64) &&
+      /^[a-f0-9]{64}$/.test(value.textHash));
   } else if (kind === "creation") {
     shape(value, ["id", "description"]);
     requireValid(text(value.id, 128) && !!value.id && text(value.description, 1500));
@@ -77,9 +82,16 @@ export function standaloneRecovery({ state, project }) {
       },
       write({ writer, serial, changes }) {
         requireValid(uuid(writer) && Number.isSafeInteger(serial) && serial > 0 &&
-          Array.isArray(changes) && changes.length >= 1 && changes.length <= 2 &&
+          Array.isArray(changes) && changes.length >= 1 && changes.length <= 3 &&
           new Set(changes.map((c) => c?.key)).size === changes.length);
         for (const change of changes) validate(change);
+        // Reserve the instruction together with both reviewed editor fields.
+        // A stale tab must not revive either an old message or its timing.
+        if (changes.length === 3) {
+          const [, ...target] = JSON.parse(changes[2].key);
+          requireValid(["message", "delivery", "instruction"].every((kind, i) =>
+            changes[i].key === JSON.stringify([kind, ...target])));
+        }
         db.exec("BEGIN IMMEDIATE");
         try {
           const revision = randomUUID();

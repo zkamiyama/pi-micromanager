@@ -165,6 +165,7 @@ export function questions(state: ReportSnapshot): Question[] {
       },
     );
   }
+  const pendingApproval = posts.length > 0;
   if("inputs" in state)for(const q of state.inputs??[]){
     const blockedCount=impact(g.tasks,q.taskId);
     include("clarification",q.taskId,q.question,
@@ -174,7 +175,12 @@ export function questions(state: ReportSnapshot): Question[] {
        criteria:[publicText(g.tasks[q.taskId]?.spec.acceptanceCriteria?.[q.criterion-1]??"",350)],
        ...(q.review?{report:{role:"Supervisor",summary:q.review}}:{})});
   }
-  if (posts.length) return posts.sort((a,b)=>(b.blockedCount??0)-(a.blockedCount??0));
+  const queued = state.queuedInputs?.[0];
+  if (posts.length) {
+    posts.sort((a,b)=>(b.blockedCount??0)-(a.blockedCount??0));
+    // An unanswered question in a different session need not delay a reply.
+    if (pendingApproval || auto.enabled || !queued) return posts;
+  }
   if ("results" in state) {
     include(
       "complete",
@@ -228,11 +234,13 @@ export function questions(state: ReportSnapshot): Question[] {
     return recoveryBudget(t.attempts, ceiling, contestFor(g, id)?.attemptLimit ?? ceiling,
       t.qcRounds, t.qcBudget ?? g.definition.maxQcRounds);
   };
-  const stoppedCandidates = new Set<string>();
+  // Only the candidates in a selectable comparison defer to that choice.
+  // Unrelated steps retain their own recovery controls.
+  const selecting = new Set<string>();
   for (const c of "comparisons" in state ? state.comparisons : []) {
     const candidates = c.candidates.map(candidate);
     const eligible = candidates.filter((x) => !x.blocked && x.verified);
-    if (!eligible.length) for (const x of candidates) stoppedCandidates.add(x.id);
+    if (eligible.length) for (const x of candidates) selecting.add(x.id);
     include(
       "compare",
       c.target,
@@ -251,19 +259,35 @@ export function questions(state: ReportSnapshot): Question[] {
       },
     );
   }
-  if (posts.length && !stoppedCandidates.size) return posts;
   const live = Object.values(g.tasks).filter((t) => !sidelined(g, t.spec.id));
   // A retry permit belongs to one step, even outside comparisons. A stopped
   // sibling still needs its own permit and cannot hide the Start decision.
-  const stopped = live.some(t => t.status === "needs_human");
+  const stopped = live.some(t => t.status === "needs_human" || t.status === "held");
   const retry = live.find(t => t.status === "ready" && t.cascade?.permit === t.attempts + 1 &&
-    (stopped || contestFor(g, t.spec.id)) && budget(t.spec.id).canRetry);
-  const blockedResume = /^(Implementation permission denied|Automatic dependent Git integration denied)|exceeded .* attempts|manual reconciliation/i.test(auto.status);
-  if (retry && !posts.some(p => p.options.length) && !auto.enabled && state.canExtend && !blockedResume)
+    (stopped || posts.length || contestFor(g, t.spec.id)) && budget(t.spec.id).canRetry);
+  // The Supervisor's free-form advice follows the first sentence. Only the
+  // host prefix identifies a task or carries a scheduling restriction.
+  const reviewed =
+    /^Paused (?:after|for) supervisor review of ([a-z][a-z0-9-]*)(?:\.|$)/.exec(
+      auto.status,
+    )?.[1];
+  const blockedResume = !reviewed && /^(Implementation permission denied|Automatic dependent Git integration denied)|exceeded .* attempts|manual reconciliation/i.test(auto.status);
+  const canResume = !auto.enabled && !auto.settling && !blockedResume;
+  if (queued && !auto.enabled) {
+    const count = state.queuedInputs.length;
+    const summary = count === 1 ? "A reply is queued." : count + " replies are queued.";
+    include("paused", queued.taskId, summary + (canResume ? " Resume scheduling?" : " Scheduling is paused."),
+      canResume
+        ? "Existing sessions can continue when capacity allows. Resuming can incur charges for all eligible steps."
+        : "Check the scheduling status before continuing. Replies stay queued.",
+      canResume ? [resume] : [], {runId:queued.runId, inputId:queued.inputId, status:publicText(auto.status,500)});
+    if (state.inputs?.length) return posts;
+  } else if (retry && canResume && state.canExtend) {
     include("paused", retry.spec.id, "A retry is authorized. Resume scheduling?",
       "Starting can incur charges for all eligible steps. Other stopped steps stay paused.", [resume]);
+  }
   for (const t of live) {
-    if (stoppedCandidates.size && !stoppedCandidates.has(t.spec.id)) continue;
+    if (selecting.has(t.spec.id)) continue;
     if (t.status !== "held" && t.status !== "needs_human") continue;
     const id = t.spec.id;
     const a = g.amendments.find(
@@ -291,7 +315,8 @@ export function questions(state: ReportSnapshot): Question[] {
       const last=history.find(e=>e.role==="architect"&&e.taskId===id&&["advise","pause"].includes(e.event));
       include("intervention",id,"Cascade exhausted after "+t.attempts+" attempts. Goal unverified.",
         quantity(remaining,"attempt")+" and "+quantity(Math.max(0,rounds-t.qcRounds),"QC round")+" left. "+
-        (!available ? "Pause scheduling and wait for all runs to settle before choosing." : canRetry ?
+        (!available ? (queued ? "Wait for queued replies and active runs to finish before choosing." :
+          "Pause scheduling and wait for all runs to settle before choosing.") : canRetry ?
           "A retry requires a separate Start. Leave paused to defer a decision." :
           "No retry is available. Keep paused and plan a different approach."),
         options,{...(last?{report:{role:"Latest cascade advice",summary:publicText(last.summary,750),runId:last.runId}}:{}),
@@ -314,7 +339,8 @@ export function questions(state: ReportSnapshot): Question[] {
       budget(id).remaining > 0
     )
       options.push(option("extend", "Allow one more QC round"));
-    if (!a && !auto.enabled && t.status === "held") options.push(resume);
+    if (!a && canResume && t.status === "held" && !posts.some(p => p.options.includes(resume)))
+      options.push(resume);
     include(
       "intervention",
       id,
@@ -350,12 +376,6 @@ export function questions(state: ReportSnapshot): Question[] {
     const interrupted = auto.status.startsWith(
       "Paused after interrupted recovery review",
     );
-    // The Supervisor's free-form advice follows the first sentence. Only the
-    // host prefix identifies a task or carries a scheduling restriction.
-    const reviewed =
-      /^Paused (?:after|for) supervisor review of ([a-z][a-z0-9-]*)(?:\.|$)/.exec(
-        auto.status,
-      )?.[1];
     const target =
       reviewed ??
       /^(?:Review (?:supervisor|architect) advice before resuming|Paused safely\. Supervisor unavailable or at capacity for) ([a-z][a-z0-9-]*)$/.exec(
@@ -380,17 +400,16 @@ export function questions(state: ReportSnapshot): Question[] {
     const step =
       last?.taskId ??
       live.find((t) => t.lastQc?.verdict === "inconclusive")?.spec.id;
-    const blocked = !reviewed && blockedResume;
     include(
       human ? "paused" : "recovery",
       step,
       human
         ? "Scheduling is paused. Resume this assignment?"
         : "The workflow needs your attention.",
-      blocked
+      blockedResume
         ? "Address the reported issue before continuing."
         : "Check the cause before resuming. Eligible steps can incur charges.",
-      blocked ? [] : [resume],
+      blockedResume ? [] : [resume],
       {
         status: publicText(auto.status, 500),
         report:

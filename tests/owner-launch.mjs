@@ -85,6 +85,7 @@ export async function observeLaunch(actions) {
               await goal.fill("Check the readme first");
               break;
             case "cancel":
+              p.once("dialog", d => d.accept());
               await button("Cancel").click();
               break;
             case "failedSave":

@@ -55,9 +55,9 @@ import "@xyflow/react/dist/style.css";
 import "dockview-react/dist/styles/dockview.css";
 import "./style.css";
 import {
-  commit, editRecord, planSlot, quickSlot, readQuick, recover, retire, slot,
+  commit, editRecord, planSlot, quickSlot, readQuick, recover, retire, saveInstruction, slot,
   useDraft, useRecord, useRecovery, useUnassigned,
-  type Creation, type PlanAttempt, type QuickAttempt, type SettingsDraft,
+  type Creation, type InstructionAttempt, type PlanAttempt, type QuickAttempt, type SettingsDraft,
 } from "./recovery";
 
 type Run = AgentBinding & { connected: boolean };
@@ -94,24 +94,34 @@ const cache = new QueryClient({
   defaultOptions: { queries: { retry: false } },
 });
 const uuid = () => crypto.randomUUID();
+// Fetch limits the combined body size of in-flight keepalive requests.
+// Use a normal POST for overflow instead of losing a newer autosave.
+let keepaliveBytes = 0;
 async function api(op: string, input: unknown) {
   if (import.meta.env.MODE === "preview")
     return (await import("./offline")).offline(op, input);
   const body = JSON.stringify(input);
-  const r = await fetch("/api/" + op, {
-    keepalive: op === "recovery.write" && new TextEncoder().encode(body).length <= 60000,
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: "Bearer " + token,
-    },
-    body,
-  });
-  if (r.status === 403)
-    throw Error("接続期限が切れました。起動時のURLを開き直してください。");
-  const result = await r.json();
-  if (!r.ok) throw Error(result.error || "操作できませんでした");
-  return result;
+  const bytes = op === "recovery.write" ? new TextEncoder().encode(body).length : 0;
+  const keepalive = bytes > 0 && keepaliveBytes + bytes <= 60000;
+  if (keepalive) keepaliveBytes += bytes;
+  try {
+    const r = await fetch("/api/" + op, {
+      keepalive,
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + token,
+      },
+      body,
+    });
+    if (r.status === 403)
+      throw Error("接続期限が切れました。起動時のURLを開き直してください。");
+    const result = await r.json();
+    if (!r.ok) throw Error(result.error || "操作できませんでした");
+    return result;
+  } finally {
+    if (keepalive) keepaliveBytes -= bytes;
+  }
 }
 function matchesAttempt(receipt: QuickGoal | undefined, request: QuickAttempt) {
   return receipt?.requestId === request.requestId &&
@@ -307,7 +317,9 @@ function App() {
       selection !== useUI.getState().selection
     )
       return false;
-    set({ busy: true, notice: "" });
+    set({ busy: true, notice: op === "agents.command"
+      ? input.runId + (input.action === "abort" ? " · 中断を依頼しています…" : " · 指示を送信しています…")
+      : "" });
     try {
       await before?.();
       const result = await api(op, input);
@@ -323,7 +335,9 @@ function App() {
         }
       }
       set({
-        notice: result.status ? String(result.status) : "操作を記録しました",
+        notice: op === "agents.command"
+          ? input.runId + (input.action === "abort" ? " · 中断依頼を受け付けました（ok）" : " · 指示を受け付けました（ok）")
+          : result.status ? String(result.status) : "操作を記録しました",
       });
       await after?.(result);
       return true;
@@ -733,6 +747,8 @@ function Desk({ tasks }: { tasks: TaskState[] }) {
 function RunView({ run: r }: { run: Run }) {
   const { send } = useStudio();
   const target = [r.workflowId, r.taskId, r.runId, r.sessionId];
+  const pending = useRecord<InstructionAttempt>(slot("instruction", ...target));
+  const busy = useUI((ui) => ui.busy);
   const [message, write] = useDraft(["message", ...target]),
     [mode, change] = useDraft(["delivery", ...target], "steer"),
     [receipt, show] = useState("");
@@ -741,6 +757,27 @@ function RunView({ run: r }: { run: Run }) {
     taskId: r.taskId,
     runId: r.runId,
     sessionId: r.sessionId,
+  };
+  // A Durable request ID identifies one input even when its reply is lost.
+  // Bind it to the exact text and timing, separately for each run and session.
+  const textHash = useMemo(() =>
+    createHash("sha256").update(JSON.stringify(message)).digest(), [message]);
+  const retry = pending && pending.mode === mode && pending.textHash === textHash;
+  const submit = () => {
+    if (pending && !retry && !confirm(
+      "前回の指示は受付済みの可能性があります。内容またはタイミングを変更したため、別の指示として送信しますか？"
+    )) return;
+    show("");
+    const attempt = retry ? pending : { requestId: uuid(), mode, textHash };
+    void send(
+      "agents.command",
+      { ...scope, action: mode, text: message, requestId: attempt.requestId },
+      async (result) => {
+        await saveInstruction("acknowledge", target, message, attempt);
+        show(result.status);
+      },
+      () => saveInstruction("reserve", target, message, attempt),
+    );
   };
   const { data = [], error } = useQuery({
     queryKey: ["messages", scope],
@@ -765,9 +802,18 @@ function RunView({ run: r }: { run: Run }) {
       {runState(r) === "stopping" && (
         <p role="status">中断を依頼しました。終了を確認しています。</p>
       )}
+      {pending && !busy && (
+        <p role="status">
+          前回の指示（{pending.mode === "steer" ? "今伝える" : "次のターン"}）の受付は未確認です。
+          {runState(r) !== "live" ? "実行履歴を確認してください。"
+            : retry ? "送信すると同じ受付番号で再試行します。"
+            : "内容かタイミングを変えると別の指示になります。"}
+        </p>
+      )}
       {runState(r) === "live" ? (
         <>
           <textarea
+            aria-label={r.runId + " への指示"}
             placeholder="この実行に指示する"
             aria-invalid={message.length > 16000}
             value={message}
@@ -775,23 +821,14 @@ function RunView({ run: r }: { run: Run }) {
           />
           <TextLimit value={message} limit={16000} />
           <div className="line">
-            <select value={mode} onChange={(e) => change(e.target.value)}>
+            <select aria-label={r.runId + " に指示を伝えるタイミング"} value={mode} onChange={(e) => change(e.target.value)}>
               <option value="steer">今伝える</option>
               <option value="followUp">次のターン</option>
             </select>
             <button
               className="primary"
               disabled={!message.trim() || message.length > 16000}
-              onClick={() =>
-                send(
-                  "agents.command",
-                  { ...scope, action: mode, text: message, requestId: uuid() },
-                  (result) => {
-                    show(result.status);
-                    if (result.status === "ok") write("");
-                  },
-                )
-              }
+              onClick={submit}
             >
               <Send size={14} />
               送信
@@ -812,7 +849,7 @@ function RunView({ run: r }: { run: Run }) {
         </>
       ) : message ? (
         <label>
-          未送信の指示（この実行には送信できません）
+          {retry ? "受付未確認の指示" : "未送信の指示"}（この実行には送信できません）
           <textarea readOnly value={message} />
         </label>
       ) : null}
@@ -1615,6 +1652,7 @@ function Setup({ settings }: { settings: boolean }) {
   const expectedGeneration = s.auto?.generation ?? null;
   const project = useSettingsEditor("project", expectedProfileVersion, profile || initial);
   const workflow = useSettingsEditor("workflow:" + origin, expectedGeneration, s.auto?.config || defaults);
+  const [showAdvanced] = useState(workflow.state !== "clean");
   const { text: manual, fields: manualFields, write: configure } = workflow;
   const args = manualFields?.test?.args;
   const validArgs = Array.isArray(args) && args.every((arg) => typeof arg === "string");
@@ -1776,7 +1814,7 @@ function Setup({ settings }: { settings: boolean }) {
                   }
                 />
               </label>
-              <details>
+              <details open={showAdvanced}>
                 <summary>詳細設定（役割別モデル・実行上限・公開先）</summary>
                 <textarea
                   aria-label="個別ワークフローの設定（JSON）"

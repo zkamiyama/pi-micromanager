@@ -626,6 +626,7 @@ export async function workspace(config, notify, planner, record) {
         tdd: q.quality.tdd,
         proof: q.quality.proof,
         home: model,
+        separateHome: !!homeModel(config, id),
         chat: session ? (existsSync(join(state, "home-sessions", session + ".sqlite")) ? "saved" : "new") : "page",
         routing: routing(id, q),
         models: q.models,
@@ -1034,6 +1035,11 @@ export async function workspace(config, notify, planner, record) {
         ["steer", "followUp", "abort"].includes(i.action),
         "Invalid operation",
       );
+      if (i.draftVersion !== undefined) {
+        if (!drafts.matchesMessage(i))
+          return { requestId: i.requestId, status: "failed", reason: "draft_changed" };
+        delete payload.draftVersion;
+      }
     } else
       check(
         ["auto.permission.decide", "auto.pause", "auto.start"].includes(op),

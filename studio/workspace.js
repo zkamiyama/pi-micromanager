@@ -1843,7 +1843,15 @@ let snapshot,
 const state = (j) => stack[j],
   footer = (j) => summary[j],
   reason = footer;
+// Fetch shares 64 KiB of keepalive request bodies across the page. Count
+// encoded bytes including the envelope and leave room for diagnostic events.
+// Overflow still submits once, as an ordinary request while the tab is open.
+let pendingKeepaliveBytes = 0;
 async function api(op, input = {}, keepalive = false) {
+  const body = JSON.stringify(input);
+  const bytes = keepalive ? new TextEncoder().encode(body).byteLength : 0;
+  keepalive = keepalive && pendingKeepaliveBytes + bytes <= 60 * 1024;
+  if (keepalive) pendingKeepaliveBytes += bytes;
   const res = await fetch("/api/" + op, {
     method: "POST",
     headers: {
@@ -1851,11 +1859,13 @@ async function api(op, input = {}, keepalive = false) {
       ...(window.studioClick ? { "x-studio-action": window.studioClick } : {}),
       "Content-Type": "application/json",
     },
-    body: JSON.stringify(input),
+    body,
     keepalive,
   }).catch((error) => {
     window.reportStudioFailure?.(op);
     throw error;
+  }).finally(() => {
+    if (keepalive) pendingKeepaliveBytes -= bytes;
   });
   if (res.status === 403)
     throw Object.assign(Error("Reopen the private Studio URL."), { status: 403 });
@@ -2559,13 +2569,7 @@ function flushDraft(d) {
   d.pending = (async () => {
     while (true) {
       const { key, version, value } = d;
-      // Small edits can finish during a reload. Large plans exceed the
-      // browser's shared keepalive budget and use ordinary fetch.
-      const result = await api(
-        "drafts.put",
-        { key, version, value, retentionVersion },
-        JSON.stringify(value).length < 14000,
-      );
+      const result = await api("drafts.put", { key, version, value, retentionVersion }, true);
       d.version = result.version;
       d.error = "";
       delete d.conflict;
@@ -2580,14 +2584,7 @@ function flushDraft(d) {
     .catch(async (e) => {
       d.error = e.message;
       if (/^Draft settings changed/.test(d.error)) retentionIssue = d.error;
-      if (/^Draft changed or expired/.test(d.error)) {
-        const data = await api("drafts.list").catch(() => null);
-        if (data) d.conflict = data.items.find((row) => row.key === d.key) ?? null;
-        d.error = ui(
-          "Draft changed. Compare both copies in Drafts before closing this tab.",
-          "下書きが変更されました。閉じる前に「下書き」で両方の文を比較してください。",
-        );
-      }
+      if (/^Draft changed or expired/.test(d.error)) await compareWithHost(d);
     })
     .finally(() => {
       d.pending = null;
@@ -2595,6 +2592,16 @@ function flushDraft(d) {
     });
   draftStatus();
   return d.pending;
+}
+async function compareWithHost(d) {
+  const version = d.version;
+  const data = await api("drafts.list").catch(() => null);
+  if (drafts.get(d.key) !== d || d.version !== version) return;
+  if (data) d.conflict = data.items.find(row => row.key === d.key) ?? null;
+  d.error = ui(
+    "Draft changed. Compare both copies in Drafts before closing this tab.",
+    "下書きが変更されました。閉じる前に「下書き」で両方の文を比較してください。",
+  );
 }
 function flushDrafts() {
   return Promise.all(
@@ -2668,11 +2675,13 @@ function requestLength() {
   else if (launchLocked()) waiting = ui(
     "Launch settings locked during other requests", "他の依頼が完了するまで開始設定は変更できません",
   );
-  counter.textContent = [waiting, warning, n + "/3000"].filter(Boolean).join(" · ");
+  const evidenceHint = evidenceAttachment && !waiting
+    ? ui("Detach evidence to use Manual", "手動作成するには根拠の添付を外してください") : "";
+  counter.textContent = [waiting, warning, evidenceHint, n + "/3000"].filter(Boolean).join(" · ");
   counter.toggleAttribute("data-warning", !!warning);
   hubInput.setAttribute("aria-invalid", String(n > 3000));
   $("hubForm").querySelector(".primary").disabled = busy || n > 3000;
-  $("manual").disabled = busy || n > 2000 || !!attachment;
+  $("manual").disabled = busy || n > 2000 || !!attachment || !!evidenceAttachment;
   return n;
 }
 $("lang").addEventListener("change", requestLength);
@@ -2941,10 +2950,63 @@ function forgetSubmitted(key) {
   }
   draftStatus();
 }
+// An async read may update the inspector only for the most recent action
+// in the same visit, while its exact row and edit still exist.
+let draftRead = 0;
+async function readDraft(row, d, read, apply) {
+  const visit = draftVisit, ticket = ++draftRead;
+  const { key, value, version } = d;
+  const currentRead = () => $("draftDialog").open && row.isConnected &&
+    visit === draftVisit && ticket === draftRead && drafts.get(key) === d &&
+    d.value === value && d.version === version && !d.pending;
+  const status = element(row, "p", "", "muted");
+  status.setAttribute("role", "status");
+  status.textContent = ui("Checking…", "確認中…");
+  try {
+    const result = await read();
+    if (currentRead()) apply(result);
+  } catch (error) {
+    if (currentRead()) throw error;
+  } finally {
+    status.remove();
+  }
+}
+// Install a reviewed host copy without triggering autosave. A plan must
+// rebuild its review against the current destinations and model choices.
+function reflectDraft(key, value) {
+  if (key === homeKey) {
+    hubInput.value = value?.text ?? "";
+    detachImage();
+    clearEvidence();
+    requestLength();
+  } else if (key.startsWith("plan/")) {
+    planPanels.get(key)?.remove();
+    planPanels.delete(key);
+  } else if (key.startsWith("step/")) {
+    if (value?.next) nextTurn.add(key);
+    else nextTurn.delete(key);
+    if (!active) return;
+    const j = specs.findIndex((t) => stepKey(active, t.id) === key);
+    const restore = form => {
+      if (!form) return;
+      form.querySelector("textarea").value = value?.text ?? "";
+      form.querySelector("select").selectedIndex = value?.next ? 1 : 0;
+      updateComposer(form, key);
+    };
+    if (j < 0) return;
+    restore($("cell" + j)?.querySelector("form"));
+    if (overlay.open && focusJob === j) restore($("focusCompose"));
+  }
+}
 function compareDraft(row, d) {
   const value = d.value;
   const saved = d.conflict;
   const display = (text, copy) => {
+    if (copy && d.key.startsWith("step/")) {
+      const timing = copy.next ? ui("Next", "次のターン") : ui("Now", "今伝える");
+      text += " · " + timing + " · " + (copy.runId ?? ui("No run", "実行前")) +
+        ui(" · Revision ", " · 版 ") + copy.revision;
+    }
     const label = element(row, "label", text);
     const area = element(label, "textarea", "");
     area.readOnly = true;
@@ -2967,26 +3029,31 @@ function compareDraft(row, d) {
       element(row, "p", ui("Copy the selected text now.", "選択中の文をコピーしてください。"));
     }
   });
-  if (saved && d.key.startsWith("home/"))
-    action(buttons, ui("Use saved copy", "保存済みの文を使用"), async () => {
-      if (!confirm(ui("Replace this tab’s text with the saved copy?", "このタブの入力を保存済みの文で置き換えますか？"))) return;
-      const host = await api("drafts.list");
+  action(buttons, saved ? ui("Use saved copy", "保存済みの文を使用") :
+    ui("Discard local copy", "このタブの内容を破棄"), () => {
+    if (!confirm(saved
+      ? ui("Replace this tab’s draft with the saved copy?", "このタブの下書きを保存済みの内容で置き換えますか？")
+      : ui("Discard this tab’s draft? No saved copy remains.", "保存済みの下書きはありません。このタブの内容を破棄しますか？"))) return;
+    return readDraft(row, d, () => api("drafts.list"), host => {
       const latest = host.items.find((item) => item.key === d.key);
-      if (d.value !== value || d.conflict !== saved) return renderDrafts();
-      if (latest?.version !== saved.version) {
+      if (d.conflict !== saved) return renderDrafts();
+      if (host.retentionVersion !== retentionVersion) {
+        retentionIssue = ui("Draft settings changed. Review current settings.",
+          "下書きの保存設定が変わりました。現在の設定を確認してください。");
+        draftStatus();
+        return renderDrafts();
+      }
+      if (latest?.version !== saved?.version) {
         d.conflict = latest ?? null;
         return renderDrafts();
       }
-      drafts.set(d.key, latest);
-      if (homeKey === d.key) {
-        hubInput.value = latest.value.text;
-        detachImage();
-        clearEvidence();
-        requestLength();
-      }
+      if (latest) drafts.set(d.key, latest);
+      else drafts.delete(d.key);
+      reflectDraft(d.key, latest?.value);
       draftStatus();
       renderDrafts();
     });
+  });
   if (value) action(buttons, ui("Save this version", "このタブの内容で保存"), async () => {
     if (!confirm(ui("Save this copy instead of the host version?", "このタブの内容で保存済みの文を置き換えますか？"))) return;
     if (d.value !== value || d.conflict !== saved) return renderDrafts();
@@ -3087,8 +3154,7 @@ function renderDrafts() {
     }
     const buttons = element(row, "div", "", "actions");
     if (plan && value)
-      action(buttons, "Review plan", async () => {
-        await refresh();
+      action(buttons, "Review plan", () => readDraft(row, d, refresh, () => {
         const target = value.project ?? value.tasks[0].project;
         if (target !== current && snapshot.projects.some((p) => p.id === target)) {
           clearEvidence();
@@ -3111,7 +3177,7 @@ function renderDrafts() {
         const panel = planPanels.get(key);
         panel.querySelector("input")?.focus({ preventScroll: true });
         panel.scrollIntoView({ block: "start" });
-      });
+      }));
     if (d.error)
       action(buttons, "Retry save", async () => {
         await flushDraft(d);
@@ -3127,26 +3193,7 @@ function renderDrafts() {
       // The dialog may have closed and the owner resumed editing this draft.
       if (d.value !== null) return renderDrafts();
       if (d.error) d.value = prior;
-      else {
-        if (key === homeKey) {
-          hubInput.value = "";
-          requestLength();
-          detachImage();
-          clearEvidence();
-        }
-        if (plan) {
-          planPanels.get(key)?.remove();
-          planPanels.delete(key);
-        }
-        if (active) {
-          const j = specs.findIndex((t) => stepKey(active, t.id) === key);
-          const input = $("cell" + j)?.querySelector("textarea");
-          if (input) {
-            input.value = "";
-            input.oninput();
-          }
-        }
-      }
+      else if (!drafts.has(key)) reflectDraft(key);
       renderDrafts();
     });
   }
@@ -3347,7 +3394,16 @@ function showOverview(show) {
 overviewToggle.onclick = () => showOverview(!homeDisplay.childElementCount);
 function showHomeModel() {
   historyStatus();
-  if (previewTray.childElementCount && previewRoute !== imageRoute()) {
+  if (evidenceAttachment && evidenceAttachment.route !== composerRoute()) {
+    const { project, attempted } = evidenceAttachment;
+    clearEvidence();
+    if (current === project && !attempted)
+      hubMessage(ui(
+        "The conversation or model changed. Evidence detached. Review it again to share.",
+        "会話またはモデルが変わったため、根拠の添付を外しました。送信するにはもう一度確認してください。",
+      ), false, false, current, homeProfile().routing).setAttribute("role", "status");
+  }
+  if (previewTray.childElementCount && previewRoute !== composerRoute()) {
     previewTray.replaceChildren();
     detachImage();
   }
@@ -3543,7 +3599,11 @@ async function sendNode(j, input, timing) {
     if (index >= 0 && overlay.open && focusJob === index)
       updateComposer($("focusCompose"), key);
   };
-  const requestId = crypto.randomUUID();
+  // Each edit creates a new object, even if the text is subsequently
+  // restored. Unchanged retries share an identity, including across tabs
+  // when draft retention is on. Capture the delivery mode before awaiting.
+  const action = timing.selectedIndex ? "followUp" : "steer";
+  const revision = s.data.workflow.revision;
   const destination = s.key + " · " + taskId + " · " + run.runId + "\n";
   const unconfirmed = ui(
     "Check the conversation before sending again. The message may have arrived.",
@@ -3552,16 +3612,46 @@ async function sendNode(j, input, timing) {
   sending.add(key);
   update();
   try {
+    let draftVersion;
+    try {
+      draftVersion = await savedRevision(key);
+    } catch (error) {
+      return show(ui("Check drafts", "下書きを確認してください"), destination + error.message);
+    }
+    const latest = running(s, taskId);
+    if (!prior || drafts.get(key)?.value !== prior || prior.text !== text ||
+        s.data.workflow.revision !== revision || latest?.runId !== run.runId ||
+        latest.sessionId !== run.sessionId || composerPauses.has(key)) {
+      return show(ui("Message not sent", "送信していません"), destination + ui(
+        "The draft or run changed. Review the current step before sending.",
+        "下書きか実行状況が変わりました。現在の工程を確認してから送信してください。",
+      ));
+    }
+    // Opting into storage after an uncertain send must not change its ID.
+    const requestId = prior.deliveryId ??= draftVersion ?? crypto.randomUUID();
     const receipt = await api("agents.command", {
       ...target(s),
       taskId,
       runId: run.runId,
       sessionId: run.sessionId,
       requestId,
-      action: timing.selectedIndex ? "followUp" : "steer",
+      draftVersion,
+      action,
       text,
     });
     const outcome = MicromanagerRenderer.commandOutcome(requestId, receipt);
+    if (outcome === "failed" && receipt.reason === "draft_changed") {
+      const d = drafts.get(key);
+      if (d?.value === prior) {
+        await compareWithHost(d);
+        draftStatus();
+        if ($("draftDialog").open) renderDrafts();
+      }
+      return show(ui("Message not sent", "送信していません"), destination + ui(
+        "The saved draft changed or expired. Compare copies in Drafts before sending.",
+        "下書きが変更されたか、保存期限が切れました。「下書き」で内容を確認してください。",
+      ));
+    }
     if (outcome === "failed")
       return show(ui("Message failed", "送信失敗"), destination +
         (receipt.message || ui("The agent declined the message. Your draft is retained.", "送信できませんでした。下書きは残っています。")));
@@ -3664,13 +3754,21 @@ function homeResult(result, requestId, lookup = false) {
   }
   return result;
 }
-async function submitHomePlan(input, selected, waiting) {
+async function submitHomePlan(input, selected, evidence, waiting) {
   let submitted = false;
   const progress = waiting.querySelector("p");
   const planning = progress.textContent;
   const submit = async (plan) => {
     progress.textContent = planning;
     if (selected) plan.images = [await imageForSend(selected)];
+    // A draft save or a receipt lookup may outlive the reviewed destination.
+    // Consume the grant only at dispatch, even if no reply comes back.
+    if (evidence) {
+      if (evidence !== evidenceAttachment || evidence.route !== composerRoute() || evidence.attempted)
+        throw Error(ui("Evidence changed. Review the request.", "根拠が変更されました。依頼を確認してください。"));
+      evidence.attempted = true;
+    }
+    if (selected) selected.attempted = true;
     submitted = true;
     return homeResult(await api("plan", plan), plan.requestId);
   };
@@ -3706,6 +3804,10 @@ async function submitHomePlan(input, selected, waiting) {
     }
     if (!result) result = await submit({ ...input, requestId });
   } catch (error) {
+    if (!submitted && !previous) {
+      forget();
+      throw error;
+    }
     if (error.status === 403) throw error;
     if (error.status === 400) {
       if (!previous) forget();
@@ -3837,7 +3939,7 @@ function preview(result, manual = false, restoredBatch, project, route, original
       limits.push(watchLength(area, max, label === "Criteria · one per line", true));
       area.setAttribute("aria-label", label);
       localize(area, ja, "ariaLabel");
-      return () => area.value.trim();
+      return (raw = false) => raw ? area.value : area.value.trim();
     };
     const goal = field(row, "Goal", t.goal, 2000);
     localize(element(row, "small", "QC also checks the full scope, constraints and test integrity.", "muted"),
@@ -3873,14 +3975,12 @@ function preview(result, manual = false, restoredBatch, project, route, original
         2105,
         3,
       );
-      return () => ({
-        title: title(),
-        requirements: requirements(),
-        constraints: constraints(),
-        nonGoals: nonGoals(),
-        criteria: criteria()
-          .split(/\n/)
-          .filter((x) => x.trim()),
+      return (raw = false) => ({
+        title: title(raw),
+        requirements: requirements(raw),
+        constraints: constraints(raw),
+        nonGoals: nonGoals(raw),
+        criteria: criteria(raw).split("\n").filter((x) => raw || x.trim()),
         after: s.after || [],
       });
     });
@@ -3916,12 +4016,12 @@ function preview(result, manual = false, restoredBatch, project, route, original
       meta.textContent = profileText(p);
     };
     name.oninput();
-    return () => ({
+    return (raw = false) => ({
       reviewedProfile,
-      goal: goal(),
-      project: name.value.trim(),
+      goal: goal(raw),
+      project: raw ? name.value : name.value.trim(),
       create: reviewedCreate,
-      steps: steps.map((f) => f()),
+      steps: steps.map((f) => f(raw)),
     });
   });
   // Only persist editable input. Restore always rebuilds the policy review.
@@ -3930,7 +4030,7 @@ function preview(result, manual = false, restoredBatch, project, route, original
       project: sourceProject,
       ...(original?.version ? { sourceVersion: original.version } : {}),
       tasks: routes.map((f) => {
-        const { project, goal, steps } = f();
+        const { project, goal, steps } = f(true);
         return { project, goal, steps };
       }),
     });
@@ -3951,14 +4051,14 @@ function preview(result, manual = false, restoredBatch, project, route, original
   status.setAttribute("role", "status");
   const start = localize(element(panel, "button", "Start", "primary"), actionLabels.Start);
   start.type = "button";
-  let checking = false;
+  let checking = false, discarding = false, approval = 0;
   start.onclick = async () => {
-    if (checking || !valid()) return;
+    if (checking || discarding || !valid()) return;
     // Each input, including an edit followed by a revert, creates a new
     // draft value even when saving is off. Cancel and Delete retire it.
-    const reviewed = drafts.get(key)?.value;
+    const reviewed = drafts.get(key)?.value, attempt = ++approval;
     const currentReview = () =>
-      panel.isConnected && reviewed && drafts.get(key)?.value === reviewed;
+      approval === attempt && panel.isConnected && reviewed && drafts.get(key)?.value === reviewed;
     if (!currentReview()) return;
     const tasks = routes.map((f) => f());
     const reports = follow?.checked;
@@ -4014,13 +4114,15 @@ function preview(result, manual = false, restoredBatch, project, route, original
       if (currentReview())
         show(ui("Could not check the plan", "計画を確認できませんでした"), error.message);
     } finally {
-      panel.inert = false;
       checking = false;
       start.disabled = !valid();
-      status.textContent = currentReview() ? "" : ui(
-        "Plan changed. Review it and press Start again.",
-        "計画が変更されました。内容を確認し、もう一度「作業を開始」を押してください。",
-      );
+      if (approval === attempt) {
+        panel.inert = false;
+        status.textContent = currentReview() ? "" : ui(
+          "Plan changed. Review it and press Start again.",
+          "計画が変更されました。内容を確認し、もう一度「作業を開始」を押してください。",
+        );
+      }
     }
   };
   start.disabled = !valid();
@@ -4030,17 +4132,33 @@ function preview(result, manual = false, restoredBatch, project, route, original
   };
   if (!restoredBatch) savePlan();
   if (original) drafts.get(key).original = original;
-  action(panel, "Cancel", () => {
-    panel.remove();
-    planPanels.delete(key);
-    return editDraft(key, null);
+  action(panel, "Cancel", async () => {
+    if (discarding || !confirm(ui(
+      "Discard this plan and its saved draft? This cannot be undone.",
+      "この計画と保存済みの下書きを削除しますか？ 元には戻せません。",
+    ))) return;
+    // Revocation is immediate, even if deleting the draft later fails.
+    ++approval;
+    discarding = panel.inert = true;
+    const draft = drafts.get(key), prior = draft?.value;
+    status.textContent = ui("Deleting plan…", "計画を削除しています…");
+    await editDraft(key, null);
+    discarding = panel.inert = false;
+    if (draft?.error && drafts.get(key) === draft && draft.value === null) {
+      draft.value = prior;
+      start.disabled = checking || !valid();
+      status.textContent = ui("Could not delete the plan. Check Drafts. ",
+        "計画を削除できませんでした。下書きを確認してください。") + draft.error;
+    } else if (!drafts.has(key)) {
+      reflectDraft(key);
+    }
   });
   if (!box.parentElement.hidden) hubChat.scrollTop = hubChat.scrollHeight;
   return panel;
 }
 $("manual").onclick = async () => {
   const goal = hubInput.value.trim();
-  if (!goal || attachment || hubInput.readOnly || requestLength() > 2000) return hubInput.focus();
+  if (!goal || attachment || evidenceAttachment || hubInput.readOnly || requestLength() > 2000) return hubInput.focus();
   const key = homeKey, value = drafts.get(key)?.value;
   // A second activation of the same edit returns to the existing review.
   // A newly typed request gets a new identity even for identical text.
@@ -4109,9 +4227,35 @@ hubInput.addEventListener("paste", (event) => {
   for (const file of files) showLocalPreview(file);
 });
 const previewTray = $("previewTray"), imageStatus = $("imageStatus");
-let attachment, previewRoute;
+let attachment, previewRoute, evidenceAttachment;
+const evidenceChip = $("attachedQuery");
+function clearEvidence() {
+  evidenceAttachment = undefined;
+  evidenceChip.value = evidenceChip.textContent = "";
+  evidenceChip.removeAttribute("aria-label");
+  evidenceChip.hidden = true;
+  requestLength();
+}
+evidenceChip.onclick = () => {
+  clearEvidence();
+  hubInput.focus({ preventScroll: true });
+};
+function attachEvidence(route, query, digest) {
+  evidenceAttachment = { project: current, route, query, digest };
+  renderEvidence();
+  requestLength();
+}
+function renderEvidence() {
+  if (!evidenceAttachment) return;
+  const { query } = evidenceAttachment;
+  evidenceChip.hidden = false;
+  evidenceChip.value = query;
+  evidenceChip.textContent = ui("Evidence · " + query + "   ×", "根拠 · " + query + "   ×");
+  evidenceChip.ariaLabel = ui("Detach evidence · ", "根拠の添付を外す · ") + query;
+}
+$("lang").addEventListener("change", renderEvidence);
 
-function imageRoute() {
+function composerRoute() {
   return JSON.stringify([current, homeProfile().routing]);
 }
 function updateImageStatus() {
@@ -4182,7 +4326,7 @@ function showLocalPreview(file) {
       button.className = "attachImage";
       button.textContent = ja ? `Home（${recipient}）に添付` : `Attach to Home (${recipient})`;
       button.onclick = () => {
-        if (hubInput.readOnly || previewRoute !== imageRoute()) return;
+        if (hubInput.readOnly || previewRoute !== composerRoute()) return;
         attachment = { row, file, recipient };
         updateImageStatus();
         hubInput.focus();
@@ -4195,7 +4339,7 @@ function showLocalPreview(file) {
       ? "プレビューのみ。添付は2 MiB以下のPNG・JPEG・WebPに対応"
       : "Preview only. Attachments support PNG, JPEG and WebP up to 2 MiB.";
   }
-  previewRoute = snapshot && imageRoute();
+  previewRoute = snapshot && composerRoute();
   previewTray.append(row);
   previewTray.scrollLeft = previewTray.scrollWidth;
   updateImageStatus();
@@ -4207,11 +4351,8 @@ async function imageForSend(selected) {
     reader.onerror = reader.onabort = () => reject(Error("Could not read the attachment."));
     reader.readAsDataURL(selected.file);
   });
-  if (selected !== attachment || selected.attempted || imageRoute() !== previewRoute)
+  if (selected !== attachment || selected.attempted || composerRoute() !== previewRoute)
     throw Error("The destination or attachment changed. Review the request.");
-  // Consume the grant for this attempt. A malformed plan or lost reply can
-  // follow a successful upload, even if the browser never receives a receipt.
-  selected.attempted = true;
   return { type: "image", mimeType: selected.file.type, data };
 }
 let launchVersion, launchPending;
@@ -4230,7 +4371,7 @@ function updateHomeAvailability() {
   const busy = pendingHome.has(homeKey);
   hubInput.readOnly = busy;
   if (chatDialog.open) $("chatNew").disabled = busy;
-  previewTray.inert = $("detachImage").disabled = $("localPreview").disabled = busy;
+  previewTray.inert = $("detachImage").disabled = $("localPreview").disabled = evidenceChip.disabled = busy;
   requestLength();
   setLaunchAvailability();
 }
@@ -4275,12 +4416,11 @@ $("hubForm").onsubmit = async (e) => {
   const text = hubInput.value,
     key = homeKey;
   if (!text.trim() || hubInput.readOnly || requestLength() > 3000) return;
-  if (window.routeHomeChoice?.(text.trim(), !!attachment)) return;
+  if (window.routeHomeChoice?.(text.trim(), !!(attachment || evidenceAttachment))) return;
   // Bind the reply to the project and model route selected at send time.
   const { routing } = homeProfile();
   const originProject = current;
-  const attachedQuery = $("attachedQuery").value;
-  const evidenceDigest = $("attachedQuery").dataset.digest;
+  const evidence = evidenceAttachment;
   const memory = memoryPreviews.get(originProject);
   const conversation = conversations.get(key);
   const context = conversation && conversation.routing === routing ? conversation.turns : [];
@@ -4304,11 +4444,12 @@ $("hubForm").onsubmit = async (e) => {
       current: originProject,
       routing,
       context,
-      query: attachedQuery,
-      ...(evidenceDigest ? { evidenceDigest } : {}),
+      query: evidence?.query ?? "",
+      ...(evidence ? { evidenceDigest: evidence.digest } : {}),
       ...(memory?.text === text ? { memoryDigest: memory.memoryDigest } : {}),
-    }, selected, waiting);
-    if (r.recovered && (selected || attachedQuery)) {
+    }, selected, evidence, waiting);
+    if (r.recovered && (selected || evidence)) {
+      if (evidence && evidence === evidenceAttachment) clearEvidence();
       if (selected && selected === attachment) detachImage();
       element(sent, "small", ui("Only the previous receipt was checked. No new attachments were sent. Attach again to share.",
         "前の受付結果だけを確認しました。新しい添付は送っていません。送信する場合はもう一度添付してください。"));
@@ -4352,8 +4493,16 @@ $("hubForm").onsubmit = async (e) => {
     }
     r.acknowledge?.();
   } catch (e) {
-    hubMessage(e.message, false, false, originProject, routing);
+    const failure = hubMessage(e.message, false, false, originProject, routing);
+    if (evidence?.attempted) {
+      element(failure, "p", ui(
+        "Evidence detached. Home may have received it. Review it again to share.",
+        "根拠の添付を外しました。すでに Home に届いた可能性があります。再送するにはもう一度確認してください。",
+      ));
+      action(failure, ui("Review evidence", "根拠を確認"), () => findEvidence(evidence.query));
+    }
   } finally {
+    if (evidence?.attempted && evidence === evidenceAttachment) clearEvidence();
     // The success path removes the row. Otherwise keep only the local preview.
     if (selected?.attempted && selected === attachment) {
       selected.row.dataset.unconfirmed = "";

@@ -255,7 +255,7 @@ function deliver(row, choice, reason = "", clear) {
 }
 // Only explicit commands may open a confirmation from the main composer.
 // A conversational yes/no never selects a pending operation.
-function routeHomeChoice(text, hasImage = false) {
+function routeHomeChoice(text, hasAttachment = false) {
   if (conversationalReply(text)) return false;
   const rows = [...homeRows.values()].filter((row) =>
     row.s?.project === current && row.post.options.length);
@@ -284,10 +284,11 @@ function routeHomeChoice(text, hasImage = false) {
     );
     return true;
   }
-  if (hasImage) {
-    show("Decision", $("lang").value === "ja"
-      ? "判断を送る前に画像の添付を外してください。"
-      : "Detach the image before sending a decision.");
+  if (hasAttachment) {
+    show(ui("Decision", "判断"), ui(
+      "Detach images and evidence before sending a decision.",
+      "判断を送る前に画像や根拠の添付を外してください。",
+    ));
     return true;
   }
   if (rows.length !== 1) {

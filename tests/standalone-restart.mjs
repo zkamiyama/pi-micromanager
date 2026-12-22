@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { standalone } from "./intent/standalone.mjs";
 
-export const observed = { drafts: [], launches: [] };
+export const observed = { drafts: [], launches: [], instructions: [] };
 
 const options = { publication: [{ repository: "fixture/disposable", baseBranch: "main" }] };
 const button = (p, name) => p.getByRole("button", { name, exact: true });
@@ -46,14 +46,22 @@ async function run(exercise) {
       exact: null,
       send: (route) => route.abort(),
     };
-    const boot = async (tab) => {
+    // Finish intercepted snapshot reads before closing their browser context.
+    // Page routes for lost launch replies must be allowed to remain in flight.
+    const contexts = new Set();
+    const drainSnapshots = async () => {
+      await Promise.all([...contexts].map((c) => c.unrouteAll({ behavior: "wait" })));
+      contexts.clear();
+    };
+    const boot = async (tab, editor = true) => {
+      contexts.add(tab.context());
       tab.on("pageerror", (error) => errors.push(error));
       await tab.route("**/api/auto.quick.start", (route) => {
         const request = route.request().postDataJSON();
         requests.push(request);
         return replies.send(route, request);
       });
-      await tab.route("**/api/snapshot", async (route) => {
+      await tab.context().route("**/api/snapshot", async (route) => {
         if (!replies.snapshot.length && !replies.exact) return route.continue();
         const s = await (await route.fetch()).json();
         // Older receipts fall out of the ordinary list of recent goals.
@@ -65,16 +73,23 @@ async function run(exercise) {
       });
       await open(tab);
       tab.setDefaultTimeout(12000);
-      await task(tab).waitFor();
+      if (editor) await task(tab).waitFor();
       return tab;
     };
     const p = await boot(first);
     await p.getByTitle("設定", { exact: true }).click();
     await button(p, "目標の設定を保存").click();
     await goal(p).waitFor();
-    const reopen = async (options) => boot(await restart(options));
-    const another = async (tab) => boot(await tab.context().browser().newPage());
-    await exercise({ p, reopen, another, requests, replies });
+    const reopen = async (options, editor) => {
+      await drainSnapshots();
+      return boot(await restart(options), editor);
+    };
+    const another = async (tab, editor) => boot(await tab.context().browser().newPage(), editor);
+    try {
+      await exercise({ p, reopen, another, requests, replies });
+    } finally {
+      await drainSnapshots();
+    }
     assert.deepEqual(errors, []);
   });
 }
@@ -304,6 +319,110 @@ await check("a lost reservation acknowledgement blocks dispatch until an explici
     assert.equal(requests.length, 0);
     await loseReply(p);
     assert.deepEqual(requests.map((r) => r.requestId), [reservation]);
+  });
+
+// Only the live run and its command replies are simulated. Both tabs share the
+// host's real SQLite edits. Keep requests through cold browser and host restarts.
+await check("live instructions retain their identity across retries, stale tabs and restarts",
+  async ({ p, reopen, another }) => {
+    await task(p).fill("check the invoice");
+    await button(p, "公開なしでタスクを作成").click();
+    await button(p, "この作業に設定を保存").waitFor();
+    const workflowId = await selected(p).inputValue();
+    const calls = [];
+    let result = "lost", sessionId = "durable:test";
+    async function setup(tab) {
+      await tab.context().route("**/api/snapshot", async (route) => {
+        const s = await (await route.fetch()).json();
+        if (s.workflow) s.runs = [{
+          workflowId, taskId: "implement", seat: "implementer", runId: "impl-1",
+          sessionId, phase: "running",
+        }];
+        await route.fulfill({ json: s });
+      });
+      await tab.route("**/api/agents.history", (r) => r.fulfill({ json: [] }));
+      await tab.route("**/api/agents.command", (r) => {
+        const request = r.request().postDataJSON();
+        calls.push(request);
+        if (result === "lost") return r.abort();
+        return r.fulfill({ json: { status: "ok",
+          requestId: result === "wrong" ? "unrelated" : request.requestId } });
+      });
+      await tab.reload();
+      await tab.locator(".docks textarea").waitFor();
+      return tab;
+    }
+    const input = (tab) => tab.locator(".docks textarea");
+    const timing = (tab) => tab.locator(".docks select");
+    const send = (tab) => tab.locator(".docks").getByRole("button", { name: "送信" });
+    async function observe(sends, keys, timingValue, text) {
+      const view = { sends: calls.length, keys: new Set(calls.map((r) => r.requestId)).size,
+        timing: await timing(p).inputValue(), text: await input(p).inputValue() };
+      assert.deepEqual(view, { sends, keys, timing: timingValue, text });
+      observed.instructions.push(view);
+    }
+    async function submit(tab) {
+      await Promise.all([tab.waitForRequest("**/api/agents.command"), send(tab).click()]);
+      await selected(tab).and(tab.locator(":enabled")).waitFor();
+    }
+    const message = "  verify totals\nagain";
+    await setup(p);
+    for (const action of [
+      () => timing(p).selectOption("followUp"),
+      () => input(p).fill(message),
+    ]) {
+      const [r] = await Promise.all([p.waitForResponse("**/api/recovery.write"), action()]);
+      assert(r.ok());
+    }
+    const stale = await setup(await another(p, false));
+    assert.equal(await input(stale).inputValue(), message);
+    await submit(p);
+    await observe(1, 1, "followUp", message);
+    await send(stale).click();
+    await selected(stale).and(stale.locator(":enabled")).waitFor();
+    await observe(1, 1, "followUp", message);
+    await failed(stale);
+    p = await setup(await reopen({ host: true }, false));
+    await observe(1, 1, "followUp", message);
+    const unconfirmed = p.locator(".docks").getByText(/前回の指示/);
+    await unconfirmed.waitFor();
+    // A different session must not inherit either the draft or retry ID.
+    sessionId = "durable:other";
+    await p.getByTitle("更新").click();
+    await unconfirmed.waitFor({ state: "detached" });
+    assert.equal(await input(p).inputValue(), "");
+    assert.equal(await timing(p).inputValue(), "steer");
+    sessionId = "durable:test";
+    await p.getByTitle("更新").click();
+    await unconfirmed.waitFor();
+    result = "wrong";
+    await submit(p);
+    await observe(2, 1, "followUp", message);
+    assert.deepEqual(calls[0], calls[1]);
+    await timing(p).selectOption("steer");
+    const warnings = [];
+    p.removeAllListeners("dialog");
+    p.on("dialog", (d) => {
+      warnings.push(d.message());
+      return warnings.length === 1 ? d.dismiss() : d.accept();
+    });
+    await send(p).click();
+    await observe(2, 1, "steer", message);
+    await submit(p);
+    await observe(3, 2, "steer", message);
+    assert.equal(calls.at(-1).action, "steer");
+    await input(p).fill("different text");
+    await submit(p);
+    await observe(4, 3, "steer", "different text");
+    assert.equal(warnings.length, 3);
+    assert(warnings.every((m) => m.includes("別の指示")));
+    result = "ok";
+    await submit(p);
+    await p.locator(".docks").getByText(/前回の指示/).waitFor({ state: "detached" });
+    await observe(5, 3, "steer", "");
+    assert.deepEqual(calls[3], calls[4]);
+    await p.reload();
+    await observe(5, 3, "steer", "");
   });
 
 if (failures.length) throw new AggregateError(failures, "Standalone restart violations");

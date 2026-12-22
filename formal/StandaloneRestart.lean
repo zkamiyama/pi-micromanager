@@ -213,6 +213,73 @@ def launches : List Observation :=
   [first, mismatch, second, reopen second, ok, reopen ok].map fun s =>
     ⟨s.sends, s.saved.keys, s.view.draft.goal⟩
 
+-- One run and one session. The browser stores a digest of the exact input,
+-- modeled here by equality of the original strings. A changed delivery mode
+-- is also a distinct instruction. A restart reloads the committed record.
+namespace Instructions
+
+structure Input where
+  text : String := ""
+  next : Bool := false
+  deriving DecidableEq
+
+structure State where
+  draft : Input := {}
+  pending : Option Input := none
+  keys : Nat := 0
+  sends : Nat := 0
+
+def reserve (s : State) (current consent : Bool) : State :=
+  if current ∧ (s.pending = none ∨ s.pending = some s.draft ∨ consent) then
+    { s with
+      pending := some s.draft
+      sends := s.sends + 1
+      keys := if s.pending = some s.draft then s.keys else s.keys + 1 }
+  else s
+
+def receipt (s : State) (key : Nat) : State :=
+  if key = s.keys ∧ s.pending = some s.draft then
+    { s with draft := { s.draft with text := "" }, pending := none }
+  else s
+
+theorem stale (s : State) (consent : Bool) : reserve s false consent = s := by
+  simp [reserve]
+
+theorem retry (s : State) (consent : Bool) (h : s.pending = some s.draft) :
+    (reserve s true consent).keys = s.keys := by simp [reserve, h]
+
+theorem changed (s : State) (original : Input)
+    (p : s.pending = some original) (h : original ≠ s.draft) :
+    reserve s true false = s ∧ (reserve s true true).keys = s.keys + 1 := by
+  simp [reserve, p, h]
+
+theorem wrong_reply (s : State) (k : Nat) (h : k ≠ s.keys) :
+    receipt s k = s := by simp [receipt, h]
+
+theorem keep_edit (s : State) (k : Nat) (h : s.pending ≠ some s.draft) :
+    receipt s k = s := by simp [receipt, h]
+
+structure View where
+  sends : Nat
+  keys : Nat
+  timing : String
+  text : String
+  deriving Lean.ToJson
+
+def observations : List View :=
+  let initial : State := { draft := ⟨"  verify totals\nagain", true⟩ }
+  let first := reserve initial true false
+  let staleTab := reserve first false true
+  let retried := receipt (reserve staleTab true false) 0
+  let cancel := reserve { retried with draft := { retried.draft with next := false } } true false
+  let changedMode := receipt (reserve cancel true true) 0
+  let edited := reserve { changedMode with draft := ⟨"different text", false⟩ } true true
+  let accepted := receipt (reserve edited true false) edited.keys
+  [first, staleTab, staleTab, retried, cancel, changedMode, edited, accepted, accepted].map fun s =>
+    ⟨s.sends, s.keys, if s.draft.next then "followUp" else "steer", s.draft.text⟩
+
+end Instructions
+
 end StandaloneRestart
 
 open StandaloneRestart
@@ -220,4 +287,5 @@ open StandaloneRestart
 def main : IO Unit :=
   IO.println (Lean.Json.mkObj [
     ("drafts", Lean.toJson drafts), ("launches", Lean.toJson launches),
+    ("instructions", Lean.toJson Instructions.observations),
     ("races", Lean.toJson races), ("traces", Lean.toJson (traces .absent 4))]).compress

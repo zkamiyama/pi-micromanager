@@ -125,3 +125,67 @@ test("A real Quick Start reservation survives a dropped reply and a cold restart
     DurableRunHost.prototype.launch = original;
   }
 });
+
+test("Restart returns to the workflow settings being edited, without applying them", async () => {
+  await standalone({}, async ({ p, open, restart }) => {
+    await open(p);
+    const selected = (page) => page.getByLabel("ワークフロー", { exact: true });
+    const manual = (page) => page.getByLabel("個別ワークフローの設定（JSON）");
+    const incomplete = '{"maxAttempts":';
+    await task(p).fill("waiting for settings");
+    await button(p, local).click();
+    await button(p, "この作業に設定を保存").waitFor();
+    const original = await selected(p).inputValue();
+    await button(p, "新規作成").click();
+    await task(p).fill("other work");
+    await button(p, local).click();
+    await button(p, "この作業に設定を保存").waitFor();
+    assert.notEqual(await selected(p).inputValue(), original);
+    await selected(p).selectOption(original);
+    await p.locator(".taskcard").first().waitFor();
+    await settings(p);
+    await p.getByText(/詳細設定（役割別モデル/).click();
+    await manual(p).fill(incomplete);
+    await saved(p);
+    const q = await restart({ host: true });
+    const writes = [];
+    await q.route("**/api/auto.configure", (r) => {
+      writes.push(r.request().postDataJSON());
+      return r.abort();
+    });
+    await open(q);
+    await q.locator("fieldset").waitFor();
+    assert.equal(await selected(q).inputValue(), original);
+    assert(await manual(q).isVisible());
+    assert.equal(await manual(q).inputValue(), incomplete);
+    assert.deepEqual(writes, []);
+  });
+});
+
+test("A second large edit can save while an earlier autosave is still in transit", async () => {
+  await standalone({}, async ({ p, open, restart }) => {
+    await open(p);
+    const editor = (tab) => tab.getByPlaceholder("Workflow JSON");
+    const first = "a".repeat(40000), latest = first + "newer";
+    const release = Promise.withResolvers();
+    let delayed;
+    await p.route("**/api/recovery.write", async (r) => {
+      if (r.request().postDataJSON().changes[0].value === first) await release.promise;
+      await r.continue();
+    });
+    try {
+      await Promise.all([p.waitForRequest("**/api/recovery.write"), editor(p).fill(first)]);
+      await editor(p).fill(latest);
+      await p.getByText(/下書きを保存しました|下書きを保存できません/).first().waitFor({ timeout: 5000 });
+      assert.equal(await p.getByRole("alert").count(), 0);
+      delayed = p.waitForResponse((r) => r.url().endsWith("/api/recovery.write") &&
+        r.request().postDataJSON().changes[0].value === first);
+    } finally {
+      release.resolve();
+    }
+    assert.equal((await delayed).status(), 400, "the older edit must not overwrite the newer one");
+    const q = await restart();
+    await open(q);
+    assert.equal((await editor(q).inputValue()).slice(-5), "newer");
+  });
+});
