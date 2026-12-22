@@ -745,12 +745,22 @@ export class DurableRunHost {
       void this.supervise(live);return this.options.agents.get(binding.projectId,binding.orchestraWorkspaceId,binding.sessionId!);
     }catch(error){await this.stopRun(binding).catch(()=>{});throw error;}
   }
-  waiting(b:AgentBinding):Question|undefined{
+  private parkedQuestion(b:AgentBinding){
     if(b.phase!=="running"||b.abortRequested||b.sessionId!==identity(b))return;
     const row=this.safety.questions.current(sessionHash(b));
-    return row?.parked?JSON.parse(row.body) as Question:undefined;
+    return row?.parked?row:undefined;
   }
-  queued(b:AgentBinding){return !!this.waiting(b)&&!!this.safety.questions.current(sessionHash(b))?.answer;}
+  // The run remains bound while parked. Expose only its admission state,
+  // including the interval after a reply but before the scheduler consumes it.
+  inputState(b:AgentBinding):"waiting"|"queued"|undefined{
+    const row=this.parkedQuestion(b);
+    return row ? (row.answer===null?"waiting":"queued") : undefined;
+  }
+  waiting(b:AgentBinding):Question|undefined{
+    const row=this.parkedQuestion(b);
+    return row?JSON.parse(row.body) as Question:undefined;
+  }
+  queued(b:AgentBinding){return this.inputState(b)==="queued";}
   ownerFacts(bindings:AgentBinding[]){
     if(!this.options.ownerInput||!bindings.length)return "";
     const facts=this.safety.questions.decisions(bindings.map(sessionHash));
@@ -847,13 +857,29 @@ export class DurableRunHost {
   }
   async command(binding:AgentBinding,cwd:string,kind:DurableKind,action:"steer"|"followUp"|"abort",requestId:string,text?:string){
     this.assertLive();
-    if(this.waiting(binding))throw Error("Answer this waiting step in Home");
-    if(binding.phase!=="running")throw new Error("Only running Durable conversations accept live intervention");
+    // A path lookup or reconnect can outlive an owner's Stop. Read the run
+    // again before reopening and immediately before reserving any input.
+    const admit=()=>{
+      const current=this.current(binding);
+      if(binding.phase!=="running"||!current||current.phase!=="running"||
+        current.sessionId!==binding.sessionId||current.sessionId!==identity(binding))
+        throw new Error("Only running Durable conversations accept live intervention");
+      if(action!=="abort"&&current.abortRequested)
+        throw Error("This run is stopping and no longer accepts messages");
+      if(this.waiting(current))throw Error(this.queued(current)?
+        "Answer queued. Wait for the step to resume before sending a message.":"Answer this waiting step in Home");
+      return current;
+    };
+    const current=admit();
     let live=this.active.get(binding.sessionId!);
-    if(!live||live.closed){await this.reconnect(binding,cwd,kind);live=this.active.get(binding.sessionId!);}
+    if(!live||live.closed){
+      await this.reconnect(current,cwd,kind);
+      admit();
+      live=this.active.get(binding.sessionId!);
+    }
     if(!live||live.closed)throw new Error("Durable conversation is not connected");
     this.assertLive();
-    if(live.finishing)throw new Error("Run is settling; no further input can be admitted");
+    if(live.finishing||!live.verified)throw new Error("Run is settling or reconnecting; no further input can be admitted");
     if(action==="abort"){
       this.options.changed(this.options.agents.requestAbort(binding));live.abortRequested=true;
       await live.root.abort(BACKGROUND_CONTEXT);

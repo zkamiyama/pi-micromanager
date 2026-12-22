@@ -11,11 +11,6 @@ const result = await build({
   mode: "preview",
   logLevel: "error",
   define: { __SAMPLE__: JSON.stringify(workflow) },
-  resolve: {
-    alias: {
-      "node:crypto": fileURLToPath(new URL("hash.ts", import.meta.url)),
-    },
-  },
   build: {
     write: false,
     cssCodeSplit: false,

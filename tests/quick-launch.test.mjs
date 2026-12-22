@@ -115,3 +115,50 @@ test("Previously saved one-command profiles and pending requests stay native aft
    assert.equal(ledger.pending()[0].profile.config.runtime,"pi-web");
  }finally{ledger.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test("All 64 one-command transitions preserve the reservation until a valid exit",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"mm-quick-states-")),file=join(dir,"quick.sqlite");
+  let ledger=new QuickLaunchLedger(file);
+  // Reach every state from a real user request, then reopen before each event.
+  const paths={
+    reserved:[],planning:["planning"],starting:["planning","starting"],
+    running:["starting","running"],paused:["starting","running","paused"],
+    finished:["starting","running","finished"],cancelled:["cancelled"],
+    needs_attention:["needs_attention"],
+  };
+  const active=["reserved","planning","starting","running","paused"];
+  const permitted=(from,to)=>{
+    if(from===to)return true;
+    if(!active.includes(from))return false;
+    if(to==="needs_attention")return true;
+    if(to==="cancelled")return !["running","paused"].includes(from);
+    if(to==="finished")return ["running","paused"].includes(from);
+    // A recovered plan can already be complete at the first poll.
+    if(from==="reserved"&&to==="starting")return true;
+    if(from==="paused"&&to==="running")return true;
+    return active.indexOf(to)===active.indexOf(from)+1;
+  };
+  try{
+    for(const [from,path] of Object.entries(paths))for(const to of Object.keys(paths)){
+      const scope=["p",from+"-"+to],key=[...scope,id1],event=from+" -> "+to;
+      const version=quickProfileVersion(ledger.saveProfile(...scope,profile));
+      ledger.begin(...scope,"Implement the feature",id1,version);
+      for(const phase of path)ledger.phase(...key,phase,"Preparing "+phase);
+      ledger.close();
+      ledger=new QuickLaunchLedger(file);
+      const before=ledger.find(...key);
+      assert.equal(before.phase,from);
+      const advance=()=>ledger.phase(...key,to,"New status");
+      if(permitted(from,to))assert.equal(advance().phase,to,event);
+      else{
+        assert.throws(advance,/cannot restart|transition/,event);
+        assert.deepEqual(ledger.find(...key),before,event);
+      }
+      const current=ledger.find(...key);
+      if(!active.includes(from))assert.deepEqual(current,before,event);
+      const another=()=>ledger.begin(...scope,"New request",id2,version);
+      if(active.includes(current.phase))assert.throws(another,/already active/,event);
+      else assert.equal(another().phase,"reserved",event);
+    }
+  }finally{ledger.close();rmSync(dir,{recursive:true,force:true});}
+});

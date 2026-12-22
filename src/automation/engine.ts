@@ -187,7 +187,9 @@ function reworkSynthesis(workflow:WorkflowInstance,task:TaskState,
   known:readonly AgentBinding[],ledger:AutopilotLedger):string|undefined{
   const qc=task.lastQc;
   if(!qc||qc.attempt!==task.attempts-1)return;
-  const episode=workflow.amendments.find(a=>a.status==="completed"&&
+  // Several investigations can finish while the same QC is stopped by a
+  // cascade. Only the latest completed one informed the owner's retry.
+  const episode=[...workflow.amendments].reverse().find(a=>a.status==="completed"&&
     a.targetTaskId===task.spec.id&&a.afterQcRunId===qc.runId);
   const id=episode?.synthesisTaskId;
   if(!id)return;
@@ -395,6 +397,15 @@ export class AutopilotEngine {
       this.ledger.setProgress(active,true,"Running "+job.kind+" on "+job.taskId);
     return binding;
   }
+  /** Automatic review stops close admission immediately. Keep polling only
+   * when an admitted sibling can still report. An explicit operator pause,
+   * a configuration change or an uncertain failure remains a hard fence. */
+  private needsSettlement(record:AutopilotRecord):boolean{
+    return this.agents.hasUnsealedAutomatedRun(record.projectId,record.orchestraWorkspaceId,record.workflowId);
+  }
+  private pauseForReview(record:AutopilotRecord,status:string):void{
+    this.ledger.setProgress(record,false,status,this.needsSettlement(record));
+  }
   private async step(record:AutopilotRecord):Promise<void>{
     if(this.stopping)return;
     const p=record.projectId,o=record.orchestraWorkspaceId,workflowId=record.workflowId;
@@ -435,7 +446,7 @@ export class AutopilotEngine {
     // planner, retry, advisor, new QC, convergence or publication.
     if(!record.enabled){
       if(!await this.settle(record,current,known,parked)&&
-        !this.agents.hasUnsealedAutomatedRun(p,o,workflowId))
+        !this.needsSettlement(record))
         this.ledger.setProgress(record,false,record.status);
       return;
     }
@@ -629,7 +640,7 @@ export class AutopilotEngine {
             throw Error("Recovery decision differs from its durable receipt");
         }
         if(checkedCounsel(stored).action==="pause"){
-          this.ledger.setProgress(record,false,"Review "+request.role+" advice before resuming "+next.taskId);
+          this.pauseForReview(record,"Review "+request.role+" advice before resuming "+next.taskId);
           return;
         }
       }
@@ -638,7 +649,7 @@ export class AutopilotEngine {
         const decision=this.port.authorizeImplementation(record,current,
           next.taskId,nextAttempt);
         if(decision==="deny"){
-          this.ledger.setProgress(record,false,
+          this.pauseForReview(record,
             "Implementation permission denied for "+next.taskId);
           return;
         }
@@ -787,18 +798,21 @@ export class AutopilotEngine {
     // Max-attempt exhaustion is never treated as QC success.
     const exhausted=Object.values(current.tasks).find(t=>t.spec.kind==="implementation"&&
       t.status==="ready"&&t.attempts>=record.config.maxAttempts&&!contestFor(current,t.spec.id));
-    if(exhausted)throw new Error("Task "+exhausted.spec.id+
-      " exceeded "+record.config.maxAttempts+" implementation attempts; human review required");
+    if(exhausted){
+      this.pauseForReview(record,"Paused safely: Error: Task "+exhausted.spec.id+
+        " exceeded "+record.config.maxAttempts+" implementation attempts; human review required");
+      return;
+    }
     const waitingHuman=current.amendments.find(a=>a.status==="activated"&&a.synthesisTaskId&&
       current.tasks[a.synthesisTaskId]?.status==="done");
     if(waitingHuman){
-      this.ledger.setProgress(record,false,
+      this.pauseForReview(record,
         "Awaiting human resume decision on "+waitingHuman.targetTaskId);
       return;
     }
     const comparison=current.contests?.find(c=>!c.winner&&settledComparison(current,c));
     if(comparison){
-      this.ledger.setProgress(record,false,"Review alternatives for "+comparison.target+". Only a verified winner can continue.");
+      this.pauseForReview(record,"Review alternatives for "+comparison.target+". Only a verified winner can continue.");
       return;
     }
     const exhaustedQc=Object.values(current.tasks).find(t=>t.status==="needs_human"&&!contestFor(current,t.spec.id));
@@ -807,7 +821,7 @@ export class AutopilotEngine {
         this.ledger.setProgress(record,false,"Cascade exhausted for "+exhaustedQc.spec.id+". Owner review required.",true);
         return;
       }
-      this.ledger.setProgress(record,false,"QC budget exhausted for "+exhaustedQc.spec.id+
+      this.pauseForReview(record,"QC budget exhausted for "+exhaustedQc.spec.id+
         "; inspect frozen evidence and explicitly extend budget or request diagnosis");
       return;
     }
@@ -830,8 +844,12 @@ export class AutopilotEngine {
     const occupied=known.some(b=>b.workflowId===workflowId&&b.requestId.startsWith("auto:")&&
       ["running","configured","connected","created","reserved","uncertain"].includes(b.phase));
     if(occupied&&record.config.convergenceMode==="parallel"){
-      const running=known.filter(b=>b.phase==="running").map(b=>b.taskId+" ("+(parked.has(b.runId)?"waiting for input":b.seat)+")").sort();
-      const status=("Running "+running.join(", ")).slice(0,800);
+      const running=known.filter(b=>b.phase==="running").map(b=>{
+        const state=b.abortRequested?"stopping":!parked.has(b.runId)?b.seat:
+          this.port.queued?.(b)?"answer queued":"waiting for input";
+        return b.taskId+" ("+state+")";
+      }).sort();
+      const status=((parked.size||known.some(b=>b.abortRequested&&b.phase==="running")?"Steps ":"Running ")+running.join(", ")).slice(0,800);
       if(running.length&&status!==record.status)this.ledger.setProgress(record,true,status);
     }
     const pendingSol=current.amendments.some(a=>a.status==="planning");
@@ -943,7 +961,7 @@ export class AutopilotEngine {
       if(!binding||(!task.spec.systemPurpose&&!this.ledger.findLaunch(binding)?.contract))continue;
       if(!this.workflow.wasApplied(record.projectId,record.orchestraWorkspaceId,
         record.workflowId,"auto:complete:"+qc.runId))continue;
-      if(this.ledger.pauseInconclusiveOnce(record,binding))return true;
+      if(this.ledger.pauseInconclusiveOnce(record,binding,this.needsSettlement(record)))return true;
     }
     return false;
   }
@@ -1048,7 +1066,7 @@ export class AutopilotEngine {
     const sealed=this.agents.seal(p,o,binding.sessionId!,evidence.ref);
     this.sealReportSource(sealed);
     if(record.config.quality&&prepared.action.type==="qc_finalized"&&prepared.action.verdict==="inconclusive")
-      this.ledger.pauseInconclusiveOnce(completion,sealed);
+      this.ledger.pauseInconclusiveOnce(completion,sealed,this.needsSettlement(completion));
     this.port.onTransition?.(sealed);
   }
 }

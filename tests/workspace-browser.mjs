@@ -957,9 +957,9 @@ async function checkHomeRouting(p) {
   await p.reload();
   await summary.waitFor();
   assert.equal(await summary.count(), 1);
-  await p.unroute("**/api/overview", overview);
-  await p.unroute("**/api/plan", trap);
-  await p.unroute("**/api/home.decide", trap);
+  // The last decision can trigger another overview read. Drain this
+  // scenario's handlers before reload cancels their requests.
+  await p.unrouteAll({ behavior: "wait" });
   await p.reload();
   console.log("PASS Home question routing and combined completion");
 }
@@ -1022,8 +1022,8 @@ async function checkClarifications(p) {
     ],
   );
   console.log("PASS Home confirmation and scoped answers", messages.length);
-  await p.unroute("**/api/overview", overview);
-  await p.unroute("**/api/plan", trap);
-  await p.unroute("**/api/home.decide", trap);
+  // The last decision can trigger another overview read. Drain this
+  // scenario's handlers before reload cancels their requests.
+  await p.unrouteAll({ behavior: "wait" });
   await p.reload();
 }

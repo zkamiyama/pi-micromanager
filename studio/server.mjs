@@ -241,6 +241,12 @@ export async function openStudio(config, port = 0) {
         if (op === "diff" && !demo)
           return { text: await engine.diff(i.workflowId, i.runId) };
         if (!allowed.has(op)) throw Error("Unsupported operation");
+        // An unversioned client can still create the initial settings but
+        // cannot overwrite a configuration that another tab has saved.
+        if (!demo && op === "auto.configure" && i.expectedGeneration === undefined)
+          i.expectedGeneration = null;
+        if (!demo && op === "auto.quick.configure" && i.expectedProfileVersion === undefined)
+          i.expectedProfileVersion = null;
         // The standalone browser must bind both scheduling actions to the
         // version the operator saw. Enforce this even for cached clients.
         if (!demo && (op === "auto.start" || op === "auto.pause") &&

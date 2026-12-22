@@ -127,12 +127,17 @@ function dataPanel(label, type, data, t) {
         : t("対象のDAGはありません", "No matching workflows"),
     );
   const group = node("div");
+  const pendingStates = [
+    ["queued", t("回答済み・再開待ち", "Answer queued")],
+    ["stopping", t("停止処理中", "Stopping")],
+  ].filter(([key]) => entries.some((entry) => entry[key]));
   if (all) {
     const strip = node("div", null, "mm-strip");
     for (const [key, title] of [
       ["workflows", "DAG"],
       ["running", t("稼働中", "Running")],
       ["waiting", t("回答待ち", "Awaiting answer")],
+      ...pendingStates,
       ["pending", t("承認待ち", "Approvals")],
       ["blocked", t("待機・保留", "Blocked")],
     ]) {
@@ -151,6 +156,7 @@ function dataPanel(label, type, data, t) {
     t("完了", "Done"),
     t("稼働", "Active"),
     t("回答待ち", "Questions"),
+    ...pendingStates.map(([, title]) => title),
     t("承認待ち", "Pending"),
     t("待機・保留", "Blocked"),
   ];
@@ -168,6 +174,7 @@ function dataPanel(label, type, data, t) {
         progress(r),
         node("span", r.running, r.running ? "mm-running" : ""),
         node("span", r.waiting, r.waiting ? "mm-pending" : ""),
+        ...pendingStates.map(([key]) => r[key]),
         node("span", r.pending, r.pending ? "mm-pending" : ""),
         r.blocked,
       ]),

@@ -1,5 +1,7 @@
 /** Pure, deterministic workflow state machine. No model or filesystem I/O. */
 import {reviseFuture,canPropagate,hasCurrentPass,contestFor,sidelined,canStartRole,changeContest,type Contest,type PlanAction,type RevisionNote} from "./future-plan.js";
+import {canCloseFailedAlternative, diagnosisDecisionReady, heldReviewMatches, interventionAllowsStart} from "./diagnosis.js";
+export {canCloseFailedAlternative, heldReviewMatches} from "./diagnosis.js";
 import {recoveryBudget,retryAllowed,type Cascade} from "./cascade.js";
 import {internalRunId,diagnosisTaskId,synthesisTaskId} from "./identifiers.js";
 import {validateAutomaticDirective,automaticEpisodeId,diagnosticBudget,type AutomaticDiagnosisDirective,type DiagnosticRunBudget,type DiagnosticModel} from "./automatic-diagnosis.js";
@@ -196,12 +198,20 @@ function dependencySatisfied(instance: WorkflowInstance, downstream: TaskState, 
   return downstream.spec.kind === "diagnosis" && downstream.parentTaskId === dep.taskId &&
     dep.gate === "qc_finalized" && satisfies(upstream, dep.gate);
 }
+function mayClaim(instance: WorkflowInstance, task: TaskState): boolean {
+  return interventionAllowsStart(instance, task) &&
+    task.spec.dependsOn.every(dep => dependencySatisfied(instance, task, dep));
+}
 function releaseReady(instance: WorkflowInstance): void {
   // Evaluate each waiting task once, including previously ready consumers.
   // No gate distinguishes a blocked parent from a ready one.
   for (const t of Object.values(instance.tasks)) {
     if (t.status !== "ready" && t.status !== "blocked") continue;
-    t.status = t.spec.dependsOn.every(d => dependencySatisfied(instance, t, d)) ? "ready" : "blocked";
+    if (t.spec.kind === "implementation" && t.qcRounds >= (t.qcBudget ?? instance.definition.maxQcRounds)) {
+      t.status = "needs_human";
+      continue;
+    }
+    t.status = mayClaim(instance, t) ? "ready" : "blocked";
   }
 }
 export function newWorkflow(input: WorkflowDefinition, at: string): WorkflowInstance {
@@ -296,25 +306,6 @@ function noOtherPendingIntervention(instance: WorkflowInstance, taskId: string):
     ["planning", "armed", "activated"].includes(a.status)),
     "barrier_exists", "Task already has an active or pending intervention");
 }
-export function heldReviewMatches(instance: WorkflowInstance, task: TaskState, amendment: Amendment): boolean {
-  const qc = task.lastQc;
-  return !!qc && qc.attempt === task.attempts &&
-    (amendment.afterQcRunId === "next" || amendment.afterQcRunId === qc.runId) &&
-    // Rework can hit the cascade limit before another attempt even starts.
-    !(qc.verdict === "pass" && instance.amendments.some(a => a.status === "completed" &&
-      a.targetTaskId === task.spec.id && a.afterQcRunId === qc.runId));
-}
-/** A spent comparison can finish review of a failed candidate. Only a
- * separate selection can release dependents, including qc_finalized edges. */
-export function canCloseFailedAlternative(instance: WorkflowInstance, task: TaskState, amendment: Amendment): boolean {
-  const contest = contestFor(instance, task.spec.id);
-  const synthesis = amendment.synthesisTaskId && instance.tasks[amendment.synthesisTaskId];
-  return !!contest && !contest.winner && task.attempts === contest.attemptLimit &&
-    task.status === "held" && amendment.status === "activated" && amendment.targetTaskId === task.spec.id &&
-    !!synthesis && synthesis.status === "done" && synthesis.parentTaskId === task.spec.id &&
-    (task.lastQc?.verdict === "fail" || task.lastQc?.verdict === "inconclusive") &&
-    heldReviewMatches(instance, task, amendment);
-}
 function normalPostQcStatus(instance: WorkflowInstance, task: TaskState, amendment: Amendment): TaskStatus {
   invariant(task.lastQc, "invalid_transition", "No finalized QC to release");
   // Older stores could hold the previous attempt after a failed host check.
@@ -344,7 +335,9 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       const t = taskById(instance, action.taskId);
       invariant(!sidelined(instance,t.spec.id)&&t.status === "ready", "not_ready", `${t.spec.id} is not ready`);
       checkComparisonBudget(instance, t);
-      invariant(t.spec.dependsOn.every(d => dependencySatisfied(instance, t, d)), "blocked", "Dependencies not satisfied");
+      invariant(t.spec.kind !== "implementation" || t.qcRounds < (t.qcBudget ?? instance.definition.maxQcRounds),
+        "budget_exhausted", "No QC round available for this attempt");
+      invariant(mayClaim(instance, t), "blocked", "Dependencies or intervention no longer satisfied");
       invariant(canStartRole(instance,t), "capacity", "Role capacity exhausted");
       if(action.cascade&&!t.cascade){
         const {limit,ceiling,fingerprint}=action.cascade;
@@ -362,7 +355,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
     case "implementation_finished": {
       const t = taskById(instance, action.taskId);
       invariant(t.spec.kind === "implementation" && t.status === "running", "invalid_transition", "Not a running implementation");
-      invariant(!!action.headSha.trim() && Number.isSafeInteger(action.criteriaRevision) && action.criteriaRevision >= 0, "invalid_evidence", "Commit SHA and criteria revision are required");
+      invariant(typeof action.testsPassed === "boolean" && typeof action.headSha === "string" && !!action.headSha.trim() && Number.isSafeInteger(action.criteriaRevision) && action.criteriaRevision >= 0, "invalid_evidence", "Commit SHA, criteria revision and boolean test outcome are required");
       if (action.testsPassed) {
         t.status = "awaiting_qc";
         t.pendingWork = { headSha: action.headSha, criteriaRevision: action.criteriaRevision, attempt: t.attempts };
@@ -453,7 +446,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       const t = taskById(instance, action.taskId);
       invariant(t.status === "awaiting_qc" && t.pendingWork, "invalid_transition", "Task is not awaiting QC");
       const evidence = t.pendingWork;
-      invariant(evidence.headSha === action.headSha && evidence.criteriaRevision === action.criteriaRevision && evidence.attempt === action.attempt, "stale_qc", "QC result does not match current implementation evidence");
+      invariant(t.attempts === evidence.attempt && evidence.headSha === action.headSha && evidence.criteriaRevision === action.criteriaRevision && evidence.attempt === action.attempt, "stale_qc", "QC result does not match current implementation evidence");
       invariant(validId(action.runId) && ["pass", "fail", "inconclusive"].includes(action.verdict), "invalid_qc", "Invalid QC result");
       const barrier = instance.amendments.find(a => a.targetTaskId === t.spec.id && (a.status === "planning" || a.status === "armed"));
       if (barrier) invariant(barrier.afterQcRunId === "next" || barrier.afterQcRunId === action.runId, "qc_mismatch", "Barrier targets a different QC run; no auto-transition permitted");
@@ -512,13 +505,14 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       const synth = taskById(instance, a.synthesisTaskId);
       invariant(synth.status === "done", "blocked", "Synthesis must complete before resuming work");
       const t = taskById(instance, a.targetTaskId);
-      invariant(t.status === "held", "invalid_transition", "Target not held");
+      invariant(diagnosisDecisionReady(instance, t, a), "invalid_transition",
+        "The diagnosis must match the current held review and all assigned investigators");
       if (action.decision === "close_failed") {
         invariant(canCloseFailedAlternative(instance, t, a), "invalid_transition",
           "Only an exhausted alternative with a current unsuccessful review can close without retry");
         t.status = "needs_human";
       } else if (action.decision === "accept_pass") {
-        invariant(t.lastQc?.verdict === "pass" && heldReviewMatches(instance, t, a),
+        invariant(t.lastQc?.verdict === "pass",
           "invalid_transition", "Cannot accept a failing QC or a superseded review");
         t.status = "passed";
       } else {

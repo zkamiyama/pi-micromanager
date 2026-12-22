@@ -9,6 +9,16 @@ import {parseAutopilotConfig,type AutopilotConfig,automationScope} from "./ledge
 import {validatePermissions,type WorkflowPermissions} from "../core/permissions.js";
 
 export type QuickPhase="reserved"|"planning"|"starting"|"running"|"paused"|"finished"|"needs_attention"|"cancelled";
+// A completed proposal may be recovered before the "planning" update.
+// Once execution begins, a delayed planner callback must never reopen it.
+const nextPhase:Record<QuickPhase,readonly QuickPhase[]>={
+  reserved:["planning","starting","cancelled","needs_attention"],
+  planning:["starting","cancelled","needs_attention"],
+  starting:["running","cancelled","needs_attention"],
+  running:["paused","finished","needs_attention"],
+  paused:["running","finished","needs_attention"],
+  finished:[],cancelled:[],needs_attention:[],
+};
 export interface QuickProfile {config:AutopilotConfig;permissions:WorkflowPermissions}
 // Cover the complete normalized settings, including the publication destination,
 // model choices and checks. Reads and reservations use the same representation.
@@ -159,13 +169,17 @@ export class QuickLaunchLedger{
     const row=this.db.prepare("SELECT phase FROM quick_goals WHERE scope=? AND request_id=?")
       .get(scope,requestId) as {phase:QuickPhase}|undefined;
     if(!row)throw new Error("Unknown one-command request");
-    if(row.phase==="cancelled"&&phase!=="cancelled")
-      throw new Error("Cancelled one-command request cannot restart");
-    if(["finished","needs_attention"].includes(row.phase)&&phase!==row.phase)
-      throw new Error("Terminal one-command request cannot restart");
-    this.db.prepare("UPDATE quick_goals SET phase=?,message=?,updated_at=?"+
-      " WHERE scope=? AND request_id=?")
-      .run(phase,message,new Date().toISOString(),scope,requestId);
+    const next=nextPhase[row.phase];
+    if(!next.length){
+      if(phase!==row.phase)throw new Error("Terminal one-command request cannot restart");
+      return this.find(p,o,requestId)!;
+    }
+    if(phase!==row.phase&&!next.includes(phase))
+      throw new Error("Invalid one-command transition from "+row.phase+" to "+phase);
+    const result=this.db.prepare("UPDATE quick_goals SET phase=?,message=?,updated_at=?"+
+      " WHERE scope=? AND request_id=? AND phase=?")
+      .run(phase,message,new Date().toISOString(),scope,requestId,row.phase);
+    if(result.changes!==1)throw new Error("One-command request changed during transition");
     return this.find(p,o,requestId)!;
   }
   cancel(p:string,o:string,requestId:string):QuickGoal{

@@ -7,6 +7,8 @@ const counts = () => ({
   done: 0,
   running: 0,
   waiting: 0,
+  queued: 0,
+  stopping: 0,
   pending: 0,
   blocked: 0,
 });
@@ -50,8 +52,10 @@ function currentVerdict(task, attempt, winner, superseded) {
 function collect(data, scope, details) {
   const workflow = data.workflow;
   const result = counts();
-  const { archived: excluded, active, questions } = workflowActivity(data);
-  result.waiting = questions.length;
+  const { archived: excluded, active, unanswered, queued, stopping } = workflowActivity(data);
+  result.waiting = unanswered;
+  result.queued = queued;
+  result.stopping = stopping;
   const alternatives = new Map();
   for (const contest of workflow.contests ?? []) {
     for (const { id } of contest.candidates) {

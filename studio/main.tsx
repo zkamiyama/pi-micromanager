@@ -37,6 +37,7 @@ import type {
   TaskState,
   WorkflowInstance,
 } from "../src/core/workflow";
+import { canCloseFailedAlternative, diagnosisDecisionReady } from "../src/core/diagnosis";
 import { canStartRole, contestFor } from "../src/core/future-plan";
 import type { QuickProfile, QuickGoal } from "../src/automation/quick-launch";
 import type { WorkflowJournal } from "../src/automation/journal";
@@ -305,11 +306,13 @@ function App() {
     } catch (e) {
       const message = String(e);
       set({
-        notice: message.includes("Project settings changed")
-          ? "設定が変更されたため開始しませんでした。公開先、権限、自動マージなどの最新の設定を確認してから、もう一度開始してください。"
-          : /generation changed|Workflow changed/.test(message)
-            ? "作業の状態が変更されたため操作しませんでした。現在の状態を確認してください。"
-            : "操作結果を確認してください　" + message,
+        notice: message.includes("Settings changed.")
+          ? "別の操作で設定が変わったため、保存しませんでした。最新の設定を確認してください。"
+          : message.includes("Project settings changed")
+            ? "設定が変更されたため開始しませんでした。公開先、権限、自動マージなどの最新の設定を確認してから、もう一度開始してください。"
+            : /generation changed|Workflow changed/.test(message)
+              ? "作業の状態が変更されたため操作しませんでした。現在の状態を確認してください。"
+              : "操作結果を確認してください　" + message,
       });
       return false;
     } finally {
@@ -598,13 +601,20 @@ const panels = {
     return r ? <RunView run={r} /> : <p>実行終了</p>;
   },
 };
+function runState(run: Run) {
+  if (["failed", "sealed", "settled"].includes(run.phase)) return "ended";
+  if (run.abortRequested) return "stopping";
+  return run.phase === "running" && run.sessionId ? "live" : "pending";
+}
+
 function Desk({ tasks }: { tasks: TaskState[] }) {
   const { s } = useStudio();
   const [filter, filterBy] = useState(""),
     [only, setOnly] = useState(false);
-  const runs = (s.runs || []).filter(
-    (r) => !["failed", "sealed", "settled"].includes(r.phase),
-  );
+  const runs = (s.runs || []).filter((r) => runState(r) !== "ended");
+  const live = runs.filter((r) => runState(r) === "live").length;
+  const stopping = runs.filter((r) => runState(r) === "stopping").length;
+  const pending = runs.length - live - stopping;
   const visible = tasks.filter(
     (x) =>
       (!only || !done(x)) &&
@@ -641,10 +651,9 @@ function Desk({ tasks }: { tasks: TaskState[] }) {
       {!!runs.length && (
         <>
           <h2>
-            実行中の担当　{runs.filter((r) => r.phase === "running").length}
-            {runs.some((r) => r.phase !== "running") && (
-              <small>　準備中・要確認　{runs.filter((r) => r.phase !== "running").length}</small>
-            )}
+            実行中の担当　{live}
+            {stopping > 0 && <small>　中断処理中　{stopping}</small>}
+            {pending > 0 && <small>　準備中・要確認　{pending}</small>}
           </h2>
           <div className="docks" key={JSON.stringify(runs.map((r) => r.runId))}>
             <DockviewReact
@@ -715,7 +724,10 @@ function RunView({ run: r }: { run: Run }) {
           </div>
         ))}
       </div>
-      {r.sessionId && r.phase === "running" ? (
+      {runState(r) === "stopping" && (
+        <p role="status">中断を依頼しました。終了を確認しています。</p>
+      )}
+      {runState(r) === "live" ? (
         <>
           <textarea
             placeholder="この実行に指示する"
@@ -796,6 +808,7 @@ function Inspector() {
   const exhausted = t.qcRounds >= (t.qcBudget ?? w.definition.maxQcRounds);
   const contest = contestFor(w, taskId);
   const spent = !!contest && t.attempts >= contest.attemptLimit;
+  const canResolve = a && diagnosisDecisionReady(w, t, a);
   const capacity = canStartRole(w, t);
   const pending = t.pendingWork;
   return (
@@ -858,7 +871,7 @@ function Inspector() {
               <>
                 <button
                   className="primary"
-                  disabled={!capacity || spent}
+                  disabled={!capacity || spent || exhausted}
                   onClick={() => act({ type: "start", taskId })}
                 >
                   <Play size={14} />
@@ -963,9 +976,10 @@ function Inspector() {
                   .map((r) => (
                     <p key={r.runId}>{r.evidence?.summary}</p>
                   ))}
-                {exhausted && !spent && <QcBudget />}
+                {!canResolve && <p role="alert">調査結果と保留中の QC が一致しません。更新して実行履歴を確認してください。</p>}
+                {canResolve && exhausted && !spent && <QcBudget />}
                 <button
-                  disabled={exhausted || spent}
+                  disabled={!canResolve || exhausted || spent}
                   onClick={() =>
                     act({
                       type: "resume_after_diagnosis",
@@ -976,7 +990,16 @@ function Inspector() {
                 >
                   再作業を承認
                 </button>
-                {t.lastQc?.verdict === "pass" && (
+                {canCloseFailedAlternative(w, t, a) && (
+                  <button onClick={() => act({
+                    type: "resume_after_diagnosis",
+                    amendmentId: a.id,
+                    decision: "close_failed",
+                  })}>
+                    再試行せずにこの案の診断を終了
+                  </button>
+                )}
+                {canResolve && t.lastQc?.verdict === "pass" && (
                   <button
                     onClick={() =>
                       act({
@@ -1391,6 +1414,51 @@ function Journal() {
     </section>
   );
 }
+type SettingsVersion = string | number | null;
+type SettingsDraft = { base: SettingsVersion; text: string };
+const useSettingsDrafts = create(() => new Map<string, SettingsDraft>());
+
+// Clean editors follow snapshots. The first edit captures its base, even
+// before the first save (null). A refresh must never rebase an unsaved edit.
+function useSettingsEditor(key: string, version: SettingsVersion, saved: unknown) {
+  const draft = useSettingsDrafts((drafts) => drafts.get(key));
+  const state = !draft ? "clean" : draft.base === version ? "editing" : "conflict";
+  const stored = JSON.stringify(saved, null, 2);
+  const text = draft?.text ?? stored;
+  const fields = useMemo(() => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }, [text]);
+  function write(value?: string) {
+    useSettingsDrafts.setState((drafts) => {
+      const next = new Map(drafts);
+      if (value === undefined || (value === stored && state !== "conflict")) next.delete(key);
+      else next.set(key, { base: draft ? draft.base : version, text: value });
+      return next;
+    }, true);
+  }
+  return { text, stored, fields, state, write, clear: () => write() };
+}
+
+function SettingsConflict({ editor }: { editor: ReturnType<typeof useSettingsEditor> }) {
+  if (editor.state !== "conflict") return null;
+  return (
+    <div className="note" role="alert">
+      編集中に保存済みの設定が変わりました。必要な変更をコピーしてから、最新の設定を読み直してください。
+      <details>
+        <summary>保存済みの設定を確認</summary>
+        <pre>{editor.stored}</pre>
+      </details>
+      <button onClick={() => {
+        if (confirm("入力中の設定を破棄し、保存済みの設定を読み直しますか？")) editor.clear();
+      }}>保存済みの設定を読み直す</button>
+    </div>
+  );
+}
+
 function Setup({ settings }: { settings: boolean }) {
   const { s, w, send } = useStudio();
   const origin = w?.definition.id ?? null;
@@ -1410,8 +1478,7 @@ function Setup({ settings }: { settings: boolean }) {
       q.state.data?.canAccept || q.state.error ? false : 3000,
   });
   const [goal, write] = useDraft(["goal", origin]),
-    [text, edit] = useDraft(["import", origin]),
-    [test, file] = useState(s.quick.profile?.config.test.file || "node");
+    [text, edit] = useDraft(["import", origin]);
   const profile = s.quick.profile;
   const goalLimit = s.demo ? 160 : 4000;
   const invalidLocal = !localGoal.trim() || localGoal.length > 1500;
@@ -1456,19 +1523,29 @@ function Setup({ settings }: { settings: boolean }) {
       },
     },
   };
-  const [advanced, update] = useState(
-      JSON.stringify(profile || initial, null, 2),
-    ),
-    [manual, configure] = useState(
-      JSON.stringify(s.auto?.config || defaults, null, 2),
-    );
-  const manualFields = useMemo(() => {
-    try {
-      return JSON.parse(manual);
-    } catch {
-      return null;
-    }
-  }, [manual]);
+  const expectedProfileVersion = s.quick.profileVersion ?? null;
+  const expectedGeneration = s.auto?.generation ?? null;
+  const project = useSettingsEditor("project", expectedProfileVersion, profile || initial);
+  const workflow = useSettingsEditor("workflow:" + origin, expectedGeneration, s.auto?.config || defaults);
+  const { text: manual, fields: manualFields, write: configure } = workflow;
+  const args = manualFields?.test?.args;
+  const validArgs = Array.isArray(args) && args.every((arg) => typeof arg === "string");
+  const test = project.fields?.config?.test?.file;
+  // Both controls edit one document. The shortcut is safe only if the file
+  // name is the sole difference from the current, approved profile.
+  const testOnly = profile && typeof test === "string" && JSON.stringify(project.fields) ===
+    JSON.stringify({
+      ...profile,
+      config: editTest({ ...profile.config }, test, profile.config.test.args),
+    });
+  const leaveSettings = (page: string) => {
+    if (useUI.getState().page === "設定") set({ page });
+  };
+  const saveProfile = (value: object, openGoal: boolean) =>
+    send("auto.quick.configure", { ...value, expectedProfileVersion }, () => {
+      project.clear();
+      if (openGoal) leaveSettings("新規作成");
+    });
   const parse = (str: string, go: (x: any) => void) => {
     try {
       go(JSON.parse(str));
@@ -1503,45 +1580,45 @@ function Setup({ settings }: { settings: boolean }) {
           {destination && (
             <>
               <h4>目標から実行する設定</h4>
+              <SettingsConflict editor={project} />
               {profile && (
                 <label>
                   テスト実行ファイル
-                  <input value={test} onChange={(e) => file(e.target.value)} />
+                  <input
+                    value={typeof test === "string" ? test : ""}
+                    disabled={typeof test !== "string"}
+                    onChange={(e) => {
+                      const config = project.fields.config;
+                      project.write(JSON.stringify({
+                        ...project.fields,
+                        config: editTest(config, e.target.value, config.test.args),
+                      }, null, 2));
+                    }}
+                  />
                   <button
-                    onClick={() =>
-                      send(
-                        "auto.quick.configure",
-                        {
-                          ...profile,
-                          config: editTest(
-                            { ...profile.config },
-                            test,
-                            profile.config.test.args,
-                          ),
-                        },
-                        (r) => update(JSON.stringify(r.profile, null, 2)),
-                      )
-                    }
+                    disabled={!testOnly || project.state === "conflict"}
+                    onClick={() => saveProfile(project.fields, false)}
                   >
                     テストだけ変更
                   </button>
+                  {!testOnly && <p>ほかの設定も編集しています。内容を確認して「目標の設定を保存」を押してください。</p>}
                 </label>
               )}
               <textarea
-                value={advanced}
+                aria-label="目標の設定（JSON）"
+                value={project.text}
                 rows={15}
-                onChange={(e) => update(e.target.value)}
+                onChange={(e) => project.write(e.target.value)}
               />
               <button
                 className="primary"
+                disabled={project.state === "conflict"}
                 onClick={() =>
                   parse(
-                    advanced,
+                    project.text,
                     (x) =>
                       confirm("公開とマージの権限を含む設定を保存しますか？") &&
-                      send("auto.quick.configure", x, () =>
-                        set({ page: "新規作成" }),
-                      ),
+                      saveProfile(x, true),
                   )
                 }
               >
@@ -1552,10 +1629,11 @@ function Setup({ settings }: { settings: boolean }) {
           {w && (
             <>
               <h4>個別ワークフロー　{w.definition.id}</h4>
+              <SettingsConflict editor={workflow} />
               <label>
                 テスト実行ファイル
                 <input
-                  value={manualFields?.test?.file ?? ""}
+                  value={typeof manualFields?.test?.file === "string" ? manualFields.test.file : ""}
                   onChange={(e) =>
                     parse(manual, (c) =>
                       configure(
@@ -1572,7 +1650,7 @@ function Setup({ settings }: { settings: boolean }) {
               <label>
                 引数（1行に1個）
                 <textarea
-                  value={manualFields?.test?.args?.join?.("\n") ?? ""}
+                  value={validArgs ? args.join("\n") : ""}
                   onChange={(e) =>
                     parse(manual, (c) =>
                       configure(
@@ -1595,19 +1673,23 @@ function Setup({ settings }: { settings: boolean }) {
               <details>
                 <summary>詳細設定（役割別モデル・実行上限・公開先）</summary>
                 <textarea
+                  aria-label="個別ワークフローの設定（JSON）"
                   value={manual}
                   rows={12}
                   onChange={(e) => configure(e.target.value)}
                 />
               </details>
               <button
-                disabled={s.auto?.enabled}
+                disabled={s.auto?.enabled || workflow.state === "conflict"}
                 onClick={() =>
                   parse(manual, (config) =>
                     send(
                       "auto.configure",
-                      { workflowId: w.definition.id, config },
-                      () => set({ page: "Orchestra" }),
+                      { workflowId: w.definition.id, config, expectedGeneration },
+                      () => {
+                        workflow.clear();
+                        leaveSettings("Orchestra");
+                      },
                     ),
                   )
                 }
@@ -1787,6 +1869,9 @@ function Setup({ settings }: { settings: boolean }) {
                     {profile.config.finalization?.autoMerge ? "有効" : "無効"}
                   </p>
                   <p>{permissionSummary(profile.permissions)}</p>
+                  {project.state !== "clean" && (
+                    <p role="status">設定に未保存の変更があります。開始すると、上記の保存済みの設定が使われます。</p>
+                  )}
                 </>
               )}
               {active && (

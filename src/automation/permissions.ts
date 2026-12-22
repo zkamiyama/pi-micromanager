@@ -61,9 +61,9 @@ function approvalState(row:ApprovalRow,revision:number):ApprovalState{
   return row.state;
 }
 function integrationSubject(sourceId:string,runId:string,sha:string,
-  targetTaskId:string,targetWorkspaceId:string,targetHead:string):string{
+  targetTaskId:string,targetWorkspaceId:string,targetHead:string,branch?:string):string{
   return createHash("sha256").update(JSON.stringify([
-    "git.integrate",sourceId,runId,sha,targetTaskId,targetWorkspaceId,targetHead]))
+    "git.integrate",sourceId,runId,sha,targetTaskId,targetWorkspaceId,targetHead,...(branch?[branch]:[])]))
     .digest("hex");
 }
 function subject(action:PermissionAction,taskId:string,runId:string,
@@ -86,7 +86,9 @@ export class PermissionLedger {
         state TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
         UNIQUE(scope,workflow_id,task_id,action,fingerprint));
       CREATE TABLE IF NOT EXISTS declined_attempts(
-        approval_id TEXT PRIMARY KEY, plan_revision INTEGER NOT NULL);`);
+        approval_id TEXT PRIMARY KEY, plan_revision INTEGER NOT NULL);
+      UPDATE workflow_approvals SET state='stale'
+        WHERE action='git.integrate' AND state='pending' AND json_array_length(target)=3;`);
   }
   close():void{this.db.close();}
   hasPendingTarget(p:string,o:string,w:string,taskId:string):boolean {
@@ -181,10 +183,10 @@ export class PermissionLedger {
   }
   /** Only a QC-passed upstream commit may fast-forward a yet-unstarted
    * dependent worker Worktree. An 'ask' approval binds BOTH exact SHAs and
-   * the target Task/Workspace, not just a human-readable branch name. */
+   * the destination Task, Workspace and branch. */
   ensureIntegration(p:string,o:string,workflowId:string,sourceTaskId:string,
     runId:string,sourceSha:string,targetTaskId:string,
-    targetWorkspaceId:string,targetHead:string):PermissionOutcome{
+    targetWorkspaceId:string,targetHead:string,branch:string):PermissionOutcome{
     const workflow=this.workflows.get(p,o,workflowId);
     const parent=workflow.tasks[sourceTaskId],child=workflow.tasks[targetTaskId];
     const configured=this.settings.get(p,o,workflowId)?.config.workspaces[targetTaskId];
@@ -195,32 +197,40 @@ export class PermissionLedger {
       !child||child.spec.kind!=="implementation"||
       !child.spec.dependsOn.some(d=>d.taskId===sourceTaskId)||
       !["blocked","ready"].includes(child.status)||child.attempts!==0||
-      !targetWorkspaceId||configured!==targetWorkspaceId||
+      !targetWorkspaceId||configured!==targetWorkspaceId||!branch||
       !/^[0-9a-f]{40,64}$/.test(targetHead))
       throw new Error("Git integration permission requires exact QC and unstarted dependent Workspace");
     const decision=permissionDecision(workflow.definition.permissions,"git.integrate");
     if(decision!=="ask")return {decision};
     const scope=automationScope(p,o);
-    const fingerprint=integrationSubject(sourceTaskId,runId,sourceSha,
-      targetTaskId,targetWorkspaceId,targetHead);
-    const existing=this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals"+
+    const subject=[sourceTaskId,runId,sourceSha,targetTaskId,targetWorkspaceId,targetHead] as const;
+    const fingerprint=integrationSubject(...subject,branch);
+    // Keep every old question addressable for audit. Retire its unique key so
+    // a return to the same baseline requires a new question and confirmation.
+    this.db.prepare(`UPDATE workflow_approvals SET state='stale',
+        fingerprint='stale:'||id,updated_at=?
+      WHERE scope=? AND workflow_id=? AND task_id=? AND action='git.integrate'
+        AND state='pending' AND json_extract(target,'$[0]')=? AND fingerprint<>?`)
+      .run(new Date().toISOString(),scope,workflowId,sourceTaskId,targetTaskId,fingerprint);
+    // A pre-upgrade rejection still blocks this exact workspace and baseline.
+    // A historical approval without a branch cannot authorize a new dispatch.
+    const lookup=this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals"+
       " WHERE scope=? AND workflow_id=? AND task_id=? AND action='git.integrate'"+
-      " AND fingerprint=?").get(scope,workflowId,sourceTaskId,fingerprint) as
-      ApprovalRow|undefined;
+      " AND fingerprint=?");
+    const legacy=lookup.get(scope,workflowId,sourceTaskId,integrationSubject(...subject)) as ApprovalRow|undefined;
+    if(legacy?.state==="rejected")return {decision:"deny",approval:legacy};
+    const existing=lookup.get(scope,workflowId,sourceTaskId,fingerprint) as ApprovalRow|undefined;
     if(existing)return {decision:existing.state==="approved"?"allow":
       existing.state==="rejected"?"deny":"ask",approval:existing};
     const id=randomUUID(),at=new Date().toISOString();
-    const target=JSON.stringify([targetTaskId,targetWorkspaceId,targetHead]);
+    const target=JSON.stringify([targetTaskId,targetWorkspaceId,targetHead,branch]);
     this.db.prepare(`INSERT INTO workflow_approvals
       (id,scope,workflow_id,task_id,action,run_id,head_sha,target,
       fingerprint,state,created_at,updated_at)
       VALUES(?,?,?,?,'git.integrate',?,?,?,?,'pending',?,?)
       ON CONFLICT(scope,workflow_id,task_id,action,fingerprint) DO NOTHING`)
       .run(id,scope,workflowId,sourceTaskId,runId,sourceSha,target,fingerprint,at,at);
-    const row=this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals"+
-      " WHERE scope=? AND workflow_id=? AND task_id=? AND action='git.integrate'"+
-      " AND fingerprint=?").get(scope,workflowId,sourceTaskId,fingerprint) as
-      unknown as ApprovalRow;
+    const row=lookup.get(scope,workflowId,sourceTaskId,fingerprint) as unknown as ApprovalRow;
     return {decision:row.state==="approved"?"allow":
       row.state==="rejected"?"deny":"ask",approval:row};
   }
@@ -270,6 +280,7 @@ export class PermissionLedger {
     if(!row)throw new Error("Approval does not belong to this Orchestra");
     if(expectedWorkflowId!==undefined&&row.workflowId!==expectedWorkflowId)
       throw new Error("Approval does not belong to the selected Workflow");
+    if(row.state==="stale")throw new Error("This approval is stale. Review the latest request.");
     const config=this.settings.get(p,o,row.workflowId)?.config;
     if(!config)throw new Error("Workflow is no longer configured");
     const workflow=this.workflows.get(p,o,row.workflowId),task=workflow.tasks[row.taskId];
@@ -286,10 +297,10 @@ export class PermissionLedger {
       try{target=JSON.parse(row.target);}catch{
         throw new Error("Invalid stored integration approval target");
       }
-      if(!Array.isArray(target)||target.length!==3||
+      if(!Array.isArray(target)||target.length!==4||
         target.some(v=>typeof v!=="string"))
         throw new Error("Invalid stored integration target");
-      const [targetTaskId,targetWorkspaceId,targetHead]=target as string[];
+      const [targetTaskId,targetWorkspaceId,targetHead,branch]=target as string[];
       const child=workflow.tasks[targetTaskId!];
       if(!canPropagate(workflow,row.taskId)||!task||task.spec.kind!=="implementation"||
         !["passed","integrated"].includes(task.status)||
@@ -298,9 +309,9 @@ export class PermissionLedger {
         !child||child.spec.kind!=="implementation"||
         !child.spec.dependsOn.some(d=>d.taskId===row.taskId)||
         child.attempts!==0||!["blocked","ready"].includes(child.status)||
-        config.workspaces[targetTaskId!]!==targetWorkspaceId||
+        config.workspaces[targetTaskId!]!==targetWorkspaceId||!branch||
         integrationSubject(row.taskId,row.runId,row.headSha,targetTaskId!,
-          targetWorkspaceId!,targetHead!)!==row.fingerprint)
+          targetWorkspaceId!,targetHead!,branch)!==row.fingerprint)
         throw new Error("Integration approval no longer matches QC and dependent Task/Workspace");
     }else {
       const pub=config.publication;

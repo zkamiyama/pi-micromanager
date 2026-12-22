@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import {
   commandOutcome,
   messageTarget,
+  workflowActivity,
 } from "../packages/renderer/workspace-state.js";
 import { searchWorkspace } from "../studio/evidence.mjs";
 import { evidenceFor } from "../studio/supervision.mjs";
@@ -17,7 +18,7 @@ const lines = execFileSync(
 )
   .trim()
   .split("\n");
-const expected = { reply: 8, target: 32, share: 72 };
+const expected = { reply: 8, target: 256, share: 72 };
 const observed = new Set();
 const hosts = (mask) =>
   new Map([
@@ -56,12 +57,19 @@ for (const line of lines) {
       runId: "one",
       phase: a & 1 ? "running" : "settled",
       sessionId: a & 2 ? "session" : null,
+      inputState: a & 32 ? "queued" : a & 128 ? "waiting" : undefined,
+      abortRequested: (a & 64) ? 1 : 0,
     };
     const item = {
       workflow: { retiredTaskIds: a & 8 ? ["work"] : [] },
       runs: [run, { ...run, taskId: "other", runId: "other" }],
       home: { posts: a & 4 ? [{ ...run, kind: "clarification" }] : [] },
     };
+    const { active, paused } = workflowActivity(item);
+    const state = active.includes(run) ? "working"
+      : run.phase !== "running" || item.workflow.retiredTaskIds.length ? "inactive"
+      : paused.get(run.runId);
+    assert.equal(state, c.split(".").at(-1), line);
     if (a & 16) item.runs.push({ ...run, runId: "second" });
     assert.equal(
       messageTarget(item, "work"),

@@ -190,7 +190,7 @@ test('R15/R16: validate combined final contract and capacity before execution',(
 test('R17/R18: every active quick goal is scheduled and paused goals resume',()=>{
  const root=temp(),q=new QuickLaunchLedger(join(root,'q.sqlite'));
  const profile={config:{...rawConfig,managedWorktrees:true,workspaces:{},finalization:{workspaceId:'auto',autoMerge:false},publication:{remote:'origin',baseBranch:'main',draft:true}},permissions:{default:'ask'}};
- try{for(let i=0;i<105;i++){const saved=q.saveProfile('p','o-'+i,profile);const id=randomUUID();q.begin('p','o-'+i,'Develop test '+i,id,quickProfileVersion(saved));q.phase('p','o-'+i,id,'running','Started');}
+ try{for(let i=0;i<105;i++){const saved=q.saveProfile('p','o-'+i,profile);const id=randomUUID();q.begin('p','o-'+i,'Develop test '+i,id,quickProfileVersion(saved));q.phase('p','o-'+i,id,'starting','Plan verified');q.phase('p','o-'+i,id,'running','Started');}
  assert.equal(q.pending().length,105);const last=q.pending().at(-1);q.phase(last.projectId,last.orchestraWorkspaceId,last.requestId,'paused','Operator Pause');assert.equal(q.pending().length,105);
  q.phase(last.projectId,last.orchestraWorkspaceId,last.requestId,'running','Resumed');q.phase(last.projectId,last.orchestraWorkspaceId,last.requestId,'finished','Confirmed');assert.equal(q.pending().length,104);
  }finally{q.close();rmSync(root,{recursive:true,force:true});}

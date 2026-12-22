@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
+import { normalizeStep } from "./profiles.mjs";
 import { digest } from "../dist/automation/quality.js";
 
 function check(ok) {
@@ -183,19 +185,49 @@ export function draftStore(
       version,
     );
   }
-  function checkSource(project, version, text) {
-    const key = "home/" + project;
+  function checkRevision(key, version, matches) {
+    // A tab can remain open beyond the retention period without listing drafts.
+    expire.run(Date.now());
     const row = db
       .prepare("SELECT value FROM drafts WHERE scope=? AND key=? AND version=?")
       .get(scope, key, version);
-    if (
-      !row ||
-      submitted(source(key, version)) ||
-      JSON.parse(row.value).text !== text
-    )
+    if (!row || !matches(JSON.parse(row.value)))
       throw Error(
         "Draft changed, expired or already submitted. Compare copies in Drafts and check the inbox.",
       );
+  }
+
+  function checkSource(project, version, text) {
+    const key = "home/" + project;
+    checkRevision(
+      key,
+      version,
+      (value) => value.text === text && !submitted(source(key, version)),
+    );
+  }
+
+  function checkPlan({
+    batch,
+    planVersion,
+    tasks,
+    sourceProject,
+    sourceVersion,
+  }) {
+    // Batch admission has already claimed this revision in its transaction.
+    // Compare editable fields only. Creation and profile consent are separate.
+    const editable = ({ project, goal, steps }) => ({
+      project: project.trim(),
+      goal: goal.trim(),
+      steps: steps.map(normalizeStep),
+    });
+    checkRevision(
+      "plan/" + batch,
+      planVersion,
+      (value) =>
+        value.sourceVersion === sourceVersion &&
+        (sourceVersion === undefined || value.project === sourceProject) &&
+        isDeepStrictEqual(value.tasks.map(editable), tasks.map(editable)),
+    );
   }
 
   function put(input, now) {
@@ -297,6 +329,7 @@ export function draftStore(
     preferences,
     source,
     checkSource,
+    checkPlan,
     retire,
     execute(op, input) {
       db.exec("BEGIN IMMEDIATE");

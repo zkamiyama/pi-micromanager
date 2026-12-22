@@ -1,5 +1,5 @@
-// Exercise real standalone snapshots and actions. Only the last three cases
-// substitute unavailable live sessions and evidence at the HTTP boundary.
+// Exercise real standalone snapshots and actions. For stale or unavailable
+// evidence, substitute selected snapshot fields at the HTTP boundary.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
@@ -306,4 +306,32 @@ test("A missing screenshot clears the previously selected journal artifact", asy
   await click("preview.png");
   await p.getByRole("status").filter({ hasText: "missing image" }).waitFor();
   assert.equal(await p.getByText("previous notes").count(), 0);
+});
+
+test("a restored investigation cannot release a different review, even with a passing result", async (t) => {
+  const { graph, act, original, review } = await import("./helpers/owner-dag.mjs");
+  const { diagnosisTaskId, synthesisTaskId } = await import("../dist/core/identifiers.js");
+  const amendmentId = "i".repeat(64), id = "r".repeat(64);
+  const g = graph("qc_passed");
+  g.definition.maxQcRounds = 2;
+  let done = review(act(g, "arm_diagnosis", {
+    amendmentId, targetTaskId: original, afterQcRunId: "next",
+    agents: [{ id, role: "architect", title: "Check", model: "faux" }],
+  }), original, "pass");
+  for (const taskId of [diagnosisTaskId(amendmentId, id), synthesisTaskId(amendmentId)])
+    done = act(act(done, "start", { taskId }), "complete", { taskId });
+
+  let stale = true;
+  const { p, button, inspector } = await studio(t, (s) => {
+    s.workflow = structuredClone(done);
+    s.workflow.definition.id = "billing";
+    if (stale) s.workflow.amendments[0].afterQcRunId = "previous";
+  });
+  await inspector.getByRole("alert").filter({ hasText: "QC が一致しません" }).waitFor();
+  assert(await button("再作業を承認").isDisabled());
+  assert.equal(await button("QC 合格を受理").count(), 0);
+  stale = false;
+  await p.getByTitle("更新").click();
+  await button("QC 合格を受理").waitFor();
+  assert(await button("再作業を承認").isEnabled());
 });

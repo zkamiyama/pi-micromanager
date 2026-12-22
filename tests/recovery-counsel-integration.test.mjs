@@ -22,7 +22,7 @@ const early = {architectAfter:1,supervisorAfter:2};
 
 // Exercise real workflow, permission and recovery transactions. The advisor
 // transport, worker execution and host checks use deterministic fixtures.
-function fixture(t,{thresholds=early,permission="allow",quality,compare=false,parallel=false}={}) {
+function fixture(t,{thresholds=early,permission="allow",quality,compare=false,parallel=false,maxQcRounds=6}={}) {
   const dir = mkdtempSync(join(tmpdir(),"mm-rework-integration-"));
   let store, agents, ledger, permissions, supervisor, engine;
   const x = {calls:[], jobs:[], pass:false};
@@ -61,6 +61,9 @@ function fixture(t,{thresholds=early,permission="allow",quality,compare=false,pa
         return agents.update(b,"running",job.model);
       },
       assertCompleted:b=>assert.equal(b.phase,"settled"),
+      async checkSnapshot(_binding, frozen) {
+        assert.equal(frozen, String(task().attempts).repeat(40));
+      },
       async verify() {
         return {headSha:String(task().attempts).repeat(40),clean:!x.dirty,
           testsPassed:x.pass,testsCompleted:true,details:"redactedFailure=boundary test"};
@@ -75,12 +78,13 @@ function fixture(t,{thresholds=early,permission="allow",quality,compare=false,pa
   start();
   t.after(async()=>{await close();rmSync(dir,{recursive:true,force:true});});
   store.create(ids[0],ids[1],{
-    id:ids[2],title:"Release",maxQcRounds:6,
+    id:ids[2],title:"Release",maxQcRounds,
     permissions:{actions:{"git.commit":permission}},
     maxParallelByRole:{implementer:parallel?2:1,reviewer:1,planner:1,architect:1},
     tasks:[{id:"api",title:"Implement endpoint",kind:"implementation",role:"implementer",dependsOn:[],
       ...(quality?{acceptanceCriteria:["Working interface","Observed invalid input"]}:{})},
-      ...(parallel?[{id:"ui",title:"Independent client",kind:"implementation",role:"implementer",dependsOn:[]}]:[])],
+      ...(parallel?[{id:"ui",title:"Independent client",kind:"implementation",role:"implementer",dependsOn:[],
+        ...(quality?{acceptanceCriteria:["Shows interface","Rejects invalid input"]}:{})}]:[])],
   });
   ledger.save(...ids,{
     ...(quality?{quality}:{}),
@@ -107,6 +111,17 @@ function fixture(t,{thresholds=early,permission="allow",quality,compare=false,pa
   }
   return Object.assign(x,{
     graph,task,status,tick,history,pending,resume,settle,
+    async finishInvestigation(kind, summary) {
+      await tick();
+      await tick();
+      const job = x.jobs.at(-1);
+      assert.equal(job.kind, kind, status().status);
+      const b = agents.getRun(...ids, job.runId);
+      ledger.recordReport(b, { runId: b.runId, kind: "task", summary, at: Date.now() });
+      agents.record(b, { kind: "agent_settled", sequence: 1, at: Date.now(), text: "Agent settled" });
+      await tick();
+      assert.equal(agents.getRun(...ids, job.runId).phase, "sealed", status().status);
+    },
     reconfigure:config=>ledger.save(...ids,config,status().generation),
     scheduled:()=>ledger.listEnabled(true),
     act:(id,action)=>store.act(...ids,graph().revision,id,action),
@@ -461,4 +476,108 @@ test("At a cascade stop, a parallel worker can finish without admitting QC or an
   const snap=await x.snapshot();
   assert.equal(snap.canExtend,true);
   assert.ok(questions(snap)[0].options.some(q=>q.id==="continue"));
+});
+
+test("a second investigation of the same stopped QC replaces the earlier advice on retry", async t => {
+  const x = fixture(t, { thresholds: { ...early, cascade: [model("audit")] } });
+  x.pass = true;
+  for (let i = 0; i < 3; i++) {
+    await x.tick();
+    await x.tick();
+    await x.settle();
+    await x.tick();
+    await x.settle("fail");
+  }
+  x.pause();
+  for (const id of ["earlier", "revised"]) {
+    assert.equal(x.task().status, "needs_human");
+    x.act("request-" + id, { type: "request_intervention", interventionId: id, targetTaskId: "api",
+      afterQcRunId: "next", instruction: "Review " + id });
+    x.act("plan-" + id, { type: "plan_intervention", interventionId: id, rationale: "Double check",
+      agents: [{ id: "one", title: "Audit", role: "architect", model: "fixture/senior" }] });
+    x.resume();
+    await x.finishInvestigation("diagnosis", "Read the evidence");
+    await x.finishInvestigation("synthesis", id + " conclusion");
+    x.pause();
+    x.act("resolve-" + id, { type: "resume_after_diagnosis", amendmentId: id, decision: "rework" });
+  }
+  assert.equal(x.task().attempts, 3);
+  x.decide("continue");
+  x.resume();
+  await x.tick();
+  await x.restart();
+  await x.tick();
+  const retry = x.jobs.at(-1);
+  assert.equal(retry.runId, "impl-api-4", x.status().status);
+  assert.match(retry.prompt, /revised conclusion/);
+  assert.doesNotMatch(retry.prompt, /earlier conclusion/);
+});
+
+for(const [stop,reason] of [
+  ["inconclusive",/Inconclusive QC/],["budget",/QC budget exhausted/],
+  ["advice",/Review architect advice/],["attempts",/exceeded 1 implementation attempts/],
+]){
+  test("An automatic "+stop+" stop records a sibling across restart without new work",async t=>{
+    const x=fixture(t,{quality:profile.quality,parallel:true,maxQcRounds:stop==="budget"?1:6,permission:"ask"});
+    if(stop==="attempts"){
+      x.reconfigure({...x.status().config,maxAttempts:1});
+      x.resume();
+    }
+    x.pass=true;
+    for(const run of ["impl-api-1","impl-ui-1"]){
+      await x.tick();
+      assert.deepEqual(x.pending().map(q=>q.runId),[run]);
+      x.approve();
+      await x.tick();await x.tick();
+    }
+    assert.deepEqual(x.jobs.map(j=>j.runId),["impl-api-1","impl-ui-1"]);
+    await x.settle(undefined,"sealed",x.jobs[0]);
+    await x.tick();
+    await x.settle(stop==="inconclusive"?stop:"fail");
+    if(stop==="advice")x.respond=()=>JSON.stringify({action:"pause",advice:"Check prerequisites first"});
+    await x.tick();
+    const paused=x.status();
+    assert.equal(paused.enabled,false,paused.status);
+    assert.match(paused.status,reason);
+    assert.equal(x.scheduled()[0]?.settling,true);
+    assert.equal((await x.snapshot()).canExtend,false);
+    const count=x.jobs.length,consultations=x.calls.length;
+    await x.restart();
+    await x.settle(undefined,"sealed",x.jobs[1]);
+    await x.tick();
+    assert.equal(x.scheduled().length,0);
+    assert.equal(x.status().generation,paused.generation);
+    assert.equal(x.status().status,paused.status);
+    assert.equal(x.graph().tasks.ui.status,"awaiting_qc");
+    assert.equal(x.jobs.length,count);
+    assert.equal(x.calls.length,consultations);
+    assert.deepEqual(x.pending(),[]);
+    assert.equal((await x.snapshot()).canExtend,true);
+    if(stop==="budget")assert.ok(questions(await x.snapshot())[0].options.some(o=>o.id==="extend"));
+  });
+}
+
+test("An inconclusive review without siblings needs no settlement tick",async t=>{
+  const x=fixture(t,studio);
+  await qcAttempt(x,"inconclusive");
+  assert.equal(x.status().enabled,false);
+  assert.equal(x.scheduled().length,0);
+});
+
+test("Explicit Pause still fences automatic settlement",async t=>{
+  const x=fixture(t,{quality:profile.quality,parallel:true});
+  x.pass=true;
+  for(let i=0;i<4;i++)await x.tick();
+  await x.settle(undefined,"sealed",x.jobs[0]);
+  await x.tick();
+  await x.settle("inconclusive");
+  assert.equal(x.scheduled()[0]?.settling,true);
+  x.pause();
+  await x.restart();
+  await x.settle(undefined,"settled",x.jobs[1]);
+  assert.equal(x.graph().tasks.ui.status,"running");
+  assert.equal(x.scheduled().length,0);
+  x.resume();
+  await x.tick();
+  assert.equal(x.graph().tasks.ui.status,"awaiting_qc");
 });

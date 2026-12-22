@@ -257,7 +257,7 @@ export class AutomaticIntegrator {
           continue;
         }
         const approval=this.opt.permissions.ensureIntegration(p,o,w,
-          source.spec.id,qc.runId,qc.headSha,target.spec.id,workspaceId,head);
+          source.spec.id,qc.runId,qc.headSha,target.spec.id,workspaceId,head,branch);
         if(approval.decision==="deny")return "denied";
         if(approval.decision==="ask")return "waiting";
         if(head===qc.headSha){
@@ -308,7 +308,7 @@ export class AutomaticIntegrator {
         if(checked.head!==head||checked.branch!==branch)
           throw new Error("Dependent Git checkout moved during fast-forward preflight");
         if(this.opt.permissions.ensureIntegration(p,o,w,
-          source.spec.id,qc.runId,qc.headSha,target.spec.id,workspaceId,head)
+          source.spec.id,qc.runId,qc.headSha,target.spec.id,workspaceId,head,branch)
           .decision!=="allow")
           return "waiting";
         const row=this.reserve(p,o,w,{workflowId:w,
@@ -320,7 +320,7 @@ export class AutomaticIntegrator {
           ["merge","--ff-only",resultSha],60000,()=>{
             this.ensureCurrent(record,source.spec.id,qc.runId,qc.headSha,target.spec.id);
             if(this.opt.permissions.ensureIntegration(p,o,w,source.spec.id,qc.runId,
-                qc.headSha,target.spec.id,workspaceId,head).decision!=="allow")
+                qc.headSha,target.spec.id,workspaceId,head,branch).decision!=="allow")
               throw Error("Integration approval changed");
           });
         if(result.exitCode!==0)

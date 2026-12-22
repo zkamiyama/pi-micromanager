@@ -120,7 +120,49 @@ await run(
       /0 running.*1 awaiting answer/,
     );
     assert.equal(await p.innerText("#cell0 .status"), "Awaiting answer");
+    // A saved answer does not resume a parked worker until the host admits it.
     task.home.posts = [];
+    task.enabled = false;
+    task.runs[0].inputState = "queued";
+    task.status = "Paused by operator";
+    await update();
+    assert.equal(await p.innerText("#cell0 .status"), "Answer queued");
+    assert.match(await p.innerText("#scheduleStatus"), /0 running.*1 answer queued/);
+    assert.match(await p.innerText("#inboxStats"), /0 running.*1 answer queued/);
+    assert.doesNotMatch(await p.innerText("#inboxStats"), /awaiting answer/);
+    await p.click("#home");
+    const overview = p.locator('#homeDisplay [data-openui="ProjectOverview"]');
+    if (!await overview.count()) await p.click("#homeOverview");
+    await p.getByRole("button", {name: "Refresh status"}).click();
+    await overview.getByText("Answer queued", { exact: true }).first().waitFor();
+    assert.match(await overview.innerText(), /Answer queued\s*1/);
+    await p.click("#backDAG");
+    await p.click("#cell0 .fullButton");
+    const draft = "Please keep the selected timezone.";
+    await p.fill("#focusInput", draft);
+    assert.ok(await p.isDisabled("#focusSend"));
+    assert.ok(await p.isDisabled("#focusTiming"));
+    assert.ok(await p.isDisabled("#cell0 form button"));
+    await p.press("#focusInput", "Enter");
+    assert.equal(await p.locator("#detail:visible").count(), 0);
+    // The answer can wait for capacity even with scheduling enabled.
+    task.enabled = true;
+    await update();
+    assert.ok(await p.isDisabled("#focusSend"));
+    delete task.runs[0].inputState;
+    await update();
+    assert.equal(await p.inputValue("#focusInput"), draft);
+    assert.ok(await p.isEnabled("#focusSend"));
+    assert.ok(await p.isEnabled("#focusTiming"));
+    task.runs[0].abortRequested = 1;
+    await update();
+    assert.equal(await p.innerText("#focusBar .status"), "Stopping");
+    assert.match(await p.innerText("#inboxStats"), /0 running.*1 stopping/);
+    assert.ok(await p.isDisabled("#focusSend"));
+    await p.keyboard.press("Escape");
+    assert.equal(await p.inputValue("#cell0 textarea"), draft);
+    // Switch the fixture back to a live run to exercise event filtering.
+    delete task.runs[0].abortRequested;
     task.status = "Running step-1 (implementer)";
     task.history = [toolEvent(true, 1), toolEvent(false, 2)];
     await update();

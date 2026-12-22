@@ -37,11 +37,12 @@ function editorKey(s, post) {
     approval && { ...approval, id: undefined },
   ]);
 }
-function homeProposal(s, result) {
+function homeProposal(s, result, follow = true) {
+  const previousTop = hubChat.scrollTop;
   const row = hubMessage(s.key + " · " + s.title);
   const view = element(row, "div", "", "packet planWork homeQuestion");
   renderChange(view, result, s);
-  hubChat.scrollTop = hubChat.scrollHeight;
+  hubChat.scrollTop = follow ? hubChat.scrollHeight : previousTop;
 }
 const renderedAdvice = new WeakMap();
 function updateAdvice(view, advice, options, { project, code }) {
@@ -135,8 +136,7 @@ function subjectOf(s, p) {
     p.status,
     p.report?.summary,
     a && a.action + " · " + a.runId,
-    a?.target,
-    a && a.headSha !== "pre-commit" ? a.headSha : "",
+    a && approvalDetails(a),
     p.headSha,
     p.approach && ui("Approach · ", "実装方法 · ") + p.approach,
     p.requirements,
@@ -147,11 +147,71 @@ function subjectOf(s, p) {
     .filter(Boolean)
     .join("\n");
 }
+// Home, Inbox and typed answers refer to the same immutable question.
+// An editor may be reused for its successor while a response is in flight.
+function syncApproval(box) {
+  const row = homeRows.get(box.dataset.question);
+  for (const button of box.querySelectorAll("[data-answer]"))
+    button.disabled = !!row?.phase;
+  box.querySelector('[role="status"]')?.remove();
+  if (row?.phase) {
+    const status = element(box, "div", "");
+    status.setAttribute("role", "status");
+    showDecisionStatus(status, row.phase);
+  }
+}
+function showDecisionStatus(status, phase) {
+  if (phase === "stale") {
+    status.textContent = ui(
+      "Decision recorded. Could not refresh the status. ",
+      "判断を記録しました。表示を更新できませんでした。",
+    );
+    action(status, ui("Refresh status", "表示を更新"), refresh);
+  } else if (phase === "recorded")
+    status.textContent = ui("Decision recorded.", "判断を記録しました。");
+  else if (phase === "sending")
+    status.textContent = ui("Sending decision…", "判断を送信中…");
+  else status.textContent = "";
+}
+function decisionStatus(row, phase) {
+  row.phase = phase;
+  showDecisionStatus(row.status, phase);
+  for (const button of row.choices) button.disabled = !!phase;
+  for (const box of document.querySelectorAll("[data-question]"))
+    if (box.dataset.question === row.post.id) syncApproval(box);
+}
+async function recordDecision(row, { id, choice, answer }) {
+  if (!row.body.isConnected || homeRows.get(id) !== row)
+    throw Error(ui("The Home question changed. Review again.", "質問が変わりました。最新の内容を確認してください。"));
+  if (row.phase) throw Error(row.status.textContent);
+  decisionStatus(row, "sending");
+  try {
+    const receipt = await api("home.decide", { ...target(row.s), id, choice, answer });
+    if (receipt?.recorded !== true || (receipt.choice !== undefined && receipt.choice !== choice))
+      throw Error(ui("Check the decision history before trying again.", "再送前に判断履歴を確認してください。"));
+  } catch (error) {
+    if (row.post.id === id) decisionStatus(row, undefined);
+    throw error;
+  }
+  if (row.post.id === id) decisionStatus(row, "recorded");
+}
+async function refreshDecisions(targets) {
+  try {
+    await refresh();
+  } catch {
+    for (const { row, id } of targets) {
+      if (row.post.id !== id || row.phase !== "recorded") continue;
+      decisionStatus(row, "stale");
+    }
+  }
+}
 function deliver(row, choice, reason = "", clear) {
-  const { s, post, body } = row;
-  if(choice.id==="clarify")return clarifySteps(row,[row]);
+  const { s, post } = row;
+  if (row.phase) return show(s.key, row.status.textContent);
+  if (choice.id === "clarify") return clarifySteps(row, [row]);
   const targetRef = { ...target(s), id: post.id, choice: choice.id };
   if (choice.id.startsWith("select/")) {
+    if (!row.validReason()) return row.reason.focus();
     if (!reason.trim()) {
       row.reason.focus();
       throw Error("Give a selection reason before reviewing this commit.");
@@ -170,15 +230,14 @@ function deliver(row, choice, reason = "", clear) {
       label,
       async () => {
         try {
-          if (!body.isConnected || homeRows.get(post.id) !== row)
-            throw Error(ui("The Home question changed. Review again.", "質問が変わりました。最新の内容を確認してください。"));
-          await api("home.decide", targetRef);
-          clear?.();
-          await refresh();
+          await recordDecision(row, targetRef);
         } catch (e) {
           show(ui("Decision not confirmed", "判断を確定できませんでした"), e.message);
           void refresh().catch(() => {});
+          return;
         }
+        clear?.();
+        await refreshDecisions([{ row, id: post.id }]);
       },
     ],
   ]);
@@ -314,13 +373,9 @@ function homeReply(row) {
           : "Ask Supervisor to revise DAG",
         async () => {
           if (!fitsReply()) return prompt.focus();
-          const result = await api("home.change", {
-            ...target(s),
-            id: row.post.id,
-            source,
-            text: prompt.value.trim(),
+          return requestDagChange(s, "home.change", {
+            ...target(s), id: row.post.id, source, text: prompt.value.trim(),
           });
-          homeProposal(s, result);
         },
       );
     }
@@ -336,19 +391,20 @@ function homeReply(row) {
 function clarifySteps(row, recipients) {
   const answer=row.input.value.trim();
   if(!answer || !row.fitsAnswer()) return row.input.focus();
-  const targets = recipients.map(r => ({ r, id: r.post.id }));
+  const busy = recipients.find(r => r.phase);
+  if (busy) return show(busy.s.key, busy.status.textContent);
+  const targets = recipients.map(row => ({ row, id: row.post.id }));
   const scope=recipients.map(r=>r.s.key+" · "+r.post.taskId+" · "+r.post.title).join("\n");
   show("Send clarification?",scope+"\n"+row.post.question+"\n"+answer+
     "\nThis can resume paid work. No permissions will change.",[["Send to "+recipients.length+" step(s)",async()=>{
       let sent=0;
       try{
-        for(const {r, id} of targets){
-          if(homeRows.get(id)!==r)throw Error("Question changed.");
-          await api("home.decide",{...target(r.s),id,choice:"clarify",answer});
+        for(const {row, id} of targets){
+          await recordDecision(row, { id, choice: "clarify", answer });
           sent++;
         }
       }catch(e){show("Sent to "+sent+" of "+recipients.length+" steps",e.message);}
-      finally{await refresh();}
+      finally{await refreshDecisions(targets.slice(0, sent));}
     }]]);
 }
 function homeCard(s, post) {
@@ -383,11 +439,9 @@ function homeCard(s, post) {
       a.action === "git.integrate",
     );
     localize(details.firstElementChild, "作業範囲と合格条件 · " + a.runId);
-    element(
-      details,
-      "p",
-      a.target + (a.headSha === "pre-commit" ? "" : "\n" + a.headSha),
-    );
+    const destination = element(details, "p", approvalDetails(a, "en"));
+    destination.style.whiteSpace = "pre-wrap";
+    localize(destination, approvalDetails(a, "ja"));
     if (post.approach)
       localize(element(details, "p", "Approach · " + post.approach), "実装方法 · " + post.approach);
     element(details, "p", post.requirements).style.whiteSpace = "pre-wrap";
@@ -420,8 +474,10 @@ function homeCard(s, post) {
           openAttempt({ ...target(s), taskId: c.id, runId: c.runId }),
         );
     }
-    if (post.options.length)
+    if (post.options.length) {
       row.reason = field(body, "Why choose this implementation?", "textarea");
+      row.validReason = watchLength(row.reason, 750);
+    }
   }
   for (const r of post.results ?? []) {
     const result = element(body, "div", "", "result");
@@ -435,6 +491,9 @@ function homeCard(s, post) {
   if (copy) localize(guidance, copy.advice);
   row.advice = element(body, "div", "", "homeBrief");
   row.advice.setAttribute("aria-live", "polite");
+  row.status = element(body, "div", "");
+  row.status.setAttribute("role", "status");
+  row.choices = [];
   const buttons = element(body, "div", "", "homeActions");
   if(post.kind==="clarification"){
     for(const criterion of post.criteria??[])if(criterion)element(body,"p",criterion);
@@ -462,11 +521,13 @@ function homeCard(s, post) {
     action(buttons,"Search across projects",()=>findEvidence(post.question.slice(0,120)));
     row.group=action(buttons,"Answer matching steps",()=>clarifySteps(row,row.matches));
     row.group.hidden=true;
+    row.choices.push(row.group);
   }
   if (post.kind === "recovery" && s.data.declinedStep === post.taskId && post.taskId)
     action(buttons, reviewPlanLabel(), () => manageDag(s), true);
   for (const o of post.options) {
     const button = action(buttons, o.label, () => deliver(row, o, row.reason?.value));
+    row.choices.push(button);
     const ja = choiceJa(post, o);
     if (ja) localize(button, ja);
   }
@@ -542,7 +603,10 @@ function renderHomeUpdates() {
             row.savedFocus?.focus({ preventScroll: true });
           row.savedFocus = null;
         }
-        if (row.post.id !== post.id) homeRows.delete(row.post.id);
+        if (row.post.id !== post.id) {
+          homeRows.delete(row.post.id);
+          decisionStatus(row, undefined);
+        }
         if (row.post.adviceId !== post.adviceId)
           row.advice.replaceChildren();
         row.post = post;

@@ -70,3 +70,5 @@ await import("./user-memory.mjs");
 await import("./user-draft.mjs");
 await import("./owner-decision.mjs");
 await import("./owner-messages.mjs");
+await import("./owner-settings.mjs");
+await import("./held-evidence.mjs");

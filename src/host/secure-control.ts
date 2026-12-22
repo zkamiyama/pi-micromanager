@@ -4,7 +4,7 @@ import {chmodSync,readdirSync,lstatSync} from "node:fs";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import type {HostContext,ControlPlane,WorkspaceAuthority,WorkspaceResolver} from "./contract.js";
-import {createControlPlane,type ControlOptions} from "./control-plane.js";
+import {createControlPlane,quickSettingsEdit,type ControlOptions} from "./control-plane.js";
 import {parseProductionPolicy,installProductionPolicy,assertProductionProject,
   assertProductionConfig,assertProductionModel} from "../security/policy.js";
 import {acquireStateOwner} from "../security/state-owner.js";
@@ -202,7 +202,7 @@ export async function openControlPlane(host:HostContext,options:ControlOptions):
             assertProductionConfig(policy,object(record)?record.config:undefined,object(workflow)?workflow.definition:undefined);
           }
           if(ctx.operation==="auto.quick.configure"){
-            const profile=parseQuickProfile(input);assertProductionConfig(policy,profile.config,{permissions:profile.permissions});
+            const profile=parseQuickProfile(quickSettingsEdit(input).profile);assertProductionConfig(policy,profile.config,{permissions:profile.permissions});
           }
           if(ctx.operation==="auto.quick.start"){
             const status=await request({...ctx,operation:"auto.quick.status",input:null});

@@ -48,6 +48,11 @@ function object(value:unknown):Record<string,unknown> {
     throw new WorkflowError("invalid_input","Object required");
   return value as Record<string,unknown>;
 }
+// The version belongs to the save command, never to the persisted profile.
+export function quickSettingsEdit(input:unknown) {
+  const {expectedProfileVersion,...profile}=object(input);
+  return {expectedProfileVersion,profile};
+}
 function nonempty(value:unknown,max=160):string {
   if(typeof value!=="string"||!value.trim()||value.length>max)
     throw new WorkflowError("invalid_input","Nonempty bounded text required");
@@ -598,6 +603,11 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
     void flight.finally(()=>{if(startFlights.get(key)===flight)startFlights.delete(key);}).catch(()=>{});
     return flight;
   }
+  function requireScheduler(){
+    host.lifetimeSignal.throwIfAborted();
+    if(bootstrap&&!automationReady)
+      throw Error("Autopilot scheduler unavailable. Check the host logs and restart before resuming.");
+  }
   async function startConfiguredOnce(p:string,o:string,
     workflowId:string,projectRoot:string):Promise<AutopilotRecord>{
             const workflow=store.get(p,o,workflowId);
@@ -607,6 +617,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             if(declinedStep(configured,permissions.list(p,o,workflowId,true)))
               throw Error("A declined attempt requires a reviewed plan change before restarting this DAG");
             if(bootstrap)await bootstrap;
+            requireScheduler();
             ledger.assertCurrent(configured,false);
             const fresh=ledger.get(p,o,workflowId);
             if(fresh?.enabled)return fresh;
@@ -700,6 +711,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             }
             ledger.assertCurrent(ready,false);
             await reconcileWorkflow(ready);
+            requireScheduler();
             ledger.assertCurrent(ready,false);
             if(!ledger.setProgress(ready,true,
               "Autopilot running; managed Worktrees retained, PR merge gated by QC and policy"))
@@ -775,8 +787,11 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       return;
     }
     if(current.phase==="reserved"||current.phase==="planning"){
-      if(run.latestKind==="agent_settled"&&run.latestText==="Agent interrupted")
+      // A late settlement can look successful after Stop. Apply the same
+      // durable completion and abort checks as manual proposal acceptance.
+      if(run.abortRequested||run.latestKind==="agent_settled"&&run.latestText==="Agent interrupted")
         throw new Error("Sol planning was interrupted; never auto-accept");
+      if(isDurableSession(run.sessionId))durable.assertProvedCompleted(run);
       if(!ledger.report(run)&&run.phase==="settled")
         await replaySettledReport(run);
       const report=ledger.report(run);
@@ -979,7 +994,15 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             return j({profile,profileVersion:profile && quickProfileVersion(profile),goals});
           }
           case "auto.quick.configure":{
-            const profile=quick.saveProfile(p,o,object(ctx.input));
+            const edit=quickSettingsEdit(ctx.input);
+            // No await between checking the owner's base and storing the edit.
+            // Direct host callers may omit the version. Studio always binds it.
+            if(edit.expectedProfileVersion!==undefined){
+              const current=quick.profile(p,o);
+              if(edit.expectedProfileVersion!==(current && quickProfileVersion(current)))
+                throw Error("Settings changed. Review the saved profile before editing again.");
+            }
+            const profile=quick.saveProfile(p,o,edit.profile);
             return j({profile,profileVersion:quickProfileVersion(profile),goals:quick.list(p,o)});
           }
           case "auto.quick.start":{
@@ -1260,6 +1283,8 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             const workflow=store.get(p,o,workflowId);
             const config=parseAutopilotConfig(input.config);
             const current=ledger.get(p,o,workflowId);
+            if(input.expectedGeneration!==undefined&&input.expectedGeneration!==(current?.generation??null))
+              throw Error("Settings changed. Review the saved workflow before editing again.");
             if(current?.enabled)throw new Error("Pause Autopilot before changing its configuration");
             const active=agents.hasUnsealedAutomatedRun(p,o,workflowId);
             if(active)throw new Error("Cannot reconfigure while an automated Pi Run is unsealed");
@@ -1271,7 +1296,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
                 "Configure a linked Worktree per Task or opt into managedWorktrees: "+missing.join(", "));
             validateExecutionPlan(workflow,config);
             if(reports?.owns(p,o))reports.bind(workflowId);
-            const configured=ledger.save(p,o,workflowId,config);
+            const configured=ledger.save(p,o,workflowId,config,current?.generation);
             reportChange(p,o,workflowId);
             return j(configured);
           }
@@ -1307,9 +1332,12 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
               throw Error("Autopilot generation changed. Refresh before starting.");
             if(input.expectedRevision!==undefined&&store.get(p,o,workflowId).revision!==input.expectedRevision)
               throw Error("Workflow changed. Review the latest Home question.");
-            const started=await startConfiguredAutopilot(p,o,workflowId,ctx.project.path);
-            reportChange(p,o,workflowId);
-            return j(started);
+            try{
+              return j(await startConfiguredAutopilot(p,o,workflowId,ctx.project.path));
+            }finally{
+              // Provisioning may have saved a new generation before failing.
+              reportChange(p,o,workflowId);
+            }
           }
           case "auto.pause":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
@@ -1327,13 +1355,16 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
           case "agents.list":{
             const input=ctx.input===null?{}:object(ctx.input);
             const view=input.view==="history"?"history":input.view==="all"?"all":"active";
-            const listed=input.view==="studio"&&reports?.owns(p,o)
+            const reporting=reports?.owns(p,o);
+            const listed=input.view==="studio"&&reporting
               ? agents.studioRuns(p,o) : agents.list(p,o,view);
-            return j(listed.map(b=>({
-              ...b,connected:Boolean(b.sessionId&&
-                 (isDurableSession(b.sessionId)?durable.connected(b.sessionId):
-                   live.get(bridgeKey(b))?.connected)),
-            })));
+            return j(listed.map(b=>{
+              const isDurable=isDurableSession(b.sessionId);
+              const inputState=reporting&&isDurable?durable.inputState(b):undefined;
+              const connected=Boolean(b.sessionId&&
+                (isDurable?durable.connected(b.sessionId):live.get(bridgeKey(b))?.connected));
+              return {...b,connected,...(inputState?{inputState}:{})};
+            }));
           }
           case "agents.history":{
             const input=object(ctx.input);
@@ -1446,6 +1477,8 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
               binding.phase==="uncertain"||binding.phase==="blocked")
               throw new Error("This run has ended or needs reconciliation. Do not retry uncertain sends.");
             const action=input.action;
+            if(binding.abortRequested&&action!=="abort")
+              throw new Error("This run is stopping and no longer accepts messages");
             if((action==="steer"||action==="followUp")&&binding.phase!=="running")
               throw new Error("Live messages require a configured, already running Run");
             if(isDurableSession(binding.sessionId)){

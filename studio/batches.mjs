@@ -167,7 +167,7 @@ export function batchStore(state) {
     },
     // Record the approved request before touching the first project. Persist
     // only normalized task fields, never client-supplied extras or auth data.
-    admit(id, tasks, plans, rootFor, sources = []) {
+    admit(id, tasks, plans, rootFor, sources = [], checkNew) {
       const signature = digest(
         JSON.stringify(
           plans.map(({ project, def }) => [project, rootFor(project), def]),
@@ -207,6 +207,9 @@ export function batchStore(state) {
                 "Draft already submitted. Check the inbox for the original launch.",
               );
           }
+          // Replays use the original approval. A successful launch may
+          // already have created the destination and retired the draft.
+          checkNew?.();
           db.prepare(
             "INSERT INTO batches(id,signature,versions,pending) VALUES(?,?,?,?)",
           ).run(

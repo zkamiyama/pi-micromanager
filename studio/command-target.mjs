@@ -8,5 +8,7 @@ export function commandTarget(bindings, input) {
   );
   if (matches.length !== 1) return;
   const [match] = matches;
-  if (match.phase === "running") return match;
+  if (match.phase !== "running") return;
+  if (input.action !== "abort" && (match.inputState || match.abortRequested)) return;
+  return match;
 }

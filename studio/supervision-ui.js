@@ -149,6 +149,34 @@ function findEvidence(initial = "") {
 $("findEvidence").onclick = () => findEvidence($("attachedQuery").value);
 $("manageDag").onclick = () =>
   manageDag(scopes.get(current + "/" + $("task").value));
+// Requests can outlive the inspector. Opening another editor does not
+// cancel a paid request or transfer its result to the new workflow.
+const dagRequests = new Map();
+const proposalPending = () => ui(
+  "Waiting for a proposal for this DAG. Check Home for the result.",
+  "この DAG の変更案を待っています。結果は Home に届きます。",
+);
+async function requestDagChange(s, op, input, panel) {
+  if (dagRequests.has(s.key)) throw Error(proposalPending());
+  const flight = api(op, input);
+  dagRequests.set(s.key, flight);
+  try {
+    const result = await flight;
+    const here = panel?.isConnected && audit.open;
+    if (here) {
+      audit.close();
+      showHome();
+    }
+    homeProposal(s, result, here || (!panel && current === s.project && !audit.open));
+  } catch (error) {
+    if (!panel || (panel.isConnected && audit.open)) throw error;
+    const top = hubChat.scrollTop;
+    hubMessage(s.key + " · " + error.message);
+    hubChat.scrollTop = top;
+  } finally {
+    dagRequests.delete(s.key);
+  }
+}
 function manageDag(s) {
   if (!s) return;
   $("auditRefresh").onclick = () => manageDag(s);
@@ -181,17 +209,13 @@ function manageDag(s) {
         controls.inert = true;
         let result;
         try {
+          if (op === "dag.home" || op === "dag.supervisor")
+            return await requestDagChange(s, op, { ...scope, ...args }, panel);
           result = await api(op, { ...scope, ...args });
         } finally {
           controls.inert = false;
         }
         if (!panel.isConnected || !audit.open) return;
-        if (op === "dag.home" || op === "dag.supervisor") {
-          audit.close();
-          showHome();
-          homeProposal(s, result);
-          return;
-        }
         controls.hidden = true;
         select.disabled = true;
         const view = element(panel, "div", "");
@@ -225,7 +249,8 @@ function manageDag(s) {
             () => manual({kind: "cancel_comparison", target: group.target, reason}));
         }
         const grid = element(controls, "div", "", "variants");
-        const reason = decision ? null : field(controls, "Selection reason");
+        const reason = decision ? null : field(controls, "Selection reason", "textarea");
+        if (reason) watchLength(reason, 750);
         for (const candidate of group.candidates) {
           const card = element(grid, "article", "");
           const { id, status, attempts, qc, blocked, approach, summary } =
@@ -264,8 +289,8 @@ function manageDag(s) {
             );
           if (decision) continue;
           if (blocked) element(card, "p", blocked, "notice");
-          else
-            action(
+          else {
+            const choose = action(
               card,
               "Select " + id,
               () =>
@@ -277,6 +302,12 @@ function manageDag(s) {
                 }),
               true,
             );
+            const check = () => {
+              choose.disabled = !reason.value.trim() || reason.value.length > 750;
+            };
+            reason.addEventListener("input", check);
+            check();
+          }
         }
       }
       const editable = info.tasks.filter((t) => !t.blocked);
@@ -359,7 +390,11 @@ function manageDag(s) {
         const excerpts = element(ask, "div", "");
         watchLength(text, 2000);
         let reviewed;
-        const send = (op) => preview(op, { text: text.value, ...reviewed });
+        const send = (op) => {
+          const request = preview(op, { text: text.value, ...reviewed });
+          update();
+          return request.finally(update);
+        };
         const home = action(ask, "Ask Home", () => send("dag.home"), true);
         const supervisor = action(ask, "Ask Supervisor", () => send("dag.supervisor"));
         const update = () => {
@@ -367,9 +402,11 @@ function manageDag(s) {
           const longQuery = q.length > 120;
           query.setAttribute("aria-invalid", String(longQuery));
           review.hidden = !q || longQuery;
-          home.disabled = !text.value.trim() || text.value.length > 2000 || (!!q && reviewed?.query !== q);
+          const waiting = dagRequests.has(s.key);
+          home.disabled = waiting || !text.value.trim() || text.value.length > 2000 || (!!q && reviewed?.query !== q);
           supervisor.disabled = !info.supervisor || home.disabled;
-          if (!q) status.textContent = "";
+          if (waiting) status.textContent = proposalPending();
+          else if (!q) status.textContent = "";
           else if (longQuery)
             status.textContent = ui("Use at most 120 characters for the search.", "検索語は120文字以内で入力してください。");
           else if (!reviewed)
@@ -387,6 +424,12 @@ function manageDag(s) {
         text.oninput = update;
         query.oninput = clearPreview;
         bindChatEnter(query, () => { if (!review.hidden) review.click(); });
+        dagRequests.get(s.key)?.then(() => {
+          update();
+          if (!status.textContent) status.textContent = ui(
+            "Review the proposal in Home.", "Home に届いた変更案を確認してください。",
+          );
+        }, update);
         update();
         element(
           ask,
@@ -412,8 +455,11 @@ function manageDag(s) {
             "",
             "First approach\nSecond approach",
           );
-          const reason = field(compare, "Comparison reason");
-          action(compare, "Preview alternatives", () =>
+          const reason = field(compare, "Comparison reason", "textarea");
+          watchLength(reason, 750);
+          const explanation = element(compare, "p", "", "notice");
+          explanation.setAttribute("role", "status");
+          const compareButton = action(compare, "Preview alternatives", () =>
             manual({
               kind: "compare",
               target: task.value,
@@ -421,6 +467,23 @@ function manageDag(s) {
               reason: reason.value,
             }),
           );
+          function validateComparison() {
+            const values = lines(approaches.value);
+            const issue = values.length < 2 || values.length > 3 ||
+              new Set(values).size !== values.length
+              ? ui("Enter two or three distinct approaches.", "異なる案を2～3件入力してください。")
+              : values.length > info.remaining + 1
+                ? ui("Only one extra worktree is available. Enter two approaches.", "追加できる作業用ツリーは1件です。案を2件入力してください。")
+                : values.some(v => v.length > 500)
+                  ? ui("Limit each approach to 500 characters.", "各案は500文字以内で入力してください。")
+                  : "";
+            approaches.setAttribute("aria-invalid", String(!!issue && !!approaches.value));
+            explanation.textContent = issue || (!reason.value.trim() ?
+              ui("Give a comparison reason.", "比較の理由を入力してください。") : "");
+            compareButton.disabled = !!explanation.textContent || reason.value.length > 750;
+          }
+          compare.addEventListener("input", validateComparison);
+          validateComparison();
         }
         manualEditor(
           section(controls, "Edit steps manually"),
@@ -628,6 +691,9 @@ function renderChange(view, result, s, back, original = []) {
       let saved;
       try {
         saved = await api("dag.apply", { ...target(s), ticket });
+        if (!Number.isSafeInteger(saved?.revision) || saved.revision !== change.revision ||
+            typeof saved.enabled !== "boolean")
+          throw Error(ui("Check the DAG revision before retrying.", "再試行する前に DAG の版を確認してください。"));
       } catch (error) {
         leave.disabled = false;
         status.textContent = ui("Save not confirmed. Check the DAG.", "保存を確認できません。DAGを確認してください。");
@@ -656,7 +722,13 @@ function renderChange(view, result, s, back, original = []) {
           "DAGを更新できませんでした。もう一度開いてください。",
         ), "notice");
       }
-      if (!view.isConnected) return;
+      if (back && (!view.isConnected || !audit.open)) {
+        // A new inspector may own the dialog now. Keep its contents and focus.
+        const top = hubChat.scrollTop;
+        view.classList.add("packet", "planWork");
+        hubMessage(s.key + " · " + s.title).append(view);
+        hubChat.scrollTop = top;
+      }
       action(
         view,
         "Open DAG",
