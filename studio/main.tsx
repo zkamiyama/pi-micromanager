@@ -37,6 +37,7 @@ import type {
   TaskState,
   WorkflowInstance,
 } from "../src/core/workflow";
+import { createHash } from "./hash";
 import { canCloseFailedAlternative, diagnosisDecisionReady } from "../src/core/diagnosis";
 import { canStartRole, contestFor } from "../src/core/future-plan";
 import type { QuickProfile, QuickGoal } from "../src/automation/quick-launch";
@@ -53,6 +54,11 @@ import {
 import "@xyflow/react/dist/style.css";
 import "dockview-react/dist/styles/dockview.css";
 import "./style.css";
+import {
+  commit, editRecord, planSlot, quickSlot, readQuick, recover, retire, slot,
+  useDraft, useRecord, useRecovery, useUnassigned,
+  type Creation, type PlanAttempt, type QuickAttempt, type SettingsDraft,
+} from "./recovery";
 
 type Run = AgentBinding & { connected: boolean };
 type Snapshot = {
@@ -91,13 +97,15 @@ const uuid = () => crypto.randomUUID();
 async function api(op: string, input: unknown) {
   if (import.meta.env.MODE === "preview")
     return (await import("./offline")).offline(op, input);
+  const body = JSON.stringify(input);
   const r = await fetch("/api/" + op, {
+    keepalive: op === "recovery.write" && new TextEncoder().encode(body).length <= 60000,
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: "Bearer " + token,
     },
-    body: JSON.stringify(input),
+    body,
   });
   if (r.status === 403)
     throw Error("接続期限が切れました。起動時のURLを開き直してください。");
@@ -105,30 +113,18 @@ async function api(op: string, input: unknown) {
   if (!r.ok) throw Error(result.error || "操作できませんでした");
   return result;
 }
-type ProposalRef = { draftWorkflowId: string; runId: string };
-type QuickAttempt = { requestId: string; goal: string; expectedProfileVersion: string | null };
 function matchesAttempt(receipt: QuickGoal | undefined, request: QuickAttempt) {
   return receipt?.requestId === request.requestId &&
     receipt.goal === request.goal.trim() &&
+    (!receipt.profile || request.expectedProfileVersion ===
+      createHash("sha256").update(JSON.stringify(receipt.profile)).digest()) &&
     typeof receipt.workflowId === "string" && !!receipt.workflowId &&
     (["reserved", "planning", "starting", "running", "paused"].includes(receipt.phase) ||
       available(receipt.phase));
 }
-function storedProposal(): ProposalRef | null {
-  if (preview) return null;
-  try {
-    const ref = JSON.parse(sessionStorage.getItem("proposal") || "null");
-    return ref?.draftWorkflowId && ref.runId ? ref : null;
-  } catch {
-    return null;
-  }
-}
-
 const useUI = create(() => ({
   visit: 0,
   blank: false,
-  proposal: storedProposal(),
-  quickAttempt: null as QuickAttempt | null,
   page: "Orchestra",
   task: "",
   selection: preview ? "" : sessionStorage.getItem("workflow") || "",
@@ -138,23 +134,6 @@ const useUI = create(() => ({
   expanded: false,
 }));
 const set = useUI.setState;
-// Keep unsent text across panel remounts, only in this page's memory.
-// The task inspector and the dock can show the same live session at once.
-const useDrafts = create(() => new Map<string, string>());
-function useDraft(scope: (string | null)[], initial = "") {
-  const key = JSON.stringify(scope);
-  const value = useDrafts((drafts) => drafts.get(key) ?? initial);
-  function write(next: string) {
-    useDrafts.setState((drafts) => {
-      const copy = new Map(drafts);
-      if (next === initial) copy.delete(key);
-      else copy.set(key, next);
-      return copy;
-    }, true);
-  }
-  return [value, write] as const;
-}
-
 function TextLimit({ value, limit }: { value: string; limit: number }) {
   return value.length > limit ? (
     <p role="alert">
@@ -172,7 +151,7 @@ function select(selection: string, page = "Orchestra") {
   navigate(page, { selection, blank: !selection, task: "", notice: "", expanded: false });
 }
 function invalidate() {
-  return cache.invalidateQueries();
+  return cache.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "recovery" });
 }
 const tabs = [
   ["Orchestra", AudioLines],
@@ -225,17 +204,19 @@ const useStudio = () =>
       op: string,
       input: any,
       after?: (res: any) => void,
+      before?: () => Promise<void>,
     ) => Promise<boolean>;
     inspect: (id: string) => void;
   };
 function App() {
   const { page, task, selection, notice, busy, online, expanded, blank } = useUI();
-  const unassignedDraft = useDrafts((drafts) =>
-    ["goal", "localGoal", "planner", "import"].some((field) =>
-      drafts.has(JSON.stringify([field, null]))));
+  const unassignedDraft = useUnassigned();
+  const recovery = useRecovery();
+  const profileDraft = useRecord<SettingsDraft>(slot("settings", "project"));
+  const autoDraft = useRecord<SettingsDraft>(slot("settings", "workflow:" + selection));
   const q = useQuery<Snapshot>({
     queryKey: ["studio", selection],
-    queryFn: () => api("snapshot", { workflowId: selection }),
+    queryFn: () => api("snapshot", { workflowId: selection, requestId: readQuick()?.requestId }),
     refetchInterval: 3500,
   });
   useEffect(() => {
@@ -317,7 +298,8 @@ function App() {
       panel?.scrollIntoView({ block: innerWidth <= 760 ? "start" : "nearest" });
     });
   };
-  async function send(op: string, input: any, after?: (result: any) => void) {
+  async function send(op: string, input: any, after?: (result: any) => void,
+                      before?: () => Promise<void>) {
     if (
       useUI.getState().busy ||
       q.error ||
@@ -326,6 +308,7 @@ function App() {
       return false;
     set({ busy: true, notice: "" });
     try {
+      await before?.();
       const result = await api(op, input);
       if (op === "agents.command") {
         const outcome = commandOutcome(input.requestId, result);
@@ -341,12 +324,10 @@ function App() {
       set({
         notice: result.status ? String(result.status) : "操作を記録しました",
       });
-      after?.(result);
+      await after?.(result);
       return true;
     } catch (e) {
       const message = String(e);
-      if (op === "auto.quick.start" && message.includes("Project settings changed"))
-        set({ quickAttempt: null });
       set({
         notice: message.includes("Settings changed.")
           ? "別の操作で設定が変わったため、保存しませんでした。最新の設定を確認してください。"
@@ -412,6 +393,7 @@ function App() {
           </button>
           <button title="設定" onClick={() => navigate("設定")}>
             <Settings2 size={18} />
+            {!s.demo && (profileDraft || autoDraft) && <small>設定の下書き</small>}
           </button>
         </div>
       </header>
@@ -443,6 +425,9 @@ function App() {
             新規作成
           </button>
         </div>
+        {!s.demo && recovery.state === "failed" && (
+          <aside role="alert">下書きを保存できません。{recovery.reason}</aside>
+        )}
         {q.error && (
           <aside role="alert">
             最新の状態を取得できません。操作を停止しました。{q.error.message}
@@ -1461,13 +1446,11 @@ function Journal() {
   );
 }
 type SettingsVersion = string | number | null;
-type SettingsDraft = { base: SettingsVersion; text: string };
-const useSettingsDrafts = create(() => new Map<string, SettingsDraft>());
-
 // Clean editors follow snapshots. The first edit captures its base, even
 // before the first save (null). A refresh must never rebase an unsaved edit.
 function useSettingsEditor(key: string, version: SettingsVersion, saved: unknown) {
-  const draft = useSettingsDrafts((drafts) => drafts.get(key));
+  const draftKey = slot("settings", key);
+  const draft = useRecord<SettingsDraft>(draftKey);
   const state = !draft ? "clean" : draft.base === version ? "editing" : "conflict";
   const stored = JSON.stringify(saved, null, 2);
   const text = draft?.text ?? stored;
@@ -1479,12 +1462,8 @@ function useSettingsEditor(key: string, version: SettingsVersion, saved: unknown
     }
   }, [text]);
   function write(value?: string) {
-    useSettingsDrafts.setState((drafts) => {
-      const next = new Map(drafts);
-      if (value === undefined || (value === stored && state !== "conflict")) next.delete(key);
-      else next.set(key, { base: draft ? draft.base : version, text: value });
-      return next;
-    }, true);
+    editRecord(draftKey, value === undefined || (value === stored && state !== "conflict")
+      ? null : { base: draft ? draft.base : version, text: value });
   }
   return { text, stored, fields, state, write, clear: () => write() };
 }
@@ -1509,23 +1488,36 @@ function Setup({ settings }: { settings: boolean }) {
   const { s, w, send } = useStudio();
   const origin = w?.definition.id ?? null;
   const [localGoal, describe] = useDraft(["localGoal", origin]),
-    [model, choose] = useDraft(["planner", origin], "0");
+    [model, choose] = useDraft(["planner", origin]);
+  const modelKey = (m: Snapshot["models"][number]) => JSON.stringify([m.provider, m.model]);
+  const planner = model ? s.models.find((m) => modelKey(m) === model) : s.models[0];
   const visit = useUI((ui) => ui.visit);
   const sameVisit = () => useUI.getState().visit === visit;
-  const ref = useUI((ui) => s.demo ? null : ui.proposal);
-  const attempt = useUI((ui) => ui.quickAttempt);
+  const pending = useRecord<PlanAttempt>(planSlot);
+  const attempt = useRecord<QuickAttempt>(quickSlot);
+  const creationKey = slot("creation", origin);
+  const creation = useRecord<Creation>(creationKey);
   const busy = useUI((ui) => ui.busy);
+  const save = useRecovery();
   const proposal = useQuery({
-    queryKey: ["proposal", ref],
-    enabled: !!ref,
+    queryKey: ["proposal", pending?.requestId, pending?.ref],
+    enabled: !!pending && !busy,
     queryFn: async () => {
-      const result = await api("auto.proposal", ref);
-      if (!ref || result?.runId !== ref.runId || result?.draftWorkflowId !== ref.draftWorkflowId)
+      if (!pending) throw Error("計画の依頼がありません。");
+      const { requestId, ref } = pending;
+      const result = await api("auto.proposal", ref ?? { requestId });
+      if (!result?.draftWorkflowId || !result?.runId || (ref
+        ? result.runId !== ref.runId || result.draftWorkflowId !== ref.draftWorkflowId
+        : result.requestId !== requestId || result.draftWorkflowId !== "draft-manual-" + requestId ||
+            result.runId !== "goal-manual-" + requestId))
         throw Error("依頼した計画と一致しません。更新して確認してください。");
       return result;
     },
     refetchInterval: (q) =>
       q.state.data?.canAccept || q.state.error ? false : 3000,
+  });
+  const ref = pending?.ref ?? (proposal.data && {
+    draftWorkflowId: proposal.data.draftWorkflowId, runId: proposal.data.runId,
   });
   const [goal, write] = useDraft(["goal", origin]),
     [text, edit] = useDraft(["import", origin]);
@@ -1574,26 +1566,44 @@ function Setup({ settings }: { settings: boolean }) {
     },
   };
   const expectedProfileVersion = s.quick.profileVersion ?? null;
-  // Keep one unresolved request for this project's single quick-launch slot.
-  // Explicitly retrying the same intent must replay the original reservation.
-  const retry = attempt && attempt.goal.trim() === goal.trim() &&
+  const goalKey = slot("goal", origin);
+  const localKey = slot("localGoal", origin);
+  const otherOrigin = attempt && attempt.origin !== origin;
+  const sameGoal = attempt && attempt.goal.trim() === goal.trim();
+  const retry = sameGoal &&
     attempt.expectedProfileVersion === expectedProfileVersion;
   const recorded = attempt && s.quick.goals.find((entry) => matchesAttempt(entry, attempt));
   const quickStart = () => {
-    const warning = !attempt || recorded ? "" : retry
+    if (otherOrigin || (recorded && sameGoal)) return;
+    const warning = !attempt ? "" : retry
       ? "前回と同じ依頼を再送します。未受付の場合は開始します。\n"
-      : "前回の受付が未確認です。別の依頼として開始すると、重複して費用が発生する可能性があります。\n";
+      : "前回とは別の依頼です。重複して費用が発生する可能性があります。\n";
     if (!confirm(warning + "計画の検証後に実装を開始します。表示された権限で実行しますか？")) return;
-    const request = retry ? attempt : { requestId: uuid(), goal, expectedProfileVersion };
-    set({ quickAttempt: request });
-    void send("auto.quick.start", request, (receipt) => {
+    const request = retry ? attempt : { requestId: uuid(), goal, expectedProfileVersion, origin };
+    void send("auto.quick.start", {
+      requestId: request.requestId, goal: request.goal, expectedProfileVersion,
+    }, async (receipt) => {
       if (!matchesAttempt(receipt, request))
         throw Error("依頼の受付を確認できません。作業状況を確認してください。");
-      set({ quickAttempt: null });
-      write("");
+      await retire(quickSlot, request, goalKey, goal);
       if (sameVisit()) select(receipt.workflowId);
       else set({ notice: receipt.workflowId + " の依頼を受け付けました。" });
-    });
+    }, () => commit([[goalKey, goal], [quickSlot, request]]));
+  };
+  const requestPlan = (prior?: PlanAttempt) => {
+    if (!planner && !prior) return;
+    const request = prior ?? {
+      requestId: uuid(), origin, provider: planner!.provider, model: planner!.model, goal: localGoal, ref: null,
+    };
+    void send("auto.propose", {
+      provider: request.provider, model: request.model, goal: request.goal,
+      requestId: request.requestId, runtime: "durable",
+    }, async ({ draftWorkflowId, runId, requestId }) => {
+      if (requestId !== request.requestId || draftWorkflowId !== "draft-manual-" + requestId ||
+          runId !== "goal-manual-" + requestId)
+        throw Error("計画の受付を確認できません。");
+      await commit([[planSlot, { ...request, ref: { draftWorkflowId, runId } }]]);
+    }, () => commit([[localKey, localGoal || null], [planSlot, request]]));
   };
   const expectedGeneration = s.auto?.generation ?? null;
   const project = useSettingsEditor("project", expectedProfileVersion, profile || initial);
@@ -1629,16 +1639,31 @@ function Setup({ settings }: { settings: boolean }) {
     if (sameVisit()) select(id, s.demo ? "Orchestra" : "設定");
     else set({ notice: id + " を作成しました。ワークフローから開けます。" });
   };
-  const create = (definition: any, clear: (value: string) => void) =>
-    send("create", definition, (result) => {
+  const create = (definition: any, clear: (value: string) => void) => {
+    const local = !s.demo && clear === describe;
+    const same = creation && creation.description.trim() === localGoal.trim();
+    if (local && creation && !same &&
+        !confirm("前回の作成結果が未確認です。別のタスクを作成しますか？")) return;
+    if (local && same) definition.id = creation.id;
+    const claim = { id: definition?.id, description: localGoal };
+    return send("create", definition, async (result) => {
       if (!definition?.id || result?.definition?.id !== definition.id)
         throw Error("作成結果が一致しません。ワークフローを確認してください。");
-      clear("");
+      if (local) await retire(creationKey, claim, localKey, localGoal);
+      else clear("");
       opened(result);
-    });
+    }, local ? () => commit([[localKey, localGoal], [creationKey, claim]]) : undefined);
+  };
   return (
     <section className="paper setup">
       <h2>{settings ? "実行設定" : "新しい作業"}</h2>
+      {!s.demo && (
+        <p className="save-state">
+          <small>下書きはこのプロジェクトのローカル領域に自動保存されます。秘密情報を入力しないでください。</small>{" "}
+          <small role="status">{save.state === "saved" ? "下書きを保存しました" :
+            save.state === "writing" ? "下書きを保存中…" : ""}</small>
+        </p>
+      )}
       {!s.demo && settings && (
         <>
           <p>
@@ -1801,12 +1826,18 @@ function Setup({ settings }: { settings: boolean }) {
                   {localGoal.length}文字）。
                 </p>
               )}
+              {creation && (
+                <p role="status">{s.workflows.some((item) => item.id === creation.id)
+                  ? "タスクは作成済みです。同じ内容なら元のタスクを開きます。"
+                  : "作成結果は未確認です。同じ内容で再試行してもタスクは重複しません。"}
+                  {" "}{creation.id}</p>
+              )}
               <button
                 className="primary"
                 disabled={invalidLocal}
                 onClick={() =>
                   create({
-                    id: "local-" + uuid().slice(0, 12),
+                    id: "local-" + uuid(),
                     title: localGoal.trim().slice(0, 76),
                     maxQcRounds: 3,
                     maxParallelByRole: {
@@ -1840,63 +1871,52 @@ function Setup({ settings }: { settings: boolean }) {
                 公開なしでタスクを作成
               </button>
               <details>
-                <summary>Sol に読み取り専用の計画を依頼する</summary>
+                <summary>Sol に読み取り専用の計画を依頼する{pending && "（依頼あり）"}</summary>
                 <p>
                   モデルを呼び出します。計画の採用後も実行開始は別の操作です。
                 </p>
                 <select
-                  value={model}
+                  value={planner ? modelKey(planner) : ""}
                   onChange={(e) => choose(e.target.value)}
                 >
+                  {!planner && <option value="">モデルを選び直してください</option>}
                   {s.models.map((m, i) => (
-                    <option key={i} value={i}>
+                    <option key={i} value={modelKey(m)}>
                       {m.provider}/{m.model}
                     </option>
                   ))}
                 </select>
                 <button
-                  disabled={!!ref || invalidLocal}
-                  onClick={() =>
-                    send(
-                      "auto.propose",
-                      {
-                        ...s.models[Number(model)],
-                        goal: localGoal,
-                        runtime: "durable",
-                      },
-                      ({ draftWorkflowId, runId }) => {
-                        const target = { draftWorkflowId, runId };
-                        if (!draftWorkflowId || !runId) throw Error("計画の受付を確認できません。");
-                        set({ proposal: target });
-                        sessionStorage.setItem(
-                          "proposal",
-                          JSON.stringify(target),
-                        );
-                      },
-                    )
-                  }
+                  disabled={!!pending || invalidLocal || !planner}
+                  onClick={() => requestPlan()}
                 >
                   計画だけ作成
                 </button>
-                {ref && (
+                {pending && (
                   <>
+                    <p>依頼済みの計画　{pending.goal}（{pending.provider}/{pending.model}）</p>
                     <p role={proposal.error ? "alert" : "status"}>
                       {proposal.error?.message ||
                         proposal.data?.notice ||
                         proposal.data?.phase ||
                         "計画中"}
                     </p>
+                    {proposal.error && !pending.ref && (
+                      <button onClick={() => {
+                        if (confirm("前回と同じ計画を依頼します。未受付の場合はモデルを呼び出します。\n" + pending.goal))
+                          requestPlan(pending);
+                      }}>同じ計画を再確認して依頼</button>
+                    )}
                     {!proposal.error && <pre>
                       {JSON.stringify(proposal.data?.proposal, null, 2)}
                     </pre>}
                     <button
                       disabled={!!proposal.error || !proposal.data?.canAccept || !proposal.data.proposal?.id}
                       onClick={() =>
-                        send("auto.acceptProposal", ref, (r) => {
+                        send("auto.acceptProposal", ref, async (r) => {
                           if (r?.definition?.id !== proposal.data.proposal.id)
                             throw Error("採用した計画と一致しません。ワークフローを確認してください。");
-                          sessionStorage.removeItem("proposal");
-                          set({ proposal: null });
+                          await retire(planSlot, pending, slot("localGoal", pending.origin), pending.goal);
                           opened(r);
                         })
                       }
@@ -1905,8 +1925,7 @@ function Setup({ settings }: { settings: boolean }) {
                     </button>
                     <button
                       onClick={() => {
-                        sessionStorage.removeItem("proposal");
-                        set({ proposal: null });
+                        void retire(planSlot, pending).catch((e) => set({ notice: String(e) }));
                       }}
                     >
                       表示を解除（実行は継続）
@@ -1954,25 +1973,31 @@ function Setup({ settings }: { settings: boolean }) {
               {active && (
                 <p>進行中または一時停止中の目標を先に完了してください。</p>
               )}
-              {attempt && !busy && (recorded ? (
+              {attempt && !busy && (otherOrigin ? (
+                <p role="status">
+                  別の画面で依頼した目標があります。{attempt.goal}
+                  <button onClick={() => select(attempt.origin ?? "", "新規作成")}>元の依頼に戻る</button>
+                </p>
+              ) : recorded ? (
                 <div role="status">
                   前回の依頼は受付済みです。{recorded.workflowId} · {recorded.phase}
                   <button onClick={() => {
-                    set({ quickAttempt: null });
-                    if (retry) write("");
-                    select(recorded.workflowId);
+                    void retire(quickSlot, attempt, sameGoal ? goalKey : undefined, goal)
+                      .then(() => { if (sameVisit()) select(recorded.workflowId); })
+                      .catch((e) => set({ notice: String(e) }));
                   }}>
-                    {retry ? "入力をクリアして受付済みの依頼を開く" : "受付済みの依頼を開く"}
+                    {sameGoal ? "入力をクリアして受付済みの依頼を開く" : "受付済みの依頼を開く"}
                   </button>
                 </div>
               ) : (
                 <p role="alert">前回の受付を確認できません。再送する前に作業状況を確認してください。
                   {retry ? "同じ依頼として再送できます。" : "目標や設定を変更すると別の依頼になります。"}
+                  {" "}前回の目標　{attempt.goal}
                 </p>
               ))}
               <button
                 className="primary"
-                disabled={!goal.trim() || goal.length > goalLimit || active || !!(retry && recorded)}
+                disabled={!goal.trim() || goal.length > goalLimit || active || !!otherOrigin || !!(sameGoal && recorded)}
                 onClick={() =>
                   s.demo
                     ? create({
@@ -2027,8 +2052,27 @@ function Setup({ settings }: { settings: boolean }) {
     </section>
   );
 }
+function Boot() {
+  const bootstrap = useQuery({
+    queryKey: ["recovery"], staleTime: Infinity, gcTime: Infinity,
+    queryFn: async () => {
+      const target = preview ? undefined : await recover(api);
+      if (target) {
+        const selection = target.origin ?? "";
+        set({ selection, blank: !selection, page: target.page, task: target.task ?? "",
+          notice: "前回の下書きを復元しました。自動送信はしていません。" });
+      }
+      return true;
+    },
+  });
+  if (bootstrap.error) return <div className="waiting" role="alert">
+    下書きを確認できません。{bootstrap.error.message}{" "}
+    <button onClick={() => bootstrap.refetch()}>再接続</button>
+  </div>;
+  return bootstrap.data ? <App /> : <div className="waiting">下書きを確認しています…</div>;
+}
 createRoot(document.getElementById("root")!).render(
   <QueryClientProvider client={cache}>
-    <App />
+    <Boot />
   </QueryClientProvider>,
 );

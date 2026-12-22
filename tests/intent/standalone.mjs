@@ -26,12 +26,13 @@ export async function standalone(options, observe) {
 
   let b, app;
   try {
-    app = await openStudio({
+    const config = {
       project,
       state: join(tmp, "state"),
       models: [{ provider: "faux", model: "faux-1" }],
       ...options,
-    });
+    };
+    app = await openStudio(config);
     b = await chromium.launch({ chromiumSandbox: true });
 
     const p = await b.newPage(),
@@ -44,7 +45,18 @@ export async function standalone(options, observe) {
     const click = (page, name) =>
       page.getByRole("button", { name, exact: true }).first().click();
 
-    await observe({ app, p, q, open, click });
+    // No session storage, saved browser state or surviving application code.
+    // Install any HTTP fixtures on the returned page before calling open.
+    const restart = async ({ host = false } = {}) => {
+      await b.close();
+      if (host) {
+        await app.close();
+        app = await openStudio(config);
+      }
+      b = await chromium.launch({ chromiumSandbox: true });
+      return b.newPage();
+    };
+    await observe({ app, p, q, open, click, restart });
   } finally {
     await b?.close();
     await app?.close();
