@@ -76,6 +76,7 @@ await run(async ({ p, errors, calls }) => {
   await button(panel, "Back to edit").click();
   await button(panel, "Discard step").click();
   assert.ok(await preview.isEnabled());
+  await field("Reason for change").fill("");
   const query = panel.getByLabel("Search across projects (optional)");
   const request = panel.getByLabel("Request", { exact: true });
   const ask = button(panel, "Ask Home");

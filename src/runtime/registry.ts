@@ -262,15 +262,17 @@ export class AgentRegistry {
       this.db.exec("COMMIT");return added;
     }catch(error){this.db.exec("ROLLBACK");throw error;}
   }
+  /** reserve() handles request replay. A delayed attachment must never
+   * send an assigned, interrupted or sealed run back to the created phase. */
   assign(input:Reservation,sessionId:string,at=new Date().toISOString()):AgentBinding {
     validate(input);identity(sessionId,"sessionId");
     const updated=this.db.prepare("UPDATE execution_runs SET session_id=?,phase='created',updated_at=?"+
       " WHERE project_id=? AND orchestra_workspace_id=? AND workflow_id=? AND run_id=?"+
       " AND task_id=? AND workspace_id=? AND seat=? AND request_id=?"+
-      " AND (session_id IS NULL OR session_id=?)")
+      " AND phase='reserved' AND session_id IS NULL AND abort_requested=0")
       .run(sessionId,at,input.projectId,input.orchestraWorkspaceId,input.workflowId,input.runId,
-        input.taskId,input.workspaceId,input.seat,input.requestId,sessionId);
-    if(updated.changes!==1) throw new Error("Run reservation missing or already attached to another Pi session");
+        input.taskId,input.workspaceId,input.seat,input.requestId);
+    if(updated.changes!==1) throw new Error("Run reservation missing or already attached to a Pi session");
     return this.get(input.projectId,input.orchestraWorkspaceId,sessionId);
   }
   update(binding:AgentBinding,phase:BindingPhase,detail?:{provider?:string;model?:string;effort?:string}):AgentBinding {

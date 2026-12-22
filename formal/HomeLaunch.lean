@@ -23,7 +23,10 @@ inductive Answer where
 def step : Phase → Event → Phase × Answer
   | .fresh, .submit | .fresh, .different => (.running, .start)
   | .fresh, .lookup => (.fresh, .absent)
-  | .running, .submit | .running, .lookup => (.running, .share)
+  | .running, .submit => (.running, .share)
+  -- A lookup waits for settlement and returns only the receipt, even when
+  -- the original caller still has a pending promise for the full plan.
+  | .running, .lookup => (.running, .replay)
   | .saved, .submit | .saved, .lookup => (.saved, .replay)
   | .interrupted, .submit | .interrupted, .lookup => (.interrupted, .blocked)
   | s, .different => (s, .conflict)
@@ -52,6 +55,10 @@ theorem at_most_once (es : List Event) : starts .fresh es ≤ 1 := budget .fresh
 theorem restart_cannot_reclaim (es : List Event) :
     starts .running (.restart :: es) = 0 :=
   Nat.eq_zero_of_le_zero (budget .running (.restart :: es))
+
+theorem lookup_is_read_only (s : Phase) :
+    (step s .lookup).1 = s ∧ (step s .lookup).2 ≠ .share ∧ (step s .lookup).2 ≠ .start := by
+  cases s <;> decide
 
 theorem receipt_survives (e : Event) : (step .saved e).1 = .saved := by
   cases e <;> rfl

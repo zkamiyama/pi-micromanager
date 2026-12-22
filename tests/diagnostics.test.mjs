@@ -209,3 +209,35 @@ test("diagnostics distinguish cache usage from missing measurements", (t) => {
   assert.equal(qc.cacheWrite,4);
   assert.equal(usage.find(x => x.seat === "implementer").cacheRead,null);
 });
+
+test("Independent reviewed diagnostic previews survive other tabs, with one admission per ticket", async () => {
+  const { diagnosticHome } = await import("../studio/diagnostic-home.mjs");
+  const reply = { diagnosis: "d", evidence: "e", uncertainty: "u", repair: "r", regression: "t" };
+  const seen = [];
+  const gate = Promise.withResolvers();
+  let model = "one";
+  const service = diagnosticHome(() => ({ provider: "faux", model }), async input => {
+    seen.push(input.tag);
+    await gate.promise;
+    return reply;
+  });
+  const preview = tag => service.preview({ tag }, "en", crypto.randomUUID()).ticket;
+  const ask = ticket => service.ask({ ticket, confirm: true });
+  const a = preview("first"), b = preview("second");
+  const first = ask(a);
+  first.catch(() => {});
+  try {
+    assert.deepEqual(seen, ["first"]);
+    await assert.rejects(ask(a), /preview/);
+    await assert.rejects(ask(b), /progress/);
+  } finally {
+    gate.resolve();
+  }
+  assert.deepEqual(await first, reply);
+  await assert.rejects(ask(a), /preview/);
+  assert.deepEqual(await ask(b), reply);
+  const c = preview("third");
+  model = "new";
+  await assert.rejects(ask(c), /preview/);
+  assert.deepEqual(seen, ["first", "second"]);
+});

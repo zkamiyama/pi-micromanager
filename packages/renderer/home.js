@@ -7,6 +7,7 @@ export {
   commandOutcome,
   messageTarget,
   activityBadge,
+  roleConflict,
   availableWorkflows,
   excess,
   criteriaIssue,

@@ -5,24 +5,43 @@ import Lean
    delivery, model quality or the user's intent beyond the observed actions. -/
 namespace OwnerChat
 
+inductive Phase
+  | idle | sending | resetting
+  deriving DecidableEq
+
 structure Turn where
   draft : String := ""
-  pending : Bool := false
+  phase : Phase := .idle
   requests : Nat := 0
   deriving DecidableEq
+
+def Turn.pending (t : Turn) : Bool := t.phase != .idle
 
 inductive Action where
   | edit (text : String)
   | send
+  | reset
   | failed
   | answered
+  | rotated
 
 def apply (t : Turn) : Action → Turn
   | .edit text => if t.pending then t else { t with draft := text }
   | .send => if t.pending || t.draft.isEmpty then t else
-      { t with pending := true, requests := t.requests + 1 }
-  | .failed => { t with pending := false }
-  | .answered => if t.pending then { t with draft := "", pending := false } else t
+      { t with phase := .sending, requests := t.requests + 1 }
+  | .reset => if t.pending then t else { t with phase := .resetting }
+  | .failed => { t with phase := .idle }
+  | .answered => if t.phase = .sending then { t with draft := "", phase := .idle } else t
+  | .rotated => if t.phase = .resetting then { t with phase := .idle } else t
+
+theorem resetting (t : Turn) (h : t.phase = .resetting) :
+    apply t .send = t ∧ apply t .reset = t ∧ apply t .answered = t ∧
+    (apply t .rotated).draft = t.draft ∧ (apply t .rotated).pending = false := by
+  simp [apply, Turn.pending, h]
+
+theorem sending (t : Turn) (h : t.phase = .sending) :
+    apply t .reset = t ∧ apply t .rotated = t := by
+  simp [apply, Turn.pending, h]
 
 theorem no_second_send (t : Turn) (h : t.pending = true) : apply t .send = t := by
   simp [apply, h]
@@ -73,7 +92,7 @@ structure View where
 def view (s : Chats) (key : String) : View :=
   let t := s key
   ⟨key, t.draft, !t.pending, !t.pending,
-   !((s "alpha").pending || (s "bravo").pending), t.requests⟩
+   (s "alpha").phase != .sending && (s "bravo").phase != .sending, t.requests⟩
 
 -- An error arrives for a background project, then a retry succeeds after
 -- the owner has started composing another message in the foreground.
@@ -90,6 +109,33 @@ def views : List View :=
   let settled := update writing a .answered
   [view first a, view edited b, view both b, view both a, view failed b,
    view failed a, view retry a, view writing b, view settled b, view settled a]
+
+structure ResetView where
+  project : String
+  draft : String
+  editable : Bool
+  sendEnabled : Bool
+  resetEnabled : Bool
+  preferencesEnabled : Bool
+  deriving Lean.ToJson
+
+def resetView (s : Chats) (key : String) (historyOpen : Bool) : ResetView :=
+  let t := s key
+  ⟨key, t.draft, !t.pending, !t.pending, historyOpen && !t.pending, (view s key).preferencesEnabled⟩
+
+-- Closing a dialog changes visibility. It does not settle a request.
+def resets : List ResetView :=
+  let a := "alpha"
+  let b := "bravo"
+  let empty : Chats := fun _ => {}
+  let draft := update empty a (.edit "Private follow-up for the new conversation")
+  let first := update draft a .reset
+  let failed := update first a .failed
+  let retry := update failed a .reset
+  let done := update retry a .rotated
+  [resetView first a false, resetView first b false, resetView first a true,
+   resetView failed a true, resetView retry a false, resetView retry b false,
+   resetView retry a true, resetView done a false]
 
 def keys : List Bool := Id.run do
   let mut xs := []
@@ -108,5 +154,5 @@ def main : IO Unit := do
   let history := render 2 1 (render 2 2 [] ["current"]) ["obsolete"]
   let drafts := [afterReply 1 3 question, afterReply 3 3 question]
   IO.println (Lean.Json.mkObj [
-    ("projects", Lean.toJson views), ("keyboard", Lean.toJson [keys, keys]),
+    ("projects", Lean.toJson views), ("resets", Lean.toJson resets), ("keyboard", Lean.toJson [keys, keys]),
     ("replies", Lean.toJson drafts), ("history", Lean.toJson history)]).compress

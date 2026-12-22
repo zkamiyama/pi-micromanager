@@ -72,3 +72,6 @@ await import("./owner-decision.mjs");
 await import("./owner-messages.mjs");
 await import("./owner-settings.mjs");
 await import("./held-evidence.mjs");
+await import("./planner-settlement.mjs");
+await import("./role-selection.mjs");
+await import("./diagnostic-consent.mjs");

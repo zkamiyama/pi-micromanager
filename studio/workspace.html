@@ -2613,7 +2613,7 @@ SOFTWARE.
           <i data-i="workflow"></i>
         </button>
       </div>
-      <div id="hubChat" class="list"><div id="homeDisplay"></div></div>
+      <div id="hubChat" class="list" role="log" aria-label="Home conversation"><div id="homeDisplay"></div></div>
       <div id="previewTray"></div>
       <form id="hubForm" class="composer">
         <div class="launchOptions">
@@ -2682,7 +2682,7 @@ SOFTWARE.
       <div id="events" class="list"></div>
     </section>
   </main>
-  <dialog>
+  <dialog aria-labelledby="title" aria-describedby="detail">
     <div class="flex">
       <b id="title"></b><span class="grow"></span
       ><button class="icon" aria-label="Close" data-action="closeDialog()">
@@ -2693,7 +2693,7 @@ SOFTWARE.
     <div class="actions" id="actions"></div>
   </dialog>
   <dialog id="focusView" aria-label="Node workspace"></dialog>
-  <dialog id="audit" aria-label="Quality">
+  <dialog id="audit" aria-labelledby="auditTitle">
     <div class="head">
       <b id="auditTitle"></b><span class="grow"></span
       ><select id="auditRun" aria-label="Run"></select
@@ -2870,7 +2870,12 @@ SOFTWARE.
     <p id="diagnosticNote"></p>
     <p id="diagnosticStatus" role="status"></p>
     <pre id="diagnosticData" tabindex="0" style="max-height:32vh;overflow:auto;background:#11141d;padding:12px;font-size:12px"></pre>
-    <div class="flex actions"><button id="diagnosticDownload" class="outline"></button><button id="diagnosticAsk" class="primary" disabled></button></div>
+    <div class="flex actions" style="flex-wrap:wrap">
+      <button id="diagnosticRefresh" class="outline"></button>
+      <button id="diagnosticDownload" class="outline"></button>
+      <button id="diagnosticAsk" class="primary" disabled></button>
+    </div>
+    <p id="diagnosticProgress" role="status"></p>
     <p id="diagnosticAnswer" role="status"></p>
     <button id="diagnosticDraft" hidden></button>
   </dialog>

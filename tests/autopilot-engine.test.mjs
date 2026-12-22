@@ -845,3 +845,28 @@ for(const alreadySealed of [false,true]){
     }finally{x.close();}
   });
 }
+
+test("Writer feedback prioritizes the last reviewed attempt when storage timestamps tie or move backwards",async t=>{
+  const now=Date.now();
+  t.mock.timers.enable({apis:["Date"],now});
+  for(const drift of [0,-1000]){
+    const x=setup({...definition,maxQcRounds:5},{...config,maxAttempts:5});
+    try{
+      for(let attempt=1;attempt<=3;attempt++){
+        t.mock.timers.setTime(now+attempt*drift);
+        await x.tick();await x.tick();
+        x.settled("impl-api-"+attempt);await x.tick();await x.tick();
+        const qc=x.settled("qc-api-"+attempt);
+        x.ledger.recordReport(qc,{kind:"qc",runId:qc.runId,verdict:"fail",
+          summary:"Finding on attempt "+attempt,at:Date.now()});
+        await x.tick();
+      }
+      await x.tick();await x.tick();
+      const retry=x.launches.at(-1);
+      assert.equal(retry.runId,"impl-api-4");
+      assert.match(retry.prompt,/Finding on attempt 3/);
+      assert.doesNotMatch(retry.prompt,/Finding on attempt 1/);
+      assert.ok(retry.prompt.indexOf("qc-api-3:")<retry.prompt.indexOf("impl-api-3:"));
+    }finally{x.close();}
+  }
+});

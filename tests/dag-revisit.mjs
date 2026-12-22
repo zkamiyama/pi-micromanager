@@ -92,6 +92,8 @@ await run(async ({ p, errors, calls }) => {
     await p.click("#manageDag");
     await request.fill("Compare methods");
     assert.ok(await ask.isDisabled());
+    // This second edit is unsent, even though the text is identical.
+    p.once("dialog", d => d.accept());
     await p.click("#auditClose");
     await p.selectOption("#project", "bravo");
     await p.fill("#hubInput", "Other project");

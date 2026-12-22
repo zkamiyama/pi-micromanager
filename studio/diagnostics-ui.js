@@ -78,13 +78,28 @@
       ask = $("diagnosticAsk"),
       draft = $("diagnosticDraft"),
       answer = $("diagnosticAnswer");
-    let ticket,
+    const refresh = $("diagnosticRefresh"),
+      download = $("diagnosticDownload"),
+      progress = $("diagnosticProgress");
+    const view = crypto.randomUUID();
+    let phase = "empty",
+      ticket,
       result,
-      version = 0;
+      exporting = false;
+    // Collecting an excerpt and making a paid call have different lifetimes.
+    // Closing the dialog is a visibility change only. A fresh preview is
+    // explicit once a consultation has been submitted.
+    function enter(next) {
+      phase = next;
+      ask.disabled = phase !== "ready";
+      refresh.disabled =
+        phase === "collecting" || phase === "consulting" || exporting;
+      download.disabled = phase === "collecting" || exporting;
+      draft.hidden = !result;
+    }
     const ja = () => $("lang").value === "ja";
     const say = (jp, en) => (ja() ? jp : en);
-    $("diagnostics").onclick = async () => {
-      const v = ++version;
+    $("diagnostics").onclick = () => {
       box.showModal();
       $("diagnosticTitle").textContent = say("診断", "Diagnostics");
       $("diagnosticDownload").textContent = say(
@@ -98,13 +113,20 @@
       );
       draft.textContent = say("修正依頼を下書き", "Draft repair request");
       ask.textContent = say("抜粋を送信して診断", "Send excerpt for diagnosis");
-      ask.disabled = true;
-      draft.hidden = true;
-      details.textContent = answer.textContent = "";
+      refresh.textContent = say("抜粋を更新", "Refresh excerpt");
+      if (!exporting && (phase === "empty" || phase === "ready"))
+        void collect();
+    };
+    async function collect() {
+      ticket = result = undefined;
+      enter("collecting");
+      details.textContent = answer.textContent = progress.textContent = "";
       status.textContent = say("収集中…", "Collecting…");
       try {
-        const p = await api("diagnostics.preview", { lang: $("lang").value });
-        if (v !== version) return;
+        const p = await api("diagnostics.preview", {
+          view,
+          lang: $("lang").value,
+        });
         ticket = p.ticket;
         status.textContent =
           "Home · " +
@@ -116,13 +138,18 @@
           p.payload.gaps.length +
           say(" 件の取得制限", " source gaps");
         details.textContent = JSON.stringify(p.payload, null, 2);
-        ask.disabled = false;
+        enter("ready");
       } catch (e) {
-        if (v === version) status.textContent = e.message;
+        enter("failed");
+        status.textContent = e.message;
       }
-    };
+    }
+    refresh.onclick = collect;
     $("diagnosticClose").onclick = () => box.close();
-    $("diagnosticDownload").onclick = async () => {
+    download.onclick = async () => {
+      exporting = true;
+      enter(phase);
+      progress.textContent = say("ZIP を作成中…", "Preparing ZIP…");
       try {
         const response = await fetch("/api/diagnostics.zip", {
           method: "POST",
@@ -144,20 +171,30 @@
         a.download = "studio-diagnostics.zip";
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+        progress.textContent = say(
+          "ダウンロードを開始しました。",
+          "Download started.",
+        );
       } catch (e) {
-        status.textContent = e.message;
+        progress.textContent = e.message;
+      } finally {
+        exporting = false;
+        enter(phase);
       }
     };
     ask.onclick = async () => {
-      const v = version;
-      ask.disabled = true;
-      answer.textContent = say("診断中…", "Consulting Home…");
+      if (phase !== "ready") return;
+      enter("consulting");
+      progress.textContent = "";
+      answer.textContent = say(
+        "診断中です。この画面を閉じても診断は続きます。同じタブで診断を開くと結果を確認できます。",
+        "Consulting Home… Close and reopen Diagnostics in this tab to check the result.",
+      );
       try {
         const response = await api("diagnostics.ask", {
           ticket,
           confirm: true,
         });
-        if (v !== version) return;
         result = response;
         answer.textContent = Object.entries(response)
           .map(
@@ -175,16 +212,28 @@
               value,
           )
           .join("\n\n");
-        draft.hidden = false;
+        enter("answered");
       } catch (e) {
-        if (v === version) answer.textContent = e.message;
+        enter("failed");
+        answer.textContent =
+          e.message +
+          say(
+            " 再試行する場合は抜粋を更新し、送信内容をもう一度確認してください。",
+            " Refresh the excerpt and review it before sending again.",
+          );
       }
     };
     draft.onclick = () => {
-      if (hubInput.value.trim() || hubInput.readOnly) {
-        status.textContent = say(
-          "先に Home の入力欄を空にしてください。",
-          "Clear the Home composer first.",
+      if (!result) return;
+      if (
+        hubInput.value ||
+        hubInput.readOnly ||
+        attachment ||
+        $("attachedQuery").value
+      ) {
+        progress.textContent = say(
+          "先に Home の送信完了を待ち、入力内容と添付を確認して入力欄を空にしてください。",
+          "Wait for Home to finish, then clear the composer and detach any image or evidence first.",
         );
         return;
       }

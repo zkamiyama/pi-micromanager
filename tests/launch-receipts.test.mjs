@@ -82,6 +82,11 @@ test("Home claims an automatic request before planning and replays across restar
   assert.ok(result.launch.results[0].started);
   assert.deepEqual((await second).launch, result.launch);
   assert.deepEqual((await lookup).launch, result.launch);
+  // Looking up a still-running request must not reveal the original model
+  // response or revive its proposed work in a new chat.
+  assert.deepEqual(await lookup, await status());
+  assert.equal((await lookup).requestId, requestId);
+  assert.doesNotMatch(JSON.stringify(await lookup), /Private answer|Read the file/);
   assert.equal(calls, 1);
 
   const interrupted = { requestId: crypto.randomUUID(), text: "interrupt" };

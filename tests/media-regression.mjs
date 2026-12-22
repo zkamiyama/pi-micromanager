@@ -92,7 +92,8 @@ await run(
     await attach.click();
     assert.match(await p.innerText("#imageSummary"), /image.png.*faux\/faux-1/);
     assert.equal(await p.isDisabled("#manual"), true);
-    await p.click("#detachImage");
+    await p.press("#detachImage", "Enter");
+    assert.equal(await input.evaluate(el => el === document.activeElement), true);
     assert.match(await p.innerText("#imageSummary"), /モデルには見えません/);
     await attach.click();
     await input.fill("添付画像を説明して");
@@ -118,11 +119,16 @@ await run(
     );
     assert.ok(!bodies.some((s) => s.includes("image.png")));
 
-    await p.setInputFiles("#previewFile", {
+    const file = {
       name: "local-only.png",
       mimeType: "image/png",
       buffer: Buffer.from(sent.images[0].data, "base64"),
-    });
+    };
+    await p.setInputFiles("#previewFile", file);
+    const preview = p.locator("#previewTray mm-local-preview");
+    await preview.getByRole("button").press("Enter");
+    assert.equal(await input.evaluate(el => el === document.activeElement), true);
+    await p.setInputFiles("#previewFile", file);
     await attach.click();
     assert.match(await p.innerText("#imageSummary"), /local-only.png/);
     await p.selectOption("#project", "bravo");

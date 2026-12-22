@@ -119,3 +119,47 @@ diagnoses use the same checks.
 The engine derives reservations from the saved amendments on every admission. Cancellation
 releases a reservation. Once QC activates a plan, its installed nodes count toward the
 limit. A rejected plan leaves the existing barrier in place for correction or cancellation.
+
+## Planner results after a stop
+
+A planner can finish while another step waits for the owner to review a failed QC.
+The scheduler checks the planner's reservation, completion proof and typed report.
+It processes completed work before a new planner competes for host capacity.
+
+| Control state | No planner yet | Completed planner for an open request | Completed planner for a cancelled request |
+|---|---|---|---|
+| Running | May start for an open request if capacity allows | Record the plan | Seal evidence only |
+| Automatic stop with work still in progress | Wait | Record the plan and retain any hold | Seal evidence only |
+| Owner Pause | Wait | Wait for Start | Wait for Start |
+
+The initial launch commits when the host reserves the planner run. Cancellation
+during model or sandbox checks before reservation prevents dispatch. After
+reservation the host observes that run and discards its proposal. An explicit
+recovery of an unstarted session must still check the request before sending input.
+
+Recording a plan can make its investigators ready. They cannot start during a stop.
+A late response cannot release a hold, change the stop reason or restart scheduling.
+The host checks the control generation again after report recovery. An interrupted
+planner or missing report still requires reconciliation. During an automatic
+stop the scheduler saves valid sibling results first. It keeps checking runs
+already in progress before reporting the planner failure.
+
+[PlannerSettlement.lean](../../formal/PlannerSettlement.lean) proves the launch,
+cancellation and stop rules. The [adapter](../../formal/planner-settlement.mjs)
+compares 66 cases with the scheduler's decision function. The
+[scheduler tests](../../tests/adversarial-scheduler.test.mjs) cover SQLite restart,
+a Pause during recovery, delayed reports and a full host. The proof assumes valid
+inputs. It does not verify storage, provider responses or eventual completion.
+
+## Evidence in the next assignment
+
+A dependent receives a summary from its parent's exact QC or completed
+investigation. A cancelled planner's report stays in the audit history.
+A replacement reviewer can supply the verdict on a missing report.
+The host checks the task, role, run, session and evidence reference.
+
+On retry, the writer receives any applicable advice and synthesis first, then
+evidence from recent attempts, with QC before host checks for each attempt.
+Dependency summaries use the space left in the four excerpts. The
+[writer tests](../../tests/autopilot-engine.test.mjs) check that a tied or
+backwards clock cannot displace the latest findings.

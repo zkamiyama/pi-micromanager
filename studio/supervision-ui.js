@@ -191,7 +191,11 @@ function manageDag(s) {
       for (const entry of MicromanagerRenderer.availableWorkflows(scopes, snapshot.projects))
         select.add(new Option(entry.key + " · " + entry.title, entry.key));
       select.value = s.key;
-      select.onchange = () => manageDag(scopes.get(select.value));
+      select.onchange = () => {
+        const next = scopes.get(select.value);
+        select.value = s.key;
+        if (next && canLeave()) return manageDag(next);
+      };
       element(
         panel,
         "p",
@@ -204,29 +208,56 @@ function manageDag(s) {
           " free worktrees",
       );
       const controls = element(panel, "div", "");
-      const preview = async (op, args) => {
-        if (controls.inert || controls.hidden) return;
+      // All editing paths share this dialog. Only the fields belonging to
+      // the submitted action are consumed. Protect the rest before leaving.
+      const fields = () => Array.from(controls.querySelectorAll("input, textarea, select"));
+      const initial = new Map();
+      const canDiscard = (submitted) =>
+        !fields().some(f => !submitted?.contains(f) && f.value !== (initial.get(f) ?? "")) ||
+        confirm(submitted ? ui(
+          "Discard other unsaved edits to " + s.key + " if this succeeds?",
+          "成功した場合、" + s.key + " のほかの未保存の編集内容を破棄しますか？",
+        ) : ui(
+          "Discard unsaved edits to " + s.key + "?",
+          s.key + " の未保存の編集内容を破棄しますか？",
+        ));
+      const editor = { phase: "editing" };
+      const canLeave = () => ["submitting", "submitted"].includes(editor.phase) || canDiscard();
+      audit.oncancel = e => { if (!canLeave()) e.preventDefault(); };
+      $("auditRefresh").onclick = () => { if (canLeave()) return manageDag(s); };
+      const preview = async (op, args, source) => {
+        if (editor.phase !== "editing") return;
+        const paid = op === "dag.home" || op === "dag.supervisor";
+        if (paid && !canDiscard(source)) return;
+        const opener = document.activeElement;
+        editor.phase = paid ? "submitting" : "previewing";
         controls.inert = true;
         let result;
         try {
-          if (op === "dag.home" || op === "dag.supervisor")
-            return await requestDagChange(s, op, { ...scope, ...args }, panel);
+          if (paid) return await requestDagChange(s, op, { ...scope, ...args }, panel);
           result = await api(op, { ...scope, ...args });
         } finally {
+          editor.phase = "editing";
           controls.inert = false;
         }
         if (!panel.isConnected || !audit.open) return;
+        editor.phase = "reviewing";
+        editor.beforeApply = () => canDiscard(source);
         controls.hidden = true;
         select.disabled = true;
         const view = element(panel, "div", "");
         renderChange(view, result, s, () => {
+          editor.phase = "editing";
           view.remove();
           controls.hidden = false;
           select.disabled = false;
-        }, s.data.declinedStep ? info.tasks : []);
+          opener?.focus();
+        }, s.data.declinedStep ? info.tasks : [], editor);
         audit.scrollTop = 0;
+        view.firstElementChild.tabIndex = -1;
+        view.firstElementChild.focus({ preventScroll: true });
       };
-      const manual = (change) => preview("dag.preview", { change });
+      const manual = (change, source) => preview("dag.preview", { change }, source);
       if (info.barrier) element(controls, "p", info.barrier, "notice");
       for (const group of info.comparisons) {
         const decision = group.winner;
@@ -284,9 +315,9 @@ function manageDag(s) {
           if (summary) element(card, "div", summary);
           showChecks(card, candidate);
           if (qc)
-            action(card, "Open QC", () =>
-              openAttempt({ ...target(s), taskId: id, runId: qc.runId }),
-            );
+            action(card, "Open QC", () => {
+              if (canLeave()) return openAttempt({ ...target(s), taskId: id, runId: qc.runId });
+            });
           if (decision) continue;
           if (blocked) element(card, "p", blocked, "notice");
           else {
@@ -299,7 +330,7 @@ function manageDag(s) {
                   target: group.target,
                   winner: id,
                   reason: reason.value,
-                }),
+                }, reason),
               true,
             );
             const check = () => {
@@ -391,7 +422,7 @@ function manageDag(s) {
         watchLength(text, 2000);
         let reviewed;
         const send = (op) => {
-          const request = preview(op, { text: text.value, ...reviewed });
+          const request = preview(op, { text: text.value, ...reviewed }, ask);
           update();
           return request.finally(update);
         };
@@ -465,7 +496,7 @@ function manageDag(s) {
               target: task.value,
               approaches: lines(approaches.value),
               reason: reason.value,
-            }),
+            }, compare),
           );
           function validateComparison() {
             const values = lines(approaches.value);
@@ -491,6 +522,7 @@ function manageDag(s) {
           manual,
         );
       }
+      for (const f of fields()) initial.set(f, f.value);
       if (info.changes.length) {
         const history = section(
           controls,
@@ -597,7 +629,7 @@ function manualEditor(box, editable, preview) {
         else if (ids(after).join(",") !== t.after.join(","))
           change.rewire.push({ id: t.id, after: ids(after) });
       }
-      return preview(change);
+      return preview(change, box);
     },
     true,
   );
@@ -607,7 +639,7 @@ function manualEditor(box, editable, preview) {
   box.addEventListener("input", updatePreview);
 }
 
-function renderChange(view, result, s, back, original = []) {
+function renderChange(view, result, s, back, original = [], editor) {
   const { change, contest, ticket } = result;
   element(view, "h3", "Review changes · " + change.source);
   element(view, "p", change.reason);
@@ -686,6 +718,10 @@ function renderChange(view, result, s, back, original = []) {
     bar,
     "Apply changes",
     async () => {
+      if (editor) {
+        if (!editor.beforeApply()) return;
+        editor.phase = "submitting";
+      }
       leave.disabled = true;
       status.textContent = ui("Saving…", "保存中…");
       let saved;
@@ -695,10 +731,12 @@ function renderChange(view, result, s, back, original = []) {
             typeof saved.enabled !== "boolean")
           throw Error(ui("Check the DAG revision before retrying.", "再試行する前に DAG の版を確認してください。"));
       } catch (error) {
+        if (editor) editor.phase = "reviewing";
         leave.disabled = false;
         status.textContent = ui("Save not confirmed. Check the DAG.", "保存を確認できません。DAGを確認してください。");
         throw error;
       }
+      if (editor) editor.phase = "submitted";
       // A confirmed edit remains saved even if the next overview read fails.
       view.replaceChildren();
       const receipt = fact(

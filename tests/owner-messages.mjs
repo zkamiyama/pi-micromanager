@@ -156,6 +156,46 @@ await run(async ({ p, errors }) => {
   await maximize.evaluate(
     (e) => e.matches(":focus") || Promise.reject(Error("lost focus")),
   );
+  // Escape can arrive between the final frame and its queued finish event.
+  // Force that ordering without relying on the machine's frame rate.
+  await p.emulateMedia({ reducedMotion: "no-preference" });
+  await maximize.evaluate((button) => {
+    button.click();
+    const dialog = document.querySelector("#focusView");
+    dialog.getAnimations()[0].finish();
+    dialog.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+  });
+  await p.locator("#focusView").waitFor({ state: "hidden", timeout: 3000 });
+  assert.ok(await maximize.evaluate((e) => e.matches(":focus")));
+  // A layout refresh can close a dialog before its exit animation ends.
+  // Neither a queued close event nor that animation owns the next visit.
+  await maximize.evaluate((button) => {
+    button.click();
+    const dialog = document.querySelector("#focusView");
+    dialog.querySelector("#focusExit").click();
+    dialog.close();
+    button.click();
+  });
+  await p.locator("#focusView").evaluate(async (dialog) => {
+    await Promise.all(dialog.getAnimations().map((a) => a.finished));
+  });
+  task.history.push(event(4));
+  await refresh();
+  await p.locator("#focusLog").getByText("Needle 4").waitFor();
+  await p.locator("#focusView").evaluate((dialog) => {
+    dialog.querySelector("#focusExit").click();
+    dialog.getAnimations()[0].cancel();
+  });
+  await p.locator("#focusView").waitFor({ state: "hidden" });
+  assert.ok(await maximize.evaluate((e) => e.matches(":focus")));
+  await p.emulateMedia({ reducedMotion: "reduce" });
+  await maximize.click();
+  assert.equal(await p.locator("#focusView").evaluate((d) => d.getAnimations().length), 0);
+  await p.keyboard.press("Escape");
+  await p.locator("#focusView").waitFor({ state: "hidden" });
+  assert.ok(await maximize.evaluate((e) => e.matches(":focus")));
   assert.deepEqual(errors, []);
 });
 console.log(

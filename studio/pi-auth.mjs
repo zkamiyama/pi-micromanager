@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { validateModelAuthFile } from "../dist/security/auth-source.js";
 
@@ -39,8 +40,10 @@ function oauthSession(runtime, provider, state) {
     view = { id, state: status };
   };
   const cancel = () => {
-    if (view.state === "pending") {
-      finish("cancelled");
+    if (view.state === "pending" && !signal.aborted) {
+      // Pi can still finish a credential mutation that has already started.
+      // Retire the prompt immediately, but keep the slot until Pi settles.
+      view = { id, state: "pending", cancelling: true };
       controller.abort();
     }
   };
@@ -88,7 +91,7 @@ function oauthSession(runtime, provider, state) {
       });
     },
   };
-  void runtime
+  const settled = runtime
     .login(provider, "oauth", interaction, {
       getDeviceId: () => deviceId(state),
     })
@@ -99,6 +102,7 @@ function oauthSession(runtime, provider, state) {
   return {
     id,
     cancel,
+    settled,
     get pending() {
       return view.state === "pending";
     },
@@ -107,6 +111,7 @@ function oauthSession(runtime, provider, state) {
       return structuredClone(view);
     },
     answer(value) {
+      if (view.state !== "pending" || signal.aborted) return;
       requireValid(respond);
       respond(value);
     },
@@ -137,7 +142,11 @@ export function createPiAuth(
       if (["answer", "poll", "cancel"].includes(i.action)) {
         requireValid(session && session.id === i.id);
         if (i.action === "answer") session.answer(i.value);
-        if (i.action === "cancel") session.cancel();
+        if (i.action === "cancel") {
+          session.cancel();
+          // Leave slow writes pollable without blocking other account reads.
+          await Promise.race([session.settled, delay(200)]);
+        }
         return session.read();
       }
       const runtime = await createRuntime({

@@ -12,7 +12,7 @@ import type {
   WorkspaceResolver,
 } from "../host/contract.js";
 import type { WorkflowStore } from "../core/store.js";
-import {automaticTaskContract,type TaskState,type WorkflowInstance} from "../core/workflow.js";
+import {automaticTaskContract,WorkflowError,type TaskState,type WorkflowInstance} from "../core/workflow.js";
 import type { AgentBinding, AgentRegistry, Reservation, Seat } from "../runtime/registry.js";
 import type { PiSessionBridge } from "../runtime/session-bridge.js";
 import {isDurableSession,type DurableRunHost} from "../runtime/durable-runner.js";
@@ -66,6 +66,16 @@ export function assertAutomaticDiagnosisJob(job:LaunchJob,current:WorkflowInstan
     JSON.stringify(contract.budget)!==JSON.stringify(job.diagnosticBudget)||
     JSON.stringify(contract.model)!==JSON.stringify(job.model)||now>=contract.budget.deadline)
     throw new Error("Automatic diagnostic contract changed, expired, or retry refused");
+}
+/** An owner can cancel an intervention without changing the scheduling
+ * generation. Recheck the exact request at asynchronous admission boundaries. */
+function assertPlannerRequest(job:LaunchJob,current:WorkflowInstance):void{
+  const amendment=current.amendments.find(a=>a.targetTaskId===job.taskId&&
+    internalRunId("plan",a.id)===job.runId);
+  if(amendment?.status==="cancelled")
+    throw new WorkflowError("revision_conflict","The owner cancelled this intervention before planner admission");
+  if(amendment?.status!=="planning"||job.seat!=="planner")
+    throw new Error("Stale/invalid Sol planning Run");
 }
 export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
   resumeUnstarted(binding:AgentBinding,job:LaunchJob,assertAdmitted:()=>void):Promise<AgentBinding>;
@@ -152,6 +162,10 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
       const admitted=()=>{
         assertActive();options.assertAdmitted?.(job);
         const current=workflows.get(job.projectId,job.orchestraWorkspaceId,job.workflowId);
+        // Reservation commits the initial launch. After that point a
+        // cancellation withdraws the proposal and the host observes the run.
+        if(job.kind==="planning"&&!agents.getRun(job.projectId,job.orchestraWorkspaceId,job.workflowId,job.runId))
+          assertPlannerRequest(job,current);
         assertAutomaticDiagnosisJob(job,current);
         if(job.runId.startsWith("recheck-"))assertReviewRecovery(job,current);
         if(job.diagnosticBudget&&options.getRuntime?.(job.projectId,job.orchestraWorkspaceId,job.workflowId)!=="durable")
@@ -184,12 +198,7 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
       if(!task)throw new Error("Unknown Task");
       if(options.getRuntime?.(job.projectId,job.orchestraWorkspaceId,job.workflowId)==="durable"||job.allowedMergeShas)
         assertFinalMergeSources(job,current);
-      if(job.kind==="planning"){
-        const amendment=current.amendments.find(a=>a.targetTaskId===job.taskId&&
-          a.status==="planning"&&internalRunId("plan",a.id)===job.runId);
-        if(!amendment||job.seat!=="planner")
-          throw new Error("Stale/invalid Sol planning Run");
-      }else if(!job.runId.startsWith("recheck-")&&options.validateRun(task,job.seat)!==job.runId)
+      if(job.kind!=="planning"&&!job.runId.startsWith("recheck-")&&options.validateRun(task,job.seat)!==job.runId)
         throw new Error("Stale or invalid Task admission");
       const reservation:Reservation={
         projectId:job.projectId,orchestraWorkspaceId:job.orchestraWorkspaceId,
@@ -263,6 +272,7 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
       const admitted=()=>{
         assertActive();assertAdmitted();
         const current=workflows.get(job.projectId,job.orchestraWorkspaceId,job.workflowId);
+        if(job.kind==="planning")assertPlannerRequest(job,current);
         assertAutomaticDiagnosisJob(job,current);
         if(job.runId.startsWith("recheck-"))assertReviewRecovery(job,current);
         if(job.diagnosticBudget&&!isDurableSession(binding.sessionId))throw new Error("Diagnostic recovery requires Durable");
@@ -277,10 +287,7 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
       const task=current.tasks[job.taskId];
       if(!task)throw new Error("Recovery Task is missing");
       if(isDurableSession(binding.sessionId)||job.allowedMergeShas)assertFinalMergeSources(job,current);
-      if(job.kind==="planning"){
-        if(!current.amendments.some(a=>a.status==="planning"&&a.targetTaskId===job.taskId&&
-          internalRunId("plan",a.id)===job.runId))throw new Error("Recovery intervention changed");
-      }else if(!job.runId.startsWith("recheck-")&&options.validateRun(task,job.seat)!==job.runId)
+      if(job.kind!=="planning"&&!job.runId.startsWith("recheck-")&&options.validateRun(task,job.seat)!==job.runId)
         throw new Error("Recovery Task admission changed");
       const ws=job.kind==="implementation"||job.kind==="qc"||job.kind==="diagnosis"?
         await linkedWorktree(job.projectId,job.workspaceId):await workspace(job.projectId,job.workspaceId);

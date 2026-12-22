@@ -25,7 +25,8 @@ async function check(dir, line) {
       { project: "alpha", workflowId: "wk-" + batch + "-0", started: true },
     ],
   };
-  const plan = { batch, launch };
+  const plan = { batch, launch, message: "Private answer", tasks: [{ goal: "Private goal" }] };
+  const lookups = [];
   const gate = Promise.withResolvers();
   let store = batchStore(dir),
     first,
@@ -35,14 +36,25 @@ async function check(dir, line) {
       calls++;
       return gate.promise;
     });
+  function checkReceipt(r) {
+    assert.equal(r.replayed, true, line);
+    assert.equal(r.requestId, requestId, line);
+    assert.equal(r.batch, batch, line);
+    assert.deepEqual(r.launch, launch, line);
+    assert.deepEqual(r.tasks, [], line);
+    assert.doesNotMatch(JSON.stringify(r), /Private/, line);
+  }
   function phase() {
     try {
       const r = store.receipt(requestId);
-      if (r instanceof Promise) return "running";
+      if (r instanceof Promise) {
+        // The phase probe is itself a real lookup. Check every eventual
+        // answer, including reads interrupted by a restart.
+        lookups.push(r.then(value => ({ value }), error => ({ error })));
+        return "running";
+      }
       if (r.received === false) return "fresh";
-      assert.equal(r.replayed, true, line);
-      assert.equal(r.batch, batch, line);
-      assert.deepEqual(r.launch, launch, line);
+      checkReceipt(r);
       return "saved";
     } catch (e) {
       if (/^Request interrupted/.test(e.message)) return "interrupted";
@@ -91,6 +103,7 @@ async function check(dir, line) {
         const r = await pending;
         if (r.received === false) observed = "absent";
         else {
+          if (event === "lookup") checkReceipt(r);
           assert.equal(r.batch, batch, line);
           assert.deepEqual(r.launch, launch, line);
           observed =
@@ -105,6 +118,11 @@ async function check(dir, line) {
       if (first && before === "running") await first;
     }
     if (observed === "ack") assert.equal(phase(), after, line);
+    for (const result of await Promise.all(lookups)) {
+      if (event === "restart" || before === "interrupted")
+        assert.match(result.error?.message, /^Request interrupted/, line);
+      else checkReceipt(result.value);
+    }
     assert.equal(observed, answer, line);
     assert.equal(calls, previous + Number(answer === "start"), line);
   } finally {

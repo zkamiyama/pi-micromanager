@@ -128,3 +128,32 @@ test("Studio retains active sessions when the recent history page is full",()=>f
  assert.equal(new Set(listed.map(r=>r.sessionId)).size,200);
  assert.equal(db.studioRuns("project","other").length,0);
 }));
+
+test("A late assignment cannot reopen a run or reset its interruption and evidence",()=>fixture(db=>{
+ const r=reservation();
+ db.reserve(r);
+ const session="one-session";
+ const current=()=>db.get("project","orchestra-main",session);
+ const verify=()=>{
+   const before=current();
+   assert.deepEqual(db.reserve(r),before);
+   assert.throws(()=>db.assign(r,session),/already attached/);
+   assert.throws(()=>db.assign(r,"other-session"),/already attached/);
+   assert.deepEqual(current(),before);
+ };
+ db.assign(r,session);
+ verify();
+ for(const phase of ["connected","configured","running"]){
+   db.update(current(),phase);
+   verify();
+ }
+ db.requestAbort(current());
+ verify();
+ db.record(current(),{...event("agent_settled",1),text:"Agent interrupted"});
+ verify();
+ db.seal("project","orchestra-main",session,"sha256:interrupted");
+ verify();
+ assert.equal(db.list("project","orchestra-main","active").length,0);
+ assert.equal(current().abortRequested,1);
+ assert.equal(current().evidenceRef,"sha256:interrupted");
+}));

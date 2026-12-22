@@ -170,3 +170,59 @@ await run(
   "en",
   { semanticMemory: false },
 );
+
+// A receipt is a host status. It is never the model's answer, even if it
+// belongs to the same project and the owner retyped the same question.
+await run(async ({ p, calls, errors }) => {
+  const input = p.locator("#hubInput");
+  const ready = () => p.locator("#hubInput:not([readonly])").waitFor();
+  const text = "Explain the earlier notes";
+  const send = async (message) => {
+    await input.fill(message);
+    await input.press("Enter");
+    await ready();
+  };
+  await p.route("**/api/plan", async route => {
+    assert.ok((await route.fetch()).ok());
+    await route.abort("connectionreset");
+  }, { times: 1 });
+  await p.route("**/api/plan.receipt", route => route.abort("connectionreset"), { times: 1 });
+  await send(text);
+  assert.equal(await input.inputValue(), text);
+  await p.click("#homeHistory");
+  p.once("dialog", d => d.accept());
+  await p.click("#chatNew");
+  await p.locator("#chatDialog").waitFor({ state: "hidden" });
+  await ready();
+  const receipt = p.waitForResponse("**/api/plan.receipt");
+  await send(text);
+  assert.ok((await receipt).ok());
+  assert.equal(calls.length, 1);
+  assert.match(await p.innerText("#hubChat"), /original request completed/i);
+  assert.doesNotMatch(await p.innerText("#hubChat"), /Checking the original request/);
+  await send("Only the new conversation");
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1].input.conversation, []);
+
+  // An incomplete success response can follow actual provider intake.
+  // Another request's receipt cannot settle this one or authorize a retry.
+  const later = "What were the checks?";
+  let id;
+  await p.route("**/api/plan", async route => {
+    id = route.request().postDataJSON().requestId;
+    assert.ok((await route.fetch()).ok());
+    await route.fulfill({ json: {} });
+  }, { times: 1 });
+  await p.route("**/api/plan.receipt", route => route.fulfill({
+    json: { requestId: crypto.randomUUID(), replayed: true, tasks: [], message: "Unrelated reply" },
+  }), { times: 1 });
+  await send(later);
+  assert.equal(await input.inputValue(), later);
+  assert.doesNotMatch(await p.innerText("#hubChat"), /Unrelated reply|TypeError|undefined/);
+  const retry = p.waitForRequest("**/api/plan.receipt");
+  await send(later);
+  assert.equal((await retry).postDataJSON().requestId, id);
+  assert.equal(calls.length, 3);
+  assert.equal(await input.inputValue(), "");
+  assert.deepEqual(errors, []);
+}, undefined, "en", { semanticMemory: false });

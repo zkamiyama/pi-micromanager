@@ -437,6 +437,10 @@ test("A cancelled planner that outlives the last QC seals without applying its p
    await x.tick();await x.tick();
    assert.equal(x.run(planner.runId).phase,"sealed");
    assert.equal(x.run(planner.runId).evidenceRef,x.ledger.evidence(planner).ref);
+   const archived=x.run(planner.runId);
+   assert.deepEqual(x.registry.reserve(planner),archived);
+   assert.throws(()=>x.registry.assign(planner,planner.sessionId),/already attached/);
+   assert.deepEqual(x.run(planner.runId),archived);
    assert.equal(x.registry.hasUnsealedAutomatedRun("p","o","cancel-planning"),false);
    assert.deepEqual(x.wf(),before);
    assert.equal(x.status().enabled,false);
@@ -488,5 +492,293 @@ test("Cancelling an intervention before dispatch never launches its planner",asy
    x.act({type:"cancel_amendment",amendmentId:"inspect"});
    await x.tick();await x.tick();
    assert.deepEqual(x.launches.map(j=>j.runId),["impl-alpha-1"]);
+ }finally{x.close();}
+});
+
+for(const cancelled of [false,true]){
+ test("A sibling QC stop drains a "+(cancelled?"cancelled":"held")+" planner across restart without launching work",async()=>{
+   const tasks=[impl("alpha"),impl("beta"),impl("child",[{taskId:"alpha",gate:"qc_passed"}])];
+   const def={...defOf(tasks),maxQcRounds:1};
+   const x=harness(def);
+   try{
+     x.act({type:"request_intervention",interventionId:"inspect",targetTaskId:"alpha",
+       afterQcRunId:"next",instruction:"Wait for the review"});
+     const until=async id=>{
+       for(let i=0;i<10&&!x.run(id);i++)await x.tick();
+       assert.equal(x.run(id)?.phase,"running",id);
+     };
+     await until("plan-inspect");
+     for(const id of ["alpha","beta"]){
+       await until("impl-"+id+"-1");
+       x.settle("impl-"+id+"-1");
+       await until("qc-"+id+"-1");
+       x.settle("qc-"+id+"-1","qc",id==="alpha"?"pass":"fail");
+       await x.tick();
+     }
+     await x.tick();
+     assert.equal(x.wf().tasks.alpha.status,"held");
+     assert.equal(x.wf().tasks.beta.status,"needs_human");
+     const stop=x.status();
+     assert.equal(stop.settling,true);
+     assert.match(stop.status,/QC budget exhausted for beta/);
+     if(cancelled)x.act({type:"cancel_amendment",amendmentId:"inspect"});
+     x.act({type:"request_intervention",interventionId:"later",targetTaskId:"beta",
+       afterQcRunId:"next",instruction:"Analyze beta on the next start"});
+     const before=x.wf();
+     const planner=x.settle("plan-inspect","planning");
+     const reopened=new AutopilotLedger(join(x.dir,"ledger.sqlite"));
+     const launches=[];
+     const engine=new AutopilotEngine(x.store,x.registry,reopened,{
+       async launch(j){launches.push(j.runId);throw Error("Unexpected dispatch");},
+     });
+     try{
+       for(let i=0;i<3;i++)await engine.tick(x.status());
+     }finally{await engine.stop();reopened.close();}
+     assert.equal(x.run(planner.runId).phase,"sealed");
+     assert.equal(x.ledger.evidence(planner).ref,x.run(planner.runId).evidenceRef);
+     assert.equal(x.status().enabled,false);
+     assert.equal(x.status().settling,undefined);
+     assert.equal(x.status().status,stop.status);
+     assert.equal(x.status().generation,stop.generation);
+     assert.deepEqual(launches,[]);
+     assert.equal(x.wf().amendments[1].status,"planning");
+     if(cancelled)assert.deepEqual(x.wf(),before);
+     else{
+       assert.equal(x.wf().amendments[0].status,"activated");
+       assert.equal(x.wf().tasks.alpha.status,"held");
+       assert.equal(x.wf().tasks.child.status,"blocked");
+       assert.equal(x.wf().tasks["diag-inspect-architect"].status,"ready");
+       assert.equal(x.wf().revision,before.revision+1);
+     }
+   }finally{x.close();}
+ });
+}
+
+test("An explicit Pause during planner report recovery fences settlement until Start",async()=>{
+ const x=harness(defOf([impl("alpha")]));
+ try{
+   x.act({type:"request_intervention",interventionId:"inspect",targetTaskId:"alpha",
+     afterQcRunId:"next",instruction:"Inspect alpha"});
+   await x.tick();
+   const b=x.run("plan-inspect");
+   x.registry.record(b,{kind:"agent_settled",sequence:1,at:Date.now(),text:"Agent settled"});
+   x.ledger.setStatus("p","o","stress",false,"Automatic stop",true);
+   const before=x.wf();
+   const engine=new AutopilotEngine(x.store,x.registry,x.ledger,{
+     async recoverReport(planner){
+       x.ledger.recordReport(planner,{kind:"plan",runId:b.runId,summary:"Investigate",at:Date.now(),
+         agents:[{id:"verify",title:"Verify",role:"reviewer",model:"mock/fixed"}]});
+       x.ledger.setStatus("p","o","stress",false,"Paused by operator");
+     },
+   });
+   await engine.tick(x.status());await x.tick();
+   assert.equal(x.status().status,"Paused by operator");
+   assert.equal(x.run(b.runId).phase,"settled");
+   assert.deepEqual(x.wf(),before);
+   assert.equal(x.ledger.evidence(b),undefined);
+   x.ledger.setStatus("p","o","stress",true,"Explicit start");
+   await x.tick();
+   assert.equal(x.run(b.runId).phase,"sealed");
+   assert.equal(x.wf().amendments[0].status,"armed");
+   assert.equal(x.launches.length,1);
+ }finally{x.close();}
+});
+
+test("A planner waiting for host capacity cannot starve a completed implementation",async()=>{
+ const x=harness(defOf([impl("alpha")]));
+ try{
+   await x.tick();await x.tick();
+   x.act({type:"request_intervention",interventionId:"inspect",targetTaskId:"alpha",
+     afterQcRunId:"next",instruction:"Analyze alpha"});
+   const b=x.settle("impl-alpha-1");
+   const engine=new AutopilotEngine(x.store,x.registry,x.ledger,{
+     canLaunch:()=>false,
+     async verify(){return {headSha:sha("alpha",1),clean:true,testsPassed:true,details:"Approved"};},
+   });
+   await engine.tick(x.status());
+   assert.equal(x.run(b.runId).phase,"sealed");
+   assert.equal(x.wf().tasks.alpha.status,"awaiting_qc");
+   assert.equal(x.wf().amendments[0].status,"planning");
+   await engine.tick(x.status());
+   assert.match(x.status().status,/Waiting for host-wide/);
+   assert.equal(x.run("plan-inspect"),undefined);
+ }finally{x.close();}
+});
+
+test("A late cancelled proposal cannot replace verified QC feedback in a child prompt",async t=>{
+ t.mock.timers.enable({apis:["Date"],now:Date.now()});
+ const x=harness(defOf([impl("alpha"),impl("child",[{taskId:"alpha",gate:"qc_passed"}])]));
+ try{
+   x.act({type:"request_intervention",interventionId:"inspect",targetTaskId:"alpha",
+     afterQcRunId:"next",instruction:"Examine alpha"});
+   await x.tick();
+   x.act({type:"cancel_amendment",amendmentId:"inspect"});
+   await x.tick();await x.tick();
+   x.settle("impl-alpha-1");await x.tick();await x.tick();
+   x.settle("qc-alpha-1","qc");await x.tick();
+   t.mock.timers.tick(20);
+   x.settle("plan-inspect","planning");
+   await x.tick();await x.tick();await x.tick();
+   const child=x.launches.find(j=>j.runId==="impl-child-1");
+   assert.ok(child);
+   assert.doesNotMatch(child.prompt,/Valid investigation plan/);
+   assert.match(child.prompt,/Independent QC=pass/);
+ }finally{x.close();}
+});
+
+test("A writer sees its own failed checks even if upstream reports fill the feedback budget",async()=>{
+ const x=harness(defOf([impl("alpha"),impl("beta"),impl("child",
+   ["alpha","beta"].map(taskId=>({taskId,gate:"qc_passed"})))]));
+ try{
+   for(let n=0;n<28&&!x.run("impl-child-2");n++){
+     await x.tick();
+     for(const b of x.jobs().filter(b=>b.phase==="running")){
+       if(b.seat==="implementer")x.settle(b.runId);
+       else if(b.taskId==="child")x.settle(b.runId,"qc","fail");
+       else{
+         x.ledger.recordReport(b,{kind:"qc",runId:b.runId,verdict:"pass",at:Date.now(),
+           summary:"Upstream "+b.taskId.padEnd(1991,".")});
+         x.registry.record(b,{kind:"agent_settled",sequence:1,at:Date.now(),text:"Agent settled"});
+       }
+     }
+   }
+   const retry=x.launches.find(j=>j.runId==="impl-child-2");
+   assert.ok(retry);
+   assert.match(retry.prompt,/Independent QC=fail/);
+   assert.match(retry.prompt,/Upstream/);
+   assert.ok(retry.prompt.length<=16000);
+ }finally{x.close();}
+});
+
+test("A cancellation during report recovery retires the planner without evaluating a withdrawn model choice",async()=>{
+ const x=harness(defOf([impl("alpha")]));
+ try{
+   x.act({type:"request_intervention",interventionId:"inspect",targetTaskId:"alpha",
+     afterQcRunId:"next",instruction:"Explore alternatives"});
+   await x.tick();
+   const b=x.run("plan-inspect");
+   x.registry.record(b,{kind:"agent_settled",sequence:1,at:Date.now(),text:"Agent settled"});
+   const engine=new AutopilotEngine(x.store,x.registry,x.ledger,{
+     async recoverReport(planner){
+       x.act({type:"cancel_amendment",amendmentId:"inspect"});
+       x.ledger.recordReport(planner,{kind:"plan",runId:b.runId,summary:"Withdrawn",at:Date.now(),
+         agents:[{id:"verify",title:"Verify",role:"reviewer",model:"mock/unconfigured"}]});
+     },
+   });
+   await engine.tick(x.status());
+   await x.tick();
+   assert.equal(x.status().enabled,true,x.status().status);
+   assert.equal(x.run(b.runId).phase,"sealed");
+   assert.equal(x.wf().amendments[0].status,"cancelled");
+   assert.equal(x.wf().definition.tasks.length,1);
+   assert.equal(x.launches.length,1);
+ }finally{x.close();}
+});
+
+for(const recovery of [false,true]){
+ test("Cancellation before "+(recovery?"zero-input recovery":"Durable reservation")+" prevents planner dispatch",async()=>{
+   const {createHostExecutor}=await import("../dist/automation/host-port.js");
+   const x=harness(defOf([impl("alpha")]));
+   try{
+     x.act({type:"request_intervention",interventionId:"inspect",targetTaskId:"alpha",
+       afterQcRunId:"next",instruction:"Investigate alpha"});
+     const cancel=()=>x.act({type:"cancel_amendment",amendmentId:"inspect"});
+     let sent=false;
+     const port=createHostExecutor({
+       host:{lifetimeSignal:new AbortController().signal},
+       workflows:x.store,agents:x.registry,ledger:x.ledger,getRuntime:()=>"durable",
+       getWorkspaces:()=>({async resolve({projectId,workspaceId}){
+         if(recovery)cancel();
+         return {project:{id:projectId},workspace:{projectId,id:workspaceId,path:x.dir}};
+       }}),
+       durable:{
+         hasAdmissionCapacity:()=>true,
+         async launch({assertAdmitted}){
+           cancel(); // During model validation, before Durable reserves a new run.
+           assertAdmitted();
+           sent=true;
+         },
+         async resumeUnstarted(_b,{assertAdmitted}){assertAdmitted();sent=true;},
+       },
+     });
+     if(recovery){
+       const r={projectId:"p",orchestraWorkspaceId:"o",workspaceId:"o",workflowId:"stress",
+         taskId:"alpha",runId:"plan-inspect",seat:"planner",requestId:"auto:inspect"};
+       x.registry.reserve(r);
+       const binding=x.registry.assign(r,"durable:"+"a".repeat(64));
+       await assert.rejects(port.resumeUnstarted(binding,{...r,kind:"planning",model,prompt:"Inspect"},()=>{}),
+         /cancelled/i);
+       assert.deepEqual(x.run(r.runId),binding);
+     }else{
+       const engine=new AutopilotEngine(x.store,x.registry,x.ledger,port);
+       await engine.tick(x.status());
+       assert.equal(x.run("plan-inspect"),undefined);
+     }
+     assert.equal(sent,false);
+     assert.equal(x.status().enabled,true,x.status().status);
+     assert.equal(x.wf().amendments[0].status,"cancelled");
+   }finally{x.close();}
+ });
+}
+
+for(const fault of ["missing","interrupted","invalid"]){
+ for(const delayed of [false,true]){
+  test("Automatic stop drains a "+(delayed?"running":"settled")+" worker before planner reconciliation ("+fault+")",async()=>{
+   const x=harness(defOf([impl("alpha"),impl("beta")]));
+   try{
+     x.act({type:"request_intervention",interventionId:"inspect",targetTaskId:"alpha",
+       afterQcRunId:"next",instruction:"Investigate alpha"});
+     for(let n=0;n<6&&!x.run("impl-beta-1");n++)await x.tick();
+     x.ledger.setStatus("p","o","stress",false,"Automatic stop",true);
+     const planner=x.run("plan-inspect");
+     if(fault==="invalid")x.ledger.recordReport(planner,{kind:"plan",runId:planner.runId,
+       summary:"Invalid model",agents:[{id:"review",title:"Review",role:"architect",model:"mock/other"}],at:Date.now()});
+     x.registry.record(planner,{kind:"agent_settled",sequence:1,at:Date.now(),
+       text:fault==="interrupted"?"Agent interrupted":"Agent settled"});
+     x.settle("impl-alpha-1");
+     if(delayed){
+       await x.tick();await x.tick();
+       assert.equal(x.status().settling,true);
+       assert.equal(x.status().status,"Automatic stop");
+     }
+     x.settle("impl-beta-1");
+     for(let n=0;n<5;n++)await x.tick();
+     for(const task of ["alpha","beta"]){
+       assert.equal(x.run("impl-"+task+"-1").phase,"sealed");
+       assert.equal(x.wf().tasks[task].status,"awaiting_qc");
+     }
+     assert.equal(x.status().enabled,false);
+     assert.equal(x.status().settling,undefined);
+     assert.match(x.status().status,fault==="missing"?/structured intervention plan/:
+       fault==="interrupted"?/Interrupted planner/:/unconfigured diagnosis model/);
+     assert.equal(x.run(planner.runId).phase,"settled");
+     assert.equal(x.wf().amendments[0].status,"planning");
+     assert.equal(x.launches.length,3);
+   }finally{x.close();}
+  });
+ }
+}
+
+test("Automatic stop seals a valid sibling planner before reporting a missing proposal",async()=>{
+ const x=harness(defOf([impl("alpha"),impl("beta")],{...roles,planner:2}));
+ try{
+   for(const id of ["alpha","beta"]){
+     x.act({type:"request_intervention",interventionId:id,targetTaskId:id,
+       afterQcRunId:"next",instruction:"Investigate "+id});
+     await x.tick();
+   }
+   x.ledger.setStatus("p","o","stress",false,"Automatic stop",true);
+   x.registry.record(x.run("plan-alpha"),{kind:"agent_settled",sequence:1,at:Date.now(),text:"Agent settled"});
+   await x.tick();
+   assert.equal(x.status().settling,true);
+   x.settle("plan-beta","planning");
+   await x.tick();await x.tick();
+   assert.equal(x.run("plan-alpha").phase,"settled");
+   assert.equal(x.run("plan-beta").phase,"sealed");
+   assert.equal(x.wf().amendments[1].status,"armed");
+   assert.equal(x.status().enabled,false);
+   assert.equal(x.status().settling,undefined);
+   assert.match(x.status().status,/structured intervention plan/);
+   assert.equal(x.launches.length,2);
  }finally{x.close();}
 });
