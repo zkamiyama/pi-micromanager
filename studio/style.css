@@ -556,7 +556,7 @@ aside {
   color: #865215;
   background: #fff2d9;
 }
-@media (max-width: 1000px) {
+@media (max-width: 1130px) {
   header {
     height: auto;
     padding-top: 12px;
@@ -569,6 +569,8 @@ aside {
     justify-content: space-between;
     padding-bottom: 9px;
   }
+}
+@media (max-width: 1000px) {
   .board {
     grid-template-columns: 1fr 320px;
     gap: 15px;
@@ -652,4 +654,20 @@ aside {
   .taskcard .line {
     gap: 7px;
   }
+}
+
+.tools #lang {
+  padding: 6px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+  flex: none;
+}
+.tools, .brand, nav button, .taskcard .line, .toolbar {
+  flex-wrap: wrap;
+}
+.tools button, nav button, .taskcard .badge, footer span {
+  white-space: nowrap;
+}
+.tools button, .brand b, .tools svg {
+  flex-shrink: 0;
 }

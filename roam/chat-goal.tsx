@@ -11,7 +11,6 @@ import {
 	SheetFrame,
 	useCommand,
 	useMe,
-	useMessages,
 	usePageSlot,
 	useScreenId,
 	useSheet,
@@ -33,7 +32,7 @@ import {
 	Tracker,
 	view,
 } from "./launch.tsx";
-import { messages } from "./messages.ts";
+import { messages, useUiMessages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
 import type { Origin } from "./return-link.ts";
 import type { Snapshot } from "./wire.ts";
@@ -80,7 +79,7 @@ export function ComposerGoal({ where }: ComposerButtonProps) {
 }
 
 export function NewGoal({ answer = "", source }: { answer?: string; source?: Origin }) {
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const open = useOpenGoal();
 	useCommand(AnswerPane, open && answer ? () => undefined : undefined);
@@ -96,6 +95,7 @@ export function NewGoal({ answer = "", source }: { answer?: string; source?: Ori
 						aria-haspopup="dialog"
 						hierarchy="tertiary"
 						density={answer ? "compact" : "default"}
+						lang={t("locale")}
 						data-mm-chat={answer ? "answer" : "goal"}
 						onClick={(event) => {
 							if (answer && !source) {
@@ -210,7 +210,7 @@ function Watch({
 	transfer: (source?: Transfer) => void;
 }) {
 	const { snapshot, call, status, links } = useDashboard();
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const ready = snapshot && call && snapshot.mode === "workspace" && snapshot.projects;
 	return (
@@ -293,7 +293,7 @@ function SheetContents({
 		</Button>
 	);
 	return (
-		<Stack data-mm-goal="sheet" align="stretch" gap="medium" className={styles.content}>
+		<Stack data-mm-goal="sheet" lang={ja ? "ja" : "en"} align="stretch" gap="medium" className={styles.content}>
 			{!id && (
 				<RowList>
 					<PickRow

@@ -1,11 +1,11 @@
 // Lay out prerequisites first. Use columns on desktop and rows for
 // wide parallel groups. A step always lists its inputs in accessible text.
-import { ChevronRightIcon, LockIcon, TaskAltIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { ChevronRightIcon, LockIcon, TaskAltIcon } from "@earendil-works/pi-roam/v1/web";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Row } from "./activity.ts";
 import styles from "./app.module.css";
 import { CardLog } from "./card-log.tsx";
-import { messages } from "./messages.ts";
+import { useUiMessages } from "./messages.ts";
 import type { Step } from "./wire.ts";
 
 function levels(steps: readonly Step[]) {
@@ -38,7 +38,7 @@ function Node({
 	logs: Row[];
 	approval: boolean;
 }) {
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const paused = ["waiting", "queued", "stopping", "held", "needs_human"].includes(step.status);
 	const live = !!step.active || logs.some((r) => r.live);
@@ -105,7 +105,13 @@ function Node({
 							</span>
 						)}
 						{!step.attempts && !!step.dependsOn.length && (
-							<span>{ja ? `前提 ${step.dependsOn.length}件` : `${t("needs")} ${step.dependsOn.length}`}</span>
+							<span>
+								{ja
+									? `前提 ${step.dependsOn.length}件`
+									: step.dependsOn.length === 1
+										? "1 prerequisite"
+										: `${step.dependsOn.length} prerequisites`}
+							</span>
 						)}
 					</span>
 					<ChevronRightIcon />
@@ -255,7 +261,7 @@ export function Dependencies({
 	selected?: string | undefined;
 	onOpen: (step: Step) => void;
 }) {
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const rows = useMemo(() => levels(steps), [steps]);
 	const byStep = Map.groupBy(activity, (r) => r.taskId);
 	const board = useRef<HTMLDivElement>(null);

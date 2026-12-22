@@ -2,10 +2,10 @@
 // receipt ID on the device. Text, attachments and plans stay out of URLs.
 import { Notice } from "@earendil-works/elanor-react";
 import { str } from "@earendil-works/pi-roam/v1";
-import { homePath, navigate, plugin, useMessages, usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { homePath, navigate, plugin, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useState } from "react";
 import styles from "./launch.module.css";
-import { messages } from "./messages.ts";
+import { useUiMessages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
 import type { ReturnLink } from "./return-link.ts";
 import type { Progress, WorkspaceCall } from "./workspace-api.ts";
@@ -59,7 +59,7 @@ export function Tracker({
 	const [, setView] = usePageSlot(view);
 	const [, setProject] = usePageSlot(scope, instance);
 	const [, remember] = usePageSlot(activity);
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const pending = !result || result.phase === "planning" || result.phase === "starting";
 	useEffect(() => {
@@ -100,7 +100,7 @@ export function Tracker({
 	if (review && seen) return null;
 	if (complete && rows.length)
 		return (
-			<div className={styles.toast} data-mm-notice="complete">
+			<div className={styles.toast} lang={t("locale")} data-mm-notice="complete">
 				{rows.map((r) => {
 					const link = links?.find(
 						(l) => l.receipt === id && l.project === r.project && l.workflowId === r.workflowId,
@@ -164,7 +164,7 @@ export function Tracker({
 			</div>
 		);
 	return (
-		<div className={styles.toast} data-mm-notice={result?.phase ?? "planning"}>
+		<div className={styles.toast} lang={t("locale")} data-mm-notice={result?.phase ?? "planning"}>
 			<Notice.Root
 				active={pending}
 				live
@@ -182,14 +182,14 @@ export function Tracker({
 					{pending
 						? result?.phase === "starting"
 							? ja
-								? "実行を開始中…"
+								? "実行を準備中…"
 								: "Starting…"
 							: ja
 								? "DAG を生成中…"
 								: "Generating DAG…"
 						: result?.phase === "review"
 							? ja
-								? "DAG を確認できます"
+								? "DAG を確認してください"
 								: "DAG ready for review"
 							: result?.phase === "answer"
 								? ja
@@ -221,7 +221,9 @@ export function Tracker({
 								{ja ? "開く" : "Open"}
 							</Notice.Action>
 						) : (
-							<Notice.Action onClick={() => update(undefined)}>{ja ? "再照会" : "Check again"}</Notice.Action>
+							<Notice.Action onClick={() => update(undefined)}>
+								{ja ? "もう一度確認" : "Check again"}
+							</Notice.Action>
 						)}
 					</Notice.Actions>
 				)}

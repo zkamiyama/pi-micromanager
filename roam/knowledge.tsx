@@ -65,25 +65,35 @@ type Draft = { revision: string; id?: string; runId?: string; source?: string; t
 const drafts = plugin(mmPlugin.name).pageSlot<Draft | undefined>("note-drafts", { initial: undefined });
 
 function mode(search: Notes["search"], ja: boolean) {
-	if (search === "local") return ja ? "キーワードと意味で検索" : "Word and semantic search";
+	if (search === "local") return ja ? "キーワードと意味で検索" : "Keyword and semantic search";
 	if (search === "unavailable")
-		return ja ? "現在はキーワードのみで検索" : "Using word matches while semantic search is unavailable";
-	return ja ? "キーワードで検索" : "Word matching";
+		return ja
+			? "意味検索は現在利用できないため、キーワードのみで検索します。"
+			: "Keyword search only. Semantic search is unavailable.";
+	return ja ? "キーワードで検索" : "Keyword search";
 }
 
 function memoryError(error: Error, ja: boolean) {
 	const reason = error.message;
 	switch (reason) {
+		case "Project unavailable":
+			return ja ? "利用できる案件を選び直してください。" : "Choose an available project.";
+		case "Up to 128 notes per project":
+			return ja
+				? "この案件には128件のメモがあります。先に不要なメモを削除してください。"
+				: "This project has 128 notes. Delete a note to add another.";
 		case "Review the current QC candidates":
-			return ja ? "QC の候補が変更されました。再読み込みして内容を確認してください。" : reason;
+			return ja ? "QC のメモ候補を再読み込みして確認してください。" : "Reload and review the latest QC suggestions.";
 		case "Up to four pinned notes":
-			return ja ? "固定できるメモは4件までです。" : reason;
+			return ja ? "固定できるメモは4件までです。" : "You can pin up to four notes.";
 		case "Note already saved":
-			return ja ? "同じメモが保存されています。" : "This note is already saved.";
+			return ja ? "このメモは保存済みです。" : "This note is already saved.";
 		case "Use 1–360 characters without sensitive data":
-			return ja ? "機密情報を含まないメモを入力してください。" : "Remove sensitive information from the note.";
+			return ja
+				? "機密情報を含めず、1〜360文字で入力してください。"
+				: "Enter 1–360 characters without sensitive information.";
 		case "Memory changed. Reload and review the current notes.":
-			return ja ? "別の画面で記憶が変更されました。メモを再読み込みしてください。" : reason;
+			return ja ? "メモが変更されました。再読み込みして確認してください。" : reason;
 		default:
 			return ja
 				? "結果を確認できません。再読み込みして最新のメモを確認してください。"
@@ -99,7 +109,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 	const [recall, setRecall] = useState<Recall>();
 	const [pending, setPending] = useState(true);
 	const [deleting, setDeleting] = useState<Note>();
-	const [message, setMessage] = useState("");
+	const [message, setMessage] = useState<"save" | "forget">();
 	const [error, setError] = useState<Error>();
 	const sheet = useSheet();
 	const [initialCall] = useState(() => call);
@@ -142,7 +152,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 			sheet.close();
 		}
 		setRecall(undefined);
-		setMessage("");
+		setMessage(undefined);
 		setError(undefined);
 	}
 
@@ -157,7 +167,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 	async function change(action: "save" | "forget" | "reload") {
 		if (pending) return;
 		setPending(true);
-		setMessage("");
+		setMessage(undefined);
 		setError(undefined);
 		setRecall(undefined);
 		try {
@@ -183,9 +193,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 				);
 			}
 			edit();
-			setMessage(
-				action === "save" ? (ja ? "保存しました。" : "Note saved.") : ja ? "削除しました。" : "Note deleted.",
-			);
+			setMessage(action);
 		} catch (e) {
 			setError(e instanceof Error ? e : Error());
 		} finally {
@@ -198,7 +206,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 		if (!notes || !question.trim() || question.length > 3000 || pending || draft) return;
 		setPending(true);
 		setError(undefined);
-		setMessage("");
+		setMessage(undefined);
 		setRecall(undefined);
 		try {
 			setRecall(await call("knowledge.preview", { project, revision: notes.revision, text: question }));
@@ -215,12 +223,12 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 			: "Edit note"
 		: editing?.runId
 			? ja
-				? "QC の教訓を確認"
-				: "Review QC lesson"
+				? "QC のメモ候補を確認"
+				: "Review suggested QC note"
 			: ja
 				? "新しいメモ"
 				: "New note";
-	const previewName = ja ? "Home に送るメモをローカルで確認" : "Preview Home notes locally";
+	const previewName = ja ? "Home に送るメモを確認" : "Preview Home notes locally";
 	const status = (
 		<>
 			{pending && <output>{ja ? "処理中…" : "Working…"}</output>}
@@ -229,8 +237,8 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 				<ErrorLine
 					text={
 						ja
-							? "保存されたメモが変わりました。必要な下書きをコピーして編集を取り消し、最新のメモを確認してください。"
-							: "Notes changed. Copy any draft you need, then cancel the edit and review the latest notes."
+							? "メモが変更されました。必要な内容をコピーし、下書きを破棄して最新のメモを確認してください。"
+							: "Notes changed. Copy any text you need, then discard your draft and review the latest notes."
 					}
 				/>
 			)}
@@ -241,8 +249,8 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 	const editorOpen = sheet.isOpen("edit");
 	const previewOpen = sheet.isOpen("preview");
 	const privacy = ja
-		? "この案件の Home に関連メモを最大6件送ります。機密情報を保存しないでください。"
-		: "Home can receive up to six relevant notes for this project. Keep sensitive information out.";
+		? "依頼時にこの案件の関連メモを最大6件、Home に送ります。機密情報は保存しないでください。"
+		: "Home may receive up to six notes with each project request. Never save sensitive information.";
 	return (
 		<>
 			<RowHeading>
@@ -254,10 +262,10 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 					<ActionRow
 						Icon={draft ? EditIcon : AddIcon}
 						data={{ "data-mm-memory": "add" }}
-						label={draft ? (ja ? "下書きを続ける" : "Continue draft") : ja ? "新しいメモ" : "New note"}
+						label={draft ? (ja ? "下書きを再開" : "Continue draft") : ja ? "新しいメモ" : "New note"}
 						disabled={pending}
 						onChoose={() => {
-							setMessage("");
+							setMessage(undefined);
 							if (!draft) setEditing(undefined);
 							sheet.open("edit");
 						}}
@@ -269,7 +277,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 						plain
 						disabled={pending || draft}
 						onChoose={() => {
-							setMessage("");
+							setMessage(undefined);
 							sheet.open("preview");
 						}}
 					/>
@@ -291,7 +299,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 								]
 									.filter(Boolean)
 									.join(" · ")
-							: `${ja ? "未保存の QC 候補" : "Suggested QC lesson"} · ${note.source}`;
+							: `${ja ? "QC のメモ候補" : "Suggested QC note"} · ${note.source}`;
 						return (
 							<ChoiceRow
 								key={existing ? note.id : note.runId}
@@ -322,7 +330,17 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 			>
 				{privacy}
 			</RowNote>
-			{message && <output>{message}</output>}
+			{message && (
+				<output>
+					{message === "save"
+						? ja
+							? "メモを保存しました。"
+							: "Note saved."
+						: ja
+							? "メモを削除しました。"
+							: "Note deleted."}
+				</output>
+			)}
 			{!editorOpen && !previewOpen && status}
 			{notes && editorOpen && (
 				<SheetFrame
@@ -332,7 +350,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 						sheet.close();
 					}}
 				>
-					<Stack align="stretch" gap="medium">
+					<Stack align="stretch" gap="medium" className={styles.sheet}>
 						<RowNote
 							end={
 								saved ? (
@@ -369,7 +387,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 						{editing?.source && <RowNote>{editing.source}</RowNote>}
 						<RowList>
 							<CheckRow
-								label={`${ja ? "常に Home に送信" : "Always include in Home"} · ${count}/4`}
+								label={`${ja ? "Home に毎回送る" : "Always include this note"} · ${count}/4`}
 								data={{ "data-mm-memory": "pin" }}
 								checked={pin}
 								disabled={pending || stale || (!pin && count >= 4 && !saved?.pinned)}
@@ -382,7 +400,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 								text={
 									ja
 										? "メモは128件までです。先に不要なメモを削除してください。"
-										: "Remove a note before adding another. This project has 128 notes."
+										: "This project has 128 notes. Delete a note to add another."
 								}
 							/>
 						)}
@@ -399,7 +417,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 			)}
 			{notes && previewOpen && (
 				<SheetFrame title={previewName} onClose={sheet.close}>
-					<Stack align="stretch" gap="medium">
+					<Stack align="stretch" gap="medium" className={styles.sheet}>
 						<Field.Root invalid={question.length > 3000}>
 							<Field.Label>{ja ? "依頼文の例" : "Example request"}</Field.Label>
 							<TextArea
@@ -417,7 +435,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 							</Field.Description>
 						</Field.Root>
 						{status}
-						<Stack direction="row" gap="auto">
+						<Stack direction="row" gap="auto" wrap="wrap">
 							<Button hierarchy="tertiary" onClick={sheet.close}>
 								{ja ? "閉じる" : "Close preview"}
 							</Button>
@@ -444,14 +462,14 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 					title={ja ? "このメモを削除しますか？" : "Delete this note?"}
 					text={
 						ja
-							? "今後の検索対象から除外します。既存の会話には残ることがあります。"
-							: "This removes it from future retrieval. Previous conversations may still contain it."
+							? "今後の依頼にはこのメモを添付しません。過去の会話には残る場合があります。"
+							: "Home will stop using this note for new requests. It may remain in earlier conversations."
 					}
 					act={ja ? "削除" : "Delete"}
 					onClose={() => setDeleting(undefined)}
 					onConfirm={() => change("forget")}
 				>
-					<strong>{project}</strong>
+					<strong className={styles.text}>{project}</strong>
 					<div className={styles.text}>{deleting.text}</div>
 				</ConfirmSheet>
 			)}
@@ -479,6 +497,15 @@ function Search({ project, projects, call, ja, onAttach }: Omit<Props, "instance
 			setPending(false);
 		}
 	}
+	// Translate only enum values. The reviewed evidence text stays verbatim.
+	const terms = new Map([
+		["qc", "QC"],
+		["implementation", ja ? "実装" : "Implementation"],
+		["pass", ja ? "合格" : "Pass"],
+		["fail", ja ? "不合格" : "Fail"],
+		["inconclusive", ja ? "判定保留" : "Inconclusive"],
+	]);
+	const termLabel = (term: string) => terms.get(term) ?? term;
 	const placeholder = ja ? "案件・ファイル・失敗内容・実行 ID" : "Project, file, failure or run ID";
 	const submit = ja ? "検索" : "Search evidence";
 	return (
@@ -519,8 +546,8 @@ function Search({ project, projects, call, ja, onAttach }: Omit<Props, "instance
 			</Form>
 			<RowNote>
 				{ja
-					? "確定した QC 記録とテストの失敗をローカルで検索します。検索語はモデルに送信しません。"
-					: "Search completed QC and failed checks locally. Search terms stay out of model requests."}
+					? "QC 結果とテストの失敗記録をローカルで検索します。検索語はモデルに送りません。"
+					: "Search QC results and failed checks locally. The search makes no model calls."}
 			</RowNote>
 			{pending && <output>{ja ? "検索中…" : "Searching…"}</output>}
 			{failed && (
@@ -547,8 +574,8 @@ function Search({ project, projects, call, ja, onAttach }: Omit<Props, "instance
 						</strong>
 						<RowNote>
 							{ja
-								? "以下の抜粋だけを次の依頼に添付します。送信時に Home と、委任先の Planner に共有されます。"
-								: "Only the excerpts below will be attached. Home and any delegated Planner receive them when you send the goal."}
+								? "添付すると、次の目標を送るときに以下の抜粋だけを Home と委任先の Planner に共有します。"
+								: "If you attach these results, only the excerpts below go to Home and any separate Planner when you send the goal."}
 						</RowNote>
 						<RowList>
 							{result.excerpt.map((row) => (
@@ -558,13 +585,16 @@ function Search({ project, projects, call, ja, onAttach }: Omit<Props, "instance
 									empty=""
 									text={[
 										[row.project, row.workflowId, row.taskId, row.runId].join(" / "),
-										[row.kind, row.outcome, (ja ? "試行 " : "Attempt ") + row.attempt, row.headSha].join(
-											" · ",
-										),
+										[
+											termLabel(row.kind),
+											termLabel(row.outcome),
+											(ja ? "試行 " : "Attempt ") + row.attempt,
+											row.headSha,
+										].join(" · "),
 										row.summary,
 										...(row.checks ?? []).map(
 											(check) =>
-												`${check.id} · ${check.verdict} · ${check.file}:${check.line} · ${check.evidence}`,
+												`${check.id} · ${termLabel(check.verdict)} · ${check.file}:${check.line} · ${check.evidence}`,
 										),
 										row.counterexample,
 										row.failures?.join(" · "),
@@ -591,11 +621,13 @@ function Search({ project, projects, call, ja, onAttach }: Omit<Props, "instance
 							</Button>
 						</Stack>
 						{result.rows.length > result.excerpt.length && (
-							<strong>{ja ? "その他の一致（添付対象外）" : "Other matches, excluded from attachment"}</strong>
+							<strong>{ja ? "その他の結果（添付しません）" : "Other matches (excluded)"}</strong>
 						)}
 						{result.rows.slice(result.excerpt.length).map((row) => (
 							<div className={styles.text} key={JSON.stringify([row.project, row.workflowId, row.runId])}>
-								{[row.project, row.workflowId, row.taskId, row.runId, row.outcome, row.summary].join(" · ")}
+								{[row.project, row.workflowId, row.taskId, row.runId, termLabel(row.outcome), row.summary].join(
+									" · ",
+								)}
 							</div>
 						))}
 					</Stack>

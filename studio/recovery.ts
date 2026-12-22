@@ -1,3 +1,4 @@
+import { ui } from "./language";
 import { create } from "zustand";
 
 export type QuickAttempt = {
@@ -63,7 +64,7 @@ export const useRecovery = create(() => ({
 export async function recover(api: Api) {
   const result = await api("recovery.read", {});
   if (result?.enabled === false) return;
-  if (!result?.enabled || !Array.isArray(result.records)) throw Error("下書きを確認できません。");
+  if (!result?.enabled || !Array.isArray(result.records)) throw Error(ui("Could not load drafts.", "下書きを確認できません。"));
   const records: Record[] = result.records;
   writer = crypto.randomUUID();
   post = api;
@@ -75,11 +76,11 @@ export async function recover(api: Api) {
   for (const { key, value } of live) {
     const [kind, workflow, task] = JSON.parse(key);
     if (kind === "settings" && workflow?.startsWith("workflow:"))
-      return { origin: workflow.slice("workflow:".length), page: "設定" };
+      return { origin: workflow.slice("workflow:".length), page: "settings" };
     if (kind === "plan" || kind === "quick")
-      return { origin: (value as QuickAttempt | PlanAttempt).origin, page: "新規作成" };
+      return { origin: (value as QuickAttempt | PlanAttempt).origin, page: "new" };
     if (["localGoal", "goal", "import", "creation", "planner"].includes(kind))
-      return { origin: workflow, page: "新規作成" };
+      return { origin: workflow, page: "new" };
     if (["message", "instruction", "investigation", "reason", "budget"].includes(kind))
       return { origin: workflow, task, page: "Orchestra" };
   }
@@ -112,10 +113,10 @@ export async function commit(updates: Update[], optimistic = false) {
     if (!optimistic) apply(updates);
   } catch (e) {
     const reason = String(e).includes("Recovery record changed")
-      ? "別の画面で内容が変わりました。入力をコピーしてから再読み込みしてください。"
-      : "接続と入力の長さを確認してください。";
+      ? ui("Your draft changed elsewhere. Copy your text before reloading.", "別の画面で内容が変わりました。入力をコピーしてから再読み込みしてください。")
+      : ui("Check your connection and input length.", "接続と入力の長さを確認してください。");
     for (const { key } of changes) if (latest.get(key) === n) errors.set(key, reason);
-    throw Error("下書きを保存できません。" + reason);
+    throw Error(ui("Could not save the draft. ", "下書きを保存できません。") + reason);
   } finally {
     for (const { key } of changes) if (latest.get(key) === n) writing.delete(key);
     useRecovery.setState({
@@ -152,7 +153,7 @@ export function saveInstruction(
   const accepted = phase === "acknowledge";
   if (records.get(text) !== message || (records.get(timing) ?? "steer") !== attempt.mode ||
       (accepted && records.get(instruction) !== attempt))
-    throw Error("指示が変わりました。実行履歴を確認してください。");
+    throw Error(ui("The instruction changed. Check the run history.", "指示が変わりました。実行履歴を確認してください。"));
   return commit([
     [text, accepted ? null : message],
     [timing, attempt.mode === "steer" ? null : attempt.mode],
@@ -164,7 +165,7 @@ export function saveInstruction(
 // cannot consume text entered after dispatch, even on the same page.
 export function retire(key: string, expected: Value, draftKey?: string, text?: string) {
   const entries = values.getState();
-  if (entries.get(key) !== expected) throw Error("依頼が変わりました。受付状況を確認してください。");
+  if (entries.get(key) !== expected) throw Error(ui("Your request changed. Check its status.", "依頼が変わりました。受付状況を確認してください。"));
   const updates: Update[] = [[key, null]];
   if (draftKey && entries.get(draftKey) === text) updates.push([draftKey, null]);
   return commit(updates);

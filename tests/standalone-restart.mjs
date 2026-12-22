@@ -9,7 +9,7 @@ const options = { publication: [{ repository: "fixture/disposable", baseBranch: 
 const button = (p, name) => p.getByRole("button", { name, exact: true });
 const task = (p) => p.getByPlaceholder("開発する内容と完了条件");
 const goal = (p) => p.getByPlaceholder("例　請求書に配送先の住所を追加");
-const json = (p) => p.getByPlaceholder("Workflow JSON");
+const json = (p) => p.getByPlaceholder("ワークフローの JSON");
 const selected = (p) => p.getByLabel("ワークフロー", { exact: true });
 const start = (p) => button(p, "計画して実行");
 const uncertain = (p) => p.getByText(/前回の受付を確認できません/);

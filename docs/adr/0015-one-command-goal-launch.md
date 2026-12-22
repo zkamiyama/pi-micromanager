@@ -116,4 +116,4 @@ available under an expandable section.
   and recovery of the **same** planner Session after restart.
 
 See [one-command guide](../ONE_COMMAND.md) and
-[PI WEB quickstart](../QUICKSTART.md).
+[PI WEB quickstart](../QUICKSTART-PI-WEB.md).

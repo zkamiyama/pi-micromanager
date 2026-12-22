@@ -14,25 +14,60 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { BACKGROUND_CONTEXT as context, LocaleChoice, RequestInbox, until } from "@earendil-works/pi-roam/v1";
 import { makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { DESKTOP, openPage, owner, PHONE, within } from "@earendil-works/pi-roam/v1/testing";
+import {
+	DESKTOP,
+	openPage,
+	owner,
+	PHONE,
+	TEST_MODEL_PROVIDER,
+	testModelProvider,
+	within,
+} from "@earendil-works/pi-roam/v1/testing";
 import { openStudio } from "../../studio/server.mjs";
 import { Reminder } from "../inbox.ts";
 
-const request = "請求書の PDF 出力に対応し、印刷プレビューと自動テストを追加してください。";
-const instruction = "長い会社名と空欄の住所もテストしてください。";
+const japanese = process.env.MM_ROAM_LANGUAGE === "ja";
+const copy = (en, ja) => (japanese ? ja : en);
+const request = copy(
+	"Let customers preview and download invoices as PDFs. Add tests for both outputs.",
+	"請求書の PDF 出力に対応し、印刷プレビューと自動テストを追加してください。",
+);
+const instruction = copy(
+	"Test long company names and missing addresses too.",
+	"長い会社名と空欄の住所もテストしてください。",
+);
 const step = (title, requirements, after) => ({
 	title,
 	requirements,
 	after,
-	constraints: "既存の API を維持する",
-	nonGoals: "外部サービスへの送信",
-	criteria: ["既存テストが通る", "新しい入力例を検証する"],
+	constraints: copy("Keep the existing API.", "既存の API を維持する"),
+	nonGoals: copy("Sending data to external services.", "外部サービスへの送信"),
+	criteria: [
+		copy("Existing tests pass.", "既存テストが通る"),
+		copy("New tests cover the sample invoice.", "新しい入力例を検証する"),
+	],
 });
 const steps = [
-	step("請求データを整える", "日付と金額の形式を統一する", []),
-	step("PDF を生成する", "請求明細を A4 に収める", [1]),
-	step("印刷プレビューを追加", "ブラウザで仕上がりを確認できるようにする", [1]),
-	step("出力結果をまとめて検証", "両方の画面で金額と宛先を照合する", [2, 3]),
+	step(
+		copy("Format invoice data", "請求データを整える"),
+		copy("Use consistent dates and currency amounts.", "日付と金額の形式を統一する"),
+		[],
+	),
+	step(
+		copy("Generate the PDF", "PDF を生成する"),
+		copy("Fit line items within A4 margins.", "請求明細を A4 に収める"),
+		[1],
+	),
+	step(
+		copy("Add a print preview", "印刷プレビューを追加"),
+		copy("Show the final layout in the browser.", "ブラウザで仕上がりを確認できるようにする"),
+		[1],
+	),
+	step(
+		copy("Verify both outputs", "出力結果をまとめて検証"),
+		copy("Compare totals and addresses across both formats.", "両方の画面で金額と宛先を照合する"),
+		[2, 3],
+	),
 ];
 
 // A real conversation already exists when the owner opens the goal sheet.
@@ -41,13 +76,14 @@ async function codingSession(page) {
 	return page.server.host.root(async (ctx) => {
 		const things = await ctx.get(Things, {});
 		const pi = await things.pi({}, ctx);
+		const provider = await testModelProvider(page.server, { workspace: pi, by: page.as }, ctx);
 		const { workspace } = await makeWorkspace(
 			things,
 			SessionWorkspace,
 			{
 				workspace: pi,
-				name: "請求書の改善",
-				input: { model: null, location: null },
+				name: copy("Invoice export", "請求書の改善"),
+				input: { model: { provider, model: "faux-1", thinking: "off" }, location: null },
 				by: { kind: "person", person: page.as.person },
 			},
 			ctx,
@@ -93,9 +129,16 @@ async function extendPlan(studio, workflowId) {
 		generation,
 		change: {
 			kind: "revise",
-			reason: "印刷時の改ページを確認する",
+			reason: copy("Check page breaks before comparing outputs.", "印刷時の改ページを確認する"),
 			add: [
-				{ id: "step-5", ...step("改ページを確認", "複数ページの請求書で見出しを照合する", ["step-2", "step-3"]) },
+				{
+					id: "step-5",
+					...step(
+						copy("Check page breaks", "改ページを確認"),
+						copy("Verify headings on each page of a long invoice.", "複数ページの請求書で見出しを照合する"),
+						["step-2", "step-3"],
+					),
+				},
 			],
 			remove: [],
 			rewire: [{ id: "step-4", after: ["step-5"] }],
@@ -147,18 +190,21 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		"-qm",
 		"init",
 	]);
-	page = await openPage({ plugins: [plugin], as: owner, viewport: DESKTOP }, context);
+	page = await openPage({ plugins: [plugin, TEST_MODEL_PROVIDER], as: owner, viewport: DESKTOP }, context);
 	const b = page.browser;
 	process.env.HOME = page.server.home;
-	await page.server.host.root(async (c) => (await c.get(LocaleChoice, {})).choose("ja", c), context, {
-		principal: page.as,
-	});
+	if (japanese)
+		await page.server.host.root(async (c) => (await c.get(LocaleChoice, {})).choose("ja", c), context, {
+			principal: page.as,
+		});
 	const models = createModels(),
 		faux = fauxProvider({ tokensPerSecond: 3, tokenSize: { min: 1, max: 1 } });
 	models.setProvider(faux.provider);
 	let transcript = "";
-	const progress =
-		"請求書の日付と金額を読み取りました。通貨の表記をそろえ、PDF と印刷プレビューで同じ形式になるか、空欄を含むデータで確かめています。";
+	const progress = copy(
+		"I read the invoice. I’m checking currency and date formats in both outputs, including missing fields.",
+		"請求書の日付と金額を読み取りました。通貨の表記をそろえ、PDF と印刷プレビューで同じ形式になるか、空欄を含むデータで確かめています。",
+	);
 	faux.setResponses([
 		fauxAssistantMessage([fauxToolCall("read", { path: "invoice.txt" })], { stopReason: "toolUse" }),
 		async () => {
@@ -168,11 +214,14 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		async ({ messages }) => {
 			transcript = JSON.stringify(messages.filter((m) => m.role === "user"));
 			await finish.promise;
-			return fauxAssistantMessage("確認しました。");
+			return fauxAssistantMessage(copy("Checked.", "確認しました。"));
 		},
 	]);
-	const question = "この工程で確認することは？";
-	const explanation = "日付と金額の表記を揃えます。既存 API は変更しません。今回は編集とコミットだけが対象です。";
+	const question = copy("What should I check before approving?", "この工程で確認することは？");
+	const explanation = copy(
+		"Check the date and currency formats. This allows a local edit and commit for this step. The API must stay the same.",
+		"日付と金額の表記を揃えます。既存 API は変更しません。今回は編集とコミットだけが対象です。",
+	);
 	let consultations = 0;
 	let plans = 0;
 	ModelRuntime.create = async () =>
@@ -209,8 +258,17 @@ test("An owner approves in the original Coding chat and steers the worker on des
 								{
 									type: "text",
 									text: JSON.stringify({
-										message: "計画しました",
-										tasks: [{ goal: "請求書の PDF 出力と印刷プレビュー", project: "invoices", steps }],
+										message: copy("The plan is ready.", "計画しました"),
+										tasks: [
+											{
+												goal: copy(
+													"Add PDF export and print preview to invoices",
+													"請求書の PDF 出力と印刷プレビュー",
+												),
+												project: "invoices",
+												steps,
+											},
+										],
 									}),
 								},
 							],
@@ -248,12 +306,24 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		await page.open(await codingSession(page));
 		const goal = "[data-coding-session] [data-mm-chat=goal]";
 		await b.settled(goal);
+		assert.equal(
+			await b.evaluate('document.querySelector("[data-mm-chat=goal]").getAttribute("aria-label")'),
+			copy("New goal", "新しい目標"),
+		);
 		await capture("roam-chat");
 		await click(goal);
 		await has("[data-mm-goal=sheet] [data-mm-goal=text]");
 		await b.type("[data-mm-goal=text]", request);
 		await has("[data-mm-goal=send]:enabled");
 		await capture("roam-new-goal");
+		if (process.env.MM_ROAM_SHOTS) {
+			await b.size(PHONE);
+			await has("[data-mm-goal=send]:enabled");
+			await b.settled("[data-mm-goal=send]");
+			await capture("roam-new-goal-phone");
+			await b.size(DESKTOP);
+		}
+		await has("[data-mm-goal=send]:enabled");
 		await click("[data-mm-goal=send]");
 		await has("[data-mm-notice=planning]");
 		await b.wait('!document.querySelector("[data-mm-goal=sheet]")');
@@ -273,7 +343,7 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		await has(approval);
 		assert.equal(await reminder(page, true), notice);
 		assert.equal(await b.evaluate(`document.querySelectorAll("${homeCard}").length`), 1);
-		assert.match(await b.text(homeCard), /請求データを整える/);
+		assert.ok((await b.text(homeCard)).includes(steps[0].title));
 		await capture("roam-home-approval");
 		assert.equal(consultations, 0);
 		await click(`${homeCard} [data-mm-home=discuss]`);
@@ -284,7 +354,7 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		assert.equal(await b.evaluate('document.querySelector("[data-mm-home=prompt]").value'), question);
 		await click("[data-mm-home=ask]");
 		await has("[data-mm-home=advice]");
-		assert.match(await b.text(homeCard), /日付と金額の表記/);
+		assert.ok((await b.text(homeCard)).includes(explanation));
 		assert.equal(consultations, 1);
 		assert.equal(await reminder(page, true), notice);
 		await b.colorScheme("dark");
@@ -364,13 +434,25 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		);
 		assert.ok(!(await b.evaluate(`document.querySelector('${delta}')!==null`)));
 		await capture("live-completed");
+		if (process.env.MM_ROAM_SHOTS) {
+			await b.colorScheme("light");
+			await b.size({ ...DESKTOP, width: 1280, height: 504 });
+			await b.settled("[data-mm-board]");
+			await capture("roam-workflow");
+			await b.colorScheme("dark");
+		}
+		await b.size({ ...PHONE, width: 320, height: 720 });
+		await capture("roam-compact");
 		await b.size(PHONE);
 		await capture("roam-dark-phone");
 		assert.equal(await direction(), "column");
 		await click('[data-mm-step="step-1"] button');
 		await has("[role=dialog] [data-mm-node=message]");
 		await click("[data-mm-node=followUp]");
-		await b.type("[data-mm-node=message]", "郵便番号の先頭の 0 を保持してください。");
+		await b.type(
+			"[data-mm-node=message]",
+			copy("Keep leading zeros in postal codes.", "郵便番号の先頭の 0 を保持してください。"),
+		);
 		await capture("roam-dark-inspector-phone");
 		await fullScreen();
 		await click("[data-mm-node=abort]");
@@ -393,9 +475,20 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		await click("[data-mm-view=models]");
 		await has("[data-mm-role=planner]");
 		await capture("roam-models");
+		if (process.env.MM_ROAM_SHOTS) {
+			await b.size(PHONE);
+			await capture("roam-models-phone");
+			await b.size(DESKTOP);
+		}
 		await click("[data-mm-view=memory]");
 		await has("[data-mm-memory=add]");
 		await capture("roam-memory");
+		if (process.env.MM_ROAM_SHOTS) {
+			await b.size(PHONE);
+			await capture("roam-memory-phone");
+			await click("[data-mm-view=overview]");
+			await capture("roam-overview-phone");
+		}
 		assert.equal(plans, 1);
 		assert.equal(consultations, 1);
 		await b.leave();

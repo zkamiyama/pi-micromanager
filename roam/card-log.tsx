@@ -1,9 +1,8 @@
 // Small enough for a graph card. Show the tail of the current text in place,
 // then replace it on commit. Don't announce every partial token to AT.
-import { useMessages } from "@earendil-works/pi-roam/v1/web";
 import type { Row } from "./activity.ts";
 import styles from "./app.module.css";
-import { messages } from "./messages.ts";
+import { useUiMessages } from "./messages.ts";
 
 const clock = new Intl.DateTimeFormat(undefined, {
 	hour: "2-digit",
@@ -20,7 +19,7 @@ export function CardLog({
 	multiple?: boolean;
 	expanded?: boolean;
 }) {
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	return (
 		<span

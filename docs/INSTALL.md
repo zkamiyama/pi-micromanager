@@ -2,6 +2,8 @@
 
 Studio runs locally for one owner. The ZIP includes the offline simulation. For live projects, follow **Run Studio locally** and **Start a live workspace**. Keep any PI WEB state directory separate.
 
+For a walkthrough, see the [illustrated quick start](QUICKSTART.md). It follows the source in this checkout. When using a stable ZIP, follow the documentation inside that ZIP for the matching controls.
+
 ## Open the offline demo
 
 Open the [latest stable release](https://github.com/zkamiyama/pi-micromanager/releases/latest). In **Assets**, download `pi-micromanager-X.Y.Z.zip` and `SHA256SUMS` from the same release into an empty directory. For tag `vX.Y.Z`, the built ZIP omits the leading `v`. GitHub's automatic source archives require a build.
@@ -15,7 +17,7 @@ sha256sum -c SHA256SUMS &&
   cd "${archive%.zip}"
 ```
 
-Open `dist/micromanager-demo.html` in a browser. Choose **作業を開始**, **テスト合格**, then **QC 合格**. Inspect the graph in **Workflow** and the event in **Journal**. Everything is simulated. Reloading clears the demo.
+Open `dist/micromanager-demo.html` in a browser. In **Orchestra**, choose **Start task**, **Pass tests**, then **QC passed**. Older releases may show **作業を開始**, **テスト合格** and **QC 合格**. Inspect the graph in **Workflow** and the event in **Journal**. Everything is simulated. Reloading clears the demo.
 
 ## Run Studio locally
 
@@ -99,7 +101,7 @@ Check the generated file. Adjust `models` and `modelAuthFile` to match your Pi s
 npm run studio -- "$lab/workspace.json"
 ```
 
-Look for **Studio workspace**. Open its private URL and select **Home** and **sample**. Try “Fix add.cjs so it adds two numbers. Cover positive and negative inputs with node:test.” By default a valid new plan starts immediately. Turn off automatic start in Home before sending if you want to review the destination, scope and criteria before **Start**. Configure **Home** and **Planner** separately under **Role models**. Use **Manual** to skip the planner. Starting a manual task still uses agents.
+Look for **Studio workspace**. Open its private URL and select **Home** and **sample**. Try “Fix add.cjs so it adds two numbers. Cover positive and negative inputs with node:test.” By default a valid new plan starts immediately. Turn off automatic start in Home before sending if you want to review the destination, scope and criteria before **Start**. Configure **Home** and **Planner** separately under **Models by role**. Use **Manual** to skip the planner. Starting a manual task still uses agents.
 
 Scroll to zoom, drag to rearrange or double-click a node to maximize it. Open the shield to inspect test results and QC evidence. Review each commit request in the inbox. Approval applies to the current attempt. Git integration and publication are separate steps.
 
@@ -107,7 +109,7 @@ Scroll to zoom, drag to rearrange or double-click a node to maximize it. Open th
 
 [Install the optional Micromanager app](../roam/README.md) on a trusted Pi running as the same Linux user. Stop Studio before switching to `npm run studio:roam -- /absolute/path/to/workspace.json`. Use the same private configuration and state directory. Sign into Roam as an owner. Do not forward the Studio URL or expose its HTTP port. Each owner of the connected Pi can see and operate the entire workspace, including starting paid work, reading notes across projects and changing role assignments.
 
-Use a configuration with `projects` to [create goals and manage the workspace in Roam](../roam/README.md#start-a-goal). Open the Micromanager app from the switcher. Using `project` instead starts the single-project monitor.
+Use a configuration with `projects` to [create goals and manage the workspace in Roam](../roam/README.md#start-a-goal). Start with **New goal** in an existing Coding conversation to receive progress and requests there. Open Micromanager from the app switcher for the full workspace. Using `project` instead starts the single-project monitor.
 
 ## Use your own repositories
 

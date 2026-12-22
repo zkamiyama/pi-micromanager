@@ -5,6 +5,7 @@ import { CheckRow, ConfirmSheet, plugin, RowList, usePageSlot } from "@earendil-
 import { useEffect, useRef, useState } from "react";
 import styles from "./dag.module.css";
 import type { DagInfo, DagReceipt, DagScope, Review, Revision } from "./dag-api.ts";
+import { criterion, requirements } from "./home-copy.ts";
 import { mmPlugin } from "./plugin.ts";
 import type { Flow } from "./wire.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
@@ -62,17 +63,18 @@ function patch(info: DagInfo, steps: Draft[], reason: string) {
 
 function issue(steps: Draft[], change: Revision, ja: boolean) {
 	const active = steps.filter((t) => !t.removed);
-	if (!active.length) return ja ? "工程を最低1件は残してください。" : "Keep at least one step.";
+	if (!active.length) return ja ? "工程を1件以上残してください。" : "Keep at least one step.";
 	const ids = new Set(active.map((t) => t.id));
 	const dangling = active.find((t) => t.after.some((id) => !ids.has(id)));
 	if (dangling)
 		return ja
-			? `${dangling.id} から削除予定の工程への依存を変更してください。`
-			: `Update prerequisites for ${dangling.id} before removing a step it depends on.`;
+			? `${dangling.id} の前提工程に削除予定の工程があります。先に前提工程を変更してください。`
+			: `A prerequisite of ${dangling.id} is marked for removal. Update its prerequisites first.`;
 	// The host validates the same edges again against the actual workflow.
 	while (ids.size) {
 		const ready = active.filter((t) => ids.has(t.id) && !t.after.some((id) => ids.has(id)));
-		if (!ready.length) return ja ? "依存関係が循環しています。" : "Remove the circular dependency.";
+		if (!ready.length)
+			return ja ? "依存関係が循環しています。前提工程を見直してください。" : "Remove the circular dependency.";
 		for (const t of ready) ids.delete(t.id);
 	}
 	for (const t of change.add) {
@@ -86,7 +88,7 @@ function issue(steps: Draft[], change: Revision, ja: boolean) {
 		)
 			return ja
 				? `${t.id} の合格条件を重複なしで2〜6行、各350文字以内で入力してください。`
-				: `Enter 2–6 distinct checks for ${t.id}, up to 350 characters each.`;
+				: `Enter 2–6 different criteria for ${t.id}, up to 350 characters each.`;
 	}
 	if (!change.add.length && !change.remove.length && !change.rewire.length)
 		return ja
@@ -111,7 +113,7 @@ function NewFields({
 		["requirements", ja ? "要件" : "Requirements", 750],
 		["constraints", ja ? "制約" : "Constraints", 350],
 		["nonGoals", ja ? "対象外" : "Out of scope", 350],
-		["criteria", ja ? "合格条件（1行に1件、2〜6件）" : "Acceptance checks (2–6, one per line)", 2105],
+		["criteria", ja ? "合格条件（1行に1件、2〜6件）" : "Acceptance criteria (2–6 lines)", 2105],
 	] as const;
 	return (
 		<>
@@ -156,8 +158,8 @@ function Prerequisites({
 	disabled: boolean;
 }) {
 	const [open, setOpen] = useState(false);
-	const label = ja ? "依存先" : "Prerequisites";
-	const summary = `${label} · ${task.after.join(", ") || (ja ? "なし" : "None")}`;
+	const label = ja ? "前提工程" : "Prerequisites";
+	const summary = `${label} · ${task.after.join(ja ? "、" : ", ") || (ja ? "なし" : "None")}`;
 	if (task.locked || steps.length === 1) return <span>{summary}</span>;
 	const removing = ja ? "削除予定" : "Marked for removal";
 	return (
@@ -219,23 +221,23 @@ function Changes({ review, ja }: { review: Review; ja: boolean }) {
 											: "Remove"
 										: ja
 											? "依存関係を変更"
-											: "Rewire"}{" "}
+											: "Change prerequisites"}{" "}
 								· {id} · {step.title}
 							</strong>
 							{before && (
 								<div>
-									{ja ? "変更前の依存先" : "Previous prerequisites"} · {before.after.join(", ") || none}
+									{ja ? "変更前の前提工程" : "Previous prerequisites"} · {before.after.join(", ") || none}
 								</div>
 							)}
 							{after && (
 								<div>
-									{ja ? "変更後の依存先" : "New prerequisites"} · {after.after.join(", ") || none}
+									{ja ? "変更後の前提工程" : "New prerequisites"} · {after.after.join(", ") || none}
 								</div>
 							)}
-							<div className={styles.spec}>{step.description}</div>
+							<div className={styles.spec}>{requirements(step.description, ja)}</div>
 							<ul>
 								{step.criteria.map((s, i) => (
-									<li key={`${i}-${s}`}>{s}</li>
+									<li key={`${i}-${s}`}>{criterion(s, ja)}</li>
 								))}
 							</ul>
 						</Stack>
@@ -279,7 +281,7 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 		save(undefined);
 		onClose();
 	};
-	const [warning, setWarning] = useState("");
+	const [warning, setWarning] = useState(false);
 	const [discard, setDiscard] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const sending = useRef(false);
@@ -322,12 +324,12 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 		change && info && change.add.length > info.remaining
 			? ja
 				? "追加できる工程数を超えています。"
-				: "Too many new steps for the available worktrees."
+				: "There are not enough worktrees for these new steps."
 			: change
 				? issue(steps, change, ja)
 				: "";
 	const edit = (task: Draft) => {
-		setWarning("");
+		setWarning(false);
 		save({ steps: steps.map((t) => (task.id === t.id ? task : t)), reason });
 	};
 	const add = () => {
@@ -348,13 +350,13 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 				},
 			],
 		});
-		setWarning("");
+		setWarning(false);
 	};
 	const submit = async () => {
 		if (!active || !change || stale || invalid || sending.current || discard) return;
 		sending.current = true;
 		setBusy(true);
-		setWarning("");
+		setWarning(false);
 		try {
 			if (stage.phase === "editing") {
 				const preview = await call("dag.preview", { ...scope, change });
@@ -368,12 +370,7 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 			}
 		} catch {
 			if (stage.phase === "review") setStage({ phase: "uncertain" });
-			else
-				setWarning(
-					ja
-						? "変更を確認できません。工程の状態と依存関係、機密情報の有無を確認してください。"
-						: "Preview unavailable. Check step availability, dependencies and sensitive text.",
-				);
+			else setWarning(true);
 		} finally {
 			sending.current = false;
 			setBusy(false);
@@ -391,13 +388,13 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 					{ja ? "DAG を編集" : "Edit DAG"} · {flow.title}
 				</Heading>
 				<span className={styles.caption}>
-					{scope.project} / {scope.workflowId} · {ja ? "変更前の版" : "Original revision"} {scope.revision}
+					{scope.project} / {scope.workflowId} · {ja ? "変更前のリビジョン" : "Original revision"} {scope.revision}
 				</span>
 				{stage.phase === "loading" && <output>{ja ? "工程を確認中…" : "Checking steps…"}</output>}
 				{stage.phase === "failed" && (
 					<div role="alert">
 						{ja
-							? "編集できません。最新の DAG から開き直してください。"
+							? "編集できません。最新の DAG を開き直してください。"
 							: "Editing unavailable. Reopen from the current DAG."}
 					</div>
 				)}
@@ -411,8 +408,8 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 				{info?.barrier && (
 					<div role="alert">
 						{ja
-							? "介入対応中または最終統合中は編集できません。"
-							: "Resolve any outstanding intervention first. Final integration also prevents edits."}
+							? "介入への対応中や最終統合中は編集できません。"
+							: "Editing is locked during an intervention or final integration."}
 					</div>
 				)}
 				{stage.phase === "editing" && !stage.info.barrier && (
@@ -420,8 +417,8 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 						<Stack align="stretch" gap="medium">
 							<div>
 								{ja
-									? "未着手の工程を変更できます。置き換えるには、元の工程を削除し、新しい工程を追加して依存関係をつなぎ直します。"
-									: "Edit future steps. To replace a step, remove it, add its replacement and reconnect the dependent steps."}
+									? "未着手の工程を編集できます。置き換えるときは元の工程を削除し、新しい工程を追加して依存関係をつなぎ直してください。"
+									: "Edit steps that have not started. To replace one, remove it, add the new step and reconnect its dependents."}
 							</div>
 							{steps.map((task) => (
 								<Card key={task.id} data-mm-dag-id={task.id}>
@@ -480,12 +477,18 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 									value={reason}
 									onValueChange={(s: string) => {
 										save({ steps, reason: s });
-										setWarning("");
+										setWarning(false);
 									}}
 								/>
 							</Field.Root>
 							{invalid && <output className={styles.caption}>{invalid}</output>}
-							{warning && <div role="alert">{warning}</div>}
+							{warning && (
+								<div role="alert">
+									{ja
+										? "プレビューを表示できません。工程の状態や依存関係を確認し、機密情報を取り除いてください。"
+										: "Cannot preview changes. Check step status and prerequisites, and remove sensitive information."}
+								</div>
+							)}
 							<Button
 								data-mm-dag="preview"
 								pending={busy}
@@ -514,13 +517,15 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 				)}
 				{stage.phase === "saved" && (
 					<output>
-						{ja ? `版 ${stage.receipt.revision} を保存しました。` : `Saved revision ${stage.receipt.revision}. `}
+						{ja
+							? `リビジョン ${stage.receipt.revision} を保存しました。`
+							: `Saved revision ${stage.receipt.revision}. `}
 						{stage.receipt.enabled
 							? ja
-								? "自動実行中です。"
+								? "自動実行は有効です。"
 								: "Scheduling is on."
 							: ja
-								? "自動実行は停止中です。"
+								? "自動実行は一時停止中です。"
 								: "Scheduling is paused."}
 					</output>
 				)}

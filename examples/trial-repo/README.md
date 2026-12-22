@@ -1,7 +1,7 @@
 # Micromanager trial repository
 
 Disposable, dependency-free Node.js project for the
-[Micromanager quick start](../../docs/QUICKSTART.md).
+[Micromanager quick start](../../docs/QUICKSTART-PI-WEB.md).
 
 Baseline: `add(a,b)` is tested and passes. The sample DAG asks an authenticated
 Pi implementation session to add `multiply(a,b)` and tests, then independent

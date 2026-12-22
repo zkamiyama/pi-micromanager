@@ -1,8 +1,12 @@
 # pi-micromanager
 
-Manage Pi agents across Git repositories, follow their work in a live graph and review changes before approving commits.
+Give Pi agents a goal in Roam. Follow progress, answer questions and approve changes in the same conversation. Open the task graph (DAG) to see what each agent is doing and which steps depend on it.
 
-**[Installation and first task](docs/INSTALL.md)** · [Download the latest stable release](https://github.com/zkamiyama/pi-micromanager/releases/latest) · [Troubleshooting](docs/INSTALL.md#stop-restart-and-troubleshoot)
+**[Quick start with screenshots](docs/QUICKSTART.md)** · [Install](docs/INSTALL.md) · [Download the latest stable release](https://github.com/zkamiyama/pi-micromanager/releases/latest) · [Troubleshooting](docs/INSTALL.md#stop-restart-and-troubleshoot)
+
+![Roam shows the invoice worker reading a file on the left. PDF generation and print preview both wait for that step.](docs/images/roam-workflow.png)
+
+*Running Roam and Studio with a local Git project and scripted Pi SDK responses. The [quick start](docs/QUICKSTART.md) covers the offline demo and live work.*
 
 | Goal | Start here |
 | --- | --- |
@@ -15,9 +19,15 @@ Manage Pi agents across Git repositories, follow their work in a live graph and 
 
 ## Pi Roam
 
-Install the [Micromanager app](roam/README.md) in a trusted Pi Roam server to launch goals from chat, edit future steps and assign models. Use **Overview** for work across projects. In **DAG**, [select a step](roam/README.md#intervene-in-a-step) to guide a running agent, inspect QC or request an investigation. You can also pause scheduling or review local Git decisions. Home memory and evidence search use the same workspace as Studio. Roam provides sign-in, navigation, translations and UI components. Studio keeps the execution history and approval rules.
+Install [Micromanager](roam/README.md) on a trusted Pi Roam server. In an existing Coding conversation, choose **New goal** beside Send. The default **Plan and run** starts a validated plan automatically. Select **Review DAG before running** to edit the plan first. Git approvals still apply.
+
+Return to **Goals** under the composer for pending requests and verified results. Use **Ask Home** for advice or **Open DAG** to [guide a running agent](roam/README.md#intervene-in-a-step). **Overview** lists work across projects. **Models** and **Memory & search** share Studio's settings, notes and execution history.
 
 Use `npm run studio:roam -- /absolute/path/to/workspace.json` instead of the normal launcher to opt in. For a read-only simulation, omit the configuration. Every owner of a connected Pi can access the entire dashboard. The ordinary Studio launcher keeps the bridge off. See the [integration and access boundaries](docs/adr/0042-roam-workspace.md).
+
+## Interface language
+
+Micromanager opens in English. To use Japanese, choose **日本語** in Roam's language settings or **JA** in Studio's header. Roam's automatic language setting leaves Micromanager in English even on a Japanese device. The Roam shell has its own language behavior. Switching languages keeps your goals, project names and model replies in their original language.
 
 ## Antigravity CLI workers (experimental)
 
@@ -49,7 +59,7 @@ See [how Studio handles edits, delayed responses and failed reviews](docs/adr/00
 
 On Linux or WSL, install Node.js 22.19+, Git, Bubblewrap and Pi. Run `OPENUI_TELEMETRY_DISABLED=1 npm ci` and `npm run build`. Sign in with Pi and adapt [workspace.json](examples/workspace.json) to your own absolute paths. Start with `npm run studio -- /absolute/path/to/workspace.json` and open the private URL printed in the terminal. Keep the fragment secret.
 
-- Open the model name in Home to choose **Role models** or **Pi accounts**. Only entries from the owner's `models` list appear. Choose defaults or a specific project. Saving a project pins its role choices for future tasks. Existing workflows retain their profiles. Editing the model list, initial defaults or project profiles resets saved choices at the next start.
+- Open the model name in Home to choose **Models by role** or **Pi accounts**. Only entries from the owner's `models` list appear. Choose defaults or a specific project. Saving a project pins its role choices for future tasks. Existing workflows retain their profiles. Editing the model list, initial defaults or project profiles resets saved choices at the next start.
 - **Home** answers questions, delegates work and explains results. **Planner** builds new DAGs. Home defaults to **Same as Planner** and creates DAGs in its own persistent Pi session. Home history is saved locally even when draft saving is off. Use **Chat history** to review recent messages or **Start a new chat** to begin without the prior turns. With separate models, work requests and attached evidence go to both providers and may incur two charges. [Routing and approval details](docs/adr/0029-home-planner.md).
 - For [recovery advice](docs/adr/0022-workspace-quality.md#recovery-advice), select an Architect you trust for harder problems than QC and confirm the DAG Supervisor. Both require Pi models. Check the two models and retry limit before sending work. Extra calls can incur charges. In the DAG, open a step's shield to inspect its recovery history or pause scheduling.
 - For sign-in, set `modelAuthFile` to an existing, private Pi credential file outside the project, state and Studio directories. Use a separate owner-only file containing `{}` for a fresh account. A saved credential indicates storage only. Check your provider's third-party billing before starting work. Replacing a credential can affect active work using the same file. Use Pi directly for providers with multi-field setup.
@@ -67,7 +77,7 @@ On Linux or WSL, install Node.js 22.19+, Git, Bubblewrap and Pi. Run `OPENUI_TEL
 
 ## Standalone Studio
 
-Try the Japanese UI on Linux or WSL with Node.js 22.19+ and npm. No model credentials are needed for the demo.
+Try the [Studio simulation](docs/QUICKSTART.md#try-studio-without-a-model) on Linux or WSL with Node.js 22.19+ and npm. The demo needs no model credentials.
 
 ```sh
 OPENUI_TELEMETRY_DISABLED=1 npm ci

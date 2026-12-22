@@ -25,6 +25,7 @@ async function studio(t, changeSnapshot) {
       changeSnapshot(snapshot);
       await route.fulfill({ json: snapshot });
     });
+  await p.addInitScript(() => localStorage.setItem("studio-tip-language", "ja"));
   await p.goto("http://" + app.authority + "/#" + app.secret);
   await p.locator(".taskcard").first().waitFor();
   const button = (name) => p.getByRole("button", { name, exact: true });
@@ -34,7 +35,7 @@ async function studio(t, changeSnapshot) {
   const inspector = p.locator(".inspector");
   async function load() {
     await click("新規作成");
-    await p.getByPlaceholder("Workflow JSON").fill(
+    await p.getByPlaceholder("ワークフローの JSON").fill(
       JSON.stringify({
         id: "expense",
         title: "Expenses",
@@ -68,8 +69,8 @@ test("An investigation draft belongs to one workflow and task, even through tab 
   await task("印刷プレビューを調整");
   assert.equal(await draft.inputValue(), "");
   await draft.fill("only for printing");
-  await click("Journal");
-  await click("Orchestra");
+  await click("履歴");
+  await click("作業");
   assert.equal(await draft.inputValue(), "only for printing");
   await load();
   assert.equal(await draft.inputValue(), "");
@@ -146,11 +147,11 @@ test("An exhausted QC hold requires a budget change and then a separate release"
 test("Leaving New Task preserves unsent fields and a successful launch clears only its own field", async (t) => {
   const { p, click } = await studio(t);
   const goal = p.getByPlaceholder("例　請求書に配送先の住所を追加");
-  const plan = p.getByPlaceholder("Workflow JSON");
+  const plan = p.getByPlaceholder("ワークフローの JSON");
   await click("新規作成");
   await goal.fill("do not publish");
   await plan.fill("unfinished JSON");
-  await click("Journal");
+  await click("履歴");
   await click("新規作成");
   assert.equal(await goal.inputValue(), "do not publish");
   assert.equal(await plan.inputValue(), "unfinished JSON");
@@ -215,8 +216,8 @@ test("A live instruction keeps its delivery mode and exact session across both v
   another = false;
   await p.getByTitle("更新").click();
   await desk.getByText(/impl-api-2/).waitFor({ state: "detached" });
-  await click("Journal");
-  await click("Orchestra");
+  await click("履歴");
+  await click("作業");
   await inspector.locator("summary").click();
   const instruction = inspector.getByPlaceholder("この実行に指示する");
   assert.equal(await instruction.inputValue(), "check one more condition");
@@ -268,20 +269,21 @@ test("A failed diff lookup cannot leave another task's diff in place", async (t)
       ? route.fulfill({ json: { text: "schema diff" } })
       : route.fulfill({ status: 400, json: { error: "missing QC" } }),
   );
-  await click("Review");
+  await click("レビュー");
   const open = (task) =>
     p
       .locator(".reviewrow")
       .filter({ hasText: task })
       .getByText("QC の差分")
       .click();
-  await open("請求先のデータを整形");
+  // A real workflow keeps the original titles even in the Japanese UI.
+  await open("Format billing details");
   await p.getByText("schema diff").waitFor();
   changed = true;
   await p.getByTitle("更新").click();
   await p.getByRole("status").filter({ hasText: "以前のもの" }).waitFor();
   await p.getByText(/schema \/ demo-qc \/ simulation-1/).waitFor();
-  await open("印刷プレビューを調整");
+  await open("Adjust print preview");
   await p.getByRole("status").filter({ hasText: "missing QC" }).waitFor();
   assert.equal(await p.getByText("schema diff").count(), 0);
 });
@@ -300,7 +302,7 @@ test("A missing screenshot clears the previously selected journal artifact", asy
   await p.route("**/api/auto.screenshot.preview", (r) =>
     r.fulfill({ status: 400, json: { error: "missing image" } }),
   );
-  await click("Journal");
+  await click("履歴");
   await p.getByRole("button", { name: /notes/ }).click();
   await p.getByText("previous notes").waitFor();
   await click("preview.png");

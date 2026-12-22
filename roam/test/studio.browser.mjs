@@ -37,9 +37,16 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 	page = await openPage({ plugins: [plugin], as: owner, viewport: DESKTOP }, context);
 	const { browser, server } = page;
 	process.env.HOME = server.home;
-	await server.host.root(async (c) => (await c.get(LocaleChoice, {})).choose("ja", c), context, {
-		principal: page.as,
+	// The shell may follow Japanese device settings. The plugin uses English
+	// until the person explicitly selects Japanese in Roam.
+	await browser.call("Emulation.setUserAgentOverride", {
+		userAgent: await browser.evaluate("navigator.userAgent"),
+		acceptLanguage: "ja-JP,ja",
 	});
+	const chooseLanguage = (language) =>
+		server.host.root(async (c) => (await c.get(LocaleChoice, {})).choose(language, c), context, {
+			principal: page.as,
+		});
 	const start = () => openStudio({}, 0, { roam: true });
 	const has = (selector) => browser.wait(`document.querySelector(${JSON.stringify(selector)})`);
 	const fits = async () => {
@@ -53,6 +60,28 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 	await page.open(`/?app=${mmPlugin.app("app")}`);
 	await has('[data-mm-dashboard="ready"] [data-mm-step="api"][data-status="ready"]');
 	assert.equal(await browser.evaluate('document.querySelectorAll("[data-mm-step]").length'), 4);
+	const inDashboard = (label) =>
+		browser.wait(`document.querySelector("[data-mm-dashboard]")?.innerText.includes(${JSON.stringify(label)})`);
+	assert.equal(await browser.evaluate("navigator.languages[0]"), "ja-JP");
+	await browser.wait('document.documentElement.lang === "ja"');
+	await inDashboard("Simulation");
+	await inDashboard("QC passed");
+	await inDashboard("Improve invoice printing");
+	await has('[data-mm-dashboard][lang="en"]');
+	await fits();
+	await chooseLanguage("ja");
+	await inDashboard("シミュレーション");
+	await inDashboard("QC 合格");
+	await inDashboard("請求書の印刷レイアウトを改善");
+	await has('[data-mm-dashboard][lang="ja"]');
+	await chooseLanguage(null);
+	await inDashboard("Simulation");
+	await inDashboard("Improve invoice printing");
+	await chooseLanguage("en");
+	await browser.wait('document.documentElement.lang === "en"');
+	await inDashboard("Simulation");
+	await chooseLanguage("ja");
+	await inDashboard("シミュレーション");
 	const checkCards = async (scheme) => {
 		await browser.colorScheme(scheme);
 		await browser.settled("[data-mm-board]");
@@ -162,6 +191,7 @@ test("Roam follows Studio, drops disconnected data and handles an owner decision
 		},
 	});
 	await api("auto.start", { ...scope, expectedGeneration: generation });
+	await inDashboard("承認待ち");
 	await browser.click('[data-mm-action="decline"]');
 	await has("[data-things-confirm-go]");
 	assert.equal((await api("snapshot", scope)).permissions.approvals[0].state, "pending");

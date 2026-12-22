@@ -57,7 +57,7 @@ test('Live workflow changes reach the task list and Journal without a reload',as
   const x=await ownerBrowser(t);
   await x.post('create',make());
   await x.page.locator('.taskcard').filter({hasText:'Synthetic alpha'}).waitFor();
-  await x.page.getByRole('button',{name:'Journal',exact:true}).click();
+  await x.page.getByRole('button',{name:'履歴',exact:true}).click();
   await x.page.getByRole('heading',{name:'作業記録',exact:true}).waitFor();
   assert.equal((await x.post('snapshot',scope)).workflow.tasks.alpha.status,'ready');
 });

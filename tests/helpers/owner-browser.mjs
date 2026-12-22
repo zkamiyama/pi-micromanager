@@ -48,8 +48,9 @@ export async function ownerBrowser(t){
       limits:{maxConcurrentRuns:4,maxModelRequests:24,maxToolCalls:64,maxRunMs:300000}});
     page=await browser.newPage({viewport:{width:1520,height:1100}});
     page.setDefaultTimeout(12000);
+    await page.addInitScript(() => localStorage.setItem("studio-tip-language", "ja"));
     await page.goto('http://'+app.authority+'/#'+app.secret);
-    await page.locator('.mode').filter({hasText:'LOCAL · Durable'}).waitFor();
+    await page.locator('.mode').filter({hasText:'ローカル保存'}).waitFor();
   }
   await start();
   const wire=(op,input={},key)=>page.evaluate(async({op,input,key})=>{

@@ -1,3 +1,4 @@
+import { ui } from "./language";
 import {
   applyAction,
   newWorkflow,
@@ -27,7 +28,7 @@ export function offline(op: string, i: any) {
     };
   if (op === "create") {
     const n = newWorkflow(i, now);
-    if (items.has(n.definition.id)) throw Error("既存のIDです");
+    if (items.has(n.definition.id)) throw Error(ui("This ID is already in use.", "既存のIDです"));
     items.set(n.definition.id, n);
     return n;
   }
@@ -41,5 +42,5 @@ export function offline(op: string, i: any) {
     items.set(w.definition.id, n);
     return n;
   }
-  throw Error("この操作はデモで利用できません");
+  throw Error(ui("This action is unavailable in the demo.", "この操作はデモで利用できません"));
 }

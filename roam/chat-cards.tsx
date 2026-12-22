@@ -1,17 +1,18 @@
 // Conversation entries and personal requests resolve a live, owner-only
 // projection. The transcript is neither an authorization nor model input.
 import { Button, Notice, TextArea } from "@earendil-works/elanor-react";
-import { ConfirmSheet, plugin, SheetFrame, useMessages, usePageSlot, useSheet } from "@earendil-works/pi-roam/v1/web";
+import { ConfirmSheet, plugin, SheetFrame, usePageSlot, useSheet } from "@earendil-works/pi-roam/v1/web";
 import type { ComposerButtonProps, EntryRendererProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useRef, useState } from "react";
 import styles from "./chat-cards.module.css";
 import { originOf, ReturnSource } from "./chat-goal.tsx";
 import { Discussion } from "./discussion.tsx";
 import type { HomeCard, HomeCards, HomeReceipt } from "./home-api.ts";
+import { criterion, requirements, wording } from "./home-copy.ts";
 import { useDashboard } from "./hook.ts";
 import toast from "./launch.module.css";
 import { activity, destination, openCard, openWorkspace, scope, selection, view } from "./launch.tsx";
-import { messages } from "./messages.ts";
+import { useUiMessages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
 import type { ReturnLink } from "./return-link.ts";
 import type { DashboardProps, Flow } from "./wire.ts";
@@ -38,7 +39,7 @@ export function ChatEntry({ entry, committed, session, conversation }: EntryRend
 export function ReturnBar(props: ComposerButtonProps) {
 	const origin = originOf(props.where);
 	const { links } = useDashboard();
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const { open, close, isOpen } = useSheet();
 	const targets =
@@ -57,17 +58,13 @@ export function ReturnBar(props: ComposerButtonProps) {
 						type="button"
 						hierarchy="tertiary"
 						density="compact"
+						lang={t("locale")}
 						data-mm-home="open"
 						aria-haspopup="dialog"
 						onClick={() => open("goals")}
 					>
-						{ja ? "案件" : "Goals"} {targets.length}
-						{count > 0 && (
-							<strong>
-								{" "}
-								· {ja ? "要対応" : "Needs attention"} {count}
-							</strong>
-						)}
+						{ja ? `案件 ${targets.length} 件` : `Goals (${targets.length})`}
+						{count > 0 && <strong> · {ja ? `要対応 ${count} 件` : `${count} pending`}</strong>}
 					</Button>
 					{isOpen("goals") && (
 						<SheetFrame title={label} onClose={close}>
@@ -86,7 +83,7 @@ export function ReturnBar(props: ComposerButtonProps) {
 // transitions. Opening an old conversation should not replay all reports.
 export function Monitor() {
 	const { links, snapshot } = useDashboard();
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const [launch] = usePageSlot(activity);
 	const { open, isOpen, close } = useSheet();
@@ -121,7 +118,7 @@ export function Monitor() {
 	const title = link.complete ? (ja ? "完了報告" : "Completion report") : ja ? "要対応" : "Needs attention";
 	if (launch) return null;
 	return (
-		<div className={toast.toast} data-mm-home={link.complete ? "complete" : "attention"}>
+		<div className={toast.toast} lang={t("locale")} data-mm-home={link.complete ? "complete" : "attention"}>
 			<Notice.Root live semantic="information" onClose={() => show("")}>
 				<Notice.Icon />
 				<Notice.Title>
@@ -171,7 +168,7 @@ function LiveCard({
 	send,
 	onNavigate,
 }: CardProps & { link: ReturnLink; instance: string; flow: Flow; call: WorkspaceCall; send: DashboardProps["send"] }) {
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const [, choose] = usePageSlot(selection, instance);
 	const [, setProject] = usePageSlot(scope, instance);
@@ -243,10 +240,10 @@ function LiveCard({
 			reload((n) => n + 1);
 		}
 	};
-	const pause = ja ? "新しい作業を一時停止" : "Pause new work";
+	const pause = ja ? "自動実行を一時停止" : "Pause new work";
 	const action = selected?.label ?? pause;
 	const feedback = {
-		accepted: ja ? "反映しました" : "Recorded",
+		accepted: ja ? "受け付けました" : "Decision recorded",
 		withheld: ja ? "回答を送信できません。内容を確認してください。" : "Check your answer before sending.",
 		stale: ja
 			? "状況が変わりました。最新の依頼を確認してください。"
@@ -256,7 +253,7 @@ function LiveCard({
 			: "Unconfirmed. Check the current state before retrying.",
 	};
 	return (
-		<section data-mm-home="card" className={styles.card}>
+		<section data-mm-home="card" lang={t("locale")} className={styles.card}>
 			<div className={styles.row}>
 				<span className={styles.meta}>
 					<strong>Home</strong> · {project}
@@ -316,10 +313,10 @@ function LiveCard({
 					.filter((s) => s.active)
 					.map((s) => (
 						<div key={s.id} className={styles.meta}>
-							{ja ? "作業中" : "In progress"} · {s.title}
+							{ja ? "作業中" : "Working on"} · {s.title}
 						</div>
 					))}
-			{status && <output>{feedback[status]}</output>}
+			{status && (!current?.complete || status !== "accepted") && <output>{feedback[status]}</output>}
 			{frame === null ? (
 				<Button onClick={() => reload((n) => n + 1)}>{ja ? "再読み込み" : "Reload"}</Button>
 			) : !current ? (
@@ -353,7 +350,7 @@ function LiveCard({
 					danger={["rejected", "close_failed", "reset-all"].includes(selected?.choice ?? "")}
 					text={
 						selected
-							? selected.card.question
+							? wording(selected.card, ja, current.enabled).question
 							: ja
 								? "実行中の作業は続きます。"
 								: "Work already in progress will continue."
@@ -371,7 +368,7 @@ function LiveCard({
 						{selected && (
 							<>
 								<strong>{selected.card.title}</strong>
-								<Facts card={selected.card} />
+								<Facts card={selected.card} ja={ja} title={flow.title} />
 								<div>{selected.answer}</div>
 							</>
 						)}
@@ -382,7 +379,9 @@ function LiveCard({
 	);
 }
 
-function Facts({ card: c }: { card: HomeCard }) {
+function Facts({ card: c, ja, title }: { card: HomeCard; ja: boolean; title: string }) {
+	const heading = `${title}\n${c.title}\n`;
+	const body = c.requirements?.startsWith(heading) ? c.requirements.slice(heading.length) : c.requirements;
 	return (
 		<>
 			{c.approval && (
@@ -395,11 +394,11 @@ function Facts({ card: c }: { card: HomeCard }) {
 					</code>
 				</div>
 			)}
-			{c.requirements && <div>{c.requirements}</div>}
+			{body && <div>{requirements(body, ja)}</div>}
 			{c.criteria?.length ? (
 				<ul>
-					{c.criteria.map((s) => (
-						<li key={s}>{s}</li>
+					{c.criteria.map((s, i) => (
+						<li key={String(i) + s}>{criterion(s, ja)}</li>
 					))}
 				</ul>
 			) : null}
@@ -407,6 +406,7 @@ function Facts({ card: c }: { card: HomeCard }) {
 			{c.results?.map((r) => (
 				<div key={r.taskId}>
 					<strong>{r.taskId}</strong> · {r.summary}
+					{r.summary.length === 240 ? "…" : ""}
 					<br />
 					<code>{r.headSha}</code>
 				</div>
@@ -443,24 +443,22 @@ function Question({
 		resume: "作業を再開",
 		accept_pass: "合格を採用",
 		rework: "手直しを依頼",
-		close_failed: "再試行せず診断を終了",
+		close_failed: "再試行せず調査を終了",
+		continue: "同じセッションで1回再試行",
+		"reset-qc": "QC を新規セッションで1回再試行",
+		"reset-all": "実装と QC を新規セッションで1回再試行",
+		rethink: "一時停止したまま方針を再検討",
 	};
-	const local = ja && commit;
+	const { question, advice } = wording(c, ja, frame.enabled);
 	return (
 		<div className={styles.content} data-mm-kind={c.kind}>
 			{c.title && <strong>{c.title}</strong>}
-			<div>{local ? "今回の作業で編集とコミットを許可しますか？" : c.question}</div>
-			<Facts card={c} />
-			{c.advice && (
-				<div className={styles.meta}>
-					{local
-						? "作業範囲と合格条件を確認してください。モデルの呼び出しには料金がかかる場合があります。"
-						: c.advice}
-				</div>
-			)}
+			<div>{question}</div>
+			<Facts card={c} ja={ja} title={frame.title} />
+			{advice && <div className={styles.meta}>{advice}</div>}
 			{c.blockedCount ? (
 				<div>
-					{ja ? "この回答を待っている工程" : "Blocked steps"} · {c.blockedCount}
+					{ja ? "回答待ちの後続工程" : "Steps waiting for this reply"} · {c.blockedCount}
 				</div>
 			) : null}
 			{clarify && (
@@ -476,7 +474,13 @@ function Question({
 			)}
 			<div className={styles.actions}>
 				{c.options.map((o) => {
-					const label = ja ? (labels[o.id] ?? o.label) : o.label;
+					const label = ja
+						? (labels[o.id] ?? o.label)
+						: o.label === "Allow attempt"
+							? "Allow edit and commit"
+							: o.label === "Answer this step"
+								? "Review reply"
+								: o.label;
 					return (
 						<Button
 							type="button"

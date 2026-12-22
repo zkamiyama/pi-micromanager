@@ -46,11 +46,11 @@ function HomeUpdates({
 			checked={checked}
 			disabled={disabled}
 			onChange={onChange}
-			label={ja ? "Studio の Home で自動報告" : "Home updates in Studio"}
+			label={ja ? "Studio の Home で進捗を自動報告" : "Home updates in Studio"}
 			description={
 				ja
-					? `Studio を開くと依頼の抜粋・目標・選択した根拠を ${recipient} に送ります。追加料金が発生する場合があります。`
-					: `Opening Studio can send the request excerpt, goal and selected evidence to ${recipient} for updates. Additional charges may apply.`
+					? `Studio を開くと、報告のために依頼の抜粋・目標・添付した記録を ${recipient} に送ることがあります。追加料金がかかる場合があります。`
+					: `Opening Studio may send a request excerpt, goal and attached evidence to ${recipient} for updates. Additional charges may apply.`
 			}
 		/>
 	);
@@ -66,7 +66,7 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 	const [manual, setManual] = usePageSlot(manualChoice, JSON.stringify([instance, project]));
 	const [declined, decline] = usePageSlot(declinedUpdates, JSON.stringify([instance, project]));
 	const [preview, show] = useState<Preview>();
-	const [error, report] = useState("");
+	const [error, report] = useState(false);
 
 	const busy = useRef(false);
 	const autoStart = !!context?.autoStart && !manual;
@@ -74,8 +74,8 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 	const waiting = !!id && (!result || result.phase === "planning" || result.phase === "starting");
 	const words = text.trim();
 	const issue = ja
-		? "設定かメモが変更されました。再読み込みして確認してください。"
-		: "Check the project, models and notes, then reload.";
+		? "案件の設定やメモを確認できません。再読み込みしてください。"
+		: "Could not verify project settings or notes. Reload to try again.";
 	useEffect(() => {
 		if (context || error) return;
 		let live = true;
@@ -84,13 +84,13 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 				if (live) route(data);
 			},
 			() => {
-				if (live) report(issue);
+				if (live) report(true);
 			},
 		);
 		return () => {
 			live = false;
 		};
-	}, [call, project, issue, context, error]);
+	}, [call, project, context, error]);
 	useEffect(() => {
 		let live = true;
 		if (!project || !words || words.length > 3000 || !context) return;
@@ -100,14 +100,14 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 				const recall = await call("knowledge.preview", { project, revision, text: words });
 				if (live) show({ text: words, recall });
 			} catch {
-				if (live) report(issue);
+				if (live) report(true);
 			}
 		}, 350);
 		return () => {
 			live = false;
 			clearTimeout(timer);
 		};
-	}, [words, project, call, context, issue]);
+	}, [words, project, call, context]);
 	const recall = preview?.text === words ? preview.recall : undefined;
 	const attached = evidence && evidence.project === project && evidence.routing === context?.routing;
 	const ready =
@@ -187,9 +187,9 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 			{answer && (
 				<Card>
 					<Stack gap="small" align="stretch">
-						<strong>{ja ? "チャットから持ち込んだ回答" : "Answer from chat"}</strong>
+						<strong>{ja ? "チャットの回答" : "Answer from chat"}</strong>
 						<div className={styles.excerpt}>{answer}</div>
-						<Stack direction="row" gap="small">
+						<Stack direction="row" gap="small" wrap="wrap">
 							<Button
 								data-mm-goal="import"
 								onClick={() => {
@@ -200,7 +200,7 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 								{text ? (ja ? "追記" : "Append") : ja ? "目標に使う" : "Use as goal"}
 							</Button>
 							<Button hierarchy="tertiary" onClick={() => consume("")}>
-								{ja ? "破棄" : "Discard"}
+								{ja ? "使わない" : "Dismiss"}
 							</Button>
 						</Stack>
 					</Stack>
@@ -216,7 +216,7 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 					onValueChange={(value) => {
 						write(value);
 						if (value.trim() !== words) show(undefined);
-						report("");
+						report(false);
 					}}
 				/>
 				<Field.Description>
@@ -232,7 +232,12 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 						<>Home / Planner · {context.home}</>
 					) : (
 						<>
-							Home · {context.home}　Planner · {context.planner}
+							<div>
+								Home · <bdi>{context.home}</bdi>
+							</div>
+							<div>
+								Planner · <bdi>{context.planner}</bdi>
+							</div>
 						</>
 					)}
 				</div>
@@ -241,16 +246,16 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 				<strong>
 					{context?.canCreate
 						? ja
-							? "全案件が対象です。新規案件を作成する場合もあります。"
-							: "All projects, including new projects, are in scope."
+							? "全案件が対象です。新しい案件が作成される場合もあります。"
+							: "Home can use any project or create a new one."
 						: ja
 							? "全案件が対象です。"
-							: "All projects are in scope."}
+							: "Home can choose any project."}
 				</strong>
 			)}
 			{recall && recall.hints.length > 0 && (
 				<Card>
-					<strong>{ja ? "Home に送信するメモ" : "Notes sent to Home"}</strong>
+					<strong>{ja ? "Home に送るメモ" : "Notes to share with Home"}</strong>
 					<ul>
 						{recall.hints.map((h) => (
 							<li key={h.text}>{h.text}</li>
@@ -263,11 +268,11 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 					<span>
 						{attached
 							? ja
-								? "検索結果を添付"
+								? "添付した記録"
 								: "Attached evidence"
 							: ja
-								? "送信先が変更されました。検索し直してください。"
-								: "Recipient changed. Review evidence again."}{" "}
+								? "送信先を確認できません。もう一度検索してください。"
+								: "Check the recipient and search again."}{" "}
 						· {evidence.query} ({evidence.count})
 					</span>
 					<Button hierarchy="tertiary" onClick={detach}>
@@ -279,18 +284,18 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 				<span className={styles.caption}>
 					{replyTo.session
 						? ja
-							? "この会話で進捗を確認し、承認や質問に回答できます。"
+							? "この会話で進捗を確認し、作業の承認や質問への回答ができます。"
 							: "Follow progress and respond to requests in this conversation."
 						: ja
-							? "進捗はこの開始画面、承認や質問は受信トレイからも確認できます。"
+							? "進捗はこの画面で確認できます。承認依頼や質問は受信トレイにも届きます。"
 							: "Follow progress here and respond to requests in Inbox."}
 				</span>
 			)}
 			{context && !context.autoStart && (
 				<span>
 					{ja
-						? "ワークスペースの設定に従い、開始前に確認します。"
-						: "Workspace settings require review before launch."}
+						? "このワークスペースでは実行前に DAG の確認が必要です。"
+						: "This workspace requires a DAG review before work starts."}
 				</span>
 			)}
 			{context && (context.autoStart || context.autoFollow) && (
@@ -301,7 +306,7 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 							checked={manual}
 							disabled={!!id}
 							onChange={setManual}
-							label={ja ? "開始前に DAG を確認・編集する" : "Review and edit the DAG before starting"}
+							label={ja ? "実行前に DAG を確認・編集" : "Review DAG before running"}
 						/>
 					)}
 					{context.autoFollow && (
@@ -315,13 +320,13 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 					)}
 				</RowList>
 			)}
-			{error && <div role="alert">{error}</div>}
+			{error && <div role="alert">{issue}</div>}
 			{error && (
 				<Button
 					hierarchy="tertiary"
 					onClick={() => {
 						route(undefined);
-						report("");
+						report(false);
 						show(undefined);
 					}}
 				>
@@ -331,18 +336,16 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 			<div className={styles.caption}>
 				{autoStart
 					? ja
-						? "計画ができ次第、実行します。モデルの利用料が発生する場合があります。Git 操作の承認は別途必要です。"
-						: "Execution starts after planning. Model calls may incur charges. Git approvals still apply."
+						? "計画の作成後、自動で実行します。モデルの利用料がかかる場合があります。Git 操作には承認設定が適用されます。"
+						: "Work starts automatically after planning. Model calls may incur charges. Git approvals still apply."
 					: ja
-						? "計画の生成にモデルの利用料が発生する場合があります。"
-						: "Planning can incur model charges."}
+						? "計画の作成にはモデルの利用料がかかる場合があります。"
+						: "Planning may incur model charges."}
 			</div>
 			<Stack direction="row" gap={secondary ? "auto" : "small"} align="center" wrap="wrap">
 				{secondary}
 				{id && !waiting ? (
-					<Button onClick={clear}>
-						{ja ? "前回の通知を閉じて次の目標へ" : "Dismiss last result to start a new goal"}
-					</Button>
+					<Button onClick={clear}>{ja ? "前回の結果を閉じる" : "Dismiss previous result"}</Button>
 				) : (
 					<Button data-mm-goal="send" disabled={!ready} onClick={submit}>
 						{waiting
@@ -351,7 +354,7 @@ export function Goal({ project, instance, call, ja, evidence, detach, onSubmitte
 								: "Working…"
 							: autoStart
 								? ja
-									? "DAG を生成して実行"
+									? "計画を作成して実行"
 									: "Plan and run"
 								: ja
 									? "DAG を生成"
@@ -385,39 +388,55 @@ function Review({
 	const steps = plans.map((list) =>
 		list.map(({ links, lines, ...step }) => ({
 			...step,
-			after: links.trim() ? links.split(",").map((n) => Number(n.trim())) : [],
+			after: links.trim() ? links.split(/[,、，]/).map((n) => Number(n.trim())) : [],
 			criteria: lines
 				.split("\n")
 				.map((s) => s.trim())
 				.filter(Boolean),
 		})),
 	);
-	const valid = steps.every((list) =>
-		list.every(
-			(s, i) =>
-				s.title.trim() &&
-				s.title.length <= 150 &&
-				s.requirements.trim() &&
-				s.requirements.length <= 750 &&
-				s.constraints.trim() &&
-				s.constraints.length <= 350 &&
-				s.nonGoals.trim() &&
-				s.nonGoals.length <= 350 &&
-				s.criteria.length >= 2 &&
-				s.criteria.length <= 6 &&
-				s.criteria.every((x) => x.length <= 350) &&
-				new Set(s.criteria.map((c) => c.toLowerCase())).size === s.criteria.length &&
-				new Set(s.after).size === s.after.length &&
-				s.after.every((n) => Number.isInteger(n) && n > 0 && n <= i),
-		),
+	const required = (value: string, limit: number) =>
+		!value.trim()
+			? ja
+				? "入力してください。"
+				: "Required."
+			: value.length > limit
+				? ja
+					? `${limit}文字以内で入力してください。`
+					: `Use up to ${limit} characters.`
+				: "";
+	const problems = steps.map((list) =>
+		list.map((step, i) => ({
+			title: required(step.title, 150),
+			requirements: required(step.requirements, 750),
+			constraints: required(step.constraints, 350),
+			nonGoals: required(step.nonGoals, 350),
+			lines:
+				step.criteria.length < 2 ||
+				step.criteria.length > 6 ||
+				step.criteria.some((c) => c.length > 350) ||
+				new Set(step.criteria.map((c) => c.toLowerCase())).size !== step.criteria.length
+					? ja
+						? "重複しない合格条件を2〜6行、各350文字以内で入力してください。"
+						: "Enter 2–6 different criteria, up to 350 characters per line."
+					: "",
+			links:
+				new Set(step.after).size !== step.after.length ||
+				step.after.some((n) => !Number.isInteger(n) || n <= 0 || n > i)
+					? ja
+						? "前の工程の番号だけを重複せずに指定してください。"
+						: "Use only earlier step numbers, without duplicates."
+					: "",
+		})),
 	);
+	const valid = problems.every((list) => list.every((row) => !Object.values(row).some(Boolean)));
 	const fields = [
-		["title", ja ? "工程名" : "Step"],
+		["title", ja ? "工程名" : "Step title"],
 		["requirements", ja ? "要件" : "Requirements"],
 		["constraints", ja ? "制約" : "Constraints"],
 		["nonGoals", ja ? "対象外" : "Out of scope"],
-		["lines", ja ? "合格条件（2〜6行）" : "Acceptance criteria (2–6 lines)"],
-		["links", ja ? "前提工程の番号（カンマ区切り）" : "Earlier step numbers, comma separated"],
+		["lines", ja ? "合格条件（1行に1件、2〜6件）" : "Acceptance criteria (2–6 lines)"],
+		["links", ja ? "前提工程の番号" : "Prerequisite step numbers"],
 	] as const;
 	return (
 		<Stack gap="medium" align="stretch">
@@ -438,6 +457,7 @@ function Review({
 									{i + 1}. {s.title}
 								</strong>
 								{fields.map(([key, title]) => {
+									const problem = problems[k][i][key];
 									const props = {
 										"data-mm-edit": key,
 										value: s[key],
@@ -452,12 +472,24 @@ function Review({
 											),
 									};
 									return (
-										<Field.Root key={key}>
+										<Field.Root key={key} invalid={!!problem}>
 											<Field.Label>{title}</Field.Label>
 											{key === "lines" || key === "requirements" ? (
 												<TextArea rows={3} {...props} />
 											) : (
 												<Input {...props} />
+											)}
+											{(problem || key === "links") && (
+												<Field.Description>
+													{problem ||
+														(i === 0
+															? ja
+																? "最初の工程では空欄にします。"
+																: "Leave blank for the first step."
+															: ja
+																? "カンマで区切ります。前提工程がない場合は空欄にします。"
+																: "Separate numbers with commas. Leave blank for no prerequisites.")}
+												</Field.Description>
 											)}
 										</Field.Root>
 									);
@@ -469,9 +501,7 @@ function Review({
 			))}
 			{!valid && (
 				<output>
-					{ja
-						? "要件・合格条件と前提工程を確認してください。"
-						: "Check all fields, acceptance criteria and dependencies."}
+					{ja ? "入力エラーを修正すると実行できます。" : "Fix the highlighted fields before running the DAG."}
 				</output>
 			)}
 			{result.updatesHome && (
@@ -485,8 +515,10 @@ function Review({
 					/>
 				</RowList>
 			)}
-			<span>{ja ? "実行には利用料が発生する場合があります。" : "Execution may incur model charges."}</span>
-			<Stack direction="row" gap="small">
+			<span>
+				{ja ? "実行にはモデルの利用料がかかる場合があります。" : "Running this plan may incur model charges."}
+			</span>
+			<Stack direction="row" gap="small" wrap="wrap">
 				<Button
 					data-mm-goal="start"
 					disabled={busy || !valid}
@@ -495,7 +527,7 @@ function Review({
 						void start(steps, !!result.updatesHome && !declined);
 					}}
 				>
-					{ja ? "実行を開始" : "Start execution"}
+					{ja ? "DAG を実行" : "Run DAG"}
 				</Button>
 				<Button hierarchy="tertiary" disabled={busy} onClick={cancel}>
 					{ja ? "キャンセル" : "Cancel"}

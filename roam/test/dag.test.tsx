@@ -147,12 +147,12 @@ it("blocks cycles and dangling dependencies and requires consent before discardi
 	await page.screen.findByText("編集不可");
 	assert.equal(task("step-3").queryByRole("button"), null);
 	const first = task("step-1");
-	await page.user.click(first.getByText("依存先 · なし"));
+	await page.user.click(first.getByText("前提工程 · なし"));
 	await page.user.click(await first.findByRole("checkbox", { name: /Verify/ }));
 	await page.screen.findByText(/循環/);
 	assert.ok((page.screen.getByRole("button", { name: "変更内容を確認" }) as HTMLButtonElement).disabled);
 	await page.user.click(first.getByRole("button", { name: "削除" }));
-	await page.screen.findByText(/step-2 から削除予定/);
+	await page.screen.findByText(/step-2 の前提工程に削除予定/);
 	await page.user.click(page.screen.getByRole("button", { name: "DAG に戻る" }));
 	const dialog = within(await page.screen.findByRole("dialog"));
 	assert.equal(closed, false);

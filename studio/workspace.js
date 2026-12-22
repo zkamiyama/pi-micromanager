@@ -1626,7 +1626,7 @@ for (const ev of ["pointerdown", "wheel", "keydown", "focusout", "change"])
   document.addEventListener(ev, hideTip, true);
 try {
   $("lang").value =
-    localStorage.getItem("studio-tip-language") === "en" ? "en" : "ja";
+    localStorage.getItem("studio-tip-language") === "ja" ? "ja" : "en";
 } catch {}
 $("lang").onchange = () => {
   if ($("motion")) motion();
@@ -1649,7 +1649,10 @@ let serial = 100,
 const ui = (en, ja) => $("lang").value === "ja" ? ja : en;
 const pausedStatus = { waiting: 7, queued: 8, stopping: 9 };
 function statusLabel(code) {
-  const ja = { 7: "回答待ち", 8: "回答済み・再開待ち", 9: "停止処理中" };
+  const ja = [
+    "完了", "実行中", "要対応", "承認待ち", "依存待ち", "開始可能", "QC",
+    "回答待ち", "回答済み・再開待ち", "停止処理中",
+  ];
   return ui(labels[code], ja[code] ?? labels[code]);
 }
 function activityCounts(answers, stops) {
@@ -1670,13 +1673,21 @@ function localize(el, ja, property = "textContent") {
   update();
   return el;
 }
+const workspaceTitle = () => ui("Workspace · Micromanager Studio", "ワークスペース · Micromanager Studio");
 function applyLanguage() {
+  if (activeHome()) document.title = workspaceTitle();
   document.documentElement.lang = $("lang").value;
   for (const el of document.querySelectorAll("[data-studio-label]"))
     for (const update of translatedNodes.get(el) ?? []) update();
   renderInbox();
 }
 for (const [selector, ja] of Object.entries({
+  "#draftLabel": "下書き", "#draftTitle": "ワークスペースの下書き",
+  "#draftDialog > p:first-of-type": "Home への依頼、ノードへのメッセージ、実行前の計画をこの端末に保存できます。オーナー権限のある人は誰でも読めるため、機密情報は入力しないでください。",
+  "#draftDialog > p.muted": "メッセージは元の案件やノードに復元されます。送信や実行は自動で行われません。開始前に現在の設定を確認してください。",
+  "#draftDays option[value='0']": "オフ（下書きを削除）",
+  "#draftDays option[value='1']": "1日", "#draftDays option[value='7']": "7日",
+  "#draftDays option[value='30']": "30日",
   "#manual": "手動作成", "#hubForm .type": "送信先の案件", "#inbox .head b": "受信箱（全案件）",
   "#piTitle": "モデルとアカウント", "#piModels": "担当別のモデル", "#piAccounts": "Pi アカウント",
   "#piReset": "設定をリセット", "#piSave": "モデルを保存", "#piOAuth": "プロバイダーにログイン",
@@ -1686,6 +1697,7 @@ for (const [selector, ja] of Object.entries({
   ".piFoot span": "許可済みのモデルのみ選べます。進行中の作業の設定は変わりません。",
 })) localize(document.querySelector(selector), ja);
 for (const [id, ja] of Object.entries({
+  draftDays: "保存期間（編集後）",
   piScope: "適用先", piProvider: "プロバイダー", piSource: "プロバイダー", piFind: "絞り込み", piCandidate: "モデル",
 })) {
   const text = $(id).previousSibling;
@@ -1693,10 +1705,12 @@ for (const [id, ja] of Object.entries({
   label.textContent = text.textContent;
   text.replaceWith(localize(label, ja));
 }
+localize($("diagnostics"), "診断", "title");
 localize(hubInput, "相談や依頼を入力。改行は Shift + Enter", "placeholder");
 localize($("piFind"), "モデル名", "placeholder");
 for (const [selector, label] of Object.entries({
-  "#hubChat": "Home の会話",
+  "#hubChat": "Home の会話", "#diagnostics": "診断", "#manageDag": "DAG を管理",
+  "#drafts": "下書き", "#draftClose": "下書きを閉じる", "#revisions": "品質履歴",
   "#lang": "表示言語", "#project": "案件", "#hubInput": "相談・依頼", "#hubForm .primary": "送信",
   "#piSettings": "モデルとアカウント", "#piClose": "設定を閉じる", "#manual": "手動作成",
   "#toggleInbox": "受信箱（全案件）", "#closeInbox": "会話に戻る",
@@ -1704,6 +1718,7 @@ for (const [selector, label] of Object.entries({
 document.documentElement.lang = $("lang").value;
 $("lang").addEventListener("change", applyLanguage);
 const actionLabels = {
+  "Review plan": "計画を確認", "Retry save": "保存を再試行", "Delete": "削除",
   "Start": "作業を開始", "Cancel": "キャンセル", "Reply to Home": "Home に質問",
   "Inspect step": "工程を確認", "View graph": "作業グラフを見る", "Open DAG": "作業グラフを開く",
   "Close reply": "返信を閉じる",
@@ -1718,7 +1733,7 @@ function showHome(open = true) {
     $("hubToast").hidden = true;
     hub.classList.remove("incoming");
     renderInbox();
-    document.title = "Workspace · Micromanager";
+    document.title = workspaceTitle();
     hubChat.scrollTop = hubChat.scrollHeight;
     if (returnToInbox) {
       hub.classList.add("incoming");
@@ -2218,7 +2233,7 @@ function renderInbox() {
     action(box, "Open DAG", (b) => inspectInbox(s, null, b));
   }
   if (!next.children.length)
-    packet(next, "No tasks", "Send a request to start.");
+    packet(next, ui("No tasks", "タスクはありません"), ui("Send a request to start.", "Home に依頼すると、ここにタスクが表示されます。"));
   // Preserve focus and click targets while unrelated workers update.
   const rows = new Map(Array.from(el.children, (b) => [b.dataset.key, b]));
   const ordered = Array.from(next.children, (box) => {
@@ -2250,8 +2265,12 @@ function renderInbox() {
       activityCounts(answers, stopping);
   if ($("inboxStats").textContent !== summary)
     $("inboxStats").textContent = summary;
-  $("hubStats").textContent =
-    snapshot.projects.length + " projects · " + listed.length + " tasks";
+  const projects = snapshot.projects.length;
+  $("hubStats").textContent = ui(
+    projects + (projects === 1 ? " project · " : " projects · ") +
+      listed.length + (listed.length === 1 ? " task" : " tasks"),
+    "案件 " + projects + "件 · タスク " + listed.length + "件",
+  );
   $("allCount").textContent = count || "";
   $("toggleInbox").innerHTML = icon("bell-dot") + " " + count;
   const toast = $("hubToast");
@@ -2515,12 +2534,12 @@ function draftStatus() {
     saving: ja ? "保存中…" : "Saving…",
     saved: ja ? "保存済み" : "Saved",
   }[state];
-  $("drafts").title = error || "Manage workspace drafts";
+  $("drafts").title = error || ui("Manage workspace drafts", "下書きを管理");
   if ($("focusDraft"))
     $("focusDraft").textContent =
       state === "off"
-        ? "Active runs only"
-        : "Drafts · " + $("draftState").textContent;
+        ? ui("Active runs only", "実行中のみ")
+        : ui("Drafts · ", "下書き · ") + $("draftState").textContent;
   $("home").classList.toggle("danger", !!error);
 }
 $("lang").addEventListener("change", draftStatus);
@@ -2531,7 +2550,7 @@ async function loadDrafts() {
     retentionVersion = data.retentionVersion;
     for (const d of data.items) drafts.set(d.key, d);
   } catch (e) {
-    draftError = "Drafts unavailable. Reopen Studio. " + e.message;
+    draftError = ui("Drafts unavailable. Reopen Studio. ", "下書きを読み込めません。Studio を開き直してください。") + e.message;
   }
   draftStatus();
 }
@@ -3134,9 +3153,9 @@ function renderDrafts() {
     const [kind, id] = key.split("/");
     const plan = kind === "plan";
     const label = plan
-      ? "Plan"
+      ? ui("Plan", "計画")
       : kind === "home"
-        ? "Home · " + (id || "All projects")
+        ? "Home · " + (id || ui("All projects", "すべての案件"))
         : key.slice(5).replaceAll("/", " · ");
     const row = packet(list, label, new Date(d.at).toLocaleString());
     if (value)
@@ -3168,7 +3187,7 @@ function renderDrafts() {
             {
               ...value,
               message:
-                "Restored plan · review current targets, models and checks before starting.",
+                ui("Restored plan · review current targets, models and checks before starting.", "計画を復元しました。開始前に現在の対象、モデル、チェック項目を確認してください。"),
             },
             true,
             id,
@@ -3198,7 +3217,7 @@ function renderDrafts() {
     });
   }
   if (!list.childNodes.length)
-    element(list, "p", "No saved drafts yet.", "muted");
+    element(list, "p", ui("No saved drafts yet.", "保存済みの下書きはありません。"), "muted");
 }
 let draftVisit = 0;
 $("drafts").onclick = async () => {
@@ -4535,9 +4554,10 @@ Object.assign(words, {
   "Review plan": "復元した計画を確認",
 });
 document.body.classList.add("home");
+document.title = workspaceTitle();
 localize(hubMessage(
-  "What should we work on? Mention projects by name or ask to create one. Turn off automatic start to review a new DAG first.",
-).querySelector("p"), "どの案件で何をしますか？ 案件名を指定するか、新規作成を依頼できます。開始前に計画を確認するには「新規DAGを自動承認して開始」をオフにしてください。モデルの呼び出しには料金がかかる場合があります。");
+  "What should we work on? Name a project or ask to create one. Turn off automatic start to review the DAG first. Model usage may incur charges.",
+).querySelector("p"), "どの案件で何をしますか？ 案件名を指定するか、新規作成を依頼できます。開始前に計画を確認するには自動開始をオフにしてください。モデルの利用には料金がかかる場合があります。");
 const draftReady = Promise.all([loadDrafts(), syncLaunchPreferences()]);
 hubInput.readOnly = true;
 async function poll() {

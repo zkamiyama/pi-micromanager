@@ -6,7 +6,7 @@ export function demoHost() {
     id = "billing";
   const def = {
     id,
-    title: "請求書の印刷レイアウトを改善",
+    title: "Improve invoice printing",
     maxQcRounds: 3,
     maxParallelByRole: {
       planner: 1,
@@ -15,18 +15,18 @@ export function demoHost() {
       reviewer: 2,
     },
     tasks: [
-      ["schema", "請求先のデータを整形"],
-      ["api", "住所の折り返しを実装"],
-      ["ui", "印刷プレビューを調整"],
-      ["tests", "長い住所の回帰テスト"],
+      ["schema", "Format billing details"],
+      ["api", "Wrap long addresses"],
+      ["ui", "Adjust print preview"],
+      ["tests", "Test long addresses"],
     ].map(([id, title], i) => ({
       id,
       title,
       description: [
-        "郵便番号・住所・建物名を共通の形式にします。",
-        "3行以上の住所も印刷範囲に収めます。",
-        "A4縦でプレビューと印刷の余白を揃えます。",
-        "実装とプレビューの両方がQCに合格すると開始できます。",
+        "Use a consistent format for postal codes, addresses and building names.",
+        "Keep addresses of three lines or more inside the print area.",
+        "Match the preview and print margins on portrait A4 pages.",
+        "Wait for address wrapping and print preview to pass QC.",
       ][i],
       kind: "implementation",
       role: "implementer",
@@ -95,7 +95,7 @@ export function demoHost() {
             events: db.get(...scope, i.workflowId).events,
           };
         default:
-          throw Error("デモでは外部操作を実行できません");
+          throw Error("External actions are disabled in the demo.");
       }
     },
   };

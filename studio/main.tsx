@@ -1,11 +1,9 @@
+import { exampleText } from "../roam/demo-text";
+import { setLanguage, ui, useCopy } from "./language";
 import { commandOutcome, renderMessage, styles as messageStyles } from "@pi-micromanager/renderer";
 import React, { useState, useEffect, useMemo } from "react";
 import { createRoot } from "react-dom/client";
-import {
-  QueryClient,
-  QueryClientProvider,
-  useQuery,
-} from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { create } from "zustand";
 import { ReactFlow, Background, Controls, Position } from "@xyflow/react";
 import { DockviewReact } from "dockview-react";
@@ -32,11 +30,7 @@ import {
   FolderGit2,
   X,
 } from "lucide-react";
-import type {
-  WorkflowAction,
-  TaskState,
-  WorkflowInstance,
-} from "../src/core/workflow";
+import type { WorkflowAction, TaskState, WorkflowInstance } from "../src/core/workflow";
 import { createHash } from "./hash";
 import { canCloseFailedAlternative, diagnosisDecisionReady } from "../src/core/diagnosis";
 import { canStartRole, contestFor } from "../src/core/future-plan";
@@ -45,19 +39,29 @@ import type { WorkflowJournal } from "../src/automation/journal";
 import type { AgentBinding } from "../src/runtime/registry";
 import type { ApprovalRequest } from "../src/automation/permissions";
 import type { PublishedOperation } from "../src/automation/publication-service";
-import {
-  available,
-  canDecide,
-  editTest,
-  permissionSummary,
-} from "../src/core/ui-admission";
+import { available, canDecide, editTest, permissionSummary } from "../src/core/ui-admission";
 import "@xyflow/react/dist/style.css";
 import "dockview-react/dist/styles/dockview.css";
 import "./style.css";
 import {
-  commit, editRecord, planSlot, quickSlot, readQuick, recover, retire, saveInstruction, slot,
-  useDraft, useRecord, useRecovery, useUnassigned,
-  type Creation, type InstructionAttempt, type PlanAttempt, type QuickAttempt, type SettingsDraft,
+  commit,
+  editRecord,
+  planSlot,
+  quickSlot,
+  readQuick,
+  recover,
+  retire,
+  saveInstruction,
+  slot,
+  useDraft,
+  useRecord,
+  useRecovery,
+  useUnassigned,
+  type Creation,
+  type InstructionAttempt,
+  type PlanAttempt,
+  type QuickAttempt,
+  type SettingsDraft,
 } from "./recovery";
 
 type Run = AgentBinding & { connected: boolean };
@@ -83,9 +87,7 @@ type Snapshot = {
   journal?: WorkflowJournal;
 };
 const preview = import.meta.env.MODE === "preview";
-const token = preview
-  ? ""
-  : location.hash.slice(1) || sessionStorage.getItem("key") || "";
+const token = preview ? "" : location.hash.slice(1) || sessionStorage.getItem("key") || "";
 if (!preview && location.hash) {
   sessionStorage.setItem("key", token);
   history.replaceState(null, "", "/");
@@ -98,8 +100,7 @@ const uuid = () => crypto.randomUUID();
 // Use a normal POST for overflow instead of losing a newer autosave.
 let keepaliveBytes = 0;
 async function api(op: string, input: unknown) {
-  if (import.meta.env.MODE === "preview")
-    return (await import("./offline")).offline(op, input);
+  if (import.meta.env.MODE === "preview") return (await import("./offline")).offline(op, input);
   const body = JSON.stringify(input);
   const bytes = op === "recovery.write" ? new TextEncoder().encode(body).length : 0;
   const keepalive = bytes > 0 && keepaliveBytes + bytes <= 60000;
@@ -115,22 +116,31 @@ async function api(op: string, input: unknown) {
       body,
     });
     if (r.status === 403)
-      throw Error("接続期限が切れました。起動時のURLを開き直してください。");
+      throw Error(
+        ui(
+          "Your session expired. Reopen the URL printed when Studio started.",
+          "接続期限が切れました。起動時のURLを開き直してください。",
+        ),
+      );
     const result = await r.json();
-    if (!r.ok) throw Error(result.error || "操作できませんでした");
+    if (!r.ok) throw Error(result.error || ui("The action failed.", "操作できませんでした"));
     return result;
   } finally {
     if (keepalive) keepaliveBytes -= bytes;
   }
 }
 function matchesAttempt(receipt: QuickGoal | undefined, request: QuickAttempt) {
-  return receipt?.requestId === request.requestId &&
+  return (
+    receipt?.requestId === request.requestId &&
     receipt.goal === request.goal.trim() &&
-    (!receipt.profile || request.expectedProfileVersion ===
-      createHash("sha256").update(JSON.stringify(receipt.profile)).digest()) &&
-    typeof receipt.workflowId === "string" && !!receipt.workflowId &&
+    (!receipt.profile ||
+      request.expectedProfileVersion ===
+        createHash("sha256").update(JSON.stringify(receipt.profile)).digest()) &&
+    typeof receipt.workflowId === "string" &&
+    !!receipt.workflowId &&
     (["reserved", "planning", "starting", "running", "paused"].includes(receipt.phase) ||
-      available(receipt.phase));
+      available(receipt.phase))
+  );
 }
 const useUI = create(() => ({
   visit: 0,
@@ -138,16 +148,21 @@ const useUI = create(() => ({
   page: "Orchestra",
   task: "",
   selection: preview ? "" : sessionStorage.getItem("workflow") || "",
-  notice: "",
+  notice: "" as string | ((translate: typeof ui) => string),
   busy: false,
   online: false,
   expanded: false,
 }));
 const set = useUI.setState;
 function TextLimit({ value, limit }: { value: string; limit: number }) {
+  const ui = useCopy();
   return value.length > limit ? (
     <p role="alert">
-      入力内容はすべて残っています。{limit.toLocaleString("ja-JP")}文字以内にしてください（現在{value.length}文字）。
+      {ui("Your input is intact. Limit it to ", "入力内容はすべて残っています。")}
+      {limit.toLocaleString(ui("en-US", "ja-JP"))}
+      {ui(" characters (currently ", "文字以内にしてください（現在")}
+      {value.length}
+      {ui(").", "文字）。")}
     </p>
   ) : null;
 }
@@ -164,42 +179,42 @@ function invalidate() {
   return cache.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "recovery" });
 }
 const tabs = [
-  ["Orchestra", AudioLines],
-  ["Workflow", GitFork],
-  ["Review", ShieldCheck],
-  ["Journal", NotebookText],
+  ["Orchestra", "作業", AudioLines],
+  ["Workflow", "DAG", GitFork],
+  ["Review", "レビュー", ShieldCheck],
+  ["Journal", "履歴", NotebookText],
 ] as const;
 const status = {
-  running: "実行中",
-  held: "保留中",
-  ready: "開始可能",
-  awaiting_qc: "QC 待ち",
-  passed: "QC 合格",
-  integrated: "統合済み",
-  done: "完了",
-  needs_human: "判断待ち",
-  blocked: "依存待ち",
-};
-const done = (t: TaskState) =>
-  ["done", "integrated", "passed"].includes(t.status);
+  running: ["Running", "実行中"],
+  held: ["On hold", "保留中"],
+  ready: ["Ready", "開始可能"],
+  awaiting_qc: ["Awaiting QC", "QC 待ち"],
+  passed: ["QC passed", "QC 合格"],
+  integrated: ["Integrated", "統合済み"],
+  done: ["Complete", "完了"],
+  needs_human: ["Needs attention", "判断待ち"],
+  blocked: ["Waiting", "依存待ち"],
+} satisfies Record<TaskState["status"], [string, string]>;
+const done = (t: TaskState) => ["done", "integrated", "passed"].includes(t.status);
 const roles = {
-  planner: "計画",
-  implementer: "実装",
-  reviewer: "品質確認",
-  architect: "設計",
-  qc: "品質確認",
-};
-const stamp = (t: string | number) =>
-  new Date(t).toLocaleTimeString("ja-JP", {
+  planner: ["Planner", "計画"],
+  implementer: ["Implementer", "実装"],
+  reviewer: ["Reviewer", "品質確認"],
+  architect: ["Architect", "設計"],
+  qc: ["QC", "品質確認"],
+} satisfies Record<string, [string, string]>;
+const stamp = (t: string | number, locale: string) =>
+  new Date(t).toLocaleTimeString(locale, {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
   });
 function Badge({ t }: { t: TaskState }) {
+  const ui = useCopy();
   return (
     <span className={"badge " + t.status}>
       {done(t) ? <Check size={13} /> : <i />}
-      {status[t.status]}
+      {ui(...status[t.status])}
     </span>
   );
 }
@@ -219,6 +234,7 @@ const useStudio = () =>
     inspect: (id: string) => void;
   };
 function App() {
+  const ui = useCopy();
   const { page, task, selection, notice, busy, online, expanded, blank } = useUI();
   const unassignedDraft = useUnassigned();
   const recovery = useRecovery();
@@ -262,34 +278,69 @@ function App() {
   }, []);
   // An idle page follows the first arriving workflow. Pin only an editor
   // the owner actually opened or changed, or an explicit unassigned selection.
-  const s = blank && q.data
-    ? { ...q.data, workflow: undefined, auto: undefined, permissions: undefined, runs: [], journal: undefined }
-    : q.data,
+  const snapshot = useMemo(() => {
+    const data = q.data;
+    const workflow = data?.workflow;
+    if (!data?.demo || workflow?.definition.id !== "billing" || ui("en", "ja") !== "ja")
+      return data;
+    const tasks = Object.fromEntries(
+      Object.entries(workflow.tasks).map(([id, t]) => [
+        id,
+        {
+          ...t,
+          spec: {
+            ...t.spec,
+            title: exampleText(t.spec.title),
+            description: t.spec.description && exampleText(t.spec.description),
+          },
+        },
+      ]),
+    );
+    return {
+      ...data,
+      workflow: {
+        ...workflow,
+        tasks,
+        definition: {
+          ...workflow.definition,
+          title: exampleText(workflow.definition.title),
+        },
+      },
+    };
+  }, [q.data, ui]);
+  const s =
+      blank && snapshot
+        ? {
+            ...snapshot,
+            workflow: undefined,
+            auto: undefined,
+            permissions: undefined,
+            runs: [],
+            journal: undefined,
+          }
+        : snapshot,
     w = s?.workflow,
     workflowId = w?.definition.id;
   useEffect(() => {
     if (preview || blank || !s) return;
     if (!workflowId) {
-      if (unassignedDraft || page === "設定" || page === "新規作成") set({ blank: true });
+      if (unassignedDraft || page === "settings" || page === "new") set({ blank: true });
     } else if (!selection) {
       sessionStorage.setItem("workflow", workflowId);
       set({ selection: workflowId });
     }
   }, [workflowId, selection, blank, s, unassignedDraft, page]);
-  const current =
-    s?.quick.goals.find((g) => !available(g.phase)) || s?.quick.goals[0];
+  const current = s?.quick.goals.find((g) => !available(g.phase)) || s?.quick.goals[0];
   if (!s)
     return (
       <div className="waiting">
-        {q.error?.message || "ワークフローを読み込んでいます…"}{" "}
-        {q.error && <button onClick={() => q.refetch()}>再接続</button>}
+        {q.error?.message || ui("Loading workflows…", "ワークフローを読み込んでいます…")}{" "}
+        {q.error && <button onClick={() => q.refetch()}>{ui("Reconnect", "再接続")}</button>}
       </div>
     );
   const tasks = Object.values(w?.tasks || {});
   const needs = tasks.filter((t) => ["held", "needs_human"].includes(t.status));
-  const approvals =
-    s.permissions?.approvals.filter((a) => canDecide(workflowId || "", a)) ||
-    [];
+  const approvals = s.permissions?.approvals.filter((a) => canDecide(workflowId || "", a)) || [];
   const count = needs.length + approvals.length;
   const t =
     (w && Object.hasOwn(w.tasks, task) ? w.tasks[task] : undefined) ||
@@ -302,24 +353,33 @@ function App() {
     const { visit } = useUI.getState();
     const from = document.activeElement;
     requestAnimationFrame(() => {
-      if (useUI.getState().visit !== visit ||
-          (document.activeElement !== from && document.activeElement !== document.body)) return;
+      if (
+        useUI.getState().visit !== visit ||
+        (document.activeElement !== from && document.activeElement !== document.body)
+      )
+        return;
       const panel = document.querySelector<HTMLElement>(".inspector");
       panel?.focus({ preventScroll: true });
       panel?.scrollIntoView({ block: innerWidth <= 760 ? "start" : "nearest" });
     });
   };
-  async function send(op: string, input: any, after?: (result: any) => void,
-                      before?: () => Promise<void>) {
-    if (
-      useUI.getState().busy ||
-      q.error ||
-      selection !== useUI.getState().selection
-    )
-      return false;
-    set({ busy: true, notice: op === "agents.command"
-      ? input.runId + (input.action === "abort" ? " · 中断を依頼しています…" : " · 指示を送信しています…")
-      : "" });
+  async function send(
+    op: string,
+    input: any,
+    after?: (result: any) => void,
+    before?: () => Promise<void>,
+  ) {
+    if (useUI.getState().busy || q.error || selection !== useUI.getState().selection) return false;
+    set({
+      busy: true,
+      notice: (ui) =>
+        op === "agents.command"
+          ? input.runId +
+            (input.action === "abort"
+              ? ui(" · Requesting stop…", " · 中断を依頼しています…")
+              : ui(" · Sending instruction…", " · 指示を送信しています…"))
+          : "",
+    });
     try {
       await before?.();
       const result = await api(op, input);
@@ -327,30 +387,52 @@ function App() {
         const outcome = commandOutcome(input.requestId, result);
         if (outcome !== "accepted") {
           set({
-            notice: input.runId + " · " + (outcome === "failed"
-              ? "操作に失敗しました。" + (result.message || "")
-              : "受付を確認できませんでした。再送する前に実行状況を確認してください。"),
+            notice: (ui) =>
+              input.runId +
+              " · " +
+              (outcome === "failed"
+                ? ui("The action failed. ", "操作に失敗しました。") + (result.message || "")
+                : ui(
+                    "Delivery is unconfirmed. Check the run before retrying.",
+                    "受付を確認できませんでした。再送する前に実行状況を確認してください。",
+                  )),
           });
           return false;
         }
       }
       set({
-        notice: op === "agents.command"
-          ? input.runId + (input.action === "abort" ? " · 中断依頼を受け付けました（ok）" : " · 指示を受け付けました（ok）")
-          : result.status ? String(result.status) : "操作を記録しました",
+        notice: (ui) =>
+          op === "agents.command"
+            ? input.runId +
+              (input.action === "abort"
+                ? ui(" · Stop requested", " · 中断依頼を受け付けました（ok）")
+                : ui(" · Instruction received", " · 指示を受け付けました（ok）"))
+            : result.status
+              ? String(result.status)
+              : ui("Action recorded", "操作を記録しました"),
       });
       await after?.(result);
       return true;
     } catch (e) {
       const message = String(e);
       set({
-        notice: message.includes("Settings changed.")
-          ? "別の操作で設定が変わったため、保存しませんでした。最新の設定を確認してください。"
-          : message.includes("Project settings changed")
-            ? "設定が変更されたため開始しませんでした。公開先、権限、自動マージなどの最新の設定を確認してから、もう一度開始してください。"
-            : /generation changed|Workflow changed/.test(message)
-              ? "作業の状態が変更されたため操作しませんでした。現在の状態を確認してください。"
-              : "操作結果を確認してください　" + message,
+        notice: (ui) =>
+          message.includes("Settings changed.")
+            ? ui(
+                "Settings changed elsewhere. Review the latest version before saving.",
+                "別の操作で設定が変わったため、保存しませんでした。最新の設定を確認してください。",
+              )
+            : message.includes("Project settings changed")
+              ? ui(
+                  "Settings changed. Review the destination, permissions and auto-merge setting before starting again.",
+                  "設定が変更されたため開始しませんでした。公開先、権限、自動マージなどの最新の設定を確認してから、もう一度開始してください。",
+                )
+              : /generation changed|Workflow changed/.test(message)
+                ? ui(
+                    "The workflow changed. Review its current state before trying again.",
+                    "作業の状態が変更されたため操作しませんでした。現在の状態を確認してください。",
+                  )
+                : ui("Check the result. ", "操作結果を確認してください　") + message,
       });
       return false;
     } finally {
@@ -377,17 +459,17 @@ function App() {
           micromanager
         </div>
         <nav>
-          {tabs.map(([name, Icon]) => (
+          {tabs.map(([name, label, Icon]) => (
             <button
               key={name}
-              aria-label={name}
+              aria-label={ui(name, label)}
               disabled={!w}
               aria-current={w && page === name ? "page" : undefined}
               className={w && page === name ? "selected" : ""}
               onClick={() => navigate(name)}
             >
               <Icon size={17} />
-              {name}
+              {ui(name, label)}
               {name === "Review" && count > 0 && <em>{count}</em>}
             </button>
           ))}
@@ -396,19 +478,34 @@ function App() {
           <small className={"link " + (q.error ? "bad" : "")}>
             <i />
             {preview
-              ? "オフライン"
+              ? ui("Offline", "オフライン")
               : q.error
-                ? "未同期"
+                ? ui("Out of sync", "未同期")
                 : online
-                  ? "接続中"
-                  : "定期更新"}
+                  ? ui("Connected", "接続中")
+                  : ui("Polling", "定期更新")}
           </small>
-          <button title="更新" onClick={() => invalidate()}>
+          <select
+            id="lang"
+            aria-label={ui("Interface language", "表示言語")}
+            value={ui("en", "ja")}
+            onChange={(event) => setLanguage(event.target.value)}
+          >
+            <option value="en" lang="en">
+              EN
+            </option>
+            <option value="ja" lang="ja">
+              JA
+            </option>
+          </select>
+          <button title={ui("Refresh", "更新")} onClick={() => invalidate()}>
             <RefreshCw size={16} />
           </button>
-          <button title="設定" onClick={() => navigate("設定")}>
+          <button title={ui("Settings", "設定")} onClick={() => navigate("settings")}>
             <Settings2 size={18} />
-            {!s.demo && (profileDraft || autoDraft) && <small>設定の下書き</small>}
+            {!s.demo && (profileDraft || autoDraft) && (
+              <small>{ui("Unsaved settings", "設定の下書き")}</small>
+            )}
           </button>
         </div>
       </header>
@@ -418,13 +515,17 @@ function App() {
           {s.project}
           <ChevronRight size={14} />
           <select
-            aria-label="ワークフロー"
+            aria-label={ui("Select workflow", "ワークフロー")}
             disabled={busy}
             value={workflowId || ""}
             onChange={(e) => select(e.target.value)}
           >
             {(!w || unassignedDraft) && (
-              <option value="">{unassignedDraft ? "未選択（下書きあり）" : "未選択"}</option>
+              <option value="">
+                {unassignedDraft
+                  ? ui("None (draft)", "未選択（下書きあり）")
+                  : ui("None", "未選択")}
+              </option>
             )}
             {s.workflows.map((x) => (
               <option key={x.id} value={x.id}>
@@ -433,27 +534,36 @@ function App() {
             ))}
           </select>
           <span className="mode">
-            {s.demo ? "デモ · 外部操作なし" : "LOCAL · Durable"}
+            {s.demo
+              ? ui("Demo · Simulation only", "デモ · 外部操作なし")
+              : ui("Local · Saved on disk", "ローカル保存")}
           </span>
-          <button className="right" onClick={() => navigate("新規作成")}>
+          <button className="right" onClick={() => navigate("new")}>
             <Plus size={16} />
-            新規作成
+            {ui("New", "新規作成")}
           </button>
         </div>
         {!s.demo && recovery.state === "failed" && (
-          <aside role="alert">下書きを保存できません。{recovery.reason}</aside>
+          <aside role="alert">
+            {ui("Could not save the draft. ", "下書きを保存できません。")}
+            {recovery.reason}
+          </aside>
         )}
         {q.error && (
           <aside role="alert">
-            最新の状態を取得できません。操作を停止しました。{q.error.message}
+            {ui(
+              "Updates failed. Actions are disabled. ",
+              "最新の状態を取得できません。操作を停止しました。",
+            )}
+            {q.error.message}
           </aside>
         )}
         {notice && (
           <aside role="status">
-            {notice}
+            {typeof notice === "function" ? notice(ui) : notice}
             <button
               className="right"
-              title="閉じる"
+              title={ui("Close", "閉じる")}
               onClick={() => set({ notice: "" })}
             >
               <X size={16} />
@@ -461,34 +571,36 @@ function App() {
           </aside>
         )}
         <fieldset disabled={locked} key={workflowId || "empty"}>
-          {outstanding && (page === "設定" || (w && page !== "新規作成")) && (
+          {outstanding && (page === "settings" || (w && page !== "new")) && (
             <aside>
-              前回の目標の受付状況を確認できます。{outstanding.goal}
-              <button onClick={() => select(outstanding.origin ?? "", "新規作成")}>元の依頼に戻る</button>
+              {ui(
+                "Check the status of your previous goal. ",
+                "前回の目標の受付状況を確認できます。",
+              )}
+              {outstanding.goal}
+              <button onClick={() => select(outstanding.origin ?? "", "new")}>
+                {ui("Return to request", "元の依頼に戻る")}
+              </button>
             </aside>
           )}
           {current && (
             <aside>
               {current.phase} · {current.goal}　{current.message}
               {["reserved", "planning", "starting"].includes(current.phase) && (
-                <button
-                  onClick={() =>
-                    send("auto.quick.cancel", { requestId: current.requestId })
-                  }
-                >
-                  計画を取消
+                <button onClick={() => send("auto.quick.cancel", { requestId: current.requestId })}>
+                  {ui("Cancel plan", "計画を取消")}
                 </button>
               )}
               {current.workflowId !== workflowId &&
                 s.workflows.some((x) => x.id === current.workflowId) && (
                   <button onClick={() => select(current.workflowId)}>
-                    対象を開く
+                    {ui("Open workflow", "対象を開く")}
                   </button>
                 )}
             </aside>
           )}
-          {page === "設定" || page === "新規作成" || !w ? (
-            <Setup settings={page === "設定"} />
+          {page === "settings" || page === "new" || !w ? (
+            <Setup settings={page === "settings"} />
           ) : (
             <>
               <div className="heading">
@@ -497,78 +609,90 @@ function App() {
                   <p>
                     {s.auto?.status ||
                       (s.demo
-                        ? "操作を試せます。モデルや GitHub には接続しません。"
-                        : "自動実行は未設定です。設定から実行条件を登録してください。")}
+                        ? ui(
+                            "Try the controls here. The demo never contacts a model or GitHub.",
+                            "操作を試せます。モデルや GitHub には接続しません。",
+                          )
+                        : ui(
+                            "Open Settings to configure automatic execution.",
+                            "自動実行は未設定です。設定から実行条件を登録してください。",
+                          ))}
                   </p>
                 </div>
                 {s.auto && !s.auto.enabled && s.permissions?.declinedStep ? (
                   <p role="status">
-                    {s.permissions.declinedStep} の実装を拒否したため、この計画は再開できません。
-                    進行中の作業が終了したら、「新規作成」から別の作業を開始できます。
-                  </p>
-                ) : s.auto && (
-                  <button
-                    className="primary"
-                    onClick={() => {
-                      if (
-                        s.auto?.enabled ||
-                        confirm(
-                          [
-                            workflowId,
-                            "自動実行を開始しますか？",
-                            s.auto?.config.publication
-                              ? JSON.stringify(s.auto.config.publication)
-                              : "公開先なし",
-                            permissionSummary(w.definition.permissions),
-                            s.auto?.config.finalization?.autoMerge
-                              ? "自動マージ有効"
-                              : "自動マージ無効",
-                          ].join("\n"),
-                        )
-                      )
-                        send(s.auto?.enabled ? "auto.pause" : "auto.start", {
-                          workflowId,
-                          expectedGeneration: s.auto!.generation,
-                          ...(!s.auto?.enabled
-                            ? { expectedRevision: w.revision }
-                            : {}),
-                        });
-                    }}
-                  >
-                    {s.auto.enabled ? (
-                      <>
-                        <Pause size={15} />
-                        新規着手を停止
-                      </>
-                    ) : (
-                      <>
-                        <Play size={15} />
-                        自動実行を開始・再開
-                      </>
+                    {s.permissions.declinedStep}
+                    {ui(
+                      " was declined. This plan cannot resume. Once running tasks finish, choose New to start another task.",
+                      "の実装を拒否したため、この計画は再開できません。 進行中の作業が終了したら、「新規作成」から別の作業を開始できます。",
                     )}
-                  </button>
+                  </p>
+                ) : (
+                  s.auto && (
+                    <button
+                      className="primary"
+                      onClick={() => {
+                        if (
+                          s.auto?.enabled ||
+                          confirm(
+                            [
+                              workflowId,
+                              ui("Start automatic execution?", "自動実行を開始しますか？"),
+                              s.auto?.config.publication
+                                ? JSON.stringify(s.auto.config.publication)
+                                : ui("No publishing destination", "公開先なし"),
+                              permissionSummary(w.definition.permissions),
+                              s.auto?.config.finalization?.autoMerge
+                                ? ui("Auto-merge on", "自動マージ有効")
+                                : ui("Auto-merge off", "自動マージ無効"),
+                            ].join("\n"),
+                          )
+                        )
+                          send(s.auto?.enabled ? "auto.pause" : "auto.start", {
+                            workflowId,
+                            expectedGeneration: s.auto!.generation,
+                            ...(!s.auto?.enabled ? { expectedRevision: w.revision } : {}),
+                          });
+                      }}
+                    >
+                      {s.auto.enabled ? (
+                        <>
+                          <Pause size={15} />
+                          {ui("Pause new work", "新規着手を停止")}
+                        </>
+                      ) : (
+                        <>
+                          <Play size={15} />
+                          {ui("Start or resume", "自動実行を開始・再開")}
+                        </>
+                      )}
+                    </button>
+                  )
                 )}
               </div>
               {count > 0 && (
                 <aside className="attention">
                   <ShieldCheck size={18} />
-                  判断が必要な項目　{count} 件
+                  {ui("Needs attention · ", "判断が必要な項目 ")}
+                  {count}
+                  {ui("", "件")}
                   <button
                     className="right"
                     onClick={() =>
-                      approvals.length
-                        ? navigate("Review")
-                        : inspect(needs[0].spec.id)
+                      approvals.length ? navigate("Review") : inspect(needs[0].spec.id)
                     }
                   >
-                    {approvals.length ? "承認依頼を確認" : "保留中の作業を見る"}{" "}
+                    {approvals.length
+                      ? ui("Review requests", "承認依頼を確認")
+                      : ui("Review holds", "保留中の作業を見る")}{" "}
                     →
                   </button>
                 </aside>
               )}
               <div className="progress">
                 <strong>
-                  進捗　{finished} / {tasks.length}
+                  {ui("Progress ", "進捗 ")}
+                  {finished} / {tasks.length}
                 </strong>
                 <div className="track">
                   {tasks.map((item) => (
@@ -577,10 +701,14 @@ function App() {
                 </div>
                 <span>
                   {tasks.filter((x) => x.status === "running").length}{" "}
-                  実行中　·　
-                  {tasks.filter((x) => x.status === "blocked").length} 依存待ち
+                  {ui("running · ", "実行中 · ")}
+                  {tasks.filter((x) => x.status === "blocked").length}
+                  {ui(" waiting", " 依存待ち")}
                 </span>
-                <small>更新 {stamp(q.dataUpdatedAt)}</small>
+                <small>
+                  {ui("Updated ", "更新 ")}
+                  {stamp(q.dataUpdatedAt, ui("en-US", "ja-JP"))}
+                </small>
               </div>
               {page === "Orchestra" && (
                 <div className={"board " + (expanded ? "expanded" : "")}>
@@ -601,6 +729,7 @@ function App() {
   );
 }
 function TaskCard({ item }: { item: TaskState }) {
+  const ui = useCopy();
   const { s, w, t, inspect } = useStudio();
   const run = s.runs?.find((r) => r.taskId === item.spec.id);
   const deps = item.spec.dependsOn.map((d) => w.tasks[d.taskId].spec.title);
@@ -620,7 +749,7 @@ function TaskCard({ item }: { item: TaskState }) {
           )}
         </span>
         <small>
-          {roles[item.spec.role]}　/　{item.spec.id}
+          {ui(...roles[item.spec.role])} / {item.spec.id}
         </small>
         <Badge t={item} />
       </div>
@@ -629,15 +758,18 @@ function TaskCard({ item }: { item: TaskState }) {
         {run?.latestText ||
           item.spec.description ||
           (item.status === "blocked"
-            ? "待機中　" + deps.join("、")
+            ? ui("Waiting for ", "待機中　") + deps.join(ui(", ", "、"))
             : done(item)
-              ? "品質確認を通過しました。"
+              ? ui("Quality checks passed.", "品質確認を通過しました。")
               : item.status === "running"
-                ? "担当が作業中です。"
-                : "依存条件を満たしています。")}
+                ? ui("Work in progress.", "担当が作業中です。")
+                : ui("All dependencies are satisfied.", "依存条件を満たしています。"))}
       </p>
       <footer>
-        <span>試行 {item.attempts}</span>
+        <span>
+          {ui("Attempts ", "試行 ")}
+          {item.attempts}
+        </span>
         <span>
           QC {item.qcRounds} / {item.qcBudget ?? w.definition.maxQcRounds}
         </span>
@@ -650,7 +782,7 @@ const panels = {
   run: ({ params }: { params: { id: string } }) => {
     const { s } = useStudio();
     const r = s.runs?.find((x) => x.runId === params.id);
-    return r ? <RunView run={r} /> : <p>実行終了</p>;
+    return r ? <RunView run={r} /> : <p>{ui("Run ended", "実行終了")}</p>;
   },
 };
 function runState(run: Run) {
@@ -660,6 +792,7 @@ function runState(run: Run) {
 }
 
 function Desk({ tasks }: { tasks: TaskState[] }) {
+  const ui = useCopy();
   const { s } = useStudio();
   const [filter, filterBy] = useState(""),
     [only, setOnly] = useState(false);
@@ -670,44 +803,53 @@ function Desk({ tasks }: { tasks: TaskState[] }) {
   const visible = tasks.filter(
     (x) =>
       (!only || !done(x)) &&
-      (x.spec.id + " " + x.spec.title)
-        .toLowerCase()
-        .includes(filter.toLowerCase()),
+      (x.spec.id + " " + x.spec.title).toLowerCase().includes(filter.toLowerCase()),
   );
   return (
     <>
       <div className="line toolbar">
         <h2>
-          タスク <small>{visible.length}</small>
+          {ui("Tasks ", "タスク ")}
+          <small>{visible.length}</small>
         </h2>
         <input
-          aria-label="タスクを検索"
-          placeholder="タスクを検索"
+          aria-label={ui("Search tasks", "タスクを検索")}
+          placeholder={ui("Search tasks", "タスクを検索")}
           value={filter}
           onChange={(e) => filterBy(e.target.value)}
         />
-        <button
-          className={only ? "active" : ""}
-          aria-pressed={only}
-          onClick={() => setOnly(!only)}
-        >
-          未完了のみ
+        <button className={only ? "active" : ""} aria-pressed={only} onClick={() => setOnly(!only)}>
+          {ui("Unfinished only", "未完了のみ")}
         </button>
       </div>
       <div className="cards">
         {visible.map((item) => (
           <TaskCard key={item.spec.id} item={item} />
         ))}
-        {!visible.length && <p>該当するタスクがありません。</p>}
+        {!visible.length && <p>{ui("No matching tasks.", "該当するタスクがありません。")}</p>}
       </div>
       {!!runs.length && (
         <>
           <h2>
-            実行中の担当　{live}
-            {stopping > 0 && <small>　中断処理中　{stopping}</small>}
-            {pending > 0 && <small>　準備中・要確認　{pending}</small>}
+            {ui("Active agents ", "実行中の担当 ")}
+            {live}
+            {stopping > 0 && (
+              <small>
+                {ui(" · Stopping ", " 中断処理中 ")}
+                {stopping}
+              </small>
+            )}
+            {pending > 0 && (
+              <small>
+                {ui(" · Preparing or awaiting review ", " 準備中・要確認 ")}
+                {pending}
+              </small>
+            )}
           </h2>
-          <div className="docks" key={JSON.stringify(runs.map((r) => r.runId))}>
+          <div
+            className="docks"
+            key={JSON.stringify([ui("en", "ja"), ...runs.map((r) => r.runId)])}
+          >
             <DockviewReact
               components={panels}
               onReady={({ api }) => {
@@ -716,7 +858,7 @@ function Desk({ tasks }: { tasks: TaskState[] }) {
                   api.addPanel({
                     id: r.runId,
                     component: "run",
-                    title: roles[r.seat] + " / " + r.taskId,
+                    title: ui(...roles[r.seat]) + " / " + r.taskId,
                     params: { id: r.runId },
                     ...(last
                       ? {
@@ -735,9 +877,10 @@ function Desk({ tasks }: { tasks: TaskState[] }) {
         </>
       )}
       <div className="line toolbar">
-        <h2>最近の動き</h2>
+        <h2>{ui("Recent activity", "最近の動き")}</h2>
         <button className="right" onClick={() => navigate("Journal")}>
-          すべて見る <ChevronRight size={14} />
+          {ui("View all", "すべて見る")}
+          <ChevronRight size={14} />
         </button>
       </div>
       <Timeline items={s.journal!.events.slice(-4).reverse()} />
@@ -745,6 +888,7 @@ function Desk({ tasks }: { tasks: TaskState[] }) {
   );
 }
 function RunView({ run: r }: { run: Run }) {
+  const ui = useCopy();
   const { send } = useStudio();
   const target = [r.workflowId, r.taskId, r.runId, r.sessionId];
   const pending = useRecord<InstructionAttempt>(slot("instruction", ...target));
@@ -760,13 +904,23 @@ function RunView({ run: r }: { run: Run }) {
   };
   // A Durable request ID identifies one input even when its reply is lost.
   // Bind it to the exact text and timing, separately for each run and session.
-  const textHash = useMemo(() =>
-    createHash("sha256").update(JSON.stringify(message)).digest(), [message]);
+  const textHash = useMemo(
+    () => createHash("sha256").update(JSON.stringify(message)).digest(),
+    [message],
+  );
   const retry = pending && pending.mode === mode && pending.textHash === textHash;
   const submit = () => {
-    if (pending && !retry && !confirm(
-      "前回の指示は受付済みの可能性があります。内容またはタイミングを変更したため、別の指示として送信しますか？"
-    )) return;
+    if (
+      pending &&
+      !retry &&
+      !confirm(
+        ui(
+          "The previous instruction may already have arrived. Your edits or timing make this a new instruction. Send it separately?",
+          "前回の指示は受付済みの可能性があります。内容またはタイミングを変更したため、別の指示として送信しますか？",
+        ),
+      )
+    )
+      return;
     show("");
     const attempt = retry ? pending : { requestId: uuid(), mode, textHash };
     void send(
@@ -795,35 +949,55 @@ function RunView({ run: r }: { run: Run }) {
         <style>{messageStyles}</style>
         {data.slice(0, 16).map((v: any) => (
           <div key={v.id}>
-            <b>{v.kind}</b> {v.kind === "message_completed" ? <MessageBody text={v.text} /> : v.text}
+            <b>{v.kind}</b>{" "}
+            {v.kind === "message_completed" ? <MessageBody text={v.text} /> : v.text}
           </div>
         ))}
       </div>
       {runState(r) === "stopping" && (
-        <p role="status">中断を依頼しました。終了を確認しています。</p>
+        <p role="status">
+          {ui(
+            "Stop requested. Waiting for the run to finish.",
+            "中断を依頼しました。終了を確認しています。",
+          )}
+        </p>
       )}
       {pending && !busy && (
         <p role="status">
-          前回の指示（{pending.mode === "steer" ? "今伝える" : "次のターン"}）の受付は未確認です。
-          {runState(r) !== "live" ? "実行履歴を確認してください。"
-            : retry ? "送信すると同じ受付番号で再試行します。"
-            : "内容かタイミングを変えると別の指示になります。"}
+          {ui("Previous instruction (", "前回の指示（")}
+          {pending.mode === "steer" ? ui("Send now", "今伝える") : ui("Next turn", "次のターン")}
+          {ui(") has no confirmed receipt. ", "）の受付は未確認です。")}
+          {runState(r) !== "live"
+            ? ui("Check the run history.", "実行履歴を確認してください。")
+            : retry
+              ? ui(
+                  "Sending again reuses the same request ID.",
+                  "送信すると同じ受付番号で再試行します。",
+                )
+              : ui(
+                  "Changing the text or timing sends a new instruction.",
+                  "内容かタイミングを変えると別の指示になります。",
+                )}
         </p>
       )}
       {runState(r) === "live" ? (
         <>
           <textarea
-            aria-label={r.runId + " への指示"}
-            placeholder="この実行に指示する"
+            aria-label={r.runId + ui(" instruction", " への指示")}
+            placeholder={ui("Guide this run", "この実行に指示する")}
             aria-invalid={message.length > 16000}
             value={message}
             onChange={(e) => write(e.target.value)}
           />
           <TextLimit value={message} limit={16000} />
           <div className="line">
-            <select aria-label={r.runId + " に指示を伝えるタイミング"} value={mode} onChange={(e) => change(e.target.value)}>
-              <option value="steer">今伝える</option>
-              <option value="followUp">次のターン</option>
+            <select
+              aria-label={r.runId + ui(" delivery time", " に指示を伝えるタイミング")}
+              value={mode}
+              onChange={(e) => change(e.target.value)}
+            >
+              <option value="steer">{ui("Send now", "今伝える")}</option>
+              <option value="followUp">{ui("Next turn", "次のターン")}</option>
             </select>
             <button
               className="primary"
@@ -831,25 +1005,26 @@ function RunView({ run: r }: { run: Run }) {
               onClick={submit}
             >
               <Send size={14} />
-              送信
+              {ui("Send", "送信")}
             </button>
             <button
               onClick={() =>
-                confirm(r.runId + " を中断しますか？") &&
-                send(
-                  "agents.command",
-                  { ...scope, action: "abort", requestId: uuid() },
-                  (x) => show(x.status),
+                confirm(ui(`Stop ${r.runId}?`, `${r.runId} を中断しますか？`)) &&
+                send("agents.command", { ...scope, action: "abort", requestId: uuid() }, (x) =>
+                  show(x.status),
                 )
               }
             >
-              中断
+              {ui("Stop", "中断")}
             </button>
           </div>
         </>
       ) : message ? (
         <label>
-          {retry ? "受付未確認の指示" : "未送信の指示"}（この実行には送信できません）
+          {retry
+            ? ui("Unconfirmed instruction", "受付未確認の指示")
+            : ui("Unsent instruction", "未送信の指示")}
+          {ui(" (this run no longer accepts instructions)", "（この実行には送信できません）")}
           <textarea readOnly value={message} />
         </label>
       ) : null}
@@ -861,12 +1036,16 @@ function RunView({ run: r }: { run: Run }) {
     </div>
   );
 }
-function MessageBody({text}: {text: string}) {
+function MessageBody({ text }: { text: string }) {
+  const ui = useCopy();
   const root = React.useRef<HTMLDivElement>(null);
-  useEffect(() => { root.current?.replaceChildren(renderMessage(text)); }, [text]);
+  useEffect(() => {
+    root.current?.replaceChildren(renderMessage(text, { lang: ui("en", "ja") }));
+  }, [text, ui]);
   return <div ref={root} />;
 }
 function Inspector() {
+  const ui = useCopy();
   const { s, w, t, act, inspect } = useStudio();
   const expanded = useUI((x) => x.expanded);
   const taskId = t.spec.id;
@@ -875,9 +1054,7 @@ function Inspector() {
     if (!Object.hasOwn(w.tasks, useUI.getState().task)) set({ task: taskId });
   }, [taskId, w.tasks]);
   const a = w.amendments.find(
-    (a) =>
-      a.targetTaskId === taskId &&
-      !["completed", "cancelled"].includes(a.status),
+    (a) => a.targetTaskId === taskId && !["completed", "cancelled"].includes(a.status),
   );
   const [text, write] = useDraft(["investigation", w.definition.id, taskId]);
   const exhausted = t.qcRounds >= (t.qcBudget ?? w.definition.maxQcRounds);
@@ -890,10 +1067,10 @@ function Inspector() {
     <section className="inspector" tabIndex={-1} aria-label={t.spec.title}>
       <div className="line">
         <PanelRight size={17} />
-        タスク詳細
+        {ui("Task details", "タスク詳細")}
         <button
           className="right"
-          title={expanded ? "元に戻す" : "拡大"}
+          title={expanded ? ui("Restore", "元に戻す") : ui("Expand", "拡大")}
           onClick={() => set({ expanded: !expanded })}
         >
           {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
@@ -905,33 +1082,34 @@ function Inspector() {
         {w.definition.id} / {taskId}
       </small>
       <dl>
-        <dt>担当</dt>
-        <dd>{roles[t.spec.role]}</dd>
-        <dt>実装の試行</dt>
-        <dd>{t.attempts} 回</dd>
-        <dt>品質確認</dt>
+        <dt>{ui("Role", "担当")}</dt>
+        <dd>{ui(...roles[t.spec.role])}</dd>
+        <dt>{ui("Attempts", "実装の試行")}</dt>
         <dd>
-          {t.qcRounds} / {t.qcBudget ?? w.definition.maxQcRounds} 回
+          {t.attempts}
+          {ui("", " 回")}
+        </dd>
+        <dt>{ui("Quality checks", "品質確認")}</dt>
+        <dd>
+          {t.qcRounds} / {t.qcBudget ?? w.definition.maxQcRounds}
+          {ui("", " 回")}
         </dd>
       </dl>
       {t.spec.description && <p>{t.spec.description}</p>}
       {t.spec.acceptanceCriteria?.map((x, i) => (
-        <p key={i}>・{x}</p>
+        <p key={i}>• {x}</p>
       ))}
       {t.lastQc && (
         <p>
-          直近の QC　{t.lastQc.verdict}　<code>{t.lastQc.headSha}</code>
+          {ui("Latest QC ", "直近の QC ")}
+          {t.lastQc.verdict} <code>{t.lastQc.headSha}</code>
         </p>
       )}
       {t.spec.dependsOn.length > 0 && (
         <>
-          <h4>依存先</h4>
+          <h4>{ui("Dependencies", "依存先")}</h4>
           {t.spec.dependsOn.map((d) => (
-            <button
-              key={d.taskId}
-              className="depends"
-              onClick={() => inspect(d.taskId)}
-            >
+            <button key={d.taskId} className="depends" onClick={() => inspect(d.taskId)}>
               {w.tasks[d.taskId].spec.title}
               <ChevronRight size={14} />
             </button>
@@ -940,7 +1118,7 @@ function Inspector() {
       )}
       {s.demo && (
         <>
-          <h4>シミュレーション</h4>
+          <h4>{ui("Simulation", "シミュレーション")}</h4>
           <div className="line">
             {t.status === "ready" && (
               <>
@@ -950,9 +1128,14 @@ function Inspector() {
                   onClick={() => act({ type: "start", taskId })}
                 >
                   <Play size={14} />
-                  作業を開始
+                  {ui("Start task", "作業を開始")}
                 </button>
-                {!capacity && <p>{roles[t.spec.role]}の同時実行数が上限に達しています。</p>}
+                {!capacity && (
+                  <p>
+                    {ui(...roles[t.spec.role])}
+                    {ui(" capacity reached.", "の同時実行数が上限に達しています。")}
+                  </p>
+                )}
               </>
             )}
             {t.status === "running" &&
@@ -969,11 +1152,11 @@ function Inspector() {
                     })
                   }
                 >
-                  テスト合格
+                  {ui("Pass tests", "テスト合格")}
                 </button>
               ) : (
                 <button onClick={() => act({ type: "complete", taskId })}>
-                  作業を完了
+                  {ui("Finish work", "作業を完了")}
                 </button>
               ))}
             {t.status === "awaiting_qc" &&
@@ -993,23 +1176,31 @@ function Inspector() {
                     })
                   }
                 >
-                  QC {v === "pass" ? "合格" : "不合格"}
+                  QC {v === "pass" ? ui("passed", "合格") : ui("failed", "不合格")}
                 </button>
               ))}
             {t.status === "passed" && (
               <button onClick={() => act({ type: "integrate", taskId })}>
-                統合を記録
+                {ui("Record integration", "統合を記録")}
               </button>
             )}
             {t.status === "blocked" && (
-              <p>依存先の条件が満たされるまで待機します。</p>
+              <p>
+                {ui(
+                  "Waiting for dependencies to clear.",
+                  "依存先の条件が満たされるまで待機します。",
+                )}
+              </p>
             )}
           </div>
         </>
       )}
       {a && (
         <div className="note">
-          <b>追加調査 · {a.status}</b>
+          <b>
+            {ui("Investigation · ", "追加調査 · ")}
+            {a.status}
+          </b>
           <p>{a.instruction}</p>
           <p>{a.planRationale}</p>
           {s.demo && a.status === "planning" && (
@@ -1021,25 +1212,21 @@ function Inspector() {
                   agents: [
                     {
                       id: "audit",
-                      title: "原因を調査",
+                      title: ui("Investigate the cause", "原因を調査"),
                       role: "architect",
                       model: "demo",
                     },
                   ],
-                  rationale: "変更点を独立に確認",
+                  rationale: ui("Review the changes independently", "変更点を独立に確認"),
                 })
               }
             >
-              調査を計画
+              {ui("Schedule investigation", "調査を計画")}
             </button>
           )}
           {["planning", "armed"].includes(a.status) && (
-            <button
-              onClick={() =>
-                act({ type: "cancel_amendment", amendmentId: a.id })
-              }
-            >
-              予約を取り消す
+            <button onClick={() => act({ type: "cancel_amendment", amendmentId: a.id })}>
+              {ui("Cancel investigation", "予約を取り消す")}
             </button>
           )}
           {a.status === "activated" &&
@@ -1051,7 +1238,14 @@ function Inspector() {
                   .map((r) => (
                     <p key={r.runId}>{r.evidence?.summary}</p>
                   ))}
-                {!canResolve && <p role="alert">調査結果と保留中の QC が一致しません。更新して実行履歴を確認してください。</p>}
+                {!canResolve && (
+                  <p role="alert">
+                    {ui(
+                      "Findings do not match the pending QC result. Refresh and check the run history.",
+                      "調査結果と保留中の QC が一致しません。更新して実行履歴を確認してください。",
+                    )}
+                  </p>
+                )}
                 {canResolve && exhausted && !spent && <QcBudget />}
                 <button
                   disabled={!canResolve || exhausted || spent}
@@ -1063,15 +1257,22 @@ function Inspector() {
                     })
                   }
                 >
-                  再作業を承認
+                  {ui("Approve rework", "再作業を承認")}
                 </button>
                 {canCloseFailedAlternative(w, t, a) && (
-                  <button onClick={() => act({
-                    type: "resume_after_diagnosis",
-                    amendmentId: a.id,
-                    decision: "close_failed",
-                  })}>
-                    再試行せずにこの案の診断を終了
+                  <button
+                    onClick={() =>
+                      act({
+                        type: "resume_after_diagnosis",
+                        amendmentId: a.id,
+                        decision: "close_failed",
+                      })
+                    }
+                  >
+                    {ui(
+                      "Close this investigation without retrying",
+                      "再試行せずにこの案の診断を終了",
+                    )}
                   </button>
                 )}
                 {canResolve && t.lastQc?.verdict === "pass" && (
@@ -1084,10 +1285,17 @@ function Inspector() {
                       })
                     }
                   >
-                    QC 合格を受理
+                    {ui("Accept QC pass", "QC 合格を受理")}
                   </button>
                 )}
-                {!s.demo && <p>決定後、上部から自動実行を再開してください。</p>}
+                {!s.demo && (
+                  <p>
+                    {ui(
+                      "After deciding, resume scheduling at the top of the page.",
+                      "決定後、上部から自動実行を再開してください。",
+                    )}
+                  </p>
+                )}
               </>
             )}
         </div>
@@ -1095,13 +1303,11 @@ function Inspector() {
       {!a &&
         !spent &&
         t.spec.kind === "implementation" &&
-        ["ready", "running", "awaiting_qc", "needs_human"].includes(
-          t.status,
-        ) && (
+        ["ready", "running", "awaiting_qc", "needs_human"].includes(t.status) && (
           <>
-            <h4>追加調査</h4>
+            <h4>{ui("Investigate", "追加調査")}</h4>
             <textarea
-              placeholder="調査したいことを入力"
+              placeholder={ui("What should the agent check?", "調査したいことを入力")}
               aria-invalid={text.length > 4000}
               value={text}
               onChange={(e) => write(e.target.value)}
@@ -1120,8 +1326,8 @@ function Inspector() {
               }
             >
               {t.status === "needs_human"
-                ? "今回の QC を調査"
-                : "次の QC 後に止めて調査"}
+                ? ui("Investigate this QC", "今回の QC を調査")
+                : ui("Investigate after next QC", "次の QC 後に止めて調査")}
             </button>
             {t.status === "needs_human" && exhausted && <QcBudget />}
           </>
@@ -1131,7 +1337,7 @@ function Inspector() {
         .map((r) => (
           <details key={r.runId}>
             <summary>
-              {roles[r.seat]} · {r.phase}
+              {ui(...roles[r.seat])} · {r.phase}
             </summary>
             <RunView run={r} />
           </details>
@@ -1140,6 +1346,7 @@ function Inspector() {
   );
 }
 function QcBudget() {
+  const ui = useCopy();
   const { s, w, t, act } = useStudio();
   const current = t.qcBudget ?? w.definition.maxQcRounds;
   const taskId = t.spec.id;
@@ -1149,18 +1356,35 @@ function QcBudget() {
   const maxRounds = Number(limit);
   const invalid = !Number.isSafeInteger(maxRounds) || maxRounds <= current || maxRounds > 100;
   if (current >= 100)
-    return <p>QC は上限の100回に達しました。このタスクでは再作業できません。</p>;
+    return (
+      <p>
+        {ui(
+          "This task reached the limit of 100 QC rounds. No more rework is available.",
+          "QC は上限の100回に達しました。このタスクでは再作業できません。",
+        )}
+      </p>
+    );
   return (
     <>
-      <h4>QC の上限に達しました</h4>
+      <h4>{ui("QC limit reached", "QC の上限に達しました")}</h4>
       <p>
         {t.status === "held"
-          ? "再作業には上限の変更が必要です。変更後も「再作業を承認」を押すまで保留が続きます。"
-          : "上限を変更すると再試行できます。"}
+          ? ui(
+              "Increase the limit before requesting rework. This task stays on hold until you approve rework.",
+              "再作業には上限の変更が必要です。変更後も「再作業を承認」を押すまで保留が続きます。",
+            )
+          : ui("Increase the limit to allow another attempt.", "上限を変更すると再試行できます。")}
       </p>
-      {s.auto?.enabled && <p>新規着手を停止し、実行中の作業が終わってから変更してください。</p>}
+      {s.auto?.enabled && (
+        <p>
+          {ui(
+            "Pause new work and wait for active runs to finish before changing the limit.",
+            "新規着手を停止し、実行中の作業が終わってから変更してください。",
+          )}
+        </p>
+      )}
       <label>
-        QC の新しい上限
+        {ui("New QC limit", "QC の新しい上限")}
         <input
           type="number"
           min={current + 1}
@@ -1170,9 +1394,16 @@ function QcBudget() {
           onChange={(e) => budget(e.target.value)}
         />
       </label>
-      {invalid && <p role="alert">{current + 1}から100までの整数で入力してください。</p>}
+      {invalid && (
+        <p role="alert">
+          {ui(
+            `Enter a whole number from ${current + 1} to 100.`,
+            `${current + 1}から100までの整数で入力してください。`,
+          )}
+        </p>
+      )}
       <label>
-        上限を変更する理由
+        {ui("Reason for the change", "上限を変更する理由")}
         <textarea
           aria-invalid={reason.length > 1000}
           value={reason}
@@ -1189,17 +1420,18 @@ function QcBudget() {
           }
         }}
       >
-        入力した理由で上限を変更
+        {ui("Update QC limit", "入力した理由で上限を変更")}
       </button>
     </>
   );
 }
 function Timeline({ items }: { items: WorkflowJournal["events"] }) {
+  const ui = useCopy();
   return (
     <div className="events">
       {items.map((e) => (
         <div key={e.revision}>
-          <time>{stamp(e.at)}</time>
+          <time>{stamp(e.at, ui("en-US", "ja-JP"))}</time>
           <b>{e.type}</b>
           <p>{e.message}</p>
         </div>
@@ -1208,6 +1440,7 @@ function Timeline({ items }: { items: WorkflowJournal["events"] }) {
   );
 }
 function Graph({ tasks }: { tasks: TaskState[] }) {
+  const ui = useCopy();
   const { inspect } = useStudio();
   const [graph, list] = useState(true);
   const { nodes, edges } = useMemo(() => {
@@ -1260,9 +1493,9 @@ function Graph({ tasks }: { tasks: TaskState[] }) {
   return (
     <>
       <div className="line toolbar">
-        <h2>依存関係</h2>
+        <h2>{ui("Dependencies", "依存関係")}</h2>
         <button onClick={() => list(!graph)}>
-          {graph ? "一覧表示" : "図を開く"}
+          {graph ? ui("Show list", "一覧表示") : ui("Show graph", "図を開く")}
         </button>
       </div>
       {graph ? (
@@ -1281,18 +1514,10 @@ function Graph({ tasks }: { tasks: TaskState[] }) {
         </div>
       ) : (
         tasks.map((t) => (
-          <button
-            className="depends"
-            key={t.spec.id}
-            onClick={() => inspect(t.spec.id)}
-          >
+          <button className="depends" key={t.spec.id} onClick={() => inspect(t.spec.id)}>
             <Badge t={t} />
             {t.spec.title}
-            <small>
-              {t.spec.dependsOn
-                .map((d) => d.taskId + " · " + d.gate)
-                .join(", ")}
-            </small>
+            <small>{t.spec.dependsOn.map((d) => d.taskId + " · " + d.gate).join(", ")}</small>
           </button>
         ))
       )}
@@ -1300,6 +1525,7 @@ function Graph({ tasks }: { tasks: TaskState[] }) {
   );
 }
 function Review() {
+  const ui = useCopy();
   const { s, w, inspect, send } = useStudio();
   const [diff, show] = useState<{
     taskId: string;
@@ -1310,19 +1536,24 @@ function Review() {
   const workflowId = w.definition.id;
   return (
     <section className="paper">
-      <h2>承認と品質確認</h2>
+      <h2>{ui("Approvals and quality checks", "承認と品質確認")}</h2>
       {w.amendments
         .filter((a) => a.status === "activated")
         .map((a) => (
           <div className="note" key={a.id}>
             {a.planRationale}
             <button onClick={() => inspect(a.targetTaskId)}>
-              調査と再開の判断
+              {ui("Review findings and decide", "調査と再開の判断")}
             </button>
           </div>
         ))}
       {!s.permissions?.approvals.some((a) => a.state === "pending") && (
-        <p>公開やコミットの承認待ちはありません。</p>
+        <p>
+          {ui(
+            "No pending commit or publication requests.",
+            "公開やコミットの承認待ちはありません。",
+          )}
+        </p>
       )}
       {s.permissions?.approvals.map((a) => (
         <div className="note" key={a.id}>
@@ -1332,20 +1563,18 @@ function Review() {
           <p>
             {a.state} · {a.target} · {a.headSha}
           </p>
-          {canDecide(workflowId, a) &&
-            a.action === "git.commit" &&
-            w.tasks[a.taskId] && (
-              <details open>
-                <summary>作業範囲と合格条件</summary>
-                <p>{w.tasks[a.taskId].spec.title}</p>
-                <pre>{w.tasks[a.taskId].spec.description}</pre>
-                <ul>
-                  {w.tasks[a.taskId].spec.acceptanceCriteria?.map((c, i) => (
-                    <li key={i}>{c}</li>
-                  ))}
-                </ul>
-              </details>
-            )}
+          {canDecide(workflowId, a) && a.action === "git.commit" && w.tasks[a.taskId] && (
+            <details open>
+              <summary>{ui("Scope and acceptance criteria", "作業範囲と合格条件")}</summary>
+              <p>{w.tasks[a.taskId].spec.title}</p>
+              <pre>{w.tasks[a.taskId].spec.description}</pre>
+              <ul>
+                {w.tasks[a.taskId].spec.acceptanceCriteria?.map((c, i) => (
+                  <li key={i}>{c}</li>
+                ))}
+              </ul>
+            </details>
+          )}
           {canDecide(workflowId, a) &&
             (["approved", "rejected"] as const).map((decision) => (
               <button
@@ -1359,8 +1588,8 @@ function Review() {
                       a.target,
                       a.headSha,
                       decision === "approved"
-                        ? "承認しますか？"
-                        : "拒否しますか？",
+                        ? ui("Approve this request?", "承認しますか？")
+                        : ui("Decline this request?", "拒否しますか？"),
                     ].join("\n"),
                   ) &&
                   send("auto.permission.decide", {
@@ -1370,7 +1599,7 @@ function Review() {
                   })
                 }
               >
-                {decision === "approved" ? "承認" : "拒否"}
+                {decision === "approved" ? ui("Approve", "承認") : ui("Decline", "拒否")}
               </button>
             ))}
         </div>
@@ -1392,7 +1621,7 @@ function Review() {
                 );
               }}
             >
-              QC の差分
+              {ui("View QC diff", "QC の差分")}
             </button>
           )}
         </div>
@@ -1403,14 +1632,21 @@ function Review() {
             {diff.taskId} / {diff.runId} / <code>{diff.headSha}</code>
           </p>
           {w.tasks[diff.taskId]?.lastQc?.runId !== diff.runId && (
-            <p role="status">新しい QC があります。表示中の差分は以前のものです。</p>
+            <p role="status">
+              {ui(
+                "A newer QC result is available. This diff belongs to an earlier review.",
+                "新しい QC があります。表示中の差分は以前のものです。",
+              )}
+            </p>
           )}
-          <button onClick={() => show(null)}>差分を閉じる</button>
-          <pre>{diff.text || "差分はありません。"}</pre>
+          <button onClick={() => show(null)}>{ui("Close diff", "差分を閉じる")}</button>
+          <pre>{diff.text || ui("No changes.", "差分はありません。")}</pre>
         </>
       )}
       <h4>GitHub</h4>
-      {!s.permissions?.publication.length && <p>公開記録はありません。</p>}
+      {!s.permissions?.publication.length && (
+        <p>{ui("No publication history.", "公開記録はありません。")}</p>
+      )}
       {s.permissions?.publication.map((x) => (
         <p key={x.id}>
           {x.action} · {x.state} · {x.sha} · {x.result}
@@ -1420,6 +1656,7 @@ function Review() {
   );
 }
 function Journal() {
+  const ui = useCopy();
   const { s, w, send } = useStudio();
   const j = s.journal!;
   const [artifact, show] = useState<{
@@ -1429,7 +1666,7 @@ function Journal() {
   } | null>(null);
   return (
     <section className="paper">
-      <h2>作業記録</h2>
+      <h2>{ui("Activity log", "作業記録")}</h2>
       {j.notes?.map((n) => (
         <p key={n}>{n}</p>
       ))}
@@ -1438,7 +1675,7 @@ function Journal() {
           <summary>
             {r.taskId} / {r.seat} · {r.phase}
           </summary>
-          <p>{r.evidence?.summary || "証跡なし"}</p>
+          <p>{r.evidence?.summary || ui("No evidence", "証跡なし")}</p>
           <code>{r.evidence?.ref}</code>
         </details>
       ))}
@@ -1453,7 +1690,10 @@ function Journal() {
               (v) =>
                 v.dataUrl
                   ? show({ label: x.relativePath, image: v.dataUrl })
-                  : set({ notice: "画像サイズが上限を超えています" }),
+                  : set({
+                      notice: (ui) =>
+                        ui("The image exceeds the size limit.", "画像サイズが上限を超えています"),
+                    }),
             );
           }}
         >
@@ -1480,8 +1720,10 @@ function Journal() {
       {artifact && (
         <>
           <p>{artifact.label}</p>
-          <button onClick={() => show(null)}>プレビューを閉じる</button>
-          {artifact.image && <img alt="QC の確認画像" src={artifact.image} />}
+          <button onClick={() => show(null)}>{ui("Close preview", "プレビューを閉じる")}</button>
+          {artifact.image && (
+            <img alt={ui("QC screenshot", "QC の確認画像")} src={artifact.image} />
+          )}
           {artifact.text && <pre>{artifact.text}</pre>}
         </>
       )}
@@ -1506,29 +1748,50 @@ function useSettingsEditor(key: string, version: SettingsVersion, saved: unknown
     }
   }, [text]);
   function write(value?: string) {
-    editRecord(draftKey, value === undefined || (value === stored && state !== "conflict")
-      ? null : { base: draft ? draft.base : version, text: value });
+    editRecord(
+      draftKey,
+      value === undefined || (value === stored && state !== "conflict")
+        ? null
+        : { base: draft ? draft.base : version, text: value },
+    );
   }
   return { text, stored, fields, state, write, clear: () => write() };
 }
 
 function SettingsConflict({ editor }: { editor: ReturnType<typeof useSettingsEditor> }) {
+  const ui = useCopy();
   if (editor.state !== "conflict") return null;
   return (
     <div className="note" role="alert">
-      編集中に保存済みの設定が変わりました。必要な変更をコピーしてから、最新の設定を読み直してください。
+      {ui(
+        "These settings changed elsewhere. Copy any edits you want to keep before reloading.",
+        "編集中に保存済みの設定が変わりました。必要な変更をコピーしてから、最新の設定を読み直してください。",
+      )}
       <details>
-        <summary>保存済みの設定を確認</summary>
+        <summary>{ui("View saved settings", "保存済みの設定を確認")}</summary>
         <pre>{editor.stored}</pre>
       </details>
-      <button onClick={() => {
-        if (confirm("入力中の設定を破棄し、保存済みの設定を読み直しますか？")) editor.clear();
-      }}>保存済みの設定を読み直す</button>
+      <button
+        onClick={() => {
+          if (
+            confirm(
+              ui(
+                "Discard your edits and reload the saved settings?",
+                "入力中の設定を破棄し、保存済みの設定を読み直しますか？",
+              ),
+            )
+          )
+            editor.clear();
+        }}
+      >
+        {ui("Reload saved settings", "保存済みの設定を読み直す")}
+      </button>
     </div>
   );
 }
 
 function Setup({ settings }: { settings: boolean }) {
+  const ui = useCopy();
   const { s, w, send } = useStudio();
   const origin = w?.definition.id ?? null;
   const [localGoal, describe] = useDraft(["localGoal", origin]),
@@ -1547,22 +1810,34 @@ function Setup({ settings }: { settings: boolean }) {
     queryKey: ["proposal", pending?.requestId, pending?.ref],
     enabled: !!pending && !busy,
     queryFn: async () => {
-      if (!pending) throw Error("計画の依頼がありません。");
+      if (!pending) throw Error(ui("No plan requested.", "計画の依頼がありません。"));
       const { requestId, ref } = pending;
       const result = await api("auto.proposal", ref ?? { requestId });
-      if (!result?.draftWorkflowId || !result?.runId || (ref
-        ? result.runId !== ref.runId || result.draftWorkflowId !== ref.draftWorkflowId
-        : result.requestId !== requestId || result.draftWorkflowId !== "draft-manual-" + requestId ||
-            result.runId !== "goal-manual-" + requestId))
-        throw Error("依頼した計画と一致しません。更新して確認してください。");
+      if (
+        !result?.draftWorkflowId ||
+        !result?.runId ||
+        (ref
+          ? result.runId !== ref.runId || result.draftWorkflowId !== ref.draftWorkflowId
+          : result.requestId !== requestId ||
+            result.draftWorkflowId !== "draft-manual-" + requestId ||
+            result.runId !== "goal-manual-" + requestId)
+      )
+        throw Error(
+          ui(
+            "This plan does not match your request. Refresh to check its status.",
+            "依頼した計画と一致しません。更新して確認してください。",
+          ),
+        );
       return result;
     },
-    refetchInterval: (q) =>
-      q.state.data?.canAccept || q.state.error ? false : 3000,
+    refetchInterval: (q) => (q.state.data?.canAccept || q.state.error ? false : 3000),
   });
-  const ref = pending?.ref ?? (proposal.data && {
-    draftWorkflowId: proposal.data.draftWorkflowId, runId: proposal.data.runId,
-  });
+  const ref =
+    pending?.ref ??
+    (proposal.data && {
+      draftWorkflowId: proposal.data.draftWorkflowId,
+      runId: proposal.data.runId,
+    });
   const [goal, write] = useDraft(["goal", origin]),
     [text, edit] = useDraft(["import", origin]);
   const profile = s.quick.profile;
@@ -1614,44 +1889,104 @@ function Setup({ settings }: { settings: boolean }) {
   const localKey = slot("localGoal", origin);
   const otherOrigin = attempt && attempt.origin !== origin;
   const sameGoal = attempt && attempt.goal.trim() === goal.trim();
-  const retry = sameGoal &&
-    attempt.expectedProfileVersion === expectedProfileVersion;
+  const retry = sameGoal && attempt.expectedProfileVersion === expectedProfileVersion;
   const recorded = attempt && s.quick.goals.find((entry) => matchesAttempt(entry, attempt));
   const quickStart = () => {
     if (otherOrigin || (recorded && sameGoal)) return;
-    const warning = !attempt ? "" : retry
-      ? "前回と同じ依頼を再送します。未受付の場合は開始します。\n"
-      : "前回とは別の依頼です。重複して費用が発生する可能性があります。\n";
-    if (!confirm(warning + "計画の検証後に実装を開始します。表示された権限で実行しますか？")) return;
+    const warning = !attempt
+      ? ""
+      : retry
+        ? ui(
+            "Resubmit the same request. Work starts if it was never received.\n",
+            "前回と同じ依頼を再送します。未受付の場合は開始します。\n",
+          )
+        : ui(
+            "This is a separate request and may incur duplicate charges.\n",
+            "前回とは別の依頼です。重複して費用が発生する可能性があります。\n",
+          );
+    if (
+      !confirm(
+        warning +
+          ui(
+            "Implementation starts after plan validation. Continue with the displayed permissions?",
+            "計画の検証後に実装を開始します。表示された権限で実行しますか？",
+          ),
+      )
+    )
+      return;
     const request = retry ? attempt : { requestId: uuid(), goal, expectedProfileVersion, origin };
-    void send("auto.quick.start", {
-      requestId: request.requestId, goal: request.goal, expectedProfileVersion,
-    }, async (receipt) => {
-      if (!matchesAttempt(receipt, request))
-        throw Error("依頼の受付を確認できません。作業状況を確認してください。");
-      await retire(quickSlot, request, goalKey, goal);
-      if (sameVisit()) select(receipt.workflowId);
-      else set({ notice: receipt.workflowId + " の依頼を受け付けました。" });
-    }, () => commit([[goalKey, goal], [quickSlot, request]]));
+    void send(
+      "auto.quick.start",
+      {
+        requestId: request.requestId,
+        goal: request.goal,
+        expectedProfileVersion,
+      },
+      async (receipt) => {
+        if (!matchesAttempt(receipt, request))
+          throw Error(
+            ui(
+              "Request unconfirmed. Check the workflow before trying again.",
+              "依頼の受付を確認できません。作業状況を確認してください。",
+            ),
+          );
+        await retire(quickSlot, request, goalKey, goal);
+        if (sameVisit()) select(receipt.workflowId);
+        else
+          set({
+            notice: (ui) =>
+              receipt.workflowId + ui(" request received.", " の依頼を受け付けました。"),
+          });
+      },
+      () =>
+        commit([
+          [goalKey, goal],
+          [quickSlot, request],
+        ]),
+    );
   };
   const requestPlan = (prior?: PlanAttempt) => {
     if (!planner && !prior) return;
     const request = prior ?? {
-      requestId: uuid(), origin, provider: planner!.provider, model: planner!.model, goal: localGoal, ref: null,
+      requestId: uuid(),
+      origin,
+      provider: planner!.provider,
+      model: planner!.model,
+      goal: localGoal,
+      ref: null,
     };
-    void send("auto.propose", {
-      provider: request.provider, model: request.model, goal: request.goal,
-      requestId: request.requestId, runtime: "durable",
-    }, async ({ draftWorkflowId, runId, requestId }) => {
-      if (requestId !== request.requestId || draftWorkflowId !== "draft-manual-" + requestId ||
-          runId !== "goal-manual-" + requestId)
-        throw Error("計画の受付を確認できません。");
-      await commit([[planSlot, { ...request, ref: { draftWorkflowId, runId } }]]);
-    }, () => commit([[localKey, localGoal || null], [planSlot, request]]));
+    void send(
+      "auto.propose",
+      {
+        provider: request.provider,
+        model: request.model,
+        goal: request.goal,
+        requestId: request.requestId,
+        runtime: "durable",
+      },
+      async ({ draftWorkflowId, runId, requestId }) => {
+        if (
+          requestId !== request.requestId ||
+          draftWorkflowId !== "draft-manual-" + requestId ||
+          runId !== "goal-manual-" + requestId
+        )
+          throw Error(ui("Could not confirm the plan request.", "計画の受付を確認できません。"));
+        await commit([[planSlot, { ...request, ref: { draftWorkflowId, runId } }]]);
+      },
+      () =>
+        commit([
+          [localKey, localGoal || null],
+          [planSlot, request],
+        ]),
+    );
   };
   const expectedGeneration = s.auto?.generation ?? null;
   const project = useSettingsEditor("project", expectedProfileVersion, profile || initial);
-  const workflow = useSettingsEditor("workflow:" + origin, expectedGeneration, s.auto?.config || defaults);
+  const workflow = useSettingsEditor(
+    "workflow:" + origin,
+    expectedGeneration,
+    s.auto?.config || defaults,
+  );
   const [showAdvanced] = useState(workflow.state !== "clean");
   const { text: manual, fields: manualFields, write: configure } = workflow;
   const args = manualFields?.test?.args;
@@ -1659,97 +1994,156 @@ function Setup({ settings }: { settings: boolean }) {
   const test = project.fields?.config?.test?.file;
   // Both controls edit one document. The shortcut is safe only if the file
   // name is the sole difference from the current, approved profile.
-  const testOnly = profile && typeof test === "string" && JSON.stringify(project.fields) ===
-    JSON.stringify({
-      ...profile,
-      config: editTest({ ...profile.config }, test, profile.config.test.args),
-    });
+  const testOnly =
+    profile &&
+    typeof test === "string" &&
+    JSON.stringify(project.fields) ===
+      JSON.stringify({
+        ...profile,
+        config: editTest({ ...profile.config }, test, profile.config.test.args),
+      });
   const leaveSettings = (page: string) => {
     if (sameVisit()) navigate(page);
   };
   const saveProfile = (value: object, openGoal: boolean) =>
     send("auto.quick.configure", { ...value, expectedProfileVersion }, () => {
       project.clear();
-      if (openGoal) leaveSettings("新規作成");
+      if (openGoal) leaveSettings("new");
     });
   const parse = (str: string, go: (x: any) => void) => {
     try {
       go(JSON.parse(str));
     } catch {
-      set({ notice: "JSON の形式を確認してください" });
+      set({ notice: (ui) => ui("Check the JSON syntax.", "JSON の形式を確認してください") });
     }
   };
   const opened = (result: any) => {
     const id = result.definition.id;
-    if (sameVisit()) select(id, s.demo ? "Orchestra" : "設定");
-    else set({ notice: id + " を作成しました。ワークフローから開けます。" });
+    if (sameVisit()) select(id, s.demo ? "Orchestra" : "settings");
+    else
+      set({
+        notice: (ui) =>
+          id +
+          ui(
+            " created. Select it from the workflow list.",
+            " を作成しました。ワークフローから開けます。",
+          ),
+      });
   };
   const create = (definition: any, clear: (value: string) => void) => {
     const local = !s.demo && clear === describe;
     const same = creation && creation.description.trim() === localGoal.trim();
-    if (local && creation && !same &&
-        !confirm("前回の作成結果が未確認です。別のタスクを作成しますか？")) return;
+    if (
+      local &&
+      creation &&
+      !same &&
+      !confirm(
+        ui(
+          "The previous request is unconfirmed. Create a separate task?",
+          "前回の作成結果が未確認です。別のタスクを作成しますか？",
+        ),
+      )
+    )
+      return;
     if (local && same) definition.id = creation.id;
     const claim = { id: definition?.id, description: localGoal };
-    return send("create", definition, async (result) => {
-      if (!definition?.id || result?.definition?.id !== definition.id)
-        throw Error("作成結果が一致しません。ワークフローを確認してください。");
-      if (local) await retire(creationKey, claim, localKey, localGoal);
-      else clear("");
-      opened(result);
-    }, local ? () => commit([[localKey, localGoal], [creationKey, claim]]) : undefined);
+    return send(
+      "create",
+      definition,
+      async (result) => {
+        if (!definition?.id || result?.definition?.id !== definition.id)
+          throw Error(
+            ui(
+              "The result does not match your request. Check the workflow.",
+              "作成結果が一致しません。ワークフローを確認してください。",
+            ),
+          );
+        if (local) await retire(creationKey, claim, localKey, localGoal);
+        else clear("");
+        opened(result);
+      },
+      local
+        ? () =>
+            commit([
+              [localKey, localGoal],
+              [creationKey, claim],
+            ])
+        : undefined,
+    );
   };
   return (
     <section className="paper setup">
-      <h2>{settings ? "実行設定" : "新しい作業"}</h2>
+      <h2>{settings ? ui("Execution settings", "実行設定") : ui("New task", "新しい作業")}</h2>
       {!s.demo && (
         <p className="save-state">
-          <small>下書きはこのプロジェクトのローカル領域に自動保存されます。秘密情報を入力しないでください。</small>{" "}
-          <small role="status">{save.state === "saved" ? "下書きを保存しました" :
-            save.state === "writing" ? "下書きを保存中…" : ""}</small>
+          <small>
+            {ui(
+              "Drafts are saved locally for this project. Keep secrets out of drafts.",
+              "下書きはこのプロジェクトのローカル領域に自動保存されます。秘密情報を入力しないでください。",
+            )}
+          </small>{" "}
+          <small role="status">
+            {save.state === "saved"
+              ? ui("Draft saved", "下書きを保存しました")
+              : save.state === "writing"
+                ? ui("Saving draft…", "下書きを保存中…")
+                : ""}
+          </small>
         </p>
       )}
       {!s.demo && settings && (
         <>
           <p>
-            許可されたモデル　
-            {s.models.map((m) => m.provider + "/" + m.model).join("、")}
+            {ui("Allowed models · ", "許可されたモデル · ")}
+            {s.models.map((m) => m.provider + "/" + m.model).join(ui(", ", "、"))}
           </p>
           <p>
-            公開先　
-            {s.destinations
-              .map((d) => d.repository + " → " + d.baseBranch)
-              .join("、") || "なし（ローカル実行のみ）"}
+            {ui("Publish to · ", "公開先 · ")}
+            {s.destinations.map((d) => d.repository + " → " + d.baseBranch).join(ui(", ", "、")) ||
+              ui("None (local only)", "なし（ローカル実行のみ）")}
           </p>
           {destination && (
             <>
-              <h4>目標から実行する設定</h4>
+              <h4>{ui("Goal settings", "目標から実行する設定")}</h4>
               <SettingsConflict editor={project} />
               {profile && (
                 <label>
-                  テスト実行ファイル
+                  {ui("Test executable", "テスト実行ファイル")}
                   <input
                     value={typeof test === "string" ? test : ""}
                     disabled={typeof test !== "string"}
                     onChange={(e) => {
                       const config = project.fields.config;
-                      project.write(JSON.stringify({
-                        ...project.fields,
-                        config: editTest(config, e.target.value, config.test.args),
-                      }, null, 2));
+                      project.write(
+                        JSON.stringify(
+                          {
+                            ...project.fields,
+                            config: editTest(config, e.target.value, config.test.args),
+                          },
+                          null,
+                          2,
+                        ),
+                      );
                     }}
                   />
                   <button
                     disabled={!testOnly || project.state === "conflict"}
                     onClick={() => saveProfile(project.fields, false)}
                   >
-                    テストだけ変更
+                    {ui("Save test change only", "テストだけ変更")}
                   </button>
-                  {!testOnly && <p>ほかの設定も編集しています。内容を確認して「目標の設定を保存」を押してください。</p>}
+                  {!testOnly && (
+                    <p>
+                      {ui(
+                        "You also changed other settings. Review them and choose Save goal settings.",
+                        "ほかの設定も編集しています。内容を確認して「目標の設定を保存」を押してください。",
+                      )}
+                    </p>
+                  )}
                 </label>
               )}
               <textarea
-                aria-label="目標の設定（JSON）"
+                aria-label={ui("Goal settings (JSON)", "目標の設定（JSON）")}
                 value={project.text}
                 rows={15}
                 onChange={(e) => project.write(e.target.value)}
@@ -1761,21 +2155,28 @@ function Setup({ settings }: { settings: boolean }) {
                   parse(
                     project.text,
                     (x) =>
-                      confirm("公開とマージの権限を含む設定を保存しますか？") &&
-                      saveProfile(x, true),
+                      confirm(
+                        ui(
+                          "Save these settings, including publishing and merge permissions?",
+                          "公開とマージの権限を含む設定を保存しますか？",
+                        ),
+                      ) && saveProfile(x, true),
                   )
                 }
               >
-                目標の設定を保存
+                {ui("Save goal settings", "目標の設定を保存")}
               </button>
             </>
           )}
           {w && (
             <>
-              <h4>個別ワークフロー　{w.definition.id}</h4>
+              <h4>
+                {ui("Workflow · ", "個別ワークフロー · ")}
+                {w.definition.id}
+              </h4>
               <SettingsConflict editor={workflow} />
               <label>
-                テスト実行ファイル
+                {ui("Test executable", "テスト実行ファイル")}
                 <input
                   value={typeof manualFields?.test?.file === "string" ? manualFields.test.file : ""}
                   onChange={(e) =>
@@ -1792,7 +2193,7 @@ function Setup({ settings }: { settings: boolean }) {
                 />
               </label>
               <label>
-                引数（1行に1個）
+                {ui("Arguments (one per line)", "引数（1行に1個）")}
                 <textarea
                   value={validArgs ? args.join("\n") : ""}
                   onChange={(e) =>
@@ -1815,9 +2216,14 @@ function Setup({ settings }: { settings: boolean }) {
                 />
               </label>
               <details open={showAdvanced}>
-                <summary>詳細設定（役割別モデル・実行上限・公開先）</summary>
+                <summary>
+                  {ui(
+                    "Advanced settings · Models by role, limits and publishing",
+                    "詳細設定（役割別モデル・実行上限・公開先）",
+                  )}
+                </summary>
                 <textarea
-                  aria-label="個別ワークフローの設定（JSON）"
+                  aria-label={ui("Workflow settings (JSON)", "個別ワークフローの設定（JSON）")}
                   value={manual}
                   rows={12}
                   onChange={(e) => configure(e.target.value)}
@@ -1838,7 +2244,7 @@ function Setup({ settings }: { settings: boolean }) {
                   )
                 }
               >
-                この作業に設定を保存
+                {ui("Save workflow settings", "この作業に設定を保存")}
               </button>
             </>
           )}
@@ -1846,85 +2252,118 @@ function Setup({ settings }: { settings: boolean }) {
       )}
       {s.demo && settings && (
         <p>
-          デモはメモリ上だけで動作します。実行設定を利用するには local-owner
-          設定ファイルを指定して起動します。
+          {ui(
+            "The demo runs in memory. Start Studio with a local-owner configuration to change execution settings.",
+            "デモはメモリ上だけで動作します。実行設定を利用するには local-owner 設定ファイルを指定して起動します。",
+          )}
         </p>
       )}
       {!settings && (
         <>
           {!s.demo && (
             <>
-              <h4>ローカルで開発</h4>
+              <h4>{ui("Work locally", "ローカルで開発")}</h4>
               <p>
-                1件のタスクを作成し、モデルとテストを確認してから開始します。コミット前に確認し、公開は許可しません。
+                {ui(
+                  "Create one task, then review the models and tests before starting. Commits need approval. Publishing is disabled.",
+                  "1件のタスクを作成し、モデルとテストを確認してから開始します。コミット前に確認し、公開は許可しません。",
+                )}
               </p>
               <textarea
                 rows={3}
                 aria-invalid={localGoal.length > 1500}
                 value={localGoal}
                 onChange={(e) => describe(e.target.value)}
-                placeholder="開発する内容と完了条件"
+                placeholder={ui(
+                  "Describe the change and how to verify it",
+                  "開発する内容と完了条件",
+                )}
               />
               {localGoal.length > 1500 && (
                 <p role="alert">
-                  内容はすべて残っています。1,500文字以内にしてください（現在
-                  {localGoal.length}文字）。
+                  {ui(
+                    "Your text is intact. The limit is 1,500 characters (currently ",
+                    "内容はすべて残っています。1,500文字以内にしてください（現在",
+                  )}
+                  {localGoal.length}
+                  {ui(").", "文字）。")}
                 </p>
               )}
               {creation && (
-                <p role="status">{s.workflows.some((item) => item.id === creation.id)
-                  ? "タスクは作成済みです。同じ内容なら元のタスクを開きます。"
-                  : "作成結果は未確認です。同じ内容で再試行してもタスクは重複しません。"}
-                  {" "}{creation.id}</p>
+                <p role="status">
+                  {s.workflows.some((item) => item.id === creation.id)
+                    ? ui(
+                        "Creation unconfirmed. Retrying with the same text cannot create a duplicate.",
+                        "タスクは作成済みです。同じ内容なら元のタスクを開きます。",
+                      )
+                    : ui(
+                        "Task created. Resubmitting the same text opens the existing task.",
+                        "作成結果は未確認です。同じ内容で再試行してもタスクは重複しません。",
+                      )}{" "}
+                  {creation.id}
+                </p>
               )}
               <button
                 className="primary"
                 disabled={invalidLocal}
                 onClick={() =>
-                  create({
-                    id: "local-" + uuid(),
-                    title: localGoal.trim().slice(0, 76),
-                    maxQcRounds: 3,
-                    maxParallelByRole: {
-                      planner: 1,
-                      implementer: 1,
-                      architect: 1,
-                      reviewer: 1,
-                    },
-                    permissions: {
-                      default: "deny",
-                      actions: { "git.commit": "ask" },
-                    },
-                    tasks: [
-                      {
-                        id: "implement",
-                        title: localGoal.trim().slice(0, 76),
-                        description: localGoal.trim(),
-                        acceptanceCriteria: [
-                          localGoal.trim().length <= 500
-                            ? localGoal.trim()
-                            : "Meet every completion condition and constraint in the full task description.",
-                        ],
-                        kind: "implementation",
-                        role: "implementer",
-                        dependsOn: [],
+                  create(
+                    {
+                      id: "local-" + uuid(),
+                      title: localGoal.trim().slice(0, 76),
+                      maxQcRounds: 3,
+                      maxParallelByRole: {
+                        planner: 1,
+                        implementer: 1,
+                        architect: 1,
+                        reviewer: 1,
                       },
-                    ],
-                  }, describe)
+                      permissions: {
+                        default: "deny",
+                        actions: { "git.commit": "ask" },
+                      },
+                      tasks: [
+                        {
+                          id: "implement",
+                          title: localGoal.trim().slice(0, 76),
+                          description: localGoal.trim(),
+                          acceptanceCriteria: [
+                            localGoal.trim().length <= 500
+                              ? localGoal.trim()
+                              : "Meet every completion condition and constraint in the full task description.",
+                          ],
+                          kind: "implementation",
+                          role: "implementer",
+                          dependsOn: [],
+                        },
+                      ],
+                    },
+                    describe,
+                  )
                 }
               >
-                公開なしでタスクを作成
+                {ui("Create local task", "公開なしでタスクを作成")}
               </button>
               <details>
-                <summary>Sol に読み取り専用の計画を依頼する{pending && "（依頼あり）"}</summary>
+                <summary>
+                  {ui("Request a read-only plan", "読み取り専用の計画を依頼する")}
+                  {pending && ui(" (requested)", "（依頼あり）")}
+                </summary>
                 <p>
-                  モデルを呼び出します。計画の採用後も実行開始は別の操作です。
+                  {ui(
+                    "This uses a model. You decide when to start work after accepting the plan.",
+                    "モデルを呼び出します。計画の採用後も実行開始は別の操作です。",
+                  )}
                 </p>
                 <select
                   value={planner ? modelKey(planner) : ""}
                   onChange={(e) => choose(e.target.value)}
                 >
-                  {!planner && <option value="">モデルを選び直してください</option>}
+                  {!planner && (
+                    <option value="">
+                      {ui("Select a model again", "モデルを選び直してください")}
+                    </option>
+                  )}
                   {s.models.map((m, i) => (
                     <option key={i} value={modelKey(m)}>
                       {m.provider}/{m.model}
@@ -1935,45 +2374,74 @@ function Setup({ settings }: { settings: boolean }) {
                   disabled={!!pending || invalidLocal || !planner}
                   onClick={() => requestPlan()}
                 >
-                  計画だけ作成
+                  {ui("Plan only", "計画だけ作成")}
                 </button>
                 {pending && (
                   <>
-                    <p>依頼済みの計画　{pending.goal}（{pending.provider}/{pending.model}）</p>
+                    <p>
+                      {ui("Requested plan · ", "依頼済みの計画 · ")}
+                      {pending.goal}
+                      {ui(" (", "（")}
+                      {pending.provider}/{pending.model}
+                      {ui(")", "）")}
+                    </p>
                     <p role={proposal.error ? "alert" : "status"}>
                       {proposal.error?.message ||
                         proposal.data?.notice ||
                         proposal.data?.phase ||
-                        "計画中"}
+                        ui("Planning…", "計画中")}
                     </p>
                     {proposal.error && !pending.ref && (
-                      <button onClick={() => {
-                        if (confirm("前回と同じ計画を依頼します。未受付の場合はモデルを呼び出します。\n" + pending.goal))
-                          requestPlan(pending);
-                      }}>同じ計画を再確認して依頼</button>
+                      <button
+                        onClick={() => {
+                          if (
+                            confirm(
+                              ui(
+                                "Retry the same plan request? This calls the model if the first request was never received.\n",
+                                "前回と同じ計画を依頼します。未受付の場合はモデルを呼び出します。\n",
+                              ) + pending.goal,
+                            )
+                          )
+                            requestPlan(pending);
+                        }}
+                      >
+                        {ui("Check and retry request", "同じ計画を再確認して依頼")}
+                      </button>
                     )}
-                    {!proposal.error && <pre>
-                      {JSON.stringify(proposal.data?.proposal, null, 2)}
-                    </pre>}
+                    {!proposal.error && (
+                      <pre>{JSON.stringify(proposal.data?.proposal, null, 2)}</pre>
+                    )}
                     <button
-                      disabled={!!proposal.error || !proposal.data?.canAccept || !proposal.data.proposal?.id}
+                      disabled={
+                        !!proposal.error || !proposal.data?.canAccept || !proposal.data.proposal?.id
+                      }
                       onClick={() =>
                         send("auto.acceptProposal", ref, async (r) => {
                           if (r?.definition?.id !== proposal.data.proposal.id)
-                            throw Error("採用した計画と一致しません。ワークフローを確認してください。");
-                          await retire(planSlot, pending, slot("localGoal", pending.origin), pending.goal);
+                            throw Error(
+                              ui(
+                                "The result does not match the accepted plan. Check the workflow.",
+                                "採用した計画と一致しません。ワークフローを確認してください。",
+                              ),
+                            );
+                          await retire(
+                            planSlot,
+                            pending,
+                            slot("localGoal", pending.origin),
+                            pending.goal,
+                          );
                           opened(r);
                         })
                       }
                     >
-                      計画を採用
+                      {ui("Accept plan", "計画を採用")}
                     </button>
                     <button
                       onClick={() => {
                         void retire(planSlot, pending).catch((e) => set({ notice: String(e) }));
                       }}
                     >
-                      表示を解除（実行は継続）
+                      {ui("Dismiss (work continues)", "表示を解除（実行は継続）")}
                     </button>
                   </>
                 )}
@@ -1983,138 +2451,215 @@ function Setup({ settings }: { settings: boolean }) {
           {s.demo || profile ? (
             <>
               <label>
-                開発目標
+                {ui("Goal", "開発目標")}
                 <textarea
                   aria-invalid={goal.length > goalLimit}
                   value={goal}
                   rows={4}
-                  placeholder="例　請求書に配送先の住所を追加"
+                  placeholder={ui(
+                    "Example: Add a delivery address to invoices",
+                    "例　請求書に配送先の住所を追加",
+                  )}
                   onChange={(e) => write(e.target.value)}
                 />
               </label>
               {goal.length > goalLimit && (
                 <p role="alert">
-                  目標はすべて残っています。{goalLimit}
-                  文字以内にしてください（現在{goal.length}文字）。
+                  {ui("Your goal is intact. The limit is ", "目標はすべて残っています。")}
+                  {goalLimit}
+                  {ui(" characters (currently ", "文字以内にしてください（現在")}
+                  {goal.length}
+                  {ui(").", "文字）。")}
                 </p>
               )}
               {profile && (
                 <>
                   <p>
-                    {profile.config.publication?.remote} →{" "}
-                    {profile.config.publication?.baseBranch} ·{" "}
+                    {profile.config.publication?.remote} → {profile.config.publication?.baseBranch}{" "}
+                    ·{" "}
                     {profile.config.convergenceMode === "linearized"
-                      ? "順次実装"
-                      : "並列実装可"}{" "}
-                    · 自動マージ{" "}
-                    {profile.config.finalization?.autoMerge ? "有効" : "無効"}
+                      ? ui("Sequential work", "順次実装")
+                      : ui("Parallel work", "並列実装可")}{" "}
+                    {ui(" · Auto-merge", "· 自動マージ")}{" "}
+                    {profile.config.finalization?.autoMerge ? ui("on", "有効") : ui("off", "無効")}
                   </p>
                   <p>{permissionSummary(profile.permissions)}</p>
                   {project.state !== "clean" && (
-                    <p role="status">設定に未保存の変更があります。開始すると、上記の保存済みの設定が使われます。</p>
+                    <p role="status">
+                      {ui(
+                        "You have unsaved changes. Starting now uses the saved settings shown above.",
+                        "設定に未保存の変更があります。開始すると、上記の保存済みの設定が使われます。",
+                      )}
+                    </p>
                   )}
                 </>
               )}
               {active && (
-                <p>進行中または一時停止中の目標を先に完了してください。</p>
+                <p>
+                  {ui(
+                    "Finish the active or paused goal first.",
+                    "進行中または一時停止中の目標を先に完了してください。",
+                  )}
+                </p>
               )}
-              {attempt && !busy && (otherOrigin ? (
-                <p role="status">
-                  別の画面で依頼した目標があります。{attempt.goal}
-                  <button onClick={() => select(attempt.origin ?? "", "新規作成")}>元の依頼に戻る</button>
-                </p>
-              ) : recorded ? (
-                <div role="status">
-                  前回の依頼は受付済みです。{recorded.workflowId} · {recorded.phase}
-                  <button onClick={() => {
-                    void retire(quickSlot, attempt, sameGoal ? goalKey : undefined, goal)
-                      .then(() => { if (sameVisit()) select(recorded.workflowId); })
-                      .catch((e) => set({ notice: String(e) }));
-                  }}>
-                    {sameGoal ? "入力をクリアして受付済みの依頼を開く" : "受付済みの依頼を開く"}
-                  </button>
-                </div>
-              ) : (
-                <p role="alert">前回の受付を確認できません。再送する前に作業状況を確認してください。
-                  {retry ? "同じ依頼として再送できます。" : "目標や設定を変更すると別の依頼になります。"}
-                  {" "}前回の目標　{attempt.goal}
-                </p>
-              ))}
+              {attempt &&
+                !busy &&
+                (otherOrigin ? (
+                  <p role="status">
+                    {ui("You submitted a goal elsewhere. ", "別の画面で依頼した目標があります。")}
+                    {attempt.goal}
+                    <button onClick={() => select(attempt.origin ?? "", "new")}>
+                      {ui("Return to request", "元の依頼に戻る")}
+                    </button>
+                  </p>
+                ) : recorded ? (
+                  <div role="status">
+                    {ui("Your previous request was received. ", "前回の依頼は受付済みです。")}
+                    {recorded.workflowId} · {recorded.phase}
+                    <button
+                      onClick={() => {
+                        void retire(quickSlot, attempt, sameGoal ? goalKey : undefined, goal)
+                          .then(() => {
+                            if (sameVisit()) select(recorded.workflowId);
+                          })
+                          .catch((e) => set({ notice: String(e) }));
+                      }}
+                    >
+                      {sameGoal
+                        ? ui("Clear input and open request", "入力をクリアして受付済みの依頼を開く")
+                        : ui("Open request", "受付済みの依頼を開く")}
+                    </button>
+                  </div>
+                ) : (
+                  <p role="alert">
+                    {ui(
+                      "Request unconfirmed. Check progress before resending. ",
+                      "前回の受付を確認できません。再送する前に作業状況を確認してください。",
+                    )}
+                    {retry
+                      ? ui("You can resend the same request.", "同じ依頼として再送できます。")
+                      : ui(
+                          "Changing the goal or settings creates a separate request.",
+                          "目標や設定を変更すると別の依頼になります。",
+                        )}{" "}
+                    {ui("Previous goal ", "前回の目標 · ")}
+                    {attempt.goal}
+                  </p>
+                ))}
               <button
                 className="primary"
-                disabled={!goal.trim() || goal.length > goalLimit || active || !!otherOrigin || !!(sameGoal && recorded)}
+                disabled={
+                  !goal.trim() ||
+                  goal.length > goalLimit ||
+                  active ||
+                  !!otherOrigin ||
+                  !!(sameGoal && recorded)
+                }
                 onClick={() =>
                   s.demo
-                    ? create({
-                        id: "demo-" + uuid(),
-                        title: goal,
-                        maxQcRounds: 3,
-                        maxParallelByRole: {
-                          planner: 1,
-                          implementer: 2,
-                          architect: 1,
-                          reviewer: 1,
-                        },
-                        tasks: [
-                          {
-                            id: "task",
-                            title: goal,
-                            kind: "implementation",
-                            role: "implementer",
-                            dependsOn: [],
+                    ? create(
+                        {
+                          id: "demo-" + uuid(),
+                          title: goal,
+                          maxQcRounds: 3,
+                          maxParallelByRole: {
+                            planner: 1,
+                            implementer: 2,
+                            architect: 1,
+                            reviewer: 1,
                           },
-                        ],
-                      }, write)
+                          tasks: [
+                            {
+                              id: "task",
+                              title: goal,
+                              kind: "implementation",
+                              role: "implementer",
+                              dependsOn: [],
+                            },
+                          ],
+                        },
+                        write,
+                      )
                     : quickStart()
                 }
               >
-                {s.demo ? "デモタスクを作成" : "計画して実行"}
+                {s.demo
+                  ? ui("Create demo task", "デモタスクを作成")
+                  : ui("Plan and run", "計画して実行")}
               </button>
             </>
           ) : (
             <p>
               {destination
-                ? "目標を実行するには設定を保存してください。"
-                : "公開を伴う自動実行は無効です。"}
-              <button onClick={() => navigate("設定")}>設定を開く</button>
+                ? ui(
+                    "Save goal settings before starting work.",
+                    "目標を実行するには設定を保存してください。",
+                  )
+                : ui(
+                    "Publishing is disabled for automatic runs.",
+                    "公開を伴う自動実行は無効です。",
+                  )}
+              <button onClick={() => navigate("settings")}>
+                {ui("Open settings", "設定を開く")}
+              </button>
             </p>
           )}
-          <h4>ワークフローを取り込む</h4>
+          <h4>{ui("Import workflow", "ワークフローを取り込む")}</h4>
           <textarea
             rows={9}
-            placeholder="Workflow JSON"
+            placeholder={ui("Workflow JSON", "ワークフローの JSON")}
             value={text}
             onChange={(e) => edit(e.target.value)}
           />
           <button disabled={!text.trim()} onClick={() => parse(text, (x) => create(x, edit))}>
-            検証して取り込む
+            {ui("Validate and import", "検証して取り込む")}
           </button>
         </>
       )}
       {w && (
-        <button onClick={() => navigate("Orchestra")}>作業に戻る</button>
+        <button onClick={() => navigate("Orchestra")}>{ui("Back to work", "作業に戻る")}</button>
       )}
     </section>
   );
 }
 function Boot() {
+  const ui = useCopy();
   const bootstrap = useQuery({
-    queryKey: ["recovery"], staleTime: Infinity, gcTime: Infinity,
+    queryKey: ["recovery"],
+    staleTime: Infinity,
+    gcTime: Infinity,
     queryFn: async () => {
       const target = preview ? undefined : await recover(api);
       if (target) {
         const selection = target.origin ?? "";
-        set({ selection, blank: !selection, page: target.page, task: target.task ?? "",
-          notice: "前回の下書きを復元しました。自動送信はしていません。" });
+        set({
+          selection,
+          blank: !selection,
+          page: target.page,
+          task: target.task ?? "",
+          notice: (ui) =>
+            ui(
+              "Draft restored. Nothing was sent.",
+              "前回の下書きを復元しました。自動送信はしていません。",
+            ),
+        });
       }
       return true;
     },
   });
-  if (bootstrap.error) return <div className="waiting" role="alert">
-    下書きを確認できません。{bootstrap.error.message}{" "}
-    <button onClick={() => bootstrap.refetch()}>再接続</button>
-  </div>;
-  return bootstrap.data ? <App /> : <div className="waiting">下書きを確認しています…</div>;
+  if (bootstrap.error)
+    return (
+      <div className="waiting" role="alert">
+        {ui("Could not load drafts. ", "下書きを確認できません。")}
+        {bootstrap.error.message}{" "}
+        <button onClick={() => bootstrap.refetch()}>{ui("Reconnect", "再接続")}</button>
+      </div>
+    );
+  return bootstrap.data ? (
+    <App />
+  ) : (
+    <div className="waiting">{ui("Checking drafts…", "下書きを確認しています…")}</div>
+  );
 }
 createRoot(document.getElementById("root")!).render(
   <QueryClientProvider client={cache}>

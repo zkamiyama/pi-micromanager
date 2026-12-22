@@ -40,6 +40,7 @@ export async function standalone(options, observe) {
     const open = async (tab) => {
       tab.setDefaultTimeout(25000);
       tab.on("dialog", (d) => d.accept());
+      await tab.addInitScript(() => localStorage.setItem("studio-tip-language", "ja"));
       await tab.goto("http://" + app.authority + "/#" + app.secret);
     };
     const click = (page, name) =>

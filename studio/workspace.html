@@ -2547,7 +2547,9 @@ SOFTWARE.
     @media(max-width:560px){
       #hubStats {display:none}
       #hub .head{gap:3px}
-      #hub .head button{padding-inline:5px}
+      #hub .head button{padding-inline:4px}
+      #homeOverview svg{display:none}
+      #draftDialog > label{flex-wrap:wrap}
       #auditBody .planWork .fact {display:block}
       .planWork .fact b {display:block}
     }
@@ -2588,10 +2590,10 @@ SOFTWARE.
       ><button id="pending" aria-label="Approvals"></button
       ><button class="icon" id="panel" aria-label="Activity">
         <i data-i="panel-right"></i></button
-      ><button id="diagnostics" aria-label="Diagnostics" aria-haspopup="dialog" title="Diagnostics · 診断"><i data-i="activity"></i></button
+      ><button id="diagnostics" aria-label="Diagnostics" aria-haspopup="dialog" title="Diagnostics"><i data-i="activity"></i></button
       ><select id="lang" aria-label="Interface language">
-        <option value="ja">JA</option>
-        <option value="en">EN</option>
+        <option value="en" lang="en">EN</option>
+        <option value="ja" lang="ja">JA</option>
       </select>
     </div>
   </nav>
@@ -2605,7 +2607,7 @@ SOFTWARE.
         ><button id="manageDag" aria-label="Manage DAG" disabled>Edit DAG</button
         ><button id="memory" hidden aria-haspopup="dialog"><span id="memoryLabel">Memory</span></button
         ><button id="drafts" disabled aria-haspopup="dialog" aria-label="Drafts">
-          Drafts <small id="draftState" role="status"></small></button
+          <span id="draftLabel">Drafts</span> <small id="draftState" role="status"></small></button
         ><button id="revisions" aria-label="Quality history">
           <i data-i="activity"></i></button
         ><button id="toggleInbox" aria-label="Inbox"></button
@@ -2780,7 +2782,7 @@ SOFTWARE.
       </button>
     </div>
     <div class="flex piTabs">
-      <button id="piModels" aria-controls="piAssignments">Role models</button>
+      <button id="piModels" aria-controls="piAssignments">Models by role</button>
       <button id="piAccounts" aria-controls="piConnections">Pi accounts</button>
     </div>
     <fieldset id="piAssignments">

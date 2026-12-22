@@ -215,7 +215,7 @@ It verifies durable typed QC reports, missing-report fail-closed
 behavior, identity uniqueness, event redaction, default config and
 legacy compatibility. It does **not** claim real provider authentication.
 
-For an authorized E2E, follow [Quickstart](QUICKSTART.md), use a
+For an authorized E2E, follow [Quickstart](QUICKSTART-PI-WEB.md), use a
 **disposable** GitHub repository, run one implementation and one QC
 with the daemon user's authenticated Pi profile, inspect both
 Orchestra Durable cards, send one steer/follow-up, test daemon restart

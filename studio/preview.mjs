@@ -24,5 +24,5 @@ const css = out.find((f) => f.fileName.endsWith(".css")).source;
 const js = scripts[0].code.replace(/<\/script/gi, "<\\/script");
 writeFileSync(
   "dist/micromanager-demo.html",
-  `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:"><title>Micromanager · Demo</title><style>${css}</style><body><div id="root"></div><script>${js}</script></body></html>`,
+  `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:"><title>Micromanager · Demo</title><style>${css}</style><body><div id="root"></div><script>${js}</script></body></html>`,
 );

@@ -73,7 +73,7 @@ await check("an idle page follows the first workflow created in another tab", as
   observed.arrivals.push((await select(p).inputValue()) === id);
   assert.equal(await select(p).inputValue(), id);
   await p.locator(".taskcard").filter({ hasText: "first live task" }).waitFor();
-  await button(p, "Journal").click();
+  await button(p, "履歴").click();
   await p.getByRole("heading", { name: "作業記録", exact: true }).waitFor();
 });
 
@@ -125,7 +125,7 @@ for (const op of ["create", "auto.quick.configure"]) {
         await task(p).fill("created " + history);
       } else await settings(p);
       const receipt = await delayed(p, op, isCreate ? local : save, async () => {
-        if (history) await button(p, "Journal").click();
+        if (history) await button(p, "履歴").click();
         if (history === 2) {
           if (isCreate) await button(p, newTask).click();
           else await settings(p);
@@ -167,12 +167,12 @@ await check("a pending Sol proposal remains reserved after returning to New Task
     ...ref, runId: stale ? "unrelated" : ref.runId, phase: "settled",
     proposal: { id: "mine", title: stale ? "wrong project" : "my plan" }, canAccept: true,
   } }));
-  const details = p.getByText(/Sol に読み取り専用/);
+  const details = p.getByText(/読み取り専用の計画を依頼する/);
   await button(p, newTask).click();
   await task(p).fill("plan a correction");
   await details.click();
   await delayed(p, "auto.propose", planner, async () => {
-    await button(p, "Journal").click();
+    await button(p, "履歴").click();
     await button(p, newTask).click();
     await details.click();
   }, (r) => {
@@ -292,7 +292,7 @@ await check("a later snapshot resolves a lost launch without another request", a
 
 await check("keyboard activation in Review lands on the requested task", async (p) => {
   await create(p, "keyboard selection");
-  await button(p, "Review").click();
+  await button(p, "レビュー").click();
   await p.locator(".reviewrow button").press("Enter");
   await p.locator(".inspector").waitFor();
   await p.evaluate(() => new Promise(requestAnimationFrame));

@@ -36,7 +36,7 @@ const app = await openStudio({
 let browser;
 try {
   browser = await chromium.launch({ chromiumSandbox: true });
-  const p = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const p = await browser.newPage({ locale: "ja-JP", viewport: { width: 1400, height: 900 } });
   p.setDefaultTimeout(6500);
   const errors = [];
   p.on("pageerror", (e) => {
@@ -51,7 +51,24 @@ try {
       console.log(m.text().split("http")[0].slice(0, 130));
   });
   await p.goto("http://" + app.authority + "/#" + app.secret);
-  await p.selectOption("#lang", "en");
+  await p.locator("#hubInput:not([readonly])").waitFor();
+  assert.equal(await p.inputValue("#lang"), "en");
+  assert.equal(await p.locator("html").getAttribute("lang"), "en");
+  assert.equal(await p.locator("#manual").textContent(), "Manual");
+  if (!live) {
+    await p.selectOption("#lang", "ja");
+    assert.equal(await p.textContent("#draftLabel"), "下書き");
+    assert.match(await p.textContent("#inboxList"), /タスクはありません/);
+    assert.match(await p.textContent("#hubStats"), /案件/);
+    await p.reload();
+    await p.locator("#hubInput:not([readonly])").waitFor();
+    assert.equal(await p.inputValue("#lang"), "ja");
+    assert.equal(await p.locator("html").getAttribute("lang"), "ja");
+    await p.selectOption("#lang", "en");
+    assert.equal(await p.textContent("#draftLabel"), "Drafts");
+    assert.match(await p.textContent("#inboxList"), /No tasks/);
+    assert.match(await p.textContent("#hubChat"), /Model usage may incur charges/);
+  }
   await p.locator("#home svg path").waitFor();
   await p.setViewportSize({ width: 390, height: 844 });
   await p.locator("#home svg path").waitFor();

@@ -19,18 +19,18 @@ type Props = { project: string; instance: string; call: WorkspaceCall; ja: boole
 type Edit = { revision: string; roles: Selection };
 const edits = plugin(mmPlugin.name).pageSlot<Edit | undefined>("role-edits", { initial: undefined });
 const labels = {
-	home: ["Home", "相談窓口（Home）"],
-	planner: ["Planner", "計画（Planner）"],
+	home: ["Home", "Home（相談）"],
+	planner: ["Planner", "Planner（計画）"],
 	implementer: ["Implementer", "実装"],
-	qc: ["Quality check", "品質確認（QC）"],
+	qc: ["QC", "品質確認（QC）"],
 	architect: ["Architect", "設計"],
 	supervisor: ["DAG supervisor", "DAG 監督"],
 };
 const issues = {
 	qc: ["Choose different models for Implementer and QC.", "実装と QC には別のモデルを選んでください。"],
 	architect: [
-		"Choose an Architect different from QC or turn off supervision.",
-		"設計と QC に別のモデルを選ぶか、DAG 監督をオフにしてください。",
+		"Use different models for Architect and QC, or turn off DAG supervision.",
+		"設計と QC に異なるモデルを指定するか、DAG 監督をオフにしてください。",
 	],
 	unassigned: [
 		"Set an Architect for this project or turn off supervision.",
@@ -40,7 +40,7 @@ const issues = {
 };
 
 function name(settings: RoleSettings, role: Role, value: number | null, ja: boolean) {
-	if (value === null) return role === "home" ? (ja ? "計画と共用" : "Share with Planner") : ja ? "オフ" : "Off";
+	if (value === null) return role === "home" ? (ja ? "Planner と同じ" : "Same as Planner") : ja ? "オフ" : "Off";
 	const { provider, model } = settings.models[value];
 	const duplicate = settings.models.some((m, i) => i !== value && m.provider === provider && m.model === model);
 	return `${provider} / ${model}${duplicate ? ` · #${value + 1}` : ""}`;
@@ -139,14 +139,14 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 		};
 	}, [call, project, edit, current, stale]);
 
-	const save = text("Save roles", "担当を保存");
-	const reset = text("Reset roles", "担当をリセット");
+	const save = text("Save roles", "設定を保存");
+	const reset = text("Reset roles", "設定をリセット");
 	const scope = project || text("Workspace defaults", "共通設定");
 	const saving = result === "saving";
 	const unknown = result === "unknown";
 	const reloadButton = (
 		<Button hierarchy="tertiary" onClick={onReload}>
-			{text("Reload settings", "設定を再読込")}
+			{text("Reload settings", "設定を再読み込み")}
 		</Button>
 	);
 	if (failed || unknown)
@@ -156,17 +156,17 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 					{unknown
 						? text(
 								"Save not confirmed. Reload before trying again.",
-								"保存結果を確認できません。再試行の前に再読込してください。",
+								"保存結果を確認できません。再試行の前に設定を再読み込みしてください。",
 							)
 						: text(
 								"Settings may have changed. Reload to review them.",
-								"設定が変わった可能性があります。再読込して確認してください。",
+								"設定が変わった可能性があります。再読み込みして確認してください。",
 							)}
 				</div>
 				{reloadButton}
 			</Stack>
 		);
-	if (!current) return <output>{text("Loading role models…", "モデル設定を読み込み中…")}</output>;
+	if (!current) return <output>{text("Loading model settings…", "モデル設定を読み込み中…")}</output>;
 	const roles = (stale ? undefined : edit?.roles) ?? current.roles;
 	const policy = edit && check?.edit === edit ? check : undefined;
 	const conflict = policy?.conflict;
@@ -204,18 +204,21 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 	const origin = project
 		? configured
 			? text(
-					`Project configuration sets ${configured}. Other roles inherit defaults.`,
+					`This project sets ${configured}. Other roles use the workspace defaults.`,
 					`案件の設定で ${configured} を指定し、残りは共通設定を引き継ぎます。`,
 				)
-			: text("Inherits workspace defaults.", "共通設定を引き継ぎます。")
-		: text("Uses the original workspace configuration.", "元のワークスペース設定を使います。");
+			: text("This project uses the workspace defaults.", "共通設定を引き継ぎます。")
+		: text("The original workspace settings apply.", "元のワークスペース設定を使います。");
 	const effect = project
-		? text("Saving pins all six roles to this project.", "保存すると、この案件の全 6 役を固定します。")
+		? text(
+				"Saving pins all six model choices to this project.",
+				"保存すると、この案件では6つの役割すべての設定が固定されます。",
+			)
 		: text("Changes affect all projects that inherit these roles.", "この設定を引き継ぐすべての案件に反映されます。");
 	return (
 		<Stack gap="small" align="stretch" data-mm-roles="ready">
 			<div>
-				<RowHeading>{text("Role models", "役割別モデル")}</RowHeading>
+				<RowHeading>{text("Models by role", "役割別モデル")}</RowHeading>
 				<RowList>
 					{roleNames.map((role) => (
 						<Choice
@@ -233,15 +236,15 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 			<RowNote>
 				{current.overridden
 					? project
-						? text("All roles are pinned to this project.", "この案件ではすべての担当を固定しています。")
+						? text("All roles are pinned to this project.", "この案件ではすべての役割のモデルを固定しています。")
 						: text("Using saved workspace defaults.", "保存済みの共通設定を使います。")
 					: origin}{" "}
-				{text("Existing workflows keep their models.", "既存のワークフローのモデルは変わりません。")}
+				{text("Existing workflows keep their models.", "既存の DAG のモデルは変わりません。")}
 			</RowNote>
 			{stale ? (
 				<div role="alert">
 					{text(
-						"Saved settings changed. The current choices are shown. Discard the old edits before editing again.",
+						"Settings changed. The latest choices are shown. Discard the old edits to continue.",
 						"保存済みの設定が変わりました。最新の設定を確認し、古い編集内容を破棄してください。",
 					)}
 				</div>
@@ -262,14 +265,14 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 				</output>
 			) : edit ? (
 				<RowNote>
-					<output>{canSave ? effect : text("Checking model policy…", "モデルの制約を確認中…")}</output>
+					<output>{canSave ? effect : text("Checking model choices…", "モデルの組み合わせを確認中…")}</output>
 				</RowNote>
 			) : (
 				result && (
 					<output data-mm-roles-saved={result}>
 						{result === "reset"
-							? text("Roles reset.", "担当をリセットしました。")
-							: text("Saved for future work.", "今後の作業用に保存しました。")}
+							? text("Roles reset.", "モデル設定をリセットしました。")
+							: text("Saved for future work.", "保存しました。次の作業から反映されます。")}
 					</output>
 				)
 			)}
@@ -307,7 +310,7 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 								)
 							: text(
 									`${effect} Requests may go to different providers and incur additional charges.`,
-									`${effect} 情報の送信先が変わり、追加料金が発生する場合があります。`,
+									`${effect} 依頼の送信先が変わり、追加料金がかかる場合があります。`,
 								)
 					}
 					danger={review === "reset"}
@@ -326,7 +329,7 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 							<div>
 								{text(
 									"Home can share requests and attached evidence with a separate Planner.",
-									"Home が別の Planner に依頼と添付した資料を渡す場合があります。",
+									"依頼と添付した記録は、Home から別の Planner にも送られる場合があります。",
 								)}
 							</div>
 						)}

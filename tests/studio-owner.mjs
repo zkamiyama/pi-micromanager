@@ -36,6 +36,7 @@ try {
   p.on("pageerror", (e) => console.log(e.message));
   const click = (name) =>
     p.getByRole("button", { name, exact: true }).first().click();
+  await p.addInitScript(() => localStorage.setItem("studio-tip-language", "ja"));
   await p.goto("http://" + app.authority + "/#" + app.secret);
   const goal = p.getByPlaceholder("開発する内容と完了条件");
   const long = "条".repeat(1500) + "個人情報は含めない";
@@ -65,7 +66,7 @@ try {
     .first()
     .waitFor();
   await p.reload();
-  await click("Review");
+  await click("レビュー");
   assert.ok(
     await p
       .getByText(/rejected/)

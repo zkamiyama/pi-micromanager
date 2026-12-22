@@ -102,6 +102,7 @@ it("searches across all projects, shows the reviewed excerpt and clears stale at
 	await page.user.type(query, "rounding");
 	await page.user.click(page.screen.getByRole("button", { name: "検索" }));
 	await page.screen.findByText(/Lost precision/);
+	await page.screen.findByText(/QC · 不合格 · 試行 1/);
 	assert.deepEqual(calls, [["knowledge.search", { project: "", query: "rounding" }]]);
 	assert.deepEqual(attached, []);
 	await page.user.click(page.screen.getByRole("button", { name: "次の目標に添付" }));

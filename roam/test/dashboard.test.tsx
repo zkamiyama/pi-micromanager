@@ -136,7 +136,7 @@ it("withdraws a stale scheduling review, blocks implicit scope changes and hides
 	await page.screen.findByText(/no longer available/);
 	assert.equal(page.screen.queryByRole("button", { name: "Pause" }), null);
 	show({ status: "denied" });
-	await page.screen.findByText(/Only the Pi owner/);
+	await page.screen.findByText(/Only Pi owners/);
 	assert.equal(page.screen.queryByText(/Migrate reports/), null);
 	assert.deepEqual(sent, []);
 });
@@ -147,7 +147,9 @@ it("never treats a partial snapshot as empty or invites duplicate work", async (
 	assert.equal(page.screen.queryByText(/Start a workflow/), null);
 });
 
-it("localizes the QC count and distinguishes valid integration targets from Studio-only actions", async () => {
+it("keeps QC and approval controls in English on a Japanese device with no language preference", async () => {
+	// setLanguage changes only the simulated device. Explicit choices use the
+	// real LocaleChoice in studio.browser.mjs.
 	page.behavior.setLanguage("ja");
 	const integration = {
 		...flow.approvals[0],
@@ -160,15 +162,15 @@ it("localizes the QC count and distinguishes valid integration targets from Stud
 		{ ...integration, id: "push", action: "git.push", target: "[withheld]", token: undefined },
 	];
 	show({ snapshot: { ...snapshot, flows: [{ ...flow, approvals }] } });
-	await page.screen.findByText("全 2 件のうち 1 件が QC 合格");
-	assert.ok(page.screen.getByText("この依頼は Studio で確認してください。"));
-	await page.user.click(page.screen.getByRole("button", { name: "承認" }));
+	await page.screen.findByText("QC passed · 1/2");
+	assert.ok(page.screen.getByText("Review this request in Studio."));
+	await page.user.click(page.screen.getByRole("button", { name: "Approve" }));
 	const dialog = within(await page.screen.findByRole("dialog"));
 	for (const field of ["source-sha", "release", "workspace-id", "base-sha", "fixes"]) {
 		assert.ok(dialog.getByText(field));
 	}
-	await page.user.click(dialog.getByRole("button", { name: "承認" }));
-	await page.screen.findByText("Studio が操作を受け付けました。");
+	await page.user.click(dialog.getByRole("button", { name: "Approve" }));
+	await page.screen.findByText("Studio accepted the request.");
 	assert.equal(sent[0].action, "approve");
 	assert.equal(sent[0].token, "review-token");
 });

@@ -4,7 +4,6 @@
 
 - Receive progress, requests and verified completion reports in the Coding conversation that launched a goal. Reopen the card from **Goals** below the composer.
 - Ask Home about a request, reply to questions and confirm eligible decisions from the conversation or Roam Inbox. Advice cannot authorize work.
-
 - Follow public text as it streams into the DAG, including timestamped tool activity. The selected step shares the same live feed.
 - Open a goal sheet directly over Coding using the branching arrow beside Send or below an answer.
 - Select a DAG step to see activity, changed filenames and QC history. Guide a running agent now or on its next turn, or stop the selected run.
@@ -12,6 +11,8 @@
 
 ### Changed
 
+- Micromanager opens in English until you choose Japanese in Roam’s language settings. Automatic language selection keeps the plugin in English. Studio has its own language selector.
+- Shorter labels keep navigation, goal review and approval controls readable on phones. Switching languages preserves drafts and leaves project content in its original language.
 - Read the DAG left to right on desktop and top to bottom on narrow screens. Compact cards show requirements, attempts and QC rounds. QC counts exclude investigation steps.
 - New goals inherit Studio's Home update preference. You can opt out before submission or when reviewing a plan.
 - Overview, model settings and Home memory use Roam lists, pickers and sheets.

@@ -61,3 +61,25 @@
 	padding: 0.6rem;
 	border-radius: var(--semantic-dimension-radius-medium);
 }
+.actions button,
+.row button,
+.discussion button {
+	max-inline-size: 100%;
+	height: auto;
+	min-block-size: 1.8rem;
+	white-space: normal;
+	line-height: 1.35;
+}
+.content:has(.target) {
+	line-height: 1.45;
+}
+@media (width < 32rem) {
+	.card {
+		padding: 0.6rem 0.7rem;
+	}
+	.actions button,
+	.row button,
+	.discussion button {
+		min-block-size: 2rem;
+	}
+}

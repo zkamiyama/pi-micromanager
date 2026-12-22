@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 const app = await openStudio({});
 const browser = await chromium.launch({ chromiumSandbox: true });
 try {
-  const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const p = await browser.newPage({ locale: "ja-JP", viewport: { width: 1440, height: 900 } });
   const errors = [];
   p.on("pageerror", (e) => errors.push(e.message));
   p.setDefaultTimeout(12000);
@@ -18,17 +18,49 @@ try {
   await p.locator(".taskcard").first().waitFor();
   if (process.env.SNAP)
     await p.screenshot({ path: process.env.SNAP + "/desktop.png" });
+  const language = p.locator("#lang");
+  const checkEnglish = async () => {
+    await p.getByRole("button", { name: "Start task", exact: true }).waitFor();
+    assert.equal(await p.locator("html").getAttribute("lang"), "en");
+    assert.equal(await language.inputValue(), "en");
+    assert.doesNotMatch(await p.innerText("body"), /[ぁ-んァ-ン一-龠]/);
+  };
+  await checkEnglish();
+  await p.evaluate(() => localStorage.setItem("studio-tip-language", "unsupported"));
+  await p.reload();
+  await checkEnglish();
+  for (const width of [320, 390, 768, 1024, 1440]) {
+    await p.setViewportSize({ width, height: 860 });
+    assert.equal(await p.evaluate(() => document.documentElement.scrollWidth), width);
+    const overflow = await p.locator("button, select").evaluateAll((items) =>
+      items.filter((el) => el.clientWidth && el.scrollWidth > el.clientWidth + 1)
+        .map((el) => el.textContent),
+    );
+    assert.deepEqual(overflow, [], "Clipped controls at " + width);
+  }
+  await language.selectOption("ja");
+  await p.getByText("印刷プレビューを調整", { exact: true }).first().waitFor();
+  await p.reload();
+  await p.getByRole("button", { name: "作業を開始" }).waitFor();
+  assert.equal(await p.locator("html").getAttribute("lang"), "ja");
   await click("作業を開始");
   await click("テスト合格");
   await click("QC 合格");
-  await click("Workflow");
+  const notice = p.locator("aside[role=status]");
+  await notice.filter({ hasText: "操作を記録しました" }).waitFor();
+  await language.selectOption("en");
+  await notice.filter({ hasText: "Action recorded" }).waitFor();
+  assert.doesNotMatch(await p.innerText("body"), /[ぁ-んァ-ン一-龠]/);
+  await language.selectOption("ja");
+  await notice.filter({ hasText: "操作を記録しました" }).waitFor();
+  await click("DAG");
   await p.locator(".react-flow__node").first().waitFor();
   assert.equal(await p.locator(".react-flow__node").count(), 4);
   await p.locator(".react-flow__node").nth(1).click();
-  await click("Journal");
+  await click("履歴");
   await p.getByText("qc_finalized", { exact: true }).first().waitFor();
-  await click("Review");
-  await click("Orchestra");
+  await click("レビュー");
+  await click("作業");
   await p
     .locator(".taskcard")
     .filter({ hasText: "印刷プレビューを調整" })
@@ -59,7 +91,7 @@ try {
   await p.locator(".taskcard").first().waitFor();
   for (const width of [390, 768]) {
     await p.setViewportSize({ width, height: 820 });
-    for (const tab of ["Orchestra", "Workflow", "Review", "Journal"]) {
+    for (const tab of ["作業", "DAG", "レビュー", "履歴"]) {
       await click(tab);
       await p.waitForTimeout(300);
       assert.equal(
@@ -81,6 +113,9 @@ try {
   assert(await create.isDisabled());
   await goal.fill("短い目標");
   assert(await create.isEnabled());
+  await language.selectOption("en");
+  assert.equal(await p.getByPlaceholder("Example: Add a delivery address to invoices").inputValue(), "短い目標");
+  assert.equal(await p.evaluate(() => localStorage.getItem("studio-tip-language")), "en");
   assert.deepEqual(errors, []);
   console.log("Studio browser journey passed");
 } finally {

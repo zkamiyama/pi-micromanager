@@ -2,6 +2,8 @@
 
 Create goals, edit workflows, assign models and use Home memory in Pi Roam. The app uses the same running Studio as the browser UI. The Roam owner can use it from any device signed into that Pi.
 
+See the [illustrated quick start](../docs/QUICKSTART.md#launch-from-a-roam-conversation) to try the workflow. Micromanager defaults to English. Choose **日本語** explicitly in Roam’s language settings for Japanese. Returning to automatic language selection restores English in Micromanager. Studio has a separate **EN / JA** selector.
+
 ## Install
 
 Run Pi Roam and Studio as the same trusted Linux user on the same machine or inside the same WSL distribution. Use a private Pi whose **every owner** may control the entire Studio workspace. A Roam workspace or project selection does not restrict this dashboard. Only install trusted plugins. A server plugin runs with your operating system account's authority.
@@ -36,7 +38,7 @@ Keep this process running. All the following workspace operations work in Roam w
 
 1. In Coding, use the branching arrow beside Send to open **New goal** over the chat. The **+** button still attaches files. To start from a response, choose the same arrow under the answer. Review the text and choose **Use as goal** or **Append**. You can also start from Micromanager. Sending a regular chat message never starts a workflow.
 2. Select the project explicitly. The first project is selected initially. **All projects** lets Home route to multiple projects and propose new ones if configured. Check which models and notes will receive your request. Only the text you choose and the displayed Home context are submitted. This does not copy a Coding session or its attachments.
-3. **Plan and run** requests a new DAG, even for a direct instruction such as “Fix the bug now.” If you configured a separate Home model, it summarizes the request for Planner. Both models can incur charges. The host validates the plan before scheduling it. Fresh workspaces allow automatic starts. Existing manual settings still require review. To review once, select **Review and edit the DAG before starting**. Edit the generated steps and prerequisites, then start or cancel.
+3. **Plan and run** requests a new DAG, even for a direct instruction such as “Fix the bug now.” If you configured a separate Home model, it summarizes the request for Planner. Both models can incur charges. The host validates the plan before scheduling it. Fresh workspaces allow automatic starts. Existing manual settings still require review. To review once, select **Review DAG before running**, then **Generate DAG**. Edit the generated steps and prerequisites, then select **Run DAG** or cancel.
 4. **Home updates in Studio** inherits your Studio preference. Clear it before submitting or starting a reviewed plan to opt out. Opening Studio can send context to the displayed model for paid explanations. Reading the live graph in Roam does not request explanations.
 5. Continue using Roam while the indicator shows progress. Select **Open DAG** on the in-app notification to follow a started workflow. Each destination has its own link. If Planner returns no tasks, no work starts. Choose **Revise goal** to clarify the draft.
 
@@ -53,8 +55,10 @@ If you start from Coding before a conversation exists, use **Goals** on that sta
 
 ## Manage the workspace
 
+On a narrow screen, **Overview**, **New goal** and **Memory & search** appear as **All**, **Goal** and **Memory**.
+
 - **Overview** lists workflows across projects with scheduling status, pending decisions and QC counts. Select a workflow to see its steps.
-- **DAG** shows dependencies and current QC. Choose **Edit DAG** to add, remove, replace or reconnect eligible future steps. Review the before and after state and apply the change. An intervening edit or scheduling change invalidates the preview.
+- **DAG** shows dependencies and current QC. Choose **Edit DAG** to add, remove, replace or reconnect eligible future steps. Select **Preview changes** to compare the old and new steps, then **Apply changes**. An intervening edit or scheduling change invalidates the preview.
 - **Models** assigns Home, Planner, Implementer, QC, Architect and Supervisor. Select workspace defaults or an individual project. Use the configured Studio model catalog. Provider accounts and credentials remain on the host. A Roam chat model and a Studio role model can differ. Changes apply to future uses. Existing workflows keep their configured execution profiles.
 - **Memory & search** manages the same notes as Home. Edit, pin, forget or preview matching notes privately. Search execution evidence across all projects. Review the excerpt and attach it to one goal. Attached evidence can include information from another project. Check the destination before sending.
 - Pause prevents new scheduling. Work already running continues. Resume may run every eligible step and incur model charges. It does not clear a hold.
@@ -77,6 +81,12 @@ Select a step to open its full-screen details. On a wide screen, you can guide t
 | Decide after investigation | Review the findings and QC result. Depending on the evidence, you can approve rework, accept a pass or close without retry. If the QC limit is exhausted, pause scheduling and let active runs settle before adding a round. |
 | Stop one run | Choose **Stop this run** and confirm the run and model. Partial changes can remain. Stopping can pause the entire DAG and may require recovery in Studio. |
 
+The same invoice example in dark mode shows a running step, its instruction box and the graph in a separate Japanese test run. The browser test uses scripted Pi SDK responses.
+
+| Follow the DAG | Guide a worker | Japanese interface |
+| --- | --- | --- |
+| <img src="../docs/images/roam-dark-phone.png" width="275" alt="Invoice steps arranged vertically with the running step highlighted"> | <img src="../docs/images/roam-dark-inspector-phone.png" width="275" alt="A worker received one instruction and a second is ready for its next turn"> | <img src="../docs/images/roam-dark-phone-ja.png" width="275" alt="The invoice example with Japanese controls and a Japanese sample request"> |
+
 Available actions depend on the current run and Studio's checks. A draft stays bound to the original run. If delivery is uncertain, check the history in Studio first. Retrying the same instruction with the same timing and target on the same page reuses its request ID. Reloading never resends an instruction.
 
 ## Access and recovery
@@ -94,3 +104,11 @@ Stop Studio with Ctrl+C and start it with `npm run studio -- /absolute/path/to/w
 Use Node.js 26.15.1 or later for plugin development. From this directory run `npm ci --ignore-scripts`, `npm run check`, `npm test` and `npm run test:page`. Run `CHROMIUM_BIN=/absolute/path/to/chromium npm run test:browser` on Linux after building Studio. The tests start isolated Pis and Studio in temporary homes. They use local Git projects and scripted model responses, with real permissions, storage, scheduling and browser interaction. Use **Apply** on Roam's Plugins page after editing a linked folder.
 
 To exercise live interventions, install bubblewrap on Linux with working user namespaces. Run `node --test tests/roam-interventions.required.mjs` from the Studio root and `CHROMIUM_BIN=/absolute/path/to/chromium npm run test:interventions` from this directory.
+
+To save screenshots from the intervention test, set `MM_ROAM_SHOTS` to an existing directory. The test runs in English by default. Set `MM_ROAM_LANGUAGE=ja` for the Japanese scenario, using a separate directory to keep both sets.
+
+```sh
+shots=$(mktemp -d)
+CHROMIUM_BIN=/absolute/path/to/chromium MM_ROAM_SHOTS="$shots" npm run test:interventions
+echo "$shots"
+```

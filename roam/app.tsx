@@ -24,7 +24,6 @@ import {
 	RowHeading,
 	RowList,
 	useHeld,
-	useMessages,
 	useNarrowViewport,
 	usePageSlot,
 	usePopup,
@@ -34,13 +33,15 @@ import { Activity } from "./activity.ts";
 import styles from "./app.module.css";
 import { useWorkspaceOrigin } from "./chat-goal.tsx";
 import { DagEditor } from "./dag.tsx";
+import { exampleText } from "./demo-text.ts";
 import { Dependencies } from "./dependencies.tsx";
 import { Goal } from "./goal.tsx";
+import { requirements } from "./home-copy.ts";
 import { Inspector } from "./inspector.tsx";
 import { Knowledge } from "./knowledge.tsx";
 import type { Evidence } from "./knowledge-api.ts";
 import { activity, attachment, destination, scope, selection, view } from "./launch.tsx";
-import { messages } from "./messages.ts";
+import { useUiMessages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
 import { Roles } from "./roles.tsx";
 import type { Approval, Command, DashboardProps, Flow, Outcome, Snapshot, Step } from "./wire.ts";
@@ -107,10 +108,10 @@ function Warning({ text }: { text: string }) {
 
 /** Never mount cached owner data when admission is lost. */
 export function Dashboard({ status, snapshot, pending, send, call }: DashboardProps) {
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const unavailable = status === "denied" || status === "loading" || snapshot === null;
 	return (
-		<div className={styles.dashboard} data-mm-dashboard={status}>
+		<div className={styles.dashboard} data-mm-dashboard={status} lang={t("locale")}>
 			<Stack gap="small" align="stretch" className={styles.frame}>
 				{(snapshot?.mode !== "workspace" || unavailable || !call) && (
 					<div className={styles.brand}>
@@ -175,10 +176,26 @@ export function Dashboard({ status, snapshot, pending, send, call }: DashboardPr
 
 type Actions = Pick<DashboardProps, "pending" | "send" | "call"> & { connected: boolean };
 
+// Translate only the built-in sample. Real workflow data, including a
+// matching title in another project, always stays in its original language.
+function localizedDemo(flow: Flow): Flow {
+	if (flow.id !== "billing") return flow;
+	return {
+		...flow,
+		title: exampleText(flow.title),
+		steps: flow.steps.map((step) => ({
+			...step,
+			title: exampleText(step.title),
+			...(step.description && { description: exampleText(step.description) }),
+			...(step.brief && { brief: exampleText(step.brief) }),
+		})),
+	};
+}
+
 function Workspace({ snapshot, ...actions }: Actions & { snapshot: Snapshot }) {
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const [selected, choose] = usePageSlot(selection, snapshot.instance);
-	const { flows } = snapshot;
+	const flows = snapshot.mode === "demo" && t("locale") === "ja" ? snapshot.flows.map(localizedDemo) : snapshot.flows;
 	const selectedFlow = flows.find((flow) => keyOf(flow) === selected);
 	const flow = selectedFlow ?? flows[0];
 	const key = keyOf(flow);
@@ -245,14 +262,16 @@ function integrationTarget(approval: Approval): string[] | undefined {
 }
 
 function Subject({ approval, step }: { approval: Approval; step?: Step }) {
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const target = integrationTarget(approval);
 	return (
 		<Stack gap="small" align="stretch" className={styles.copy}>
 			<strong>
 				<bdi>{step?.title ?? approval.taskId}</bdi>
 			</strong>
-			{step?.description && <div className={styles.description}>{step.description}</div>}
+			{step?.description && (
+				<div className={styles.description}>{requirements(step.description, t("locale") === "ja")}</div>
+			)}
 			<KeyValue.Grid className={styles.details}>
 				<KeyValue.Key>{t("task")}</KeyValue.Key>
 				<KeyValue.Value>{approval.taskId}</KeyValue.Value>
@@ -300,7 +319,7 @@ function Workflow({
 	connected,
 	send,
 }: Actions & { flow: Flow; instance: string; demo: boolean }) {
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const { id: workflowId, project, revision, generation, steps, approvals } = flow;
 	const [review, ask] = useState<Review>();
 	const [editing, edit] = useState(false);
@@ -548,7 +567,7 @@ function Desk({
 	call,
 	...actions
 }: Actions & { snapshot: Snapshot; projects: string[]; call: WorkspaceCall }) {
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const { instance, flows } = snapshot;
 	const [tab, go] = usePageSlot(view);
@@ -571,7 +590,7 @@ function Desk({
 	};
 	const narrow = useNarrowViewport();
 	const views = [
-		["overview", ja ? "全案件" : narrow ? "All" : "Overview"],
+		["overview", ja ? "一覧" : narrow ? "All" : "Overview"],
 		["dag", "DAG"],
 		["goal", narrow ? (ja ? "目標" : "Goal") : ja ? "新しい目標" : "New goal"],
 		["models", ja ? "モデル" : "Models"],
@@ -617,7 +636,7 @@ function Desk({
 						{ja ? "ワークフロー" : "Workflows"} · {flows.length}
 					</RowHeading>
 					<p className={styles.caption}>
-						{ja ? "承認待ち" : "Approvals"} {approvals}　{ja ? "確認が必要" : "Needs input"} {held}　
+						{ja ? "承認待ち" : "Awaiting approval"} {approvals} · {ja ? "要対応" : "Needs input"} {held} ·{" "}
 						{ja ? "実行中" : "Running"} {running}
 					</p>
 					{flows.length > 0 && (

@@ -133,7 +133,7 @@ test("Unfinished settings survive navigation and the test shortcut cannot discar
     await quick(p).fill(draft);
     await p.getByText(/詳細設定（役割別モデル/).click();
     await manual(p).fill('{"unfinished":');
-    await button(p, "Journal").click();
+    await button(p, "履歴").click();
     await settings(p);
     assert.equal(await quick(p).inputValue(), draft);
     assert.equal(await manual(p).inputValue(), '{"unfinished":');
@@ -217,7 +217,7 @@ test("A save acknowledgement respects later navigation and clean editors follow 
     const reply = save(p, saveQuick, path);
     try {
       await pending;
-      await button(p, "Journal").click();
+      await button(p, "履歴").click();
       await p.getByRole("heading", { name: "作業記録" }).waitFor();
     } finally {
       release.resolve();

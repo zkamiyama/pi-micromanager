@@ -82,7 +82,7 @@ it("blocks an inherited QC conflict and preserves only this Studio's matching un
 	await choose("実装", "pi / second");
 	await page.screen.findByText(/実装と QC/);
 	assert.match(page.screen.getByRole("alert").textContent ?? "", /alpha/);
-	assert.equal((page.screen.getByRole("button", { name: "担当を保存" }) as HTMLButtonElement).disabled, true);
+	assert.equal((page.screen.getByRole("button", { name: "設定を保存" }) as HTMLButtonElement).disabled, true);
 	show("alpha");
 	await waitFor(() => assert.match(page.screen.getByRole("button", { name: /^実装/ }).textContent ?? "", /first/));
 	show("");

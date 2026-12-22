@@ -1,11 +1,11 @@
 import type { FacetSelf } from "@earendil-works/pi-roam/v1";
-import { CallSplitIcon, requestForm, useMe, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { CallSplitIcon, requestForm, useMe } from "@earendil-works/pi-roam/v1/web";
 import type { ComponentType } from "react";
 import { type NoticeInput, Reminder } from "./inbox.ts";
-import { messages } from "./messages.ts";
+import { useUiMessages } from "./messages.ts";
 
 function Description({ input }: { input: NoticeInput }) {
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	if (input.kind === "permission") return t("approvals");
 	return t("status", input.kind === "clarification" ? "waiting" : "needs_human");
 }

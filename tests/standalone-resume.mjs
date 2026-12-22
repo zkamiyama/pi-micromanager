@@ -65,7 +65,7 @@ test("A lost Sol reply restores only the original plan, without another model re
         } });
       });
       await open(tab);
-      await tab.getByText(/Sol に読み取り専用/).click();
+      await tab.getByText(/読み取り専用の計画を依頼する/).click();
     };
     await intercept(p);
     await task(p).fill("build once");
@@ -165,7 +165,7 @@ test("Restart returns to the workflow settings being edited, without applying th
 test("A second large edit can save while an earlier autosave is still in transit", async () => {
   await standalone({}, async ({ p, open, restart }) => {
     await open(p);
-    const editor = (tab) => tab.getByPlaceholder("Workflow JSON");
+    const editor = (tab) => tab.getByPlaceholder("ワークフローの JSON");
     const first = "a".repeat(40000), latest = first + "newer";
     const release = Promise.withResolvers();
     let delayed;

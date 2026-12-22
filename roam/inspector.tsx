@@ -14,15 +14,15 @@ import {
 	RowList,
 	SmartToyIcon,
 	StopCircleIcon,
-	useMessages,
 	usePageSlot,
 	useSheet,
 } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Row } from "./activity.ts";
 import { CardLog } from "./card-log.tsx";
+import { criterion, requirements } from "./home-copy.ts";
 import styles from "./inspector.module.css";
-import { messages } from "./messages.ts";
+import { useUiMessages } from "./messages.ts";
 import type { NodeAction, NodeInfo, NodeReceipt, NodeRequest, NodeRun, NodeScope } from "./node-api.ts";
 import { mmPlugin } from "./plugin.ts";
 import type { Flow, Step } from "./wire.ts";
@@ -51,7 +51,7 @@ const result = web.pageSlot<Result | undefined>("node-receipt", { initial: undef
 
 export function Inspector(props: Props) {
 	const { step, flow, close } = props;
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const { open, isOpen, close: dismiss } = useSheet();
 	const popup = useRef<HTMLDivElement>(null);
 	// Roam owns Back and nested confirmations. Leave the selection in place
@@ -75,7 +75,7 @@ export function Inspector(props: Props) {
 			<Modal.Portal>
 				<Modal.Backdrop className={styles.backdrop} />
 				<Modal.Viewport className={styles.viewport}>
-					<Modal.Popup className={styles.popup} data-mm-node="inspector" ref={popup}>
+					<Modal.Popup className={styles.popup} data-mm-node="inspector" lang={t("locale")} ref={popup}>
 						<CommandScope modal>
 							<header className={styles.head}>
 								<div>
@@ -109,7 +109,7 @@ export function Inspector(props: Props) {
 }
 
 function Details({ step, flow, instance, call, activity }: Props) {
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const { id: workflowId, project, revision, generation } = flow;
 	const key = JSON.stringify([instance, project, workflowId, step.id]);
@@ -196,11 +196,11 @@ function Details({ step, flow, instance, call, activity }: Props) {
 					{(info?.description || step.description || !!info?.criteria.length) && (
 						<details open>
 							<summary>{ja ? "要件と合格条件" : "Requirements and checks"}</summary>
-							<div className={styles.copy}>{info ? info.description : step.description}</div>
+							<div className={styles.copy}>{requirements(info ? info.description : step.description, ja)}</div>
 							{!!info?.criteria.length && (
 								<ul>
 									{info.criteria.map((c, i) => (
-										<li key={String(i) + c}>{c}</li>
+										<li key={String(i) + c}>{criterion(c, ja)}</li>
 									))}
 								</ul>
 							)}
@@ -223,7 +223,7 @@ function Details({ step, flow, instance, call, activity }: Props) {
 }
 
 function History({ info, ja }: { info: NodeInfo; ja: boolean }) {
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	return (
 		<section>
 			<div className={styles.label}>
@@ -266,7 +266,7 @@ function History({ info, ja }: { info: NodeInfo; ja: boolean }) {
 	);
 }
 function Event({ entry }: { entry: NodeInfo["activity"][number] }) {
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const user = /user|steer|followUp/i.test(entry.kind);
 	if (entry.text === "Assistant message committed") return null;
 	if (entry.kind === "agent_started" || entry.kind === "agent_settled")
@@ -302,7 +302,7 @@ function Controls({
 	call: WorkspaceCall;
 	reload: () => void;
 }) {
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const [message, write] = usePageSlot(draft, id);
 	const [previous, keep] = usePageSlot(lastAttempt, id);
 	const [instruction, edit] = usePageSlot(question, id);
@@ -380,20 +380,20 @@ function Controls({
 	};
 	const labels: Record<Intent, string> = ja
 		? {
-				steer: "今伝える",
+				steer: "今すぐ送信",
 				followUp: "次のターン",
-				investigate: step.status === "needs_human" ? "今回の QC を調査" : "次の QC 後に止めて調査",
-				abort: "この実行を中断",
+				investigate: step.status === "needs_human" ? "QC 結果を調査" : "次の QC 後に保留して調査",
+				abort: "実行を中断",
 				cancel: "調査予約を取り消す",
 				rework: "再作業を承認",
 				accept_pass: "QC 合格を受理",
 				close_failed: "再試行せず調査を終了",
-				extend: "QC 上限を 1 回増やす",
+				extend: "QC をもう1回許可",
 			}
 		: {
 				steer: "Send now",
 				followUp: "Next turn",
-				investigate: step.status === "needs_human" ? "Investigate this QC" : "Hold after next QC",
+				investigate: step.status === "needs_human" ? "Investigate QC result" : "Hold after next QC",
 				abort: "Stop this run",
 				cancel: "Cancel investigation",
 				rework: "Approve rework",
@@ -404,18 +404,20 @@ function Controls({
 	const explanation = (op: Intent) => {
 		if (op === "abort")
 			return ja
-				? "この実行に中断を依頼します。途中の変更が残り、DAG 全体が一時停止して Studio で復旧が必要になる場合があります。"
+				? "実行を中断すると、途中の変更が残ることがあります。DAG 全体が一時停止し、Studio での復旧が必要になる場合があります。"
 				: "Stopping can leave partial changes and pause the DAG. You may need to recover the run in Studio.";
 		if (op === "investigate")
 			return ja
-				? "この工程を QC の結果で保留し、追加調査を行います。独立した工程は続行できます。モデル利用料が発生する場合があります。"
+				? "QC 後にこの工程を保留して調査します。独立した工程は続行できます。モデル利用料が発生する場合があります。"
 				: "Hold this step at QC for investigation. Independent work can continue. Model charges may apply.";
 		if (op === "cancel")
 			return ja
 				? "保留を解除すると後続の処理が進む場合があります。"
 				: "Cancelling a hold can allow dependent work to start.";
 		if (op === "extend")
-			return ja ? "上限の変更だけでは再作業を開始しません。" : "This increases the limit without starting rework.";
+			return ja
+				? "上限の変更だけでは再作業を開始しません。"
+				: "This raises the QC limit. Rework won’t start automatically.";
 		return ja
 			? "この判断を記録します。後続の処理が始まり、モデル利用料が発生する場合があります。"
 			: "Record this decision. Further work can start and incur charges.";
@@ -460,7 +462,7 @@ function Controls({
 			{info && current && !run && (
 				<div role="alert">
 					{ja
-						? "指示先の実行が変わりました。別の実行には送信できません。"
+						? "実行が切り替わりました。この下書きは元の実行にのみ送信できます。"
 						: "This run changed. Instructions cannot be transferred."}
 					{message?.text && <div className={styles.copy}>{message.text}</div>}
 					<Button
@@ -478,7 +480,7 @@ function Controls({
 			{info && active.length > 1 && !message?.text && (
 				<RowList>
 					<PickRow
-						label={ja ? "指示先" : "Run"}
+						label={ja ? "送信先" : "Run"}
 						value={current ?? ""}
 						placeholder={ja ? "実行を選択" : "Select a run"}
 						options={active.map((r) => ({ value: r.target ?? "", label: `${r.runId} · ${r.model}` }))}
@@ -508,7 +510,7 @@ function Controls({
 								disabled={pending || uncertain}
 								rows={3}
 								value={message?.text ?? ""}
-								placeholder={ja ? "この実行に指示を送る…" : "Message this run…"}
+								placeholder={ja ? "指示を入力…" : "Enter an instruction…"}
 								maxLength={16000}
 								onValueChange={(text) => update(text)}
 							/>
@@ -560,7 +562,7 @@ function Controls({
 			{info && !active.length && (step.status === "waiting" || step.status === "queued") && (
 				<div className={styles.muted}>
 					{ja
-						? "発注元の会話、または Studio の Home から回答してください。"
+						? "依頼したチャットか Studio の Home で回答してください。"
 						: "Answer in the original conversation or Studio Home."}
 				</div>
 			)}
@@ -695,7 +697,7 @@ function Live({
 	ja: boolean;
 	sent: Draft | undefined;
 }) {
-	const { t } = useMessages(messages);
+	const { t } = useUiMessages();
 	const feed = useRef<HTMLDivElement>(null);
 	const pinned = useRef(true);
 	useLayoutEffect(() => {
