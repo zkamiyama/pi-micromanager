@@ -140,7 +140,9 @@ recovery of an unstarted session must still check the request before sending inp
 Recording a plan can make its investigators ready. They cannot start during a stop.
 A late response cannot release a hold, change the stop reason or restart scheduling.
 The host checks the control generation again after report recovery. An interrupted
-planner or missing report still requires reconciliation.
+planner or missing report still requires reconciliation. During an automatic
+stop the scheduler saves valid sibling results first. It keeps checking runs
+already in progress before reporting the planner failure.
 
 [PlannerSettlement.lean](../../formal/PlannerSettlement.lean) proves the launch,
 cancellation and stop rules. The [adapter](../../formal/planner-settlement.mjs)

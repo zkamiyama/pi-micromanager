@@ -720,3 +720,65 @@ for(const recovery of [false,true]){
    }finally{x.close();}
  });
 }
+
+for(const fault of ["missing","interrupted","invalid"]){
+ for(const delayed of [false,true]){
+  test("Automatic stop drains a "+(delayed?"running":"settled")+" worker before planner reconciliation ("+fault+")",async()=>{
+   const x=harness(defOf([impl("alpha"),impl("beta")]));
+   try{
+     x.act({type:"request_intervention",interventionId:"inspect",targetTaskId:"alpha",
+       afterQcRunId:"next",instruction:"Investigate alpha"});
+     for(let n=0;n<6&&!x.run("impl-beta-1");n++)await x.tick();
+     x.ledger.setStatus("p","o","stress",false,"Automatic stop",true);
+     const planner=x.run("plan-inspect");
+     if(fault==="invalid")x.ledger.recordReport(planner,{kind:"plan",runId:planner.runId,
+       summary:"Invalid model",agents:[{id:"review",title:"Review",role:"architect",model:"mock/other"}],at:Date.now()});
+     x.registry.record(planner,{kind:"agent_settled",sequence:1,at:Date.now(),
+       text:fault==="interrupted"?"Agent interrupted":"Agent settled"});
+     x.settle("impl-alpha-1");
+     if(delayed){
+       await x.tick();await x.tick();
+       assert.equal(x.status().settling,true);
+       assert.equal(x.status().status,"Automatic stop");
+     }
+     x.settle("impl-beta-1");
+     for(let n=0;n<5;n++)await x.tick();
+     for(const task of ["alpha","beta"]){
+       assert.equal(x.run("impl-"+task+"-1").phase,"sealed");
+       assert.equal(x.wf().tasks[task].status,"awaiting_qc");
+     }
+     assert.equal(x.status().enabled,false);
+     assert.equal(x.status().settling,undefined);
+     assert.match(x.status().status,fault==="missing"?/structured intervention plan/:
+       fault==="interrupted"?/Interrupted planner/:/unconfigured diagnosis model/);
+     assert.equal(x.run(planner.runId).phase,"settled");
+     assert.equal(x.wf().amendments[0].status,"planning");
+     assert.equal(x.launches.length,3);
+   }finally{x.close();}
+  });
+ }
+}
+
+test("Automatic stop seals a valid sibling planner before reporting a missing proposal",async()=>{
+ const x=harness(defOf([impl("alpha"),impl("beta")],{...roles,planner:2}));
+ try{
+   for(const id of ["alpha","beta"]){
+     x.act({type:"request_intervention",interventionId:id,targetTaskId:id,
+       afterQcRunId:"next",instruction:"Investigate "+id});
+     await x.tick();
+   }
+   x.ledger.setStatus("p","o","stress",false,"Automatic stop",true);
+   x.registry.record(x.run("plan-alpha"),{kind:"agent_settled",sequence:1,at:Date.now(),text:"Agent settled"});
+   await x.tick();
+   assert.equal(x.status().settling,true);
+   x.settle("plan-beta","planning");
+   await x.tick();await x.tick();
+   assert.equal(x.run("plan-alpha").phase,"settled");
+   assert.equal(x.run("plan-beta").phase,"sealed");
+   assert.equal(x.wf().amendments[1].status,"armed");
+   assert.equal(x.status().enabled,false);
+   assert.equal(x.status().settling,undefined);
+   assert.match(x.status().status,/structured intervention plan/);
+   assert.equal(x.launches.length,2);
+ }finally{x.close();}
+});

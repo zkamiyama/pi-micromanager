@@ -86,10 +86,12 @@ export function modelChoices(initial, state, hasProject) {
     if (inherited) {
       for (const role of ["implementer", "qc", "architect", "supervisor"]) {
         const choice = profile.roles?.[role];
+        // Setting just the Architect's effort does not choose a model
+        // for supervision. Keep that distinction when editing defaults.
         if (choice !== undefined)
           overrides[role] =
-            role === "supervisor" && choice === null
-              ? null
+            role === "architect" || role === "supervisor"
+              ? (choice?.model ?? null)
               : (choice?.model ?? 0);
       }
     }

@@ -30,6 +30,8 @@ await run(
         return send({
           state: "pending",
           id: "current",
+          url: "https://example.org/device",
+          code: "temporary-code",
           prompt: {
             type: "select",
             message: "Choose",
@@ -37,11 +39,15 @@ await run(
           },
         });
       }
+      if (action === "poll" && outcome === "saved") {
+        stored = "oauth";
+        return send({ state: "saved", id });
+      }
       assert.equal(action, "cancel");
       assert.equal(id, "current");
       await settle.promise;
       if (outcome === "unknown") return route.abort();
-      if (outcome === "saved") stored = "oauth";
+      if (outcome === "saved") return send({ state: "pending", id, cancelling: true });
       return send({ state: outcome, id });
     });
     await p.click("#piSettings");
@@ -69,10 +75,14 @@ await run(
       await p.click("#piCancel");
       const premature = await p.innerText("#piNotice");
       const locked = await p.isDisabled("#piProvider");
+      const link = await p.getAttribute("#piLink", "href");
+      const code = await p.textContent("#piCode");
       hold.resolve();
       await cancelled;
       settle.resolve();
       await p.locator("#piProvider:enabled").waitFor();
+      assert.equal(link, null);
+      assert.equal(code, "");
       assert.doesNotMatch(premature, /cancelled/i);
       assert.ok(locked, "No second login until the first one settles");
       const notice = await p.innerText("#piNotice");

@@ -4751,6 +4751,7 @@ $("revisions").onclick = () => {
     if (conflict) {
       const message = {
         qc: ui("Choose different models for Implementer and QC.", "実装と QC には別のモデルを選んでください。"),
+        unassigned: ui("Select an Architect model for this project or turn off the DAG Supervisor.", "この案件の設計モデルを指定するか、DAG 監督をオフにしてください。"),
         architect: ui("Choose an Architect different from QC or turn off the DAG Supervisor.", "設計と QC には別のモデルを選ぶか、DAG 監督をオフにしてください。"),
         supervisor: ui("Cascade requires a DAG Supervisor.", "この設定では DAG 監督が必要です。"),
       }[conflict.issue];
@@ -5030,15 +5031,20 @@ $("revisions").onclick = () => {
     showAccount();
     if (data) Object.keys(labels).forEach(roleState);
   }
+  function retirePrompt() {
+    $("piPrompt").replaceChildren();
+    $("piContinue").hidden = true;
+    $("piCode").textContent = $("piLink").textContent = "";
+    $("piLink").removeAttribute("href");
+    $("piLink").hidden = $("piCode").hidden = true;
+  }
   function clearSignIn() {
     clearTimeout(nextPoll);
     phase = "idle";
     $("piCancel").disabled = false;
     $("piApiKey").value = "";
-    $("piPrompt").replaceChildren();
-    $("piCode").textContent = $("piLink").textContent = "";
-    $("piLink").removeAttribute("href");
-    $("piLink").hidden = $("piCode").hidden = $("piSignIn").hidden = true;
+    retirePrompt();
+    $("piSignIn").hidden = true;
     provider.disabled =
       $("piModels").disabled =
       $("piAccounts").disabled =
@@ -5048,7 +5054,7 @@ $("revisions").onclick = () => {
   const cancel = (id) => auth({ action: "cancel", id }).catch(() => {});
   function stop() {
     version++;
-    if (pendingId) void cancel(pendingId);
+    if (pendingId && phase === "waiting") void cancel(pendingId);
     clearSignIn();
     showAccount();
   }
@@ -5122,10 +5128,7 @@ $("revisions").onclick = () => {
     $("piMethods").hidden = true;
     $("piSignIn").hidden = input.action === "key";
     clearTimeout(nextPoll);
-    if (input.action !== "poll") {
-      $("piPrompt").replaceChildren();
-      $("piContinue").hidden = true;
-    }
+    if (input.action !== "poll") retirePrompt();
     $("piCancel").disabled = phase === "cancelling";
     notice(phase === "key" ? ui("Saving key…", "キーを保存中…")
       : phase === "cancelling" ? ui("Cancelling sign-in…", "キャンセルを確認中…")
@@ -5144,8 +5147,11 @@ $("revisions").onclick = () => {
           return authorize({ action: "cancel", id: pendingId });
         phase = result.cancelling ? "cancelling" : "waiting";
         $("piCancel").disabled = phase === "cancelling";
-        promptFor(result);
-        if (!result.prompt || result.prompt.type === "manual_code")
+        if (phase === "cancelling") {
+          retirePrompt();
+          notice(ui("Cancelling sign-in…", "キャンセルを確認中…"));
+        } else promptFor(result);
+        if (phase === "cancelling" || !result.prompt || result.prompt.type === "manual_code")
           nextPoll = setTimeout(
             () => authorize({ action: "poll", id: pendingId }),
             1200,
@@ -5155,6 +5161,7 @@ $("revisions").onclick = () => {
       if (!["saved", "cancelled"].includes(result.state)) throw Error();
       phase = "settling";
       $("piCancel").disabled = true;
+      retirePrompt();
       $("piSignIn").hidden = true;
       const outcome = result.state === "saved"
         ? ui("Credential saved for " + provider.value + ".", provider.value + " の認証情報を保存しました。")

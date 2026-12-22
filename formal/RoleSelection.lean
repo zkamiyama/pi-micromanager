@@ -8,7 +8,7 @@ namespace RoleSelection
 structure Roles where
   worker : Nat
   reviewer : Nat
-  architect : Nat
+  architect : Option Nat
   supervised : Bool
 
 structure Policy where
@@ -18,7 +18,7 @@ structure Policy where
 def valid (p : Policy) (r : Roles) : Bool :=
   (!p.separate || r.worker != r.reviewer) &&
   (!p.cascade || r.supervised) &&
-  (!r.supervised || r.architect != r.reviewer)
+  (!r.supervised || (r.architect.isSome && r.architect != some r.reviewer))
 
 theorem separate_review (r : Roles) (cascade : Bool)
     (h : valid ⟨true, cascade⟩ r = true) : r.worker ≠ r.reviewer := by
@@ -27,7 +27,7 @@ theorem separate_review (r : Roles) (cascade : Bool)
 
 theorem cascade_admission (r : Roles) (separate : Bool)
     (h : valid ⟨separate, true⟩ r = true) :
-    r.supervised = true ∧ r.architect ≠ r.reviewer := by
+    r.supervised = true ∧ r.architect.isSome = true ∧ r.architect ≠ some r.reviewer := by
   simp [valid] at h
   exact ⟨h.1.2, by simpa [h.1.2] using h.2⟩
 
@@ -45,9 +45,10 @@ def identity (i : Nat) := if i = 3 then 1 else i
 def inherited (r : Roles) : Nat → Roles
   | 1 => {r with worker := 0}
   | 2 => {r with reviewer := 1}
-  | 3 => {r with architect := 2}
+  | 3 => {r with architect := some 2}
   | 4 => {r with supervised := true}
   | 5 => {r with supervised := false}
+  | 6 => {r with architect := none}
   | _ => r
 
 end RoleSelection
@@ -56,13 +57,13 @@ open RoleSelection
 def main : IO Unit := do
   for k in [:4] do
     let p : Policy := ⟨k.testBit 0, k.testBit 1⟩
-    for scope in [:7] do
-      -- The initial profile must be valid. Explicitly disabling a mandatory
-      -- supervisor is impossible. 0 is a project, 1..6 are workspace edits.
-      if scope = 6 && p.cascade then continue
+    for scope in [:8] do
+      -- 0 edits the project, 1..7 edit defaults. A required supervisor
+      -- cannot start disabled or with an effort-only Architect override.
+      if scope >= 6 && p.cascade then continue
       for n in [:128] do
         let r : Roles := ⟨identity (n % 4), identity (n / 4 % 4),
-                          identity (n / 16 % 4), n.testBit 6⟩
+                          some (identity (n / 16 % 4)), n.testBit 6⟩
         let edits := if scope = 0 then [(p, r)]
           else [(⟨false, false⟩, r), (p, inherited r (scope - 1))]
         IO.println s!"{k} {scope} {n} {canSave edits}"

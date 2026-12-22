@@ -130,6 +130,7 @@ export function roleConflict({ models, policies }, selection) {
   for (const { project, distinctQc, needsSupervisor, overrides } of policies) {
     const { implementer, qc, architect, supervisor } = { ...selection, ...overrides };
     if (distinctQc && same(implementer, qc)) return { project, issue: "qc" };
+    if (supervisor !== null && architect === null) return { project, issue: "unassigned" };
     if (supervisor !== null && same(qc, architect)) return { project, issue: "architect" };
     if (needsSupervisor && supervisor === null) return { project, issue: "supervisor" };
   }

@@ -411,6 +411,10 @@ export class AutopilotEngine {
       if(b.seat==="qc"&&b.requestId.startsWith("auto:")&&["running","settled"].includes(b.phase))
         acknowledgeQc(this.ledger,this.workflow,this.agents,current,b);
     }
+    // A bad proposal must not end automatic settlement before another
+    // worker's result is recorded. Explicit Pause never enters this path.
+    if(!record.enabled&&await this.settle(record,current,known,parked))return;
+    let plannerFault:Error|undefined;
     // Resolve the planner's typed proposal, even when the human QC hold was
     // armed before the QC completed.
     let pendingPlanner:WorkflowInstance["amendments"][number]|undefined;
@@ -425,40 +429,49 @@ export class AutopilotEngine {
         pendingPlanner??=amendment;
         continue;
       }
-      if(!existing||!existing.requestId.startsWith("auto:"))
-        throw new Error("Human-owned planning Run cannot be automatically adopted");
-      if(transition==="reconcile")
-        throw new Error("Sol planning needs Run reconciliation: "+existing.phase);
-      const job=this.ledger.launchFor(existing);
-      if(existing.seat!=="planner"||existing.taskId!==amendment.targetTaskId||
-        job.kind!=="planning"||job.taskId!==existing.taskId||job.runId!==planRunId)
-        throw new Error("Intervention planner does not match its reservation");
-      if(transition==="wait"){
-        if(cancelled)cancelledPlannerRunning=true;
-        continue;
-      }
-      this.port.assertCompleted?.(existing);
-      if(existing.abortRequested===1||
-        existing.latestKind==="agent_settled"&&existing.latestText==="Agent interrupted")
-        throw new Error("Interrupted planner cannot arm a human intervention");
-      if(!this.ledger.report(existing)&&this.port.recoverReport){
-        await this.port.recoverReport(existing);
-        // Cancellation can change the proposal into evidence only. Re-read
-        // the new intent before evaluating any proposed model selection.
-        if(this.stopping||this.workflow.get(p,o,workflowId).revision!==current.revision)return;
-      }
-      const report=this.ledger.report(existing);
-      if(!report||report.kind!=="plan")
-        throw new Error("Sol settled without a structured intervention plan");
-      if(this.stopping)return;
-      this.ledger.assertCurrent(record,record.enabled);
-      if(transition==="apply"){
-        for(const agent of report.agents){
-          const role=agent.role==="architect"?"architect":"qc";
-          const configured=record.config.models[role];
-          if(agent.model!==configured.provider+"/"+configured.model)
-            throw new Error("Sol proposed an unconfigured diagnosis model: "+agent.model);
+      let report;
+      try{
+        if(!existing||!existing.requestId.startsWith("auto:"))
+          throw new Error("Human-owned planning Run cannot be automatically adopted");
+        if(transition==="reconcile")
+          throw new Error("Sol planning needs Run reconciliation: "+existing.phase);
+        const job=this.ledger.launchFor(existing);
+        if(existing.seat!=="planner"||existing.taskId!==amendment.targetTaskId||
+          job.kind!=="planning"||job.taskId!==existing.taskId||job.runId!==planRunId)
+          throw new Error("Intervention planner does not match its reservation");
+        if(transition==="wait"){
+          if(cancelled)cancelledPlannerRunning=true;
+          continue;
         }
+        this.port.assertCompleted?.(existing);
+        if(existing.abortRequested===1||
+          existing.latestKind==="agent_settled"&&existing.latestText==="Agent interrupted")
+          throw new Error("Interrupted planner cannot arm a human intervention");
+        if(!this.ledger.report(existing)&&this.port.recoverReport){
+          await this.port.recoverReport(existing);
+          // Cancellation can change the proposal into evidence only. Re-read
+          // the new intent before evaluating any proposed model selection.
+          if(this.stopping||this.workflow.get(p,o,workflowId).revision!==current.revision)return;
+        }
+        report=this.ledger.report(existing);
+        if(!report||report.kind!=="plan")
+          throw new Error("Sol settled without a structured intervention plan");
+        if(this.stopping)return;
+        this.ledger.assertCurrent(record,record.enabled);
+        if(transition==="apply"){
+          for(const agent of report.agents){
+            const role=agent.role==="architect"?"architect":"qc";
+            const configured=record.config.models[role];
+            if(agent.model!==configured.provider+"/"+configured.model)
+              throw new Error("Sol proposed an unconfigured diagnosis model: "+agent.model);
+          }
+        }
+      }catch(error){
+        if(record.enabled||this.stopping||error instanceof StaleControlError)throw error;
+        // Other admitted planners can still return valid evidence. Retry the
+        // check from durable state while the remaining sessions finish.
+        plannerFault??=error instanceof Error?error:new Error(String(error));
+        continue;
       }
       // Cancellation is already durable. Preserve the exact late evidence
       // (including a lost plan CAS) without applying any proposed action.
@@ -469,12 +482,12 @@ export class AutopilotEngine {
       this.port.onTransition?.(sealed);
       return;
     }
-    // Paused ticks can collect already-admitted results, never launch a
-    // planner, retry, advisor, new QC, convergence or publication.
     if(!record.enabled){
-      if(!await this.settle(record,current,known,parked)&&
-        !this.needsSettlement(record))
-        this.ledger.setProgress(record,false,record.status);
+      if(plannerFault){
+        if(known.some(b=>b.phase==="running"&&b.requestId.startsWith("auto:")))return;
+        throw plannerFault;
+      }
+      if(!this.needsSettlement(record))this.ledger.setProgress(record,false,record.status);
       return;
     }
     // Finish work before competing for another session. A full host can

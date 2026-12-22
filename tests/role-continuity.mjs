@@ -8,7 +8,10 @@ const models = ["one", "two", "three"].map((model) => ({
 const config = {
   models,
   defaults: { roles: { qc: { model: 1 } } },
-  profiles: { alpha: { requireDistinctQc: true } },
+  profiles: {
+    alpha: { requireDistinctQc: true },
+    bravo: { roles: { architect: { effort: "high" } } },
+  },
 };
 
 await run(
@@ -30,6 +33,12 @@ await run(
     assert.ok(await p.isDisabled("#piSave"));
     assert.match(await p.innerText("#piRecovery"), /alpha/);
     await p.selectOption("#pi-qc", "1");
+    await p.selectOption("#pi-architect", "2");
+    assert.equal(await p.inputValue("#pi-supervisor"), "2");
+    assert.ok(await p.isDisabled("#piSave"));
+    assert.match(await p.innerText("#piRecovery"), /bravo.*Architect/);
+    await p.selectOption("#pi-architect", "0");
+    await p.selectOption("#pi-supervisor", "off");
     await p.selectOption("#piScope", "bravo");
     await p.selectOption("#pi-qc", "0");
     assert.ok(await p.isEnabled("#piSave"), "bravo has no separation policy");

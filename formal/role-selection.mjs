@@ -32,6 +32,7 @@ const overrides = [
   {},
   ...Object.entries(initial).map(([k, v]) => ({ [k]: v })),
   { supervisor: null },
+  { architect: { effort: "high" } },
 ];
 const seen = new Set();
 const root = mkdtempSync(join(tmpdir(), "role-selection-"));
@@ -39,9 +40,9 @@ try {
   let host, last;
   for (const row of rows) {
     const [, k, scope, n, expected] =
-      /^([0-3]) ([0-6]) (\d+) (true|false)$/.exec(row);
+      /^([0-3]) ([0-7]) (\d+) (true|false)$/.exec(row);
     const key = k + "/" + scope;
-    assert(+n < 128 && !(scope === "6" && k & 2), row);
+    assert(+n < 128 && !(+scope >= 6 && k & 2), row);
     assert(!seen.has(key + "/" + n), row);
     seen.add(key + "/" + n);
     if (last !== key) {
@@ -50,8 +51,9 @@ try {
         requireDistinctQc: !!(k & 1),
         cascade: k & 2 ? [{ model: 2 }] : false,
       };
+      const defaults = { roles: scope === "7" ? { ...initial, supervisor: null } : initial };
       host = modelChoices(
-        { models, defaults: { roles: initial }, profiles: { alpha } },
+        { models, defaults, profiles: { alpha } },
         mkdtempSync(join(root, "state-")),
         (id) => id === "alpha",
       );
@@ -79,7 +81,7 @@ try {
       assert.deepEqual(host.list(project), before, row);
     }
   }
-  assert.equal(seen.size, 26 * 128);
+  assert.equal(seen.size, 28 * 128);
   console.log(seen.size, "Lean / model editor and host role selections passed");
 } finally {
   rmSync(root, { recursive: true, force: true });
