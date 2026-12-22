@@ -160,3 +160,71 @@ test("OAuth carries only transient UI fields, rejects stale sessions and never e
   service.close();
   assert.equal(cancelled, true);
 });
+
+test("Cancelling waits for the credential write and excludes another sign-in until settlement", async (t) => {
+  const { config } = setup(t);
+  let write;
+  const service = createPiAuth(config, [config.state], async () => ({
+    getProvider: () => ({ auth: { oauth: { login() {} } } }),
+    listCredentials: async () => [],
+    async login(provider, type, { notify }) {
+      notify({
+        type: "device_code",
+        verificationUri: "https://example.org",
+        userCode: "PRIVATE",
+      });
+      // Pi can finish a storage mutation after it receives the abort signal.
+      write = Promise.withResolvers();
+      await write.promise;
+    },
+  }));
+  t.after(() => service.close());
+  const call = service.execute;
+  const start = () => call({ action: "start", provider: "openai" });
+  for (const stored of [true, false]) {
+    const { id } = await start();
+    const cancelling = call({ action: "cancel", id });
+    await setImmediate();
+    try {
+      if (stored) {
+        // Let the cancellation RPC return before the storage mutation.
+        assert.deepEqual(await cancelling, {
+          id,
+          state: "pending",
+          cancelling: true,
+        });
+        assert.deepEqual(await call({ action: "poll", id }), {
+          id,
+          state: "pending",
+          cancelling: true,
+        });
+      }
+      await assert.rejects(start(), /Pi/);
+    } finally {
+      if (stored) write.resolve();
+      else write.reject(Error("aborted"));
+    }
+    const reply = await cancelling;
+    assert(!JSON.stringify(reply).includes("PRIVATE"));
+    await setImmediate();
+    const result = { id, state: stored ? "saved" : "cancelled" };
+    assert.deepEqual(await call({ action: "poll", id }), result);
+    assert.deepEqual(await call({ action: "cancel", id }), result);
+  }
+});
+
+test("A fallback answer arriving after the browser callback returns the existing receipt", async (t) => {
+  const { config } = setup(t);
+  const service = createPiAuth(config, [config.state], async () => ({
+    getProvider: () => ({ auth: { oauth: { login() {} } } }),
+    listCredentials: async () => [],
+    async login() {},
+  }));
+  t.after(() => service.close());
+  const { id } = await service.execute({ action: "start", provider: "openai" });
+  await setImmediate();
+  assert.deepEqual(
+    await service.execute({ action: "answer", value: "unused", id }),
+    { id, state: "saved" },
+  );
+});

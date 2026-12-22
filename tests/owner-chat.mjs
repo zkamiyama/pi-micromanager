@@ -3,7 +3,7 @@ import { run } from "./helpers/review-browser.mjs";
 import { definition } from "../studio/workspace.mjs";
 import { newWorkflow } from "../dist/core/workflow.js";
 
-export const observed = { projects: [], keyboard: [], replies: [] };
+export const observed = { projects: [], keyboard: [], replies: [], resets: [] };
 
 // Count real submit/click events at the UI boundary. Intercept these probes
 // before network dispatch, then exercise the normal send paths below.
@@ -78,6 +78,63 @@ async function history(p) {
   await p.locator("#chatDialog").waitFor({ state: "hidden" });
 }
 
+async function resetAcrossVisits(p) {
+  const input = p.locator("#hubInput");
+  const fresh = p.locator("#chatNew");
+  const close = () => p.click("#chatClose");
+  const capture = async () => {
+    const open = await p.isVisible("#chatDialog");
+    observed.resets.push({
+      project: await p.inputValue("#project"),
+      draft: await input.inputValue(),
+      editable: await input.isEditable(),
+      sendEnabled: await p.isEnabled("#hubForm .primary"),
+      resetEnabled: open && await fresh.isEnabled(),
+      preferencesEnabled: await p.isEnabled("#autoStart"),
+    });
+  };
+  const text = "Private follow-up for the new conversation";
+  await input.fill(text);
+  for (const fail of [true, false]) {
+    const gate = Promise.withResolvers();
+    await p.route("**/api/home.new", async (route) => {
+      await gate.promise;
+      if (fail) await route.fulfill({ status: 503, json: { error: "Reset offline" } });
+      else await route.continue();
+    }, { times: 1 });
+    await p.click("#homeHistory");
+    const asked = p.waitForRequest("**/api/home.new");
+    p.once("dialog", d => d.accept());
+    await fresh.click();
+    await asked;
+    try {
+      await close();
+      await capture();
+      await p.selectOption("#project", "bravo");
+      await capture();
+      await p.selectOption("#project", "alpha");
+      await p.click("#homeHistory");
+      await capture();
+      assert.ok(await fresh.isDisabled(), "Reopening history unlocked another reset");
+      assert.ok(await p.isDisabled("#hubForm .primary"), "A send could reach the old thread");
+      assert.match(await p.innerText("#chatError"), /Starting a new chat/);
+    } finally {
+      gate.resolve();
+    }
+    if (fail) {
+      await p.getByText("Reset offline", { exact: true }).waitFor();
+      await capture();
+      await close();
+    } else {
+      await p.locator("#chatDialog").waitFor({ state: "hidden" });
+      await p.locator("#hubInput:not([readonly])").waitFor();
+      await capture();
+    }
+    assert.equal(await input.inputValue(), text);
+    assert.ok(await input.isEditable());
+  }
+}
+
 async function projects(p) {
   const input = p.locator("#hubInput");
   const calls = [];
@@ -106,7 +163,13 @@ async function projects(p) {
   };
   const send = async () => {
     const request = p.waitForRequest("**/api/plan");
-    await input.press("Enter");
+    if (!calls.length) {
+      const button = p.locator("#hubForm .primary");
+      await button.focus();
+      await button.press("Enter");
+      assert.ok(await input.evaluate(el => el === document.activeElement),
+        "Disabling Send left the user without keyboard focus");
+    } else await input.press("Enter");
     await request;
     await capture();
   };
@@ -145,6 +208,7 @@ async function projects(p) {
     await p.locator("#autoStart:enabled").waitFor();
     await capture();
     assert.equal(await input.inputValue(), "Follow up");
+    assert.ok(await input.evaluate(el => el === document.activeElement));
     assert.doesNotMatch(await p.innerText("#hubChat"), /Answer in alpha/);
     await p.selectOption("#project", "alpha");
     await p.getByText("Answer in alpha", { exact: true }).waitFor();
@@ -229,6 +293,9 @@ async function replies(p) {
   assert.match(await p.innerText(".reply"), /Second answer/);
   observed.replies.push(await reply.inputValue());
   assert.deepEqual(observed.replies, [text, ""]);
+  await p.getByRole("button", { name: "Close reply", exact: true }).press("Enter");
+  const opener = p.getByRole("button", { name: "Reply to Home", exact: true });
+  assert.ok(await opener.evaluate(el => el === document.activeElement));
 
   // A typed decision belongs to one draft, even after the owner switches
   // projects. The same word typed again is a new draft.
@@ -268,8 +335,10 @@ async function replies(p) {
 await run(async ({ p, errors }) => {
   p.setDefaultTimeout(15000);
   await history(p);
+  await resetAcrossVisits(p);
   await projects(p);
   await replies(p);
+  assert.equal(await p.getByRole("log", { name: "Home conversation" }).count(), 1);
   assert.deepEqual(errors, []);
 });
 console.log("PASS scoped Home turns, history, composition and late replies");

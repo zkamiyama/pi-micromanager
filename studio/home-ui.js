@@ -169,6 +169,8 @@ function showDecisionStatus(status, phase) {
     action(status, ui("Refresh status", "表示を更新"), refresh);
   } else if (phase === "recorded")
     status.textContent = ui("Decision recorded.", "判断を記録しました。");
+  else if (phase === "reserved")
+    status.textContent = ui("Waiting to send this answer…", "この工程への回答は送信待ちです。");
   else if (phase === "sending")
     status.textContent = ui("Sending decision…", "判断を送信中…");
   else status.textContent = "";
@@ -176,14 +178,15 @@ function showDecisionStatus(status, phase) {
 function decisionStatus(row, phase) {
   row.phase = phase;
   showDecisionStatus(row.status, phase);
+  if (row.input) row.input.readOnly = !!phase;
   for (const button of row.choices) button.disabled = !!phase;
   for (const box of document.querySelectorAll("[data-question]"))
     if (box.dataset.question === row.post.id) syncApproval(box);
 }
-async function recordDecision(row, { id, choice, answer }) {
+async function recordDecision(row, { id, choice, answer }, expectedPhase) {
   if (!row.body.isConnected || homeRows.get(id) !== row)
     throw Error(ui("The Home question changed. Review again.", "質問が変わりました。最新の内容を確認してください。"));
-  if (row.phase) throw Error(row.status.textContent);
+  if (row.phase !== expectedPhase) throw Error(row.status.textContent || "Review the question again.");
   decisionStatus(row, "sending");
   try {
     const receipt = await api("home.decide", { ...target(row.s), id, choice, answer });
@@ -193,7 +196,15 @@ async function recordDecision(row, { id, choice, answer }) {
     if (row.post.id === id) decisionStatus(row, undefined);
     throw error;
   }
-  if (row.post.id === id) decisionStatus(row, "recorded");
+  if (row.post.id === id) {
+    // The card can outlive its acknowledgement. Show what was recorded
+    // even when a shared answer replaced a different draft on this step.
+    if (choice === "clarify") {
+      row.input.value = answer;
+      row.fitsAnswer();
+    }
+    decisionStatus(row, "recorded");
+  }
 }
 async function refreshDecisions(targets) {
   try {
@@ -380,32 +391,71 @@ function homeReply(row) {
       );
     }
   }
+  let opener;
   action(controls, "Close reply", () => {
     sectionBox.hidden = true;
+    opener?.focus();
   });
-  return () => {
+  return (button) => {
+    opener = button;
     sectionBox.hidden = false;
     prompt.focus();
   };
 }
 function clarifySteps(row, recipients) {
-  const answer=row.input.value.trim();
-  if(!answer || !row.fitsAnswer()) return row.input.focus();
+  const answer = row.input.value.trim();
+  if (!answer || !row.fitsAnswer()) return row.input.focus();
   const busy = recipients.find(r => r.phase);
   if (busy) return show(busy.s.key, busy.status.textContent);
-  const targets = recipients.map(row => ({ row, id: row.post.id }));
-  const scope=recipients.map(r=>r.s.key+" · "+r.post.taskId+" · "+r.post.title).join("\n");
-  show("Send clarification?",scope+"\n"+row.post.question+"\n"+answer+
-    "\nThis can resume paid work. No permissions will change.",[["Send to "+recipients.length+" step(s)",async()=>{
-      let sent=0;
-      try{
-        for(const {row, id} of targets){
-          await recordDecision(row, { id, choice: "clarify", answer });
-          sent++;
-        }
-      }catch(e){show("Sent to "+sent+" of "+recipients.length+" steps",e.message);}
-      finally{await refreshDecisions(targets.slice(0, sent));}
-    }]]);
+
+  const targets = recipients.map(row => ({
+    row, id: row.post.id, draft: row.input.value,
+    scope: row.s.key + " · " + row.post.taskId + " · " + row.post.title,
+  }));
+  const conflicts = targets.filter(t => t.draft.trim() && t.draft.trim() !== answer);
+  const count = targets.length;
+  const label = conflicts.length
+    ? ui("Replace drafts and send to " + count + " steps", "下書きを置き換えて" + count + "工程に送信")
+    : ui("Send to " + count + " step(s)", count + "工程に送信");
+  const detail = [
+    ...targets.map(t => t.scope),
+    row.post.question,
+    ui("Answer · ", "回答 · ") + answer,
+    conflicts.length && ui("This will replace the following unsent answers:", "次の未送信の回答を置き換えます。"),
+    ...conflicts.map(t => t.scope + "\n" + t.draft),
+    ui("This can resume paid work. No permissions will change.", "有料の処理が再開する場合があります。権限は変わりません。"),
+  ].filter(Boolean).join("\n");
+
+  show(ui("Send clarification?", "回答を送信しますか？"), detail, [[label, async () => {
+    // Check the whole selection before the first write. Reserve later rows
+    // synchronously, then verify each identity again when its turn arrives.
+    if (targets.some(t => homeRows.get(t.id) !== t.row || t.row.phase ||
+        t.row.input.value !== t.draft))
+      return show(ui("Question changed", "質問が変わりました"),
+        ui("Review the current questions before sending.", "最新の質問を確認してから送信してください。"));
+    for (const { row } of targets) decisionStatus(row, "reserved");
+    let sent = 0;
+    try {
+      for (const { row, id } of targets) {
+        await recordDecision(row, { id, choice: "clarify", answer }, "reserved");
+        sent++;
+      }
+    } catch (e) {
+      const message = [
+        e.message,
+        ui("Check before retrying · ", "再送前に確認してください · ") + targets[sent].scope,
+        ...targets.slice(sent + 1).map(t => ui("Not sent · ", "未送信 · ") + t.scope),
+      ];
+      show(
+        ui("Confirmed " + sent + " of " + count + " answers", count + "工程のうち" + sent + "工程への回答を確認済み"),
+        message.join("\n"),
+      );
+    } finally {
+      for (const { row, id } of targets.slice(sent))
+        if (row.post.id === id && row.phase === "reserved") decisionStatus(row, undefined);
+      await refreshDecisions(targets.slice(0, sent));
+    }
+  }]]);
 }
 function homeCard(s, post) {
   const host = hubMessage(s.data.home.goal);
@@ -516,6 +566,7 @@ function homeCard(s, post) {
           [[ui("Replace my draft", "下書きを置き換える"), replace]],
         );
       });
+      row.choices.push(review);
       localize(review, "前回の回答を確認");
     }
     action(buttons,"Search across projects",()=>findEvidence(post.question.slice(0,120)));
@@ -633,12 +684,13 @@ function renderHomeUpdates() {
         }
       }
     }
-  const pending=[...homeRows.values()].filter(r=>r.input&&live.has(r.post.id))
-    .sort((a,b)=>b.post.blockedCount-a.post.blockedCount);
-  for(const row of pending){
-    row.matches=pending.filter(r=>r.post.question===row.post.question);
-    row.group.hidden=row.matches.length<2;
-    row.group.textContent="Review shared answer ("+row.matches.length+" steps)";
+  const pending = [...homeRows.values()]
+    .filter(r => r.input && live.has(r.post.id) && r.phase !== "recorded" && r.phase !== "stale")
+    .sort((a, b) => b.post.blockedCount - a.post.blockedCount);
+  for (const row of pending) {
+    row.matches = pending.filter(r => r.post.question === row.post.question);
+    row.group.hidden = row.matches.length < 2;
+    row.group.textContent = "Review shared answer (" + row.matches.length + " steps)";
   }
   for (const [batch, group] of batches) {
     const home = group[0].data.home;

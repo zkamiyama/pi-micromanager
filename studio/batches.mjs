@@ -78,23 +78,29 @@ export function batchStore(state) {
     }
   }
   const find = db.prepare("SELECT * FROM home_requests WHERE id=?");
-  function receipt(id) {
-    const row = find.get(requestId(id));
-    if (!row) return { received: false };
-    if (active.has(id)) return active.get(id);
-    if (!row.receipt)
-      throw Error(
-        "Request interrupted. Check the inbox before starting new work.",
-      );
-    const saved = JSON.parse(row.receipt);
+  function replay(id, saved) {
     return {
       ...saved,
+      requestId: id,
       replayed: true,
       tasks: [],
       message: saved.launch
         ? "Original launch receipt. No new work was started."
         : "The original request completed without launching work.",
     };
+  }
+  function receipt(id) {
+    const row = find.get(requestId(id));
+    if (!row) return { received: false };
+    // A status lookup can originate in a different conversation. Wait for
+    // settlement, then expose the same launch facts as a later lookup.
+    const interrupted = () => {
+      throw Error("Request interrupted. Check the inbox before starting new work.");
+    };
+    if (active.has(id))
+      return active.get(id).then(plan => replay(id, planReceipt(plan)), interrupted);
+    if (!row.receipt) return interrupted();
+    return replay(id, JSON.parse(row.receipt));
   }
   const read = db.prepare("SELECT * FROM batches WHERE id=?");
   const confirm = db.prepare(`UPDATE batches SET configured=configured | ?,
@@ -140,7 +146,8 @@ export function batchStore(state) {
       if (!inserted.changes) {
         if (find.get(id).signature !== signature)
           throw Error("Home request ID already used for different input.");
-        return receipt(id);
+        // An exact retry supplied the complete, matching request.
+        return active.get(id) ?? receipt(id);
       }
       const pending = Promise.resolve()
         .then(run)

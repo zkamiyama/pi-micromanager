@@ -851,6 +851,8 @@ async function checkSupervision(p) {
     .filter({ hasText: /Wait for all reviews/ })
     .waitFor();
   await p.keyboard.press("Escape");
+  // Selection was refused. Explicitly discard the unsent reason.
+  p.once("dialog", d => d.accept());
   await p.click("#auditClose");
   await p.click("#home");
   console.log(

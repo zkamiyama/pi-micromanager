@@ -135,3 +135,13 @@ session and the original approval policy. New Studio profiles use protocol 3.
 attempt should inherit. Here, a single task-scoped finding is optional context.
 We have tested delivery and isolation with synthetic sessions. The effect on
 live task success and token cost remains unmeasured.
+
+## Duplicate attachment
+
+An identical reservation returns its current record, including any abort request.
+Assignment attaches one session to an unassigned reservation. The registry
+checks that condition in the same SQLite write that attaches the session.
+Repeating the attachment fails even for the same session ID. A late callback
+therefore cannot make a sealed run appear active again or cause the caller to
+configure an already running session. [Registry tests](../../tests/runtime-registry.test.mjs)
+cover request replay and delayed attachment through interruption and sealing.

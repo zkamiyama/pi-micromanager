@@ -198,7 +198,7 @@ export async function openStudio(config, port = 0) {
                   'attachment; filename="studio-diagnostics.zip"',
                 )
                 .send(Buffer.from(data));
-            return engine.diagnostics.preview(data, i.lang);
+            return engine.diagnostics.preview(data, i.lang, i.view);
           } finally {
             collecting = false;
           }

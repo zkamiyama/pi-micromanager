@@ -1685,6 +1685,7 @@ for (const [id, ja] of Object.entries({
 localize(hubInput, "相談や依頼を入力。改行は Shift + Enter", "placeholder");
 localize($("piFind"), "モデル名", "placeholder");
 for (const [selector, label] of Object.entries({
+  "#hubChat": "Home の会話",
   "#lang": "表示言語", "#project": "案件", "#hubInput": "相談・依頼", "#hubForm .primary": "送信",
   "#piSettings": "モデルとアカウント", "#piClose": "設定を閉じる", "#manual": "手動作成",
   "#toggleInbox": "受信箱（全案件）", "#closeInbox": "会話に戻る",
@@ -1694,6 +1695,7 @@ $("lang").addEventListener("change", applyLanguage);
 const actionLabels = {
   "Start": "作業を開始", "Cancel": "キャンセル", "Reply to Home": "Home に質問",
   "Inspect step": "工程を確認", "View graph": "作業グラフを見る", "Open DAG": "作業グラフを開く",
+  "Close reply": "返信を閉じる",
   "Send reply": "返信を送る", "Ask Home to revise DAG": "Home に計画の修正を依頼",
   "Ask Supervisor to revise DAG": "監督役に計画の修正を依頼",
 };
@@ -1857,13 +1859,19 @@ function action(el, label, fn, primary = false) {
   if (Object.hasOwn(actionLabels, label)) localize(b, actionLabels[label]);
   if (primary) b.className = "primary";
   b.onclick = async () => {
-    b.disabled = true;
+    // showModal records the focused opener. Disabling it first makes Escape
+    // return to the page body. The dialog itself blocks repeat activation.
+    let lock = false;
     try {
-      await fn(b);
+      const result = fn(b);
+      const dialog = document.activeElement?.closest("dialog[open]");
+      lock = !!result?.then && (!dialog || dialog.contains(b));
+      if (lock) b.disabled = true;
+      await result;
     } catch (e) {
       show("Action failed", e.message);
     } finally {
-      b.disabled = false;
+      if (lock) b.disabled = false;
     }
   };
   el.append(b);
@@ -2604,9 +2612,11 @@ function watchLength(input, limit, criteria = false) {
   validate();
   return validate;
 }
-// Each project's chat can wait independently. The launch preferences are
-// shared, so keep those fixed until all submitted requests have settled.
-const pendingHome = new Set();
+// A project can have one send or one thread reset outstanding. Closing
+// history or switching projects does not finish either operation.
+const pendingHome = new Map();
+const launchLocked = () => [...pendingHome.values()].some(job => job.phase === "sending");
+const startingChat = () => ui("Starting a new chat…", "新しい会話を開始しています…");
 function requestLength() {
   const n = hubInput.value.length;
   const ja = $("lang").value === "ja";
@@ -2616,12 +2626,14 @@ function requestLength() {
     : n > 2000
       ? (ja ? "手動作成は2000文字まで" : "Manual tasks are limited to 2000 characters")
       : "";
-  const busy = pendingHome.has(homeKey);
-  const waiting = busy
-    ? ui("Waiting for Home…", "Home の回答待ち…")
-    : pendingHome.size
-      ? ui("Launch settings locked during other requests", "他の依頼が完了するまで開始設定は変更できません")
-      : "";
+  const phase = pendingHome.get(homeKey)?.phase;
+  const busy = !!phase;
+  let waiting = "";
+  if (phase === "resetting") waiting = startingChat();
+  else if (phase === "sending") waiting = ui("Waiting for Home…", "Home の回答待ち…");
+  else if (launchLocked()) waiting = ui(
+    "Launch settings locked during other requests", "他の依頼が完了するまで開始設定は変更できません",
+  );
   counter.textContent = [waiting, warning, n + "/3000"].filter(Boolean).join(" · ");
   counter.toggleAttribute("data-warning", !!warning);
   hubInput.setAttribute("aria-invalid", String(n > 3000));
@@ -3108,10 +3120,11 @@ $("lang").addEventListener("change", historyStatus);
 let historyVisit = 0;
 historyButton.onclick = async () => {
   const visit = ++historyVisit;
-  const project = current;
+  const project = current, key = homeKey;
   const { routing, home } = homeProfile();
-  const same = () => visit === historyVisit && chatDialog.open &&
-    project === current && homeProfile().routing === routing;
+  const showing = () => chatDialog.open && chatDialog.dataset.project === project &&
+    chatDialog.dataset.route === routing;
+  const same = () => visit === historyVisit && showing();
   let changing = false;
   chatDialog.dataset.project = project;
   chatDialog.dataset.route = routing;
@@ -3126,22 +3139,27 @@ historyButton.onclick = async () => {
   fresh.textContent = ui("Start a new chat", "新しい会話を始める");
   fresh.disabled = hubInput.readOnly;
   fresh.onclick = async () => {
-    if (!same() || !confirm(ui("Start a new chat without previous turns?", "以前の会話を引き継がず、新しく始めますか？"))) return;
-    changing = fresh.disabled = true;
-    error.textContent = ui("Starting a new chat…", "新しい会話を開始しています…");
-    let result;
+    if (!same() || pendingHome.has(key) ||
+        !confirm(ui("Start a new chat without previous turns?", "以前の会話を引き継がず、新しく始めますか？"))) return;
+    changing = true;
+    pendingHome.set(key, { phase: "resetting", routing });
+    updateHomeAvailability();
+    error.textContent = startingChat();
     try {
-      result = await api("home.new", { project, routing, confirm: true });
-      if (!result?.routing) throw Error(ui("New chat unconfirmed. Check history.", "新しい会話の開始を確認できません。履歴をご確認ください。"));
+      const result = await api("home.new", { project, routing, confirm: true });
+      if (!result?.routing || result.routing === routing)
+        throw Error(ui("New chat unconfirmed. Check history.", "新しい会話の開始を確認できません。履歴をご確認ください。"));
+      await acceptNewChat(result);
     } catch (e) {
-      if (same()) {
-        changing = false;
-        error.textContent = e.message;
-        fresh.disabled = hubInput.readOnly;
-      }
-      return;
+      if (showing()) error.textContent = e.message;
+      else hubMessage(ui("New chat unconfirmed. ", "新しい会話の開始を確認できません。") + e.message,
+        false, false, project, routing).setAttribute("role", "status");
+    } finally {
+      pendingHome.delete(key);
+      updateHomeAvailability();
     }
-    const key = "home/" + project;
+  };
+  async function acceptNewChat(result) {
     if (conversations.get(key)?.routing === routing) conversations.delete(key);
     // Wait for any earlier read to drain. On read failure, retire the old
     // transcript using the thread identity acknowledged by the host.
@@ -3160,12 +3178,17 @@ historyButton.onclick = async () => {
         "新しい会話を開始しました。概況の更新に失敗しましたが、このまま続けられます。",
       ), false, false, project, result.routing).setAttribute("role", "status");
     }
-    if (same()) chatDialog.close();
-  };
+    if (showing()) chatDialog.close();
+  }
   $("chatClose").ariaLabel = ui("Close history", "会話履歴を閉じる");
   $("chatClose").onclick = () => chatDialog.close();
   chatDialog.onclose = () => { if (!chatDialog.open) entries.replaceChildren(); };
   chatDialog.showModal();
+  const job = pendingHome.get(key);
+  if (job?.phase === "resetting" && job.routing === routing) {
+    error.textContent = startingChat();
+    return;
+  }
   try {
     const { turns } = await api("home.history", { project, routing });
     if (!same() || changing) return;
@@ -3471,12 +3494,36 @@ document.addEventListener("click", (e) => {
             : Number(m[2]),
     );
 });
-async function submitHomePlan(input, selected) {
+// A truncated response can arrive after the host admitted paid work.
+function homeResult(result, requestId, lookup = false) {
+  const invalid = () => Error(ui(
+    "Incomplete Home response. Check the inbox before retrying.",
+    "Home の応答が不完全です。再送前に受信箱を確認してください。",
+  ));
+  if (typeof result?.message !== "string" || !result.message.trim() || !Array.isArray(result.tasks))
+    throw invalid();
+  if (lookup || result.replayed) {
+    if (!requestId || result.replayed !== true || result.requestId !== requestId || result.tasks.length)
+      throw invalid();
+    if (result.launch && result.batch !== "b" + requestId) throw invalid();
+  }
+  if (result.launch) {
+    const { results } = result.launch;
+    if (!Array.isArray(results) || !results.length ||
+        results.some(row => !row?.project || !row.workflowId || typeof row.started !== "boolean"))
+      throw invalid();
+  }
+  return result;
+}
+async function submitHomePlan(input, selected, waiting) {
   let submitted = false;
+  const progress = waiting.querySelector("p");
+  const planning = progress.textContent;
   const submit = async (plan) => {
+    progress.textContent = planning;
     if (selected) plan.images = [await imageForSend(selected)];
     submitted = true;
-    return api("plan", plan);
+    return homeResult(await api("plan", plan), plan.requestId);
   };
   // Even if launch preferences or conversation history changed, check
   // the original durable receipt before constructing a replacement request.
@@ -3494,12 +3541,16 @@ async function submitHomePlan(input, selected) {
     if (sessionStorage.getItem(key) === requestId) sessionStorage.removeItem(key);
   };
   const ja = $("lang").value === "ja";
+  const lookup = async () => {
+    progress.textContent = ja ? "依頼の受付状況を確認中…" : "Checking the original request…";
+    const result = await api("plan.receipt", { requestId });
+    return result?.received === false ? null : homeResult(result, requestId, true);
+  };
   let result;
   try {
     if (previous) {
-      const receipt = await api("plan.receipt", { requestId });
-      if (receipt.received !== false) result = receipt;
-      else if (!input.autoStart) {
+      result = await lookup();
+      if (!result && !input.autoStart) {
         forget();
         return submit(input);
       }
@@ -3515,9 +3566,8 @@ async function submitHomePlan(input, selected) {
         [[ja ? "次回は新しい依頼として送る" : "Treat the next submission as new", forget]]);
       throw error;
     }
-    hubMessage(ja ? "依頼の受付状況を確認中…" : "Checking the original request…");
-    result = await api("plan.receipt", { requestId }).catch(() => null);
-    if (!result || result.received === false)
+    result = await lookup().catch(() => null);
+    if (!result)
       throw Error(ja ? "受付状況を確認できません。同じ文を再送すると同じ依頼 ID で再試行します。"
                      : "Status unknown. Send the same text to retry with the same request ID.");
   }
@@ -3901,7 +3951,10 @@ function detachImage() {
   attachment = undefined;
   updateImageStatus();
 }
-$("detachImage").onclick = detachImage;
+$("detachImage").onclick = () => {
+  detachImage();
+  hubInput.focus({ preventScroll: true });
+};
 $("lang").addEventListener("change", updateImageStatus);
 
 function showLocalPreview(file) {
@@ -3910,6 +3963,7 @@ function showLocalPreview(file) {
   const node = MicromanagerRenderer.previewFile(file, lang);
   const label = element(row, "span", "");
   node.addEventListener("preview-close", () => {
+    if (row.contains(document.activeElement)) hubInput.focus({ preventScroll: true });
     row.remove();
     if (attachment?.row === row) attachment = undefined;
     updateImageStatus();
@@ -3976,11 +4030,12 @@ function launchOptions(){
  $("autoFollowLabel").textContent=ja?"Homeの自動報告（API料金が発生する場合あり）":"Home updates (may incur charges)";
 }
 function setLaunchAvailability() {
-  autoStart.disabled = autoFollow.disabled = !launchVersion || !!launchPending || pendingHome.size > 0;
+  autoStart.disabled = autoFollow.disabled = !launchVersion || !!launchPending || launchLocked();
 }
 function updateHomeAvailability() {
   const busy = pendingHome.has(homeKey);
   hubInput.readOnly = busy;
+  if (chatDialog.open) $("chatNew").disabled = busy;
   previewTray.inert = $("detachImage").disabled = $("localPreview").disabled = busy;
   requestLength();
   setLaunchAvailability();
@@ -4036,7 +4091,9 @@ $("hubForm").onsubmit = async (e) => {
   const conversation = conversations.get(key);
   const context = conversation && conversation.routing === routing ? conversation.turns : [];
   const selected = attachment;
-  pendingHome.add(key);
+  // Move focus before disabling Send. A late response must not move it.
+  if (e.submitter === document.activeElement) hubInput.focus({ preventScroll: true });
+  pendingHome.set(key, { phase: "sending", routing });
   updateHomeAvailability();
   await launchPending;
   const sent = hubMessage(text, true, false, originProject, routing);
@@ -4056,7 +4113,7 @@ $("hubForm").onsubmit = async (e) => {
       query: attachedQuery,
       ...(evidenceDigest ? { evidenceDigest } : {}),
       ...(memory?.text === text ? { memoryDigest: memory.memoryDigest } : {}),
-    }, selected);
+    }, selected, waiting);
     if (r.recovered && (selected || attachedQuery)) {
       if (selected && selected === attachment) detachImage();
       element(sent, "small", ui("Only the previous receipt was checked. No new attachments were sent. Attach again to share.",
@@ -4069,7 +4126,9 @@ $("hubForm").onsubmit = async (e) => {
     }
     if (!r.recovered && memory?.text === text && memory === memoryPreviews.get(originProject))
       memoryPreviews.delete(originProject);
-    conversations.set(key, {
+    // The host's launch receipt is a status, not an exchange with this
+    // route. A fresh thread must never inherit a previous receipt as context.
+    if (!r.recovered && !r.replayed) conversations.set(key, {
       routing,
       turns: [
         ...context.slice(-4),
@@ -4161,7 +4220,7 @@ async function poll() {
     await refresh();
     if ($("drafts").disabled) {
       $("drafts").disabled = false;
-      hubInput.readOnly = false;
+      updateHomeAvailability();
     }
     showHomeModel();
   } catch (e) {
@@ -4268,9 +4327,14 @@ audit.onclose = () => {
   hideTip();
   document.body.append(tip);
 };
-$("auditClose").onclick = () => audit.close();
+// Close and Escape consult the same guard. Programmatic close follows a
+// confirmed action and does not ask the owner a second time.
+$("auditClose").onclick = () => {
+  if (audit.dispatchEvent(new Event("cancel", { cancelable: true }))) audit.close();
+};
 async function readAudit(title, load, display) {
   const epoch = ++auditEpoch;
+  audit.oncancel = null;
   hideTip();
   $("auditTitle").textContent = title;
   picker.hidden = true;
@@ -4278,7 +4342,7 @@ async function readAudit(title, load, display) {
   if (!audit.open) audit.showModal();
   try {
     const value = await load();
-    if (auditEpoch !== epoch) return;
+    if (auditEpoch !== epoch || !audit.open) return;
     body.replaceChildren();
     display(value);
   } catch (e) {
@@ -4412,6 +4476,7 @@ function inspect(j, runId, s = active, spec = specs[j], selectedRun = runId) {
         ),
       );
       if (selectedRun) picker.value = selectedRun;
+      else selectedRun = picker.value || undefined;
       picker.hidden = !runs.length;
       function render() {
         body.replaceChildren();
@@ -4616,6 +4681,7 @@ $("revisions").onclick = () => {
     project,
     accounts,
     version = 0,
+    phase = "idle",
     pendingId,
     nextPoll;
   const account = (id) => accounts?.providers.find((x) => x.provider === id);
@@ -4640,6 +4706,11 @@ $("revisions").onclick = () => {
     );
   }
   function discard() {
+    if (phase === "saving" || phase === "key" || phase === "settling" || phase === "cancelling")
+      return confirm(ui(
+        "The update is still in progress. Closing won't cancel it. Reopen settings to check the result. Unsaved edits will be lost. Close anyway?",
+        "処理中です。閉じても処理は続き、未保存の変更は失われます。結果は設定を開き直して確認できます。閉じますか？",
+      ));
     return !dirty() || confirm(ui("Discard unsaved model choices?", "保存していないモデルの変更を破棄しますか？"));
   }
   function roleState(role) {
@@ -4672,44 +4743,48 @@ $("revisions").onclick = () => {
     );
     status.onclick = user ? () => tab(true, model.provider) : null;
     const picked = changes();
-    const qc = data.models[picked.qc],
-      architect = data.models[picked.architect];
-    const enabled = picked.supervisor !== null;
-    const conflict =
-      enabled &&
-      qc.provider === architect.provider &&
-      qc.model === architect.model;
+    const conflict = MicromanagerRenderer.roleConflict(data, picked);
     const hint = $("piRecovery");
     hint.hidden = false;
     hint.className = conflict ? "err" : "muted";
-    const limit = data.attempts ?? 6;
-    hint.textContent = conflict
-      ? "Choose an Architect different from QC or turn off the DAG Supervisor."
-      : enabled
-        ? recoveryLimit(limit, data.supervisorAfter) +
-          " Choose a stronger Architect than QC for advice after " +
-          failures(data.architectAfter) +
-          ". The DAG Supervisor reviews the workflow after " +
-          failures(data.supervisorAfter) +
-          " or a stalled handoff."
-        : "Automatic advice is off. Choose an Architect stronger than QC and a DAG Supervisor to enable it. You can use the same model for both.";
-    if(data.cascade===undefined && enabled && !conflict && limit>=data.architectAfter+2)
-      hint.textContent = "Cascade on · the configured Supervisor audits the Architect in a separate session after "+failures(data.architectAfter+1)+". Additional reviews may incur charges. Up to "+limit+" attempts.";
-    if(data.cascade && !conflict)
-      hint.textContent = "Cascade enabled in configuration. Architect and Supervisor required. Auditors · "+
-        data.cascade.map(c=>modelLabel({...data.models[c.model],effort:c.effort})).join(" → ")+
-        ". Additional reviews may incur charges. Lifetime attempt limit "+(data.attempts??10)+".";
-    if ($("lang").value === "ja") {
-      hint.textContent = conflict
-        ? "設計と QC には別のモデルを選ぶか、DAG 監督をオフにしてください。"
-        : !enabled
-          ? (data.cascade ? "この設定では設計と DAG 監督の両方が必要です。" : "自動相談はオフです。有効にするには QC より強い設計モデルと DAG 監督を選びます。両者は同じモデルでも構いません。")
-          : "確定した失敗が " + data.architectAfter + " 回続くと設計役に相談します。" +
-            (data.cascade ? "監査の順序は " + data.cascade.map(c=>modelLabel({...data.models[c.model],effort:c.effort})).join(" → ") + " です。" :
-             "失敗が " + data.supervisorAfter + " 回続くか、引き継ぎが止まると DAG 監督が確認します。") +
-            "追加の確認には料金がかかる場合があります。試行上限は " + (data.attempts ?? (data.cascade ? 10 : limit)) + " 回です。";
+    $("piSave").disabled = !!conflict || !dirty();
+    if (conflict) {
+      const message = {
+        qc: ui("Choose different models for Implementer and QC.", "実装と QC には別のモデルを選んでください。"),
+        architect: ui("Choose an Architect different from QC or turn off the DAG Supervisor.", "設計と QC には別のモデルを選ぶか、DAG 監督をオフにしてください。"),
+        supervisor: ui("Cascade requires a DAG Supervisor.", "この設定では DAG 監督が必要です。"),
+      }[conflict.issue];
+      hint.textContent = (conflict.project ? conflict.project + " · " : "") + message;
+      return;
     }
-    $("piSave").disabled = conflict || (data.cascade&&!enabled) || !dirty();
+    if (picked.supervisor === null) {
+      hint.textContent = ui(
+        "Automatic advice is off. Choose an Architect stronger than QC and a DAG Supervisor to enable it. You can use the same model for both.",
+        "自動相談はオフです。有効にするには QC より強い設計モデルと DAG 監督を選びます。両者は同じモデルでも構いません。",
+      );
+      return;
+    }
+    const limit = data.attempts ?? (data.cascade ? 10 : 6);
+    const automatic = data.cascade === undefined && limit >= data.architectAfter + 2;
+    if (data.cascade || automatic) {
+      const auditors = automatic ? modelLabel(data.models[picked.supervisor]) :
+        data.cascade.map(c => modelLabel({...data.models[c.model], effort:c.effort})).join(" → ");
+      hint.textContent = ui(
+        "Cascade on · Architect after " + failures(data.architectAfter) +
+          ". Independent audits · " + auditors + ". Additional reviews may incur charges. Up to " + limit + " attempts.",
+        "失敗が " + data.architectAfter + " 回続くと設計役に相談します。監査の順序は " + auditors +
+          " です。追加の確認には料金がかかる場合があります。試行上限は " + limit + " 回です。",
+      );
+      return;
+    }
+    hint.textContent = ui(
+      recoveryLimit(limit, data.supervisorAfter) +
+        " Choose a stronger Architect than QC for advice after " + failures(data.architectAfter) +
+        ". The DAG Supervisor reviews the workflow after " + failures(data.supervisorAfter) +
+        " or a stalled handoff.",
+      "確定した失敗が " + data.architectAfter + " 回続くと設計役に相談します。失敗が " +
+        data.supervisorAfter + " 回続くか、引き継ぎが止まると DAG 監督が確認します。追加の確認には料金がかかる場合があります。試行上限は " + limit + " 回です。",
+    );
   }
   function renderRoles() {
     const projectNames = data.projectRoles.map((role) => labels[role]);
@@ -4766,7 +4841,7 @@ $("revisions").onclick = () => {
       label.textContent = ui(name, { home: "相談窓口（Home）", planner: "計画（Planner）", implementer: "実装", qc: "品質確認（QC）", architect: "設計", supervisor: "DAG 監督" }[role]);
       if(role==="home")select.add(new Option(ui("Same as Planner", "Planner と同じ"),"off"));
       if (role === "supervisor") select.add(new Option(ui("Off", "オフ"), "off"));
-      if (role === "architect" || role === "supervisor")
+      if (["implementer", "qc", "architect", "supervisor"].includes(role))
         select.setAttribute("aria-describedby", "piRecovery");
       data.models.forEach((m, index) => {
         if (m.provider === "agy" && !["implementer", "qc"].includes(role))
@@ -4796,9 +4871,10 @@ $("revisions").onclick = () => {
   }
   async function models(save = false, reset = false) {
     const id = ++version;
+    phase = save ? "saving" : "loading";
     if (!data) $("piOrigin").hidden = true;
     $("piAssignments").disabled = $("piAccounts").disabled = true;
-    notice(save ? "Saving…" : "Loading…");
+    notice(save ? ui("Saving…", "保存中…") : ui("Loading…", "読み込み中…"));
     try {
       const target = scope.value;
       if (!accounts) {
@@ -4822,15 +4898,17 @@ $("revisions").onclick = () => {
         "ok",
       );
       if (save)
-        void refresh().catch(() =>
-          notice("Saved. Refresh Home to see the changes."),
-        );
+        void refresh().catch(() => {
+          if (id === version && panel.open && !$("piAssignments").hidden && !dirty())
+            notice(ui("Saved. Refresh Home to see the changes.", "保存しました。反映するには Home を更新してください。"));
+        });
     } catch (e) {
       if (id !== version) return;
       if (data) scope.value = project;
       notice(e.message, "err");
     } finally {
       if (id === version) {
+        phase = "idle";
         $("piAssignments").disabled = !data;
         $("piAccounts").disabled = false;
       }
@@ -4954,6 +5032,8 @@ $("revisions").onclick = () => {
   }
   function clearSignIn() {
     clearTimeout(nextPoll);
+    phase = "idle";
+    $("piCancel").disabled = false;
     $("piApiKey").value = "";
     $("piPrompt").replaceChildren();
     $("piCode").textContent = $("piLink").textContent = "";
@@ -5027,6 +5107,11 @@ $("revisions").onclick = () => {
         input.replace = true;
       }
     }
+    if (input.action === "key") {
+      $("piApiKey").value = "";
+      phase = "key";
+    } else if (input.action === "start") phase = "starting";
+    else if (input.action === "cancel") phase = "cancelling";
     const id = ++version;
     provider.disabled =
       $("piModels").disabled =
@@ -5041,16 +5126,24 @@ $("revisions").onclick = () => {
       $("piPrompt").replaceChildren();
       $("piContinue").hidden = true;
     }
-    notice(input.action === "key" ? "Saving key…" : "Waiting for sign-in…");
+    $("piCancel").disabled = phase === "cancelling";
+    notice(phase === "key" ? ui("Saving key…", "キーを保存中…")
+      : phase === "cancelling" ? ui("Cancelling sign-in…", "キャンセルを確認中…")
+      : ui("Waiting for sign-in…", "ログインを待っています…"));
     try {
       const result = await auth(input);
       if (id !== version) {
-        if (result.state === "pending" && result.id !== pendingId)
+        if (input.action === "start" && result.state === "pending" && result.id !== pendingId)
           void cancel(result.id);
         return;
       }
       if (result.state === "pending") {
         pendingId = result.id;
+        // A cancellation can arrive before the host returns the session ID.
+        if (phase === "cancelling" && input.action === "start")
+          return authorize({ action: "cancel", id: pendingId });
+        phase = result.cancelling ? "cancelling" : "waiting";
+        $("piCancel").disabled = phase === "cancelling";
         promptFor(result);
         if (!result.prompt || result.prompt.type === "manual_code")
           nextPoll = setTimeout(
@@ -5060,6 +5153,9 @@ $("revisions").onclick = () => {
         return;
       }
       if (!["saved", "cancelled"].includes(result.state)) throw Error();
+      phase = "settling";
+      $("piCancel").disabled = true;
+      $("piSignIn").hidden = true;
       const outcome = result.state === "saved"
         ? ui("Credential saved for " + provider.value + ".", provider.value + " の認証情報を保存しました。")
         : ui("Sign-in cancelled.", "ログインをキャンセルしました。");
@@ -5075,15 +5171,21 @@ $("revisions").onclick = () => {
       ), list ? "ok" : "err");
     } catch {
       if (id !== version) return;
-      stop();
-      notice(
-        "Could not complete sign-in. Check the Pi account settings and retry.",
-        "err",
-      );
+      if (phase === "cancelling") {
+        clearSignIn();
+        loadAccounts(null);
+        notice(ui("Could not confirm cancellation. Reopen settings to check the account.",
+          "キャンセルできたか確認できません。設定を開き直してアカウントを確認してください。"), "err");
+      } else {
+        stop();
+        notice(ui("Could not complete sign-in. Check the Pi account settings and retry.",
+          "ログインを完了できませんでした。Pi のアカウント設定を確認して再試行してください。"), "err");
+      }
     }
   }
   $("piSettings").onclick = async () => {
-    if (!snapshot) return;
+    if (!snapshot || panel.open) return;
+    if (phase !== "idle") stop();
     data = null;
     accounts = null;
     browse.open = false;
@@ -5117,7 +5219,6 @@ $("revisions").onclick = () => {
   $("piKeyForm").onsubmit = (e) => {
     e.preventDefault();
     const key = $("piApiKey").value;
-    $("piApiKey").value = "";
     void authorize({ action: "key", key });
   };
   $("piResponse").onsubmit = (e) => {
@@ -5130,17 +5231,27 @@ $("revisions").onclick = () => {
       });
   };
   $("piCancel").onclick = () => {
+    if (phase === "starting") {
+      phase = "cancelling";
+      $("piCancel").disabled = true;
+      notice(ui("Cancelling sign-in…", "キャンセルを確認中…"));
+    } else if (phase === "waiting" && pendingId)
+      void authorize({ action: "cancel", id: pendingId });
+  };
+  function closeSettings() {
+    if (!discard()) return;
+    // The native close event is queued. Clear transient fields before another
+    // visit can see them or an outstanding request can update this dialog.
     stop();
-    notice("Sign-in cancelled.");
-  };
-  $("piClose").onclick = () => {
-    if (discard()) panel.close();
-  };
+    panel.close();
+  }
+  $("piClose").onclick = closeSettings;
   panel.oncancel = (e) => {
-    if (!discard()) e.preventDefault();
+    e.preventDefault();
+    closeSettings();
   };
   panel.onclose = () => {
-    stop();
+    if (panel.open) return;
     hideTip();
     document.body.append(tip);
   };

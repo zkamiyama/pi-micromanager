@@ -78,6 +78,31 @@ export function modelChoices(initial, state, hasProject) {
     return cfg;
   }
   let config = settings(choices);
+  // A workspace edit must also work in projects that inherit only some
+  // roles. Send indexes and constraints, never private profile details.
+  function policy(id, inherited) {
+    const profile = config.profiles[id];
+    const overrides = {};
+    if (inherited) {
+      for (const role of ["implementer", "qc", "architect", "supervisor"]) {
+        const choice = profile.roles?.[role];
+        if (choice !== undefined)
+          overrides[role] =
+            role === "supervisor" && choice === null
+              ? null
+              : (choice?.model ?? 0);
+      }
+    }
+    return {
+      project: id,
+      distinctQc:
+        profile?.requireDistinctQc ??
+        config.defaults?.requireDistinctQc ??
+        false,
+      needsSupervisor: !!(profile?.cascade ?? config.defaults?.cascade),
+      overrides,
+    };
+  }
   function list(project) {
     check(validScope(project));
     const selected = {
@@ -85,6 +110,12 @@ export function modelChoices(initial, state, hasProject) {
       ...config.profiles[project]?.roles,
     };
     return {
+      policies: [
+        policy(project, false),
+        ...(project
+          ? []
+          : Object.keys(config.profiles).map((id) => policy(id, true))),
+      ],
       models: models.map(({ provider, model }) => ({ provider, model })),
       roles: pairs((role) =>
         role === "home"

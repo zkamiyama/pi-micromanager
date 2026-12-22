@@ -32,6 +32,8 @@ The [CLI](https://antigravity.google/docs/cli/headless/) must emit an initial re
 
 ## Multi-project Studio
 
+[How Studio handles interruptions and work in multiple tabs](docs/adr/0037-owner-continuity.md) covers group replies, unsaved edits, sign-in, diagnostics and planner cancellation.
+
 See [how Studio handles edits, delayed responses and failed reviews](docs/adr/0035-owner-actions-in-flight.md) for the rules behind the controls and their tests. See [owner expectations across delays and restarts](docs/adr/0036-owner-intent-across-restarts.md) for launch, recovery, approval and settings tests.
 
 On Linux or WSL, install Node.js 22.19+, Git, Bubblewrap and Pi. Run `OPENUI_TELEMETRY_DISABLED=1 npm ci` and `npm run build`. Sign in with Pi and adapt [workspace.json](examples/workspace.json) to your own absolute paths. Start with `npm run studio -- /absolute/path/to/workspace.json` and open the private URL printed in the terminal. Keep the fragment secret.

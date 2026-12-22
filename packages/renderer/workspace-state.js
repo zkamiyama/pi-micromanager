@@ -121,3 +121,17 @@ export function messageTarget(data, taskId) {
   if (targets.length === 1 && targets[0].sessionId && targets[0].runId)
     return targets[0];
 }
+
+// A role index identifies a menu entry. Two entries with different effort
+// settings can still send work and review to the very same model.
+export function roleConflict({ models, policies }, selection) {
+  const same = (a, b) =>
+    models[a].provider === models[b].provider && models[a].model === models[b].model;
+  for (const { project, distinctQc, needsSupervisor, overrides } of policies) {
+    const { implementer, qc, architect, supervisor } = { ...selection, ...overrides };
+    if (distinctQc && same(implementer, qc)) return { project, issue: "qc" };
+    if (supervisor !== null && same(qc, architect)) return { project, issue: "architect" };
+    if (needsSupervisor && supervisor === null) return { project, issue: "supervisor" };
+  }
+  return null;
+}
