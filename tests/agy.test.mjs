@@ -41,6 +41,10 @@ process.stdin.on("data",c=>{data+=c;fs.writeFileSync(${JSON.stringify(join(root,
 process.stdin.on("end",()=>{
 const body=JSON.parse(JSON.parse(data).message.content);
 if(body.request!=="check $(false); secret") process.exit(2);
+const goal=body.intent==="new-goal";
+const schema=JSON.parse(args[args.indexOf("--json-schema")+1]);
+const prompt=fs.readFileSync(".agents/agents/"+agent+".md","utf8");
+if(goal!==(schema.properties.tasks.minItems===1) || goal!==prompt.includes("New goal"))process.exit(3);
 console.log(JSON.stringify({event:"result",result:{status:"SUCCESS",structured_output:${JSON.stringify(output)}}}));
 process.exitCode=${code};
 });
@@ -53,6 +57,7 @@ process.exitCode=${code};
   assert.equal(existsSync(join(root, "sent")), false);
   fake([], ok);
   assert.deepEqual(await plan(), ok);
+  assert.deepEqual(await w.execute("plan", { intent: "new-goal", text: "check $(false); secret" }), ok);
   fake([], { message: "bad", tasks: [{ project: "../outside" }] });
   await assert.rejects(plan(), /Unknown project/);
   fake([], ok, 1);

@@ -8,7 +8,7 @@ const agent = "micromanager-preview";
 export function agyPlanner(file, schema, instructions) {
   if (typeof file !== "string" || !isAbsolute(file) || file.includes("\0"))
     throw Error("Expected an absolute agyPlanner path");
-  return async (_config, payload) => {
+  return async (_config, payload, format, prompt = instructions) => {
     const cwd = await mkdtemp(join(tmpdir(), "mm-agy-"));
     try {
       const dir = join(cwd, ".agents", "agents");
@@ -21,10 +21,10 @@ description: Advise the workspace owner and propose plans for review.
 excludeDefaultComponents: true
 tools: []
 ---
-${instructions.replace(/Use (?:propose_workspace_plan exactly|home_update|diagnose_workspace) once\./, "Return one JSON object matching the supplied schema.")}
+${prompt.replace(/Use (?:propose_workspace_plan exactly|home_update|diagnose_workspace) once\./, "Return one JSON object matching the supplied schema.")}
 `,
       );
-      return await run(file, cwd, schema, payload);
+      return await run(file, cwd, format?.parameters ?? schema, payload);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

@@ -74,7 +74,7 @@ export function Tracker({ id, call, instance }: { id: string; call: WorkspaceCal
 
 	useEffect(() => {
 		if (!source || source.requestId !== id || !result) return;
-		if (result.phase === "answer" || (result.phase === "complete" && result.results.some((row) => row.started))) {
+		if (result.phase === "complete" && result.results.some((row) => row.started)) {
 			write((current) => (current === source.text ? "" : current));
 			sent(undefined);
 		}
@@ -132,8 +132,8 @@ export function Tracker({ id, call, instance }: { id: string; call: WorkspaceCal
 								? "DAG を確認できます"
 								: "DAG ready for review"
 							: ja
-								? "Home から回答が届きました"
-								: "Home replied"}
+								? "DAG を生成できませんでした"
+								: "No DAG generated"}
 					</Notice.Title>
 					<Notice.Actions>
 						<Notice.Action

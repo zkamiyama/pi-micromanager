@@ -14,11 +14,11 @@ const step = {
   nonGoals: "No export", criteria: ["Reports totals", "Keeps original invoices"], after: [],
 };
 
-async function fixture(t, target = "alpha") {
+async function fixture(t, { project = "alpha", target = project, separateHome = false, allowNew = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "roam-goals-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const projects = {};
-  for (const p of ["alpha", "bravo"]) {
+  for (const p of [project, "bravo"]) {
     const path = projects[p] = join(dir, p);
     execFileSync("git", ["init", "-q", "-b", "main", path]);
     execFileSync("git", ["-C", path, "-c", "user.name=Demo", "-c", "user.email=user@example.org",
@@ -28,8 +28,11 @@ async function fixture(t, target = "alpha") {
   const calls = [];
   const open = async () => {
     const engine = await workspace({ state, projects, models: [{ provider: "faux", model: "faux-1" }],
-      semanticMemory: false }, () => {}, async (_cfg, input) => {
-      calls.push(input);
+      ...(allowNew && { newProjectRoot: join(dir, "new-projects") }),
+      ...(separateHome && { defaults: { roles: { home: { model: 0 } } } }),
+      semanticMemory: false }, () => {}, async (_cfg, input, tool, instructions) => {
+      calls.push({ input, tool, instructions });
+      if (tool?.name === "home_intake") return { message: "Home summary", delegate: false };
       if (input.request === "question") return { message: "Please clarify", tasks: [] };
       return { message: "Ready", tasks: [{ project: target, goal: input.request, steps: [step] }] };
     });
@@ -43,7 +46,6 @@ async function fixture(t, target = "alpha") {
       return JSON.parse(data.value);
     }
     async function goal(text = "Prepare all statements") {
-      const project = "alpha";
       const { autoStart, routing, version } = await call("goal.context", { project });
       const { revision } = await call("knowledge.list", { project });
       const { memoryDigest } = await call("knowledge.preview", { project, text, revision });
@@ -52,6 +54,63 @@ async function fixture(t, target = "alpha") {
     return { goal, dashboard, engine, call, rpc, drain, close: async () => { await drain(); await engine.close(); } };
   };
   return { open, calls };
+}
+
+// The original Luna request was misclassified as a request to edit a selected workflow.
+const originalRequest = "Implement now in the existing project example only. Return exactly one task containing one implementation step with after=[]. Fix the bug in inc.mjs where the exported inc function subtracts 1. It must add one. Preserve the named export, use node:test regression tests for inc(0) === 1 and inc(-2) === -1, and no dependencies or unrelated changes. Use the host TDD workflow. Do not create a project, merge, push, or publish.";
+
+for (const separateHome of [false, true]) {
+  test(`Roam New goal sends an unchanged implementation request to Planner with ${separateHome ? "separate" : "shared"} Home`, async t => {
+    const project = "example";
+    const { open, calls } = await fixture(t, { project, separateHome, allowNew: true });
+    const host = await open();
+    t.after(() => host.close());
+    const { engine, call, rpc, goal, drain, dashboard } = host;
+    if (separateHome) {
+      // The same text sent as ordinary chat can still get a Home-only reply.
+      const answer = await engine.execute("plan", { current: project, text: originalRequest });
+      assert.deepEqual(answer, { message: "Home summary", tasks: [] });
+      assert.equal(calls.length, 1);
+      const chat = calls.shift();
+      assert.equal(chat.input.intent, undefined);
+      assert.ok(chat.tool.parameters.required.includes("delegate"));
+    }
+    const text = "Remember the private testing convention";
+    const { revision } = await call("knowledge.list", { project });
+    await call("knowledge.save", { project, revision, text, pinned: true });
+    const input = await goal(originalRequest);
+    assert.equal((await rpc("goal.submit", { ...input, intent: "chat" })).ok, false);
+    await call("goal.submit", input);
+    await drain();
+    const result = await call("goal.status", { requestId: input.requestId });
+    assert.equal(result.phase, "complete");
+    assert.equal(result.results[0].started, true);
+    assert.equal(calls.length, separateHome ? 2 : 1);
+    for (const turn of calls) {
+      assert.equal(turn.input.intent, "new-goal");
+      assert.equal(turn.input.current, project);
+      assert.equal(turn.input.request, originalRequest);
+      assert.equal(turn.input.allowNew, false);
+    }
+    assert.equal(calls[0].input.projectMemory[0].text, text);
+    const planner = calls.at(-1);
+    if (separateHome) {
+      assert.equal(calls[0].tool.name, "home_intake");
+      assert.deepEqual(calls[0].tool.parameters.required, ["message"]);
+      assert.equal(planner.input.homeHandoff, "Home summary");
+      assert.doesNotMatch(JSON.stringify(planner.input), /private testing convention/);
+    }
+    assert.equal(planner.tool.name, "propose_workspace_plan");
+    assert.equal(planner.tool.parameters.properties.tasks.minItems, 1);
+    assert.deepEqual(planner.input.capabilities.allowed, ["propose_workspace_plan"]);
+    assert.equal(planner.input.capabilities.unavailable.edit, undefined);
+    assert.match(planner.instructions, /new DAG/i);
+    const { flows } = await dashboard.snapshot();
+    assert.equal(flows.length, 1);
+    assert.equal(flows[0].project, project);
+    assert.equal(flows[0].steps[0].attempts, 0);
+    assert.deepEqual(flows[0].approvals.map(a => a.action), ["git.commit"]);
+  });
 }
 
 test("Roam dispatches through Home once, recovers a lost receipt after restart and refuses other methods", async t => {
@@ -90,7 +149,7 @@ test("Roam dispatches through Home once, recovers a lost receipt after restart a
 });
 
 test("Manual Home consent survives in Roam, edits use a single ticket and never bypass Git approval", async t => {
-  const { open } = await fixture(t);
+  const { open, calls } = await fixture(t);
   let host = await open();
   t.after(() => host.close());
   const { engine, goal, call, drain, dashboard, rpc } = host;
@@ -106,6 +165,8 @@ test("Manual Home consent survives in Roam, edits use a single ticket and never 
   await drain();
   const review=await call("goal.status",{requestId});
   assert.equal(review.phase,"review");
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].input.intent,"new-goal");
   assert.equal((await dashboard.snapshot()).flows.length,0);
   const revised={requestId,ticket:review.ticket,steps:[[{...step,title:"Changed by owner"}]]};
   assert.equal((await rpc("goal.start",{...revised,ticket:"other"})).ok,false);
@@ -124,7 +185,7 @@ test("Manual Home consent survives in Roam, edits use a single ticket and never 
 });
 
 test("An answer, a misrouted plan or changed memory cannot announce a launch",async t=>{
- const {open,calls}=await fixture(t,"bravo");
+ const {open,calls}=await fixture(t,{target:"bravo"});
  const host=await open();
  t.after(()=>host.close());
  const {goal,call,drain}=host;
@@ -137,7 +198,11 @@ test("An answer, a misrouted plan or changed memory cannot announce a launch",as
    }
    await call("goal.submit",input);
    await drain();
-   assert.equal((await call("goal.status",{requestId:input.requestId})).phase,text==="question"?"answer":"failed");
+   const result=await call("goal.status",{requestId:input.requestId});
+   if(text==="question") {
+     assert.deepEqual(result,{phase:"answer",message:"Please clarify"});
+     assert.equal((await host.dashboard.snapshot()).flows.length,0);
+   } else assert.equal(result.phase,"failed");
  }
  assert.equal(calls.length,2);
  assert.equal((await host.dashboard.snapshot()).flows.length,0);

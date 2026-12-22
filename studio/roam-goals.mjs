@@ -51,7 +51,7 @@ export function goalOperations(engine, notify) {
     check(profile(data, current).routing === routing && version === policy.version && (!autoStart || policy.autoStart));
     const result = await engine.execute("plan", {
       requestId, text, current, routing, autoStart, preferenceVersion: version,
-      follow: false, restrictProject: !!current,
+      intent: "new-goal", follow: false, restrictProject: !!current,
       ...(query && { query, evidenceDigest }), ...(current && { memoryDigest }),
     });
     if (result.replayed) return result.launch ? launchProgress(requestId, result) : unknown;
