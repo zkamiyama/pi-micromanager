@@ -176,6 +176,9 @@ await run(async ({ p, dir, errors }) => {
   assert.equal(await p.innerText("#inboxStats"), "1 running · 0 need you");
   assert.equal(await p.innerText("#allCount"), "");
   assert.deepEqual(errors, []);
+  // A final background overview can still be fetching cookies when the
+  // browser closes. Finish its callback while the ledger is still open.
+  await p.unrouteAll({ behavior: "wait" });
   await reports.close();
   ledger.close();
 });
@@ -403,6 +406,7 @@ await run(async ({ p, dir, errors }) => {
     assert.deepEqual(errors, []);
   } finally {
     release.resolve();
+    await p.unrouteAll({ behavior: "wait" });
     await reports.close();
     home.close();
     permissions.close();

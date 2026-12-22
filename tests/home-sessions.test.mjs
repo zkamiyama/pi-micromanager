@@ -110,8 +110,11 @@ test("Two delayed briefings and a question on one original Home transcript each 
     entered = Promise.withResolvers();
   const calls = [];
   const reply = async (ctx) => {
-    const { format, input } = JSON.parse(ctx.messages.at(-1).content);
+    const turn = JSON.parse(ctx.messages.at(-1).content);
+    const { format, input } = turn;
     if (format === "home_update") {
+      assert.equal(Object.keys(turn).at(-1), "responseFormat");
+      assert.match(turn.responseFormat, /"message":.*"recommend":"none"/);
       calls.push(input.current);
       entered.resolve();
       await gate.promise;
@@ -122,6 +125,7 @@ test("Two delayed briefings and a question on one original Home transcript each 
         }),
       );
     }
+    assert.equal(turn.responseFormat, undefined);
     calls.push(input.request);
     return fauxAssistantMessage(
       JSON.stringify({

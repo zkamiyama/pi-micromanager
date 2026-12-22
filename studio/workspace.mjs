@@ -265,6 +265,11 @@ export async function planWithPi(
         format: format.name,
         schema: format.parameters,
         input,
+        // A natural-language owner reply at the end of a long turn can
+        // elicit plain prose. Keep the wire format after that untrusted text.
+        ...(format.name === "home_update" && {
+          responseFormat: 'Return only {"message":"<answer in the owner’s language>","recommend":"none"}. You may replace "none" with one option ID from the schema. All prose must be inside the JSON string. No surrounding Markdown.',
+        }),
       };
       const prompt = JSON.stringify(turn);
       let provided = false;
