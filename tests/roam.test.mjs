@@ -215,6 +215,13 @@ test("Only complete local decisions and current QC pass the dashboard boundary",
   assert.equal(f.approvals[0].target, target);
   assert.equal(f.approvals[1].token, undefined);
   assert.equal(f.approvals[2].token, undefined);
+  const title = seed.definition.title;
+  seed.definition.title = "Long workflow title ".repeat(26);
+  assert.equal((await dashboard.snapshot()).flows[0].approvals[0].token, undefined);
+  seed.definition.title = title;
+  local.label = "private-key";
+  assert.equal((await dashboard.snapshot()).flows[0].approvals[0].token, undefined);
+  local.label = "repo";
   approval.target = JSON.stringify(["api", "destination", "c".repeat(40), "other"]);
   assert.equal(await dashboard.command(command(snapshot, "approve")), "stale");
   approval.target = "{}";

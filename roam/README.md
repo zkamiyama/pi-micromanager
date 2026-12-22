@@ -6,7 +6,9 @@ Follow Studio workflows, inspect dependencies and quality checks, and review loc
 
 Run Pi Roam and Studio as the same trusted Linux user on the same machine or inside the same WSL distribution. Use a private Pi whose **every owner** may control the entire Studio workspace. A Roam workspace or project selection does not restrict this dashboard. Only install trusted plugins. A server plugin runs with your operating system account's authority.
 
-Use a Pi Roam 1.11.0 server and its `pi-roam` command. Start the Pi, then run the following command from the root of a [built Studio release](https://github.com/zkamiyama/pi-micromanager/releases/latest). Keep the release directory where it is. Roam links to the source folder.
+Use a Pi Roam 1.11.0 server and its `pi-roam` command. Extract the [built Studio ZIP](https://github.com/zkamiyama/pi-micromanager/releases/latest) and run `OPENUI_TELEMETRY_DISABLED=1 npm ci` once in its root to install Studio's dependencies. For a source checkout, also [build Studio](../docs/INSTALL.md#run-studio-locally).
+
+Start the Pi, then run the following command from the Studio root. Keep the directory where it is. Roam links to the source folder.
 
 ```sh
 pi-roam plugin install "$PWD/roam"

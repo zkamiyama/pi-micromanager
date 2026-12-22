@@ -99,7 +99,8 @@ function projectFlow(instance, project, data, workspace, questions) {
     // Keep publication and partial reviews in Studio. The opaque reference
     // identifies the original Home question, even across a pause and resume.
     if (controls && !publication && target !== withheld && target === a.target &&
-        flow.title !== withheld && !hidden.has(taskId) && Object.hasOwn(workflow.tasks, taskId) &&
+        project !== withheld && flow.title !== withheld && flow.title === definition.title &&
+        !hidden.has(taskId) && Object.hasOwn(workflow.tasks, taskId) &&
         (!workspace || post)) {
       item.token = createHash("sha256").update(JSON.stringify(
         [instance, project, flow.id, revision, generation, item, post?.id],
