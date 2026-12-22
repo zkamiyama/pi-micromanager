@@ -117,3 +117,26 @@ jobs:
         run: |
           npx --no-install playwright install --with-deps --only-shell chromium
           npm run test:ux
+  roam:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26.15.1'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund && npm run build
+      - run: node --test tests/roam.required.mjs
+      - name: Check Roam contracts, owner access and page behavior
+        working-directory: roam
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run check
+          npm test
+          npm run test:page
+      - name: Follow the running Studio in Pi Roam on desktop and phone
+        working-directory: roam
+        run: CHROMIUM_BIN="$(command -v google-chrome)" npm run test:browser

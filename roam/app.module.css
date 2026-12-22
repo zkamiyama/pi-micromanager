@@ -1,0 +1,150 @@
+/* Roam supplies the frame, type scale, color scheme, controls and overlays. */
+.dashboard {
+	flex: 1;
+	min-block-size: 0;
+	min-inline-size: 0;
+	container-type: inline-size;
+	overflow: auto;
+	inline-size: 100%;
+	max-inline-size: var(--semantic-dimension-size-max-width-content-medium);
+	margin-inline: auto;
+	padding: clamp(var(--semantic-dimension-space-padding-medium), 2vw, var(--semantic-dimension-space-padding-x-large));
+	padding-block-end: max(
+		var(--semantic-dimension-space-padding-x-large),
+		var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))
+	);
+	font: var(--semantic-typography-ui-primary);
+	overflow-wrap: anywhere;
+}
+.dashboard:has(.requests) {
+	max-inline-size: var(--semantic-dimension-size-max-width-content-large);
+}
+.filters,
+.panes {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+.picker,
+.panes > *,
+.graph > *,
+.filters > * {
+	min-inline-size: 0;
+	max-inline-size: 100%;
+}
+.caption {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+.copy {
+	-webkit-user-select: text;
+	user-select: text;
+}
+.details {
+	grid-template-columns: fit-content(42%) minmax(0, 1fr);
+}
+.details > dd {
+	min-inline-size: 0;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.description {
+	white-space: pre-wrap;
+}
+.confirm {
+	overflow-wrap: anywhere;
+	max-block-size: 40dvh;
+	overflow: auto;
+}
+.panes {
+	border-block-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	padding-block-start: var(--semantic-dimension-space-padding-large);
+	gap: var(--semantic-dimension-space-gap-large);
+}
+.edges {
+	display: block;
+	inline-size: 100%;
+	block-size: var(--semantic-dimension-size-small);
+	stroke: var(--semantic-color-icon-secondary);
+	stroke-width: var(--semantic-dimension-border-width-default);
+	fill: none;
+}
+.graph {
+	container-type: inline-size;
+}
+.stage {
+	display: grid;
+	grid-auto-flow: column;
+	grid-auto-columns: minmax(0, 1fr);
+}
+.step {
+	margin-inline: var(--semantic-dimension-space-gap-xx-small);
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-primary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--semantic-color-background-canvas);
+}
+.step[data-status="running"] {
+	border-color: var(--semantic-color-icon-information);
+	box-shadow: inset 0 var(--semantic-dimension-border-width-medium) var(--semantic-color-icon-information);
+}
+.open {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	inline-size: 100%;
+	padding: var(--semantic-dimension-space-padding-medium);
+	text-align: start;
+	border: 0;
+	background: transparent;
+	cursor: pointer;
+	border-radius: inherit;
+	font: inherit;
+	color: inherit;
+	overflow-wrap: anywhere;
+}
+.open:hover {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+.open:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+}
+.line {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	inline-size: 100%;
+}
+.line svg {
+	flex: none;
+	inline-size: var(--semantic-dimension-size-icon-small);
+	color: var(--semantic-color-icon-secondary);
+}
+.open[aria-expanded="true"] svg {
+	transform: rotate(180deg);
+}
+.panel {
+	padding-inline: var(--semantic-dimension-space-padding-medium);
+	padding-block-end: var(--semantic-dimension-space-padding-medium);
+}
+@container (width >= 46rem) {
+	.filters:has(> :nth-child(2)) {
+		grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+	}
+	.panes:has(.requests) {
+		grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+	}
+	.requests {
+		grid-area: 1 / 2;
+	}
+}
+@container (width < 38rem) {
+	.stage:has(> :nth-child(2)) .details {
+		grid-template-columns: minmax(0, 1fr);
+		gap: var(--semantic-dimension-space-gap-xx-small);
+	}
+	.open,
+	.panel {
+		padding-inline: var(--semantic-dimension-space-padding-small);
+	}
+}

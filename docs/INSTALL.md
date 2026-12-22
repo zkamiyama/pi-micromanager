@@ -103,6 +103,10 @@ Look for **Studio workspace**. Open its private URL and select **Home** and **sa
 
 Scroll to zoom, drag to rearrange or double-click a node to maximize it. Open the shield to inspect test results and QC evidence. Review each commit request in the inbox. Approval applies to the current attempt. Git integration and publication are separate steps.
 
+## Use Pi Roam on a phone or desktop
+
+[Install the optional Micromanager app](../roam/README.md) on a trusted Pi running as the same Linux user. Stop Studio before switching to `npm run studio:roam -- /absolute/path/to/workspace.json`. Use the same private configuration and state directory. Sign into Roam as an owner. Do not forward the Studio URL or expose its HTTP port. Each owner of the connected Pi can see the whole dashboard and make available decisions.
+
 ## Use your own repositories
 
 Copy the [example](../examples/workspace.json) outside Studio. Replace all sample paths. Use a fresh state directory for this configuration. For two existing repositories, set the `projects` field to a map like this one.

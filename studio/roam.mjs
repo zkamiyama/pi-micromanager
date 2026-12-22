@@ -1,0 +1,194 @@
+// Owner dashboard for one running Studio. Reuse the Studio read models and
+// commands. No raw control-plane request or stored history crosses this boundary.
+import { createHash, randomUUID } from "node:crypto";
+import { publicText } from "../dist/automation/public-evidence.js";
+import { managedBranch } from "../dist/core/identifiers.js";
+import { overviewRows } from "../packages/renderer/overview.js";
+import { workflowActivity } from "../packages/renderer/workspace-state.js";
+
+const maxBytes = 512 * 1024;
+const withheld = "[withheld]";
+const version = (n) => Number.isSafeInteger(n) && n >= 0;
+const text = (s, max = 512) => typeof s === "string" && s.length > 0 && s.length <= max;
+const decisions = new Set(["approve", "decline"]);
+
+function validCommand(c) {
+  if (!c || typeof c !== "object" || Array.isArray(c)) return false;
+  const decision = decisions.has(c.action);
+  return (
+    Object.keys(c).length === (decision ? 7 : 6) &&
+    text(c.project) && text(c.workflowId) && text(c.instance) &&
+    version(c.revision) && version(c.generation) &&
+    (decision ? text(c.token, 1024) : c.action === "pause" || c.action === "resume")
+  );
+}
+
+// Git integration targets include two hashes. Check each text field separately
+// so the long-token filter doesn't mask the exact baseline under review.
+function destination(a) {
+  if (a.action === "git.commit") return publicText(a.target, 512);
+  if (a.action === "git.integrate") {
+    try {
+      const parts = JSON.parse(a.target);
+      if (!Array.isArray(parts) || parts.length !== 4 || !parts.every((s) => text(s, 512)))
+        return withheld;
+      const [task, workspace, baseline, branch] = parts;
+      const scope = /^mm\/([a-f0-9]{16})\//.exec(branch)?.[1];
+      if (/^[a-z][a-z0-9-]{0,63}$/.test(task) &&
+          publicText(workspace, 512) === workspace &&
+          /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(baseline) &&
+          (publicText(branch, 512) === branch ||
+            (scope && managedBranch(scope, a.workflowId, task) === branch)))
+        return a.target;
+    } catch {
+      // Unrecognized and legacy targets require inspection in Studio.
+    }
+  }
+  return withheld;
+}
+
+function projectFlow(instance, project, data, workspace, questions) {
+  const { workflow, generation, enabled, starting, declinedStep, publication } = data;
+  const { definition, revision } = workflow;
+  const { archived, pausedTasks, active } = workflowActivity(data);
+  const { qc } = overviewRows([{ id: project, tasks: [data] }], { project });
+  const current = new Map(qc.map((q) => [q.taskId, q.verdict]));
+  const seats = new Map(active.map((r) => [r.taskId, r.seat]));
+  const configured = version(generation) && typeof enabled === "boolean";
+  const controls = configured && !starting && !declinedStep;
+  const posts = data.home?.posts ?? [];
+  const flow = {
+    project, id: definition.id, title: publicText(definition.title, 500), revision,
+    generation: configured ? generation : null,
+    scheduling: configured ? (enabled ? "running" : "paused") : "off",
+    canPause: controls && enabled,
+    canResume: controls && !enabled && !publication &&
+      !posts.some((p) => p.kind === "complete"),
+    steps: [],
+    approvals: [],
+  };
+  const hidden = new Set();
+  for (const [id, task] of Object.entries(workflow.tasks)) {
+    if (archived.has(id)) continue;
+    const { spec, lastQc } = task;
+    const approach = posts.find((p) => p.approval && p.taskId === id)?.approach;
+    const description = [approach, spec.description, ...(spec.acceptanceCriteria ?? [])]
+      .filter(Boolean).map((s) => publicText(s, 4000)).join("\n");
+    const title = publicText(spec.title);
+    if (description.includes(withheld) || title === withheld) hidden.add(id);
+    const verdict = current.get(id);
+    flow.steps.push({
+      id, title, role: seats.get(id) ?? spec.role,
+      status: pausedTasks.get(id) ?? task.status,
+      dependsOn: spec.dependsOn.map((d) => d.taskId),
+      attempts: task.attempts, qcRounds: task.qcRounds,
+      ...(description && { description }),
+      ...(verdict && { qc: { verdict, headSha: lastQc.headSha, runId: lastQc.runId } }),
+    });
+  }
+  for (const a of data.approvals) {
+    if (a.state !== "pending" || a.workflowId !== flow.id || archived.has(a.taskId)) continue;
+    const { id, taskId, action, headSha, runId } = a;
+    const target = destination(a);
+    const item = { id, taskId, action, headSha, runId, target };
+    const post = posts.find((p) => p.kind === "permission" &&
+      p.revision === revision && p.generation === generation && p.taskId === taskId &&
+      p.approval?.id === id && p.approval.action === action && p.approval.target === target &&
+      p.approval.runId === runId && p.approval.headSha === headSha &&
+      ["approved", "rejected"].every((choice) => p.options.some((o) => o.id === choice)));
+    // Keep publication and partial reviews in Studio. The opaque reference
+    // identifies the original Home question, even across a pause and resume.
+    if (controls && !publication && target !== withheld && target === a.target &&
+        project !== withheld && flow.title !== withheld && flow.title === definition.title &&
+        !hidden.has(taskId) && Object.hasOwn(workflow.tasks, taskId) &&
+        (!workspace || post)) {
+      item.token = createHash("sha256").update(JSON.stringify(
+        [instance, project, flow.id, revision, generation, item, post?.id],
+      )).digest("hex");
+      questions.set(item.token, { id, question: post?.id });
+    }
+    flow.approvals.push(item);
+  }
+  return flow;
+}
+
+async function standalone(engine) {
+  const list = await engine.request("list", null);
+  const runs = await engine.request("agents.list", { view: "all" });
+  const tasks = [];
+  for (const workflow of list) {
+    const scope = { workflowId: workflow.definition.id };
+    const auto = await engine.request("auto.status", scope);
+    const { approvals, declinedStep } = await engine.request("auto.permissions", scope);
+    tasks.push({
+      workflow, approvals, declinedStep,
+      enabled: auto?.enabled, generation: auto?.generation,
+      publication: !!(auto?.config.publication || auto?.config.finalization?.autoMerge),
+      runs: runs.filter((r) => r.workflowId === scope.workflowId),
+    });
+  }
+  return [{ id: publicText(engine.label), tasks }];
+}
+
+export function roamDashboard(engine, mode, notify) {
+  const instance = randomUUID();
+  const workspace = mode === "workspace";
+  async function read() {
+    // Select no activity scope. The normal workspace overview would otherwise
+    // load conversation transcripts from every project on every refresh.
+    const projects = workspace
+      ? (await engine.execute("overview", { activity: {} })).projects
+      : await standalone(engine);
+    const questions = new Map();
+    const snapshot = { version: 1, instance, mode, flows: [], truncated: false };
+    let bytes = Buffer.byteLength(JSON.stringify(snapshot));
+    const entries = projects.flatMap(({ id, tasks }) =>
+      tasks.map((data) => ({ id, data, pending: data.approvals.some((a) => a.state === "pending") })));
+    // A pending review takes precedence over history. Omit entire DAGs so a
+    // partially transported graph can never be approved.
+    entries.sort((a, b) => Number(b.pending) - Number(a.pending));
+    for (const { id, data } of entries) {
+      const flow = projectFlow(instance, id, data, workspace, questions);
+      const size = Buffer.byteLength(JSON.stringify(flow)) + 1;
+      if (bytes + size > maxBytes) {
+        snapshot.truncated = true;
+        continue;
+      }
+      snapshot.flows.push(flow);
+      bytes += size;
+    }
+    return { snapshot, questions };
+  }
+  async function command(c) {
+    if (!validCommand(c) || mode === "demo") return "denied";
+    if (c.instance !== instance) return "stale";
+    const { project, workflowId, action, token } = c;
+    const { snapshot, questions } = await read();
+    const f = snapshot.flows.find((x) => x.project === project && x.id === workflowId);
+    if (!f || c.revision !== f.revision || c.generation !== f.generation) return "stale";
+    const scope = { workflowId, expectedRevision: f.revision, expectedGeneration: f.generation };
+    const dispatch = (op, payload) => workspace
+      ? engine.execute(op, { project, ...payload })
+      : engine.request(op, payload);
+    if (decisions.has(action)) {
+      if (!f.approvals.some((a) => a.token === token)) return "stale";
+      const { id, question } = questions.get(token);
+      const decision = action === "approve" ? "approved" : "rejected";
+      if (workspace) {
+        const receipt = await dispatch("home.decide", { workflowId, id: question, choice: decision });
+        if (!receipt?.recorded || receipt.choice !== decision) return "unknown";
+      } else {
+        const receipt = await dispatch("auto.permission.decide", { ...scope, approvalId: id, decision });
+        if (receipt?.id !== id || receipt.state !== decision) return "unknown";
+      }
+    } else {
+      const pause = action === "pause";
+      if (!(pause ? f.canPause : f.canResume)) return "denied";
+      const result = await dispatch(pause ? "auto.pause" : "auto.start", scope);
+      if (result?.enabled !== !pause) return "unknown";
+    }
+    notify();
+    return "ok";
+  }
+  return { snapshot: async () => (await read()).snapshot, command };
+}

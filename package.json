@@ -40,6 +40,7 @@
     "test:ux": "node formal/user-intent.mjs && node formal/user-media.mjs && node formal/owner-launch.mjs && node formal/owner-chat.mjs && node formal/review-continuity.mjs && node formal/launch-receipts.mjs && node formal/standalone-continuity.mjs && node formal/standalone-restart.mjs && node formal/draft-visit.mjs && node formal/owner-evidence.mjs",
     "test:quality": "node tests/quality-sandbox.mjs",
     "studio": "node studio/server.mjs",
+    "studio:roam": "node studio/server.mjs --roam",
     "build:studio": "tsc -p studio && vite build studio --outDir ../dist/studio --emptyOutDir",
     "demo:html": "node studio/preview.mjs",
     "test:studio": "node tests/studio-browser.mjs && node tests/studio-owner.mjs && node tests/workspace-browser.mjs && node tests/home-start-browser.mjs && npm run test:studio:regression",
