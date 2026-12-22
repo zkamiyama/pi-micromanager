@@ -103,7 +103,7 @@ export type WorkflowAction =
   | { type: "plan_intervention"; interventionId: string; agents: DiagnosticAgent[]; rationale: string }
   | { type: "cancel_amendment"; amendmentId: string }
   | { type: "complete"; taskId: string }
-  | { type: "resume_after_diagnosis"; amendmentId: string; decision: "rework" | "accept_pass" }
+  | { type: "resume_after_diagnosis"; amendmentId: string; decision: "rework" | "accept_pass" | "close_failed" }
   | { type: "extend_qc_budget";taskId:string;maxRounds:number;reason:string }
   | { type: "integrate"; taskId: string }
   | { type: "prepare_final_integration" }
@@ -191,8 +191,8 @@ function satisfies(task: TaskState, gate: Gate): boolean {
 /** A human hold blocks downstream work; only its own diagnostic nodes may read the finalized QC. */
 function dependencySatisfied(instance: WorkflowInstance, downstream: TaskState, dep: Dependency): boolean {
   const upstream = instance.tasks[dep.taskId];
-  if (!upstream || (downstream.spec.kind==="implementation"&&!canPropagate(instance,dep.taskId))) return false;
-  if (upstream.status !== "held") return satisfies(upstream, dep.gate);
+  if (!upstream) return false;
+  if (upstream.status !== "held") return canPropagate(instance, dep.taskId) && satisfies(upstream, dep.gate);
   return downstream.spec.kind === "diagnosis" && downstream.parentTaskId === dep.taskId &&
     dep.gate === "qc_finalized" && satisfies(upstream, dep.gate);
 }
@@ -303,6 +303,17 @@ export function heldReviewMatches(instance: WorkflowInstance, task: TaskState, a
     // Rework can hit the cascade limit before another attempt even starts.
     !(qc.verdict === "pass" && instance.amendments.some(a => a.status === "completed" &&
       a.targetTaskId === task.spec.id && a.afterQcRunId === qc.runId));
+}
+/** A spent comparison can finish review of a failed candidate. Only a
+ * separate selection can release dependents, including qc_finalized edges. */
+export function canCloseFailedAlternative(instance: WorkflowInstance, task: TaskState, amendment: Amendment): boolean {
+  const contest = contestFor(instance, task.spec.id);
+  const synthesis = amendment.synthesisTaskId && instance.tasks[amendment.synthesisTaskId];
+  return !!contest && !contest.winner && task.attempts === contest.attemptLimit &&
+    task.status === "held" && amendment.status === "activated" && amendment.targetTaskId === task.spec.id &&
+    !!synthesis && synthesis.status === "done" && synthesis.parentTaskId === task.spec.id &&
+    (task.lastQc?.verdict === "fail" || task.lastQc?.verdict === "inconclusive") &&
+    heldReviewMatches(instance, task, amendment);
 }
 function normalPostQcStatus(instance: WorkflowInstance, task: TaskState, amendment: Amendment): TaskStatus {
   invariant(task.lastQc, "invalid_transition", "No finalized QC to release");
@@ -502,12 +513,20 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       invariant(synth.status === "done", "blocked", "Synthesis must complete before resuming work");
       const t = taskById(instance, a.targetTaskId);
       invariant(t.status === "held", "invalid_transition", "Target not held");
-      invariant(action.decision === "rework" || action.decision === "accept_pass",
-        "invalid_decision", "Resume decision must be rework or accept_pass");
-      if (action.decision === "accept_pass") invariant(t.lastQc?.verdict === "pass" && heldReviewMatches(instance, t, a),
-        "invalid_transition", "Cannot accept a failing QC or a superseded review");
-      if (action.decision === "rework") invariant(t.qcRounds < (t.qcBudget??instance.definition.maxQcRounds), "budget_exhausted", "QC budget exhausted; explicit budget amendment required");
-      t.status = action.decision === "rework" ? "ready" : "passed";
+      if (action.decision === "close_failed") {
+        invariant(canCloseFailedAlternative(instance, t, a), "invalid_transition",
+          "Only an exhausted alternative with a current unsuccessful review can close without retry");
+        t.status = "needs_human";
+      } else if (action.decision === "accept_pass") {
+        invariant(t.lastQc?.verdict === "pass" && heldReviewMatches(instance, t, a),
+          "invalid_transition", "Cannot accept a failing QC or a superseded review");
+        t.status = "passed";
+      } else {
+        invariant(action.decision === "rework", "invalid_decision", "Resume decision must be rework, accept_pass or close_failed");
+        checkComparisonBudget(instance, t);
+        invariant(t.qcRounds < (t.qcBudget??instance.definition.maxQcRounds), "budget_exhausted", "QC budget exhausted; explicit budget amendment required");
+        t.status = "ready";
+      }
       a.status = "completed";
       message = `Resolved ${a.id}; ${t.spec.id} -> ${t.status}`;
       break;

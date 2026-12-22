@@ -127,8 +127,9 @@ function actionFor(info, change, source) {
 }
 export function evidenceFor(hosts, query, expected) {
   if (!query) return [];
+  requireValue(typeof expected === "string", "Review the evidence before sending.");
   const result = searchWorkspace(hosts, { query });
-  requireValue(expected === undefined || expected === result.evidenceDigest,
+  requireValue(expected === result.evidenceDigest,
     "Evidence changed. Search again and review the attachment.");
   return result.excerpt;
 }
@@ -303,7 +304,7 @@ export function planControls(hosts, home, notify, contact = () => undefined, goa
       const data = context(
         info,
         input.text,
-        evidenceFor(hosts, input.query),
+        evidenceFor(hosts, input.query, input.evidenceDigest),
         capabilities,
       );
       let reply;

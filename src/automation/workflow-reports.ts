@@ -441,7 +441,7 @@ export function reportCommand(
           maxRounds: post.rounds + 1,
           reason: "Owner approved one additional QC round through Home",
         }
-      : (choice === "accept_pass" || choice === "rework") && post.amendment
+      : ["accept_pass", "rework", "close_failed"].includes(choice) && post.amendment && post.options.some(o => o.id === choice)
         ? {
             type: "resume_after_diagnosis",
             amendmentId: post.amendment,

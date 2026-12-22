@@ -490,7 +490,9 @@ test("Pending operator steering has priority, and direct messages cannot spoof a
     await untilObserved(()=>x.faux.state.callCount===1);
     await assert.rejects(x.durable.command(binding,x.project,"qc","steer","mm:reminder:1","user"),
       /Reserved Durable reminder/);
-    await x.durable.command(binding,x.project,"qc","steer","user-message","Inspect the new test");
+    const receipt=await x.durable.command(binding,x.project,"qc","steer","user-message","Inspect the new test");
+    assert.equal(receipt.requestId,"user-message");
+    assert.equal(receipt.status,"ok");
     t.mock.timers.tick(900_000);
     await new Promise(resolve=>setTimeout(resolve,20));
     release();

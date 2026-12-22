@@ -860,9 +860,12 @@ export class DurableRunHost {
     }else{
       if(!text||text.length>16000||!text.trim())throw new Error("Bounded nonempty Durable message required");
       if(requestId.startsWith("mm:"))throw new Error("Reserved Durable reminder identity");
-      if(this.rootKey(binding)!==sessionHash(binding))requestId=sessionHash(binding)+":"+requestId;
-      this.safety.trackInput(sessionHash(this.reservation(binding)),requestId);
-      await live.root.submit({type:"input",content:text,requestId,whenBusy:action},BACKGROUND_CONTEXT);
+      // Continuing an existing conversation needs a scoped storage key.
+      // The caller still needs its own request ID on the acknowledgement.
+      const key=this.rootKey(binding)===sessionHash(binding)?requestId:sessionHash(binding)+":"+requestId;
+      this.safety.trackInput(sessionHash(this.reservation(binding)),key);
+      const accepted=await live.root.submit({type:"input",content:text,requestId:key,whenBusy:action},BACKGROUND_CONTEXT);
+      if(!accepted.id)throw Error("Durable did not confirm the message");
       live.progress.reset();live.idle.progress();live.liveness.progress();
     }
     return {requestId,status:"ok",message:"Durable "+action+" admitted durably"};

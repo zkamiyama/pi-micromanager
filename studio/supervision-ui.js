@@ -27,6 +27,16 @@ function showChecks(box, row) {
   if (row.counterexample)
     element(box, "p", "Challenge · " + row.counterexample);
 }
+function showExcerpt(box, excerpt) {
+  for (const row of excerpt) {
+    const item = element(box, "article", "");
+    element(item, "b", [row.project, row.workflowId, row.taskId, row.runId].join(" / "));
+    element(item, "p", [row.kind, row.outcome, "attempt " + row.attempt, row.headSha].join(" · "));
+    element(item, "p", row.summary);
+    if (row.failures?.length) element(item, "p", row.failures.join(" · "));
+    showChecks(item, row);
+  }
+}
 function findEvidence(initial = "") {
   $("auditRefresh").onclick = () => findEvidence(initial);
   return readAudit(
@@ -84,15 +94,17 @@ function findEvidence(initial = "") {
             );
             const details = element(attach, "details", "");
             element(details, "summary", ui("Review the attachment", "送信する抜粋を確認"));
-            for (const row of excerpt) {
-              const item = element(details, "article", "");
-              element(item, "b", [row.project, row.workflowId, row.taskId, row.runId].join(" / "));
-              element(item, "p", [row.kind, row.outcome, "attempt " + row.attempt, row.headSha].join(" · "));
-              element(item, "p", row.summary);
-              if (row.failures?.length) element(item, "p", row.failures.join(" · "));
-              showChecks(item, row);
-            }
+            showExcerpt(details, excerpt);
+            const notice = element(attach, "p", "", "notice");
+            notice.setAttribute("role", "status");
             action(attach, "Attach search to Home", () => {
+              if (hubInput.readOnly) {
+                notice.textContent = ui(
+                  "Wait for Home to finish, then attach these results.",
+                  "Home の回答後に、もう一度添付してください。",
+                );
+                return;
+              }
               const button = $("attachedQuery");
               button.hidden = false;
               button.value = q;
@@ -128,9 +140,7 @@ function findEvidence(initial = "") {
         },
         true,
       );
-      query.onkeydown = (e) => {
-        if (e.key === "Enter" && !e.isComposing) search.click();
-      };
+      bindChatEnter(query, () => search.click());
       query.focus();
       if (initial) search.click();
     },
@@ -335,11 +345,49 @@ function manageDag(s) {
           "p",
           "The selected provider receives this request, DAG details and requested evidence. Calls may incur charges. Review the result before applying it.",
         );
-        const send = (op) =>
-          preview(op, { text: text.value, query: query.value });
-        action(ask, "Ask Home", () => send("dag.home"), true);
-        action(ask, "Ask Supervisor", () => send("dag.supervisor")).disabled =
-          !info.supervisor;
+        const review = action(ask, ui("Preview evidence", "根拠をプレビュー"), async () => {
+          const q = query.value.trim();
+          clearPreview();
+          const result = await api("evidence.search", { query: q });
+          if (!panel.isConnected || !audit.open || query.value.trim() !== q) return;
+          reviewed = { query: q, evidenceDigest: result.evidenceDigest };
+          showExcerpt(excerpts, result.excerpt);
+          update();
+        });
+        const status = element(ask, "p", "", "notice");
+        status.setAttribute("role", "status");
+        const excerpts = element(ask, "div", "");
+        watchLength(text, 2000);
+        let reviewed;
+        const send = (op) => preview(op, { text: text.value, ...reviewed });
+        const home = action(ask, "Ask Home", () => send("dag.home"), true);
+        const supervisor = action(ask, "Ask Supervisor", () => send("dag.supervisor"));
+        const update = () => {
+          const q = query.value.trim();
+          const longQuery = q.length > 120;
+          query.setAttribute("aria-invalid", String(longQuery));
+          review.hidden = !q || longQuery;
+          home.disabled = !text.value.trim() || text.value.length > 2000 || (!!q && reviewed?.query !== q);
+          supervisor.disabled = !info.supervisor || home.disabled;
+          if (!q) status.textContent = "";
+          else if (longQuery)
+            status.textContent = ui("Use at most 120 characters for the search.", "検索語は120文字以内で入力してください。");
+          else if (!reviewed)
+            status.textContent = ui("Preview the evidence before sending.", "送信前に根拠を確認してください。");
+          else
+            status.textContent = excerpts.childElementCount
+              ? ui("Only these excerpts will be shared.", "次の抜粋を送信します。")
+              : ui("No matches. No evidence will be sent.", "該当する根拠がないため、添付せずに送信します。");
+        };
+        function clearPreview() {
+          reviewed = undefined;
+          excerpts.replaceChildren();
+          update();
+        }
+        text.oninput = update;
+        query.oninput = clearPreview;
+        bindChatEnter(query, () => { if (!review.hidden) review.click(); });
+        update();
         element(
           ask,
           "p",
@@ -439,12 +487,18 @@ function manualEditor(box, editable, preview) {
     const card = element(additions, "article", "");
     const row = element(card, "div", "", "fields");
     const id = field(row, "New ID", "input", "", "lowercase-id"),
-      title = field(row, "Title"),
+      title = field(row, "Title", "textarea"),
       after = field(row, "After IDs");
     const requirements = field(card, "Requirements", "textarea"),
-      constraints = field(card, "Constraints"),
-      nonGoals = field(card, "Out of scope"),
+      constraints = field(card, "Constraints", "textarea"),
+      nonGoals = field(card, "Out of scope", "textarea"),
       criteria = field(card, "Criteria · 2–6 lines", "textarea");
+    watchLength(id, 64);
+    watchLength(title, 150);
+    watchLength(requirements, 750);
+    watchLength(constraints, 350);
+    watchLength(nonGoals, 350);
+    watchLength(criteria, 2105, true);
     tasks.set(card, () => ({
       id: id.value,
       title: title.value,
@@ -457,11 +511,14 @@ function manualEditor(box, editable, preview) {
     action(card, "Discard step", () => {
       tasks.delete(card);
       card.remove();
+      updatePreview();
     });
+    updatePreview();
     id.focus();
   });
-  const reason = field(box, "Reason for change");
-  action(
+  const reason = field(box, "Reason for change", "textarea");
+  watchLength(reason, 750);
+  const submit = action(
     box,
     "Preview edits",
     () => {
@@ -481,6 +538,10 @@ function manualEditor(box, editable, preview) {
     },
     true,
   );
+  function updatePreview() {
+    submit.disabled = !!box.querySelector('[aria-invalid="true"]');
+  }
+  box.addEventListener("input", updatePreview);
 }
 
 function renderChange(view, result, s, back, original = []) {
@@ -552,19 +613,29 @@ function renderChange(view, result, s, back, original = []) {
       ? "Scheduling will continue under the current profile. Check new approval requests."
       : "Scheduling will remain paused. You can resume from Home.",
   );
-  action(bar, back ? "Back to edit" : "Discard preview", () => {
+  const leave = action(bar, back ? "Back to edit" : "Discard preview", () => {
     if (back) back();
     else view.closest(".msg").remove();
   });
+  const status = element(bar, "span", "");
+  status.setAttribute("role", "status");
   action(
     bar,
     "Apply changes",
     async () => {
-      const saved = await api("dag.apply", { ...target(s), ticket });
-      await refresh();
-      if (!view.isConnected) return;
+      leave.disabled = true;
+      status.textContent = ui("Saving…", "保存中…");
+      let saved;
+      try {
+        saved = await api("dag.apply", { ...target(s), ticket });
+      } catch (error) {
+        leave.disabled = false;
+        status.textContent = ui("Save not confirmed. Check the DAG.", "保存を確認できません。DAGを確認してください。");
+        throw error;
+      }
+      // A confirmed edit remains saved even if the next overview read fails.
       view.replaceChildren();
-      fact(
+      const receipt = fact(
         view,
         "Saved",
         "Revision " +
@@ -573,11 +644,24 @@ function renderChange(view, result, s, back, original = []) {
           (saved.enabled ? "Scheduling on" : "Scheduling paused"),
         "pass",
       );
+      receipt.setAttribute("role", "status");
       if (saved.warning) element(view, "p", saved.warning, "notice");
+      let stale = false;
+      try {
+        await refresh();
+      } catch {
+        stale = true;
+        element(view, "p", ui(
+          "Could not refresh the DAG. Open it to try again.",
+          "DAGを更新できませんでした。もう一度開いてください。",
+        ), "notice");
+      }
+      if (!view.isConnected) return;
       action(
         view,
         "Open DAG",
-        () => {
+        async () => {
+          if (stale) await refresh();
           audit.close();
           openScope(s);
         },

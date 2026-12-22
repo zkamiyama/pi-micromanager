@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { workspace } from "../studio/workspace.mjs";
 import { planControls } from "../studio/supervision.mjs";
+import { searchWorkspace } from "../studio/evidence.mjs";
 import { WorkflowStore } from "../dist/core/store.js";
 import { AgentRegistry } from "../dist/runtime/registry.js";
 import { AutopilotLedger } from "../dist/automation/ledger.js";
@@ -390,6 +391,7 @@ test("The preview and sent citations preserve the matching check or counterexamp
     const request = { query, current: "alpha", text: "Explain these results", evidenceDigest };
     await x.call("plan", request);
     assert.deepEqual(seen.at(-1), excerpt);
+    await assert.rejects(x.call("plan", { ...request, evidenceDigest: undefined }), /Review the evidence/);
     await assert.rejects(x.call("plan", { ...request, evidenceDigest: "stale" }), /Evidence changed/);
   }
   assert.equal(seen.length, 3);
@@ -549,12 +551,57 @@ test("Evidence reaches a planner only on request and stays limited to the public
   );
   const input = { ...scope, ...info, text: "Split" };
   await call("dag.home", input);
-  await call("dag.home", { ...input, query: "output" });
+  const query = "output";
+  const { evidenceDigest } = searchWorkspace(hosts, { query });
+  await call("dag.home", { ...input, query, evidenceDigest });
   assert.deepEqual(seen[0].evidence, []);
   assert.equal(seen[1].evidence.length, 6);
   assert.equal(seen[1].evidence[0].project, "beta");
   assert.equal(seen[1].evidence[0].runId, "qc-8");
   assert.doesNotMatch(JSON.stringify(seen), /SECRET|NEVER_INCLUDE/);
+});
+
+test("A DAG request only sends the reviewed cross-project excerpts, including empty previews", async () => {
+  const info = {
+    title: "DAG", tasks: [], comparisons: [], remaining: 3,
+    revision: 2, generation: 8, supervisor: { model: "reviewer" },
+  };
+  const sent = [];
+  const record = data => {
+    sent.push(data.evidence);
+    return { change: split };
+  };
+  let rows = [];
+  const hosts = new Map([
+    ["alpha", {
+      search: () => [],
+      async request(op, payload) {
+        if (op === "auto.plan.info") return info;
+        if (op === "auto.plan.suggest") return record(JSON.parse(payload.prompt.split("\n").at(-1)));
+        assert.equal(op, "auto.plan.preview");
+        return {};
+      },
+    }],
+    ["beta", { search: () => rows }],
+  ]);
+  const controls = planControls(hosts, record, () => {});
+  const input = { ...scope, ...info, text: "Split", query: "output" };
+  const preview = () => searchWorkspace(hosts, { query: input.query });
+  for (const op of ["dag.home", "dag.supervisor"]) {
+    rows = [];
+    sent.length = 0;
+    const empty = preview().evidenceDigest;
+    const ask = evidenceDigest => controls(op, { ...input, evidenceDigest });
+    await assert.rejects(ask(), /Review the evidence/);
+    await ask(empty);
+    rows = [{ runId: "qc-1", summary: "Missing output" }];
+    await assert.rejects(ask(empty), /Evidence changed/);
+    const { excerpt, evidenceDigest } = preview();
+    await ask(evidenceDigest);
+    rows[0].summary = "Updated output";
+    await assert.rejects(ask(evidenceDigest), /Evidence changed/);
+    assert.equal(JSON.stringify(sent), JSON.stringify([[], excerpt]));
+  }
 });
 
 test("Home returns a winner for review and reports only sealed selected results", async (t) => {

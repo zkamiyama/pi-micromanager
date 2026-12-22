@@ -502,7 +502,7 @@ async function checkDraftDelivery(p) {
     await route.fulfill(
       sends === 1
         ? { status: 409, json: { error: "Fixture conflict" } }
-        : { json: {} },
+        : { json: { requestId: input.requestId, status: "ok" } },
     );
   };
   await p.route("**/api/overview", overview);
@@ -516,7 +516,7 @@ async function checkDraftDelivery(p) {
   assert.equal(sends, 0);
   p.once("dialog", (dialog) => dialog.accept());
   await input.press("Enter");
-  await p.getByText("Fixture conflict", { exact: true }).waitFor();
+  await p.locator("#detail").filter({ hasText: "Fixture conflict" }).waitFor();
   await p.keyboard.press("Escape");
   assert.equal(await input.inputValue(), "Saved draft");
   p.once("dialog", (dialog) => dialog.accept());

@@ -347,6 +347,11 @@ export function changeContest(
       original && editable(original) && !contestFor(g, a.target),
       "expected an unstarted independent task",
     );
+    // Adoption must be able to redirect every existing dependent to either
+    // winner. Check before the owner spends any attempts on alternatives.
+    for (const child of Object.values(g.tasks))
+      if (child.spec.dependsOn.some((d) => d.taskId === a.target))
+        ensure(editable(child), "cannot redirect dependent task " + child.spec.id);
     ensure(
       Array.isArray(a.approaches) &&
         a.approaches.length >= 2 &&

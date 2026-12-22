@@ -32,6 +32,8 @@ The [CLI](https://antigravity.google/docs/cli/headless/) must emit an initial re
 
 ## Multi-project Studio
 
+See [how Studio handles edits, delayed responses and failed reviews](docs/adr/0035-owner-actions-in-flight.md) for the rules behind the controls and their tests.
+
 On Linux or WSL, install Node.js 22.19+, Git, Bubblewrap and Pi. Run `OPENUI_TELEMETRY_DISABLED=1 npm ci` and `npm run build`. Sign in with Pi and adapt [workspace.json](examples/workspace.json) to your own absolute paths. Start with `npm run studio -- /absolute/path/to/workspace.json` and open the private URL printed in the terminal. Keep the fragment secret.
 
 - Open the model name in Home to choose **Role models** or **Pi accounts**. Only entries from the owner's `models` list appear. Choose defaults or a specific project. Saving a project pins its role choices for future tasks. Existing workflows retain their profiles. Editing the model list, initial defaults or project profiles resets saved choices at the next start.

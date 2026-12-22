@@ -117,3 +117,5 @@ function literal(root, text) {
   root.style.whiteSpace = "pre-wrap";
   return root;
 }
+
+export { commandOutcome } from "./workspace-state.js";
