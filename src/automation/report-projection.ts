@@ -1,7 +1,7 @@
 import { recoveryBudget } from "../core/cascade.js";
 import {impact} from "../core/clarification.js";
 import { contestFor, sidelined } from "../core/future-plan.js";
-import { heldReviewMatches, type QCRecord } from "../core/workflow.js";
+import { canCloseFailedAlternative, heldReviewMatches, type QCRecord } from "../core/workflow.js";
 import type { AutopilotRecord } from "./ledger.js";
 import type { ApprovalRequest } from "./permissions.js";
 import { publicChecks, publicText } from "./public-evidence.js";
@@ -297,14 +297,16 @@ export function questions(state: ReportSnapshot): Question[] {
     }
     if (report && a && t.lastQc?.verdict === "pass" && heldReviewMatches(g, t, a))
       options.push(option("accept_pass", "Accept verified pass"));
-    if (report && t.qcRounds < rounds && t.attempts < auto.config.maxAttempts)
+    const closeFailed = report && a && canCloseFailedAlternative(g, t, a);
+    if (closeFailed) options.push(option("close_failed", "Close this diagnosis without retrying"));
+    if (report && budget(id).canRetry)
       options.push(option("rework", "Request rework"));
     if (
       state.canExtend &&
       !auto.enabled &&
       t.qcRounds >= rounds &&
       rounds < 100 &&
-      t.attempts < auto.config.maxAttempts
+      budget(id).remaining > 0
     )
       options.push(option("extend", "Allow one more QC round"));
     if (!a && !auto.enabled && t.status === "held") options.push(resume);
@@ -318,7 +320,9 @@ export function questions(state: ReportSnapshot): Question[] {
           : t.status === "held"
             ? "This step is on hold."
             : "The QC budget is exhausted.",
-      "Review the findings first. Resuming scheduling alone cannot release a held step.",
+      closeFailed
+        ? "This alternative has no attempts left. Closing its diagnosis preserves the result. You must still choose a verified alternative separately."
+        : "Review the findings first. Resuming scheduling alone cannot release a held step.",
       options,
       {
         amendment: a?.id,

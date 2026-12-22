@@ -33,7 +33,13 @@ function validate(kind, value) {
     fields(value, ["text"]);
     check(text(value.text));
   } else if (kind === "step") {
-    fields(value, ["text", "revision", "runId"]);
+    // Older drafts have no timing preference. Never persist a command or session.
+    const keys = ["text", "revision", "runId"];
+    if (value?.next !== undefined) {
+      keys.push("next");
+      check(typeof value.next === "boolean");
+    }
+    fields(value, keys);
     check(
       text(value.text) &&
         Number.isSafeInteger(value.revision) &&

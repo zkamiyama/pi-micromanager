@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import { run } from "./helpers/review-browser.mjs";
+import { definition } from "../studio/workspace.mjs";
+import { newWorkflow, applyAction } from "../dist/core/workflow.js";
+
+const taskId = "step-1",
+  runId = "impl-step-1-1";
+const workflow = applyAction(
+  newWorkflow(
+    definition(
+      "Format the calendar",
+      [
+        {
+          title: "Calendar",
+          requirements: "Format dates",
+          constraints: "Local",
+          nonGoals: "No publishing",
+          criteria: ["Timezone", "Month"],
+          after: [],
+        },
+      ],
+      "wk-calendar",
+    ),
+    "now",
+  ),
+  { type: "start", taskId },
+  "now",
+);
+const task = {
+  workflow,
+  approvals: [],
+  enabled: true,
+  generation: 2,
+  status: "Working",
+  config: { maxAttempts: 3 },
+  history: [],
+  runs: [
+    {
+      phase: "running",
+      taskId,
+      runId,
+      seat: "implementer",
+      sessionId: "fixture",
+    },
+  ],
+};
+const event = (id) => ({
+  id,
+  kind: "message_completed",
+  seat: "implementer",
+  taskId,
+  runId,
+  text: "Needle " + id,
+  at: id * 1000,
+});
+await run(async ({ p, errors }) => {
+  p.setDefaultTimeout(10000);
+  const messages = [];
+  let outcome,
+    hold,
+    failRead = false;
+  await p.route("**/api/overview", async (r) => {
+    if (failRead)
+      return r.fulfill({ status: 503, json: { error: "Unavailable" } });
+    const json = await (await r.fetch()).json();
+    json.projects.find((x) => x.id === "alpha").tasks = [task];
+    await r.fulfill({ json });
+  });
+  await p.route("**/api/agents.command", async (r) => {
+    const data = r.request().postDataJSON();
+    messages.push(data);
+    if (hold) await hold.promise;
+    const requestId = outcome === "foreign" ? "unrelated" : data.requestId;
+    const status = outcome === "foreign" ? "ok" : outcome;
+    await r.fulfill({ json: outcome === "empty" ? {} : { requestId, status } });
+  });
+  const refresh = () => p.evaluate(() => window.refresh());
+  const maximize = p.locator("#cell0 .fullButton");
+  const compact = p.locator("#cell0 textarea"),
+    input = p.locator("#focusInput");
+  await refresh();
+  await p.click("#drafts");
+  await p.selectOption("#draftDays", "7");
+  await p.locator("#draftDays:enabled").waitFor();
+  await p.click("#draftClose");
+  await p.click("#backDAG");
+  await maximize.click();
+  const draft = "  Keep this indentation\n  UTC only  ";
+  await input.fill(draft);
+  await p.selectOption("#focusTiming", "Next");
+  await p.locator("#drafts[data-state=saved]").waitFor({ state: "attached" });
+  await p.reload();
+  await p.click("#backDAG");
+  assert.equal(await compact.inputValue(), draft);
+  assert.equal(await p.inputValue("#cell0 select"), "Next", "restored timing");
+  await maximize.click();
+  await input.fill("あ".repeat(15999) + "🙂");
+  assert.equal((await input.inputValue()).length, 16001);
+  assert.equal(await input.getAttribute("aria-invalid"), "true");
+  assert.equal(await p.isDisabled("#focusSend"), true);
+  await input.press("Enter");
+  await input.fill(draft);
+  await input.dispatchEvent("keydown", { key: "Enter", repeat: true });
+  assert.equal(messages.length, 0);
+
+  for (outcome of ["failed", "uncertain", "foreign", "empty", "ok"]) {
+    const count = messages.length;
+    hold = Promise.withResolvers();
+    const sent = p.waitForRequest("**/api/agents.command");
+    await input.press("Enter");
+    await sent;
+    assert.equal(await input.evaluate((e) => e.readOnly), true);
+    assert.equal(await p.isDisabled("#focusSend"), true);
+    assert.equal(await p.isDisabled("#focusTiming"), true);
+    await input.press("Enter");
+    assert.equal(messages.at(-1).text, draft);
+    assert.equal(messages.at(-1).action, "followUp");
+    if (outcome === "ok") failRead = true;
+    hold.resolve();
+    await p.locator("#focusInput:not([readonly])").waitFor();
+    assert.equal(messages.length, count + 1);
+    if (outcome !== "ok") {
+      await p.locator("#detail:visible").waitFor();
+      assert.match(
+        await p.innerText("#title"),
+        outcome === "failed" ? /failed/i : /unconfirmed/i,
+      );
+      await p.keyboard.press("Escape");
+      assert.equal(await input.inputValue(), draft);
+      assert.equal(await compact.inputValue(), draft);
+    }
+  }
+  // The command was accepted. An unrelated refresh error cannot undo it.
+  await p.locator("#detail:visible").waitFor();
+  assert.match(await p.innerText("#title"), /accepted/i);
+  await p.keyboard.press("Escape");
+  assert.equal(await input.inputValue(), "");
+  assert.equal(await compact.inputValue(), "");
+  failRead = false;
+  task.history = [event(1), event(2)];
+  await refresh();
+  await input.press("Control+f");
+  await p.fill("#focusSearch", "needle");
+  await p.click("#nextResult");
+  assert.equal(await p.innerText("#focusCount"), "2 / 2");
+  task.history.push(event(3));
+  await refresh();
+  assert.equal(await p.innerText("#focusCount"), "2 / 3");
+  assert.match(await p.innerText("#focusLog .marked"), /Needle 2/);
+  await p.keyboard.press("Escape");
+  assert.equal(await p.isHidden("#focusSearchBar"), true);
+  assert.ok(await p.isVisible("#focusView"));
+  assert.ok(await input.evaluate((e) => e.matches(":focus")));
+  await p.keyboard.press("Escape");
+  await p.locator("#focusView").waitFor({ state: "hidden" });
+  await maximize.evaluate(
+    (e) => e.matches(":focus") || Promise.reject(Error("lost focus")),
+  );
+  assert.deepEqual(errors, []);
+});
+console.log(
+  "PASS saved timing, message admission, duplicate prevention, acknowledgement and live search",
+);

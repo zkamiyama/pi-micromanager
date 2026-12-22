@@ -61,3 +61,18 @@ export function availableWorkflows(scopes, projects, selected) {
       .filter(Boolean);
   });
 }
+
+// A successful HTTP exchange is not a receipt for this particular command.
+export function commandOutcome(requestId, receipt) {
+  if (!requestId || receipt?.requestId !== requestId) return "unconfirmed";
+  if (receipt.status === "ok") return "accepted";
+  return receipt.status === "failed" ? "failed" : "unconfirmed";
+}
+
+export function messageTarget(data, taskId) {
+  const { active, questions } = workflowActivity(data);
+  if (questions.some((q) => q.taskId === taskId)) return;
+  const targets = active.filter((r) => r.taskId === taskId);
+  if (targets.length === 1 && targets[0].sessionId && targets[0].runId)
+    return targets[0];
+}

@@ -1,4 +1,4 @@
-import { renderMessage, styles as messageStyles } from "@pi-micromanager/renderer";
+import { commandOutcome, renderMessage, styles as messageStyles } from "@pi-micromanager/renderer";
 import React, { useState, useEffect, useMemo } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -37,6 +37,7 @@ import type {
   TaskState,
   WorkflowInstance,
 } from "../src/core/workflow";
+import { canStartRole, contestFor } from "../src/core/future-plan";
 import type { QuickProfile, QuickGoal } from "../src/automation/quick-launch";
 import type { WorkflowJournal } from "../src/automation/journal";
 import type { AgentBinding } from "../src/runtime/registry";
@@ -113,6 +114,31 @@ const useUI = create(() => ({
   expanded: false,
 }));
 const set = useUI.setState;
+// Keep unsent text across panel remounts, only in this page's memory.
+// The task inspector and the dock can show the same live session at once.
+const useDrafts = create(() => new Map<string, string>());
+function useDraft(scope: (string | null)[], initial = "") {
+  const key = JSON.stringify(scope);
+  const value = useDrafts((drafts) => drafts.get(key) ?? initial);
+  function write(next: string) {
+    useDrafts.setState((drafts) => {
+      const copy = new Map(drafts);
+      if (next === initial) copy.delete(key);
+      else copy.set(key, next);
+      return copy;
+    }, true);
+  }
+  return [value, write] as const;
+}
+
+function TextLimit({ value, limit }: { value: string; limit: number }) {
+  return value.length > limit ? (
+    <p role="alert">
+      入力内容はすべて残っています。{limit.toLocaleString("ja-JP")}文字以内にしてください（現在{value.length}文字）。
+    </p>
+  ) : null;
+}
+
 function select(selection: string) {
   if (!preview) sessionStorage.setItem("workflow", selection);
   set({ selection, task: "", notice: "", expanded: false, page: "Orchestra" });
@@ -260,6 +286,17 @@ function App() {
     set({ busy: true, notice: "" });
     try {
       const result = await api(op, input);
+      if (op === "agents.command") {
+        const outcome = commandOutcome(input.requestId, result);
+        if (outcome !== "accepted") {
+          set({
+            notice: input.runId + " · " + (outcome === "failed"
+              ? "操作に失敗しました。" + (result.message || "")
+              : "受付を確認できませんでした。再送する前に実行状況を確認してください。"),
+          });
+          return false;
+        }
+      }
       set({
         notice: result.status ? String(result.status) : "操作を記録しました",
       });
@@ -603,7 +640,12 @@ function Desk({ tasks }: { tasks: TaskState[] }) {
       </div>
       {!!runs.length && (
         <>
-          <h2>実行中の担当　{runs.length}</h2>
+          <h2>
+            実行中の担当　{runs.filter((r) => r.phase === "running").length}
+            {runs.some((r) => r.phase !== "running") && (
+              <small>　準備中・要確認　{runs.filter((r) => r.phase !== "running").length}</small>
+            )}
+          </h2>
           <div className="docks" key={JSON.stringify(runs.map((r) => r.runId))}>
             <DockviewReact
               components={panels}
@@ -643,8 +685,9 @@ function Desk({ tasks }: { tasks: TaskState[] }) {
 }
 function RunView({ run: r }: { run: Run }) {
   const { send } = useStudio();
-  const [message, write] = useState(""),
-    [mode, change] = useState("steer"),
+  const target = [r.workflowId, r.taskId, r.runId, r.sessionId];
+  const [message, write] = useDraft(["message", ...target]),
+    [mode, change] = useDraft(["delivery", ...target], "steer"),
     [receipt, show] = useState("");
   const scope = {
     workflowId: r.workflowId,
@@ -672,13 +715,15 @@ function RunView({ run: r }: { run: Run }) {
           </div>
         ))}
       </div>
-      {r.sessionId && r.phase === "running" && (
+      {r.sessionId && r.phase === "running" ? (
         <>
           <textarea
             placeholder="この実行に指示する"
+            aria-invalid={message.length > 16000}
             value={message}
             onChange={(e) => write(e.target.value)}
           />
+          <TextLimit value={message} limit={16000} />
           <div className="line">
             <select value={mode} onChange={(e) => change(e.target.value)}>
               <option value="steer">今伝える</option>
@@ -686,7 +731,7 @@ function RunView({ run: r }: { run: Run }) {
             </select>
             <button
               className="primary"
-              disabled={!message.trim()}
+              disabled={!message.trim() || message.length > 16000}
               onClick={() =>
                 send(
                   "agents.command",
@@ -715,7 +760,12 @@ function RunView({ run: r }: { run: Run }) {
             </button>
           </div>
         </>
-      )}
+      ) : message ? (
+        <label>
+          未送信の指示（この実行には送信できません）
+          <textarea readOnly value={message} />
+        </label>
+      ) : null}
       {receipt && (
         <p>
           {r.runId} · {receipt}
@@ -733,15 +783,20 @@ function Inspector() {
   const { s, w, t, act, inspect } = useStudio();
   const expanded = useUI((x) => x.expanded);
   const taskId = t.spec.id;
+  // The suggested task should not jump to the next ready task on refresh.
+  useEffect(() => {
+    if (!Object.hasOwn(w.tasks, useUI.getState().task)) set({ task: taskId });
+  }, [taskId, w.tasks]);
   const a = w.amendments.find(
     (a) =>
       a.targetTaskId === taskId &&
       !["completed", "cancelled"].includes(a.status),
   );
-  const [text, write] = useState("");
-  const [limit, budget] = useState(
-    (t.qcBudget ?? w.definition.maxQcRounds) + 1,
-  );
+  const [text, write] = useDraft(["investigation", w.definition.id, taskId]);
+  const exhausted = t.qcRounds >= (t.qcBudget ?? w.definition.maxQcRounds);
+  const contest = contestFor(w, taskId);
+  const spent = !!contest && t.attempts >= contest.attemptLimit;
+  const capacity = canStartRole(w, t);
   const pending = t.pendingWork;
   return (
     <section className="inspector">
@@ -800,13 +855,17 @@ function Inspector() {
           <h4>シミュレーション</h4>
           <div className="line">
             {t.status === "ready" && (
-              <button
-                className="primary"
-                onClick={() => act({ type: "start", taskId })}
-              >
-                <Play size={14} />
-                作業を開始
-              </button>
+              <>
+                <button
+                  className="primary"
+                  disabled={!capacity || spent}
+                  onClick={() => act({ type: "start", taskId })}
+                >
+                  <Play size={14} />
+                  作業を開始
+                </button>
+                {!capacity && <p>{roles[t.spec.role]}の同時実行数が上限に達しています。</p>}
+              </>
             )}
             {t.status === "running" &&
               (t.spec.kind === "implementation" ? (
@@ -904,7 +963,9 @@ function Inspector() {
                   .map((r) => (
                     <p key={r.runId}>{r.evidence?.summary}</p>
                   ))}
+                {exhausted && !spent && <QcBudget />}
                 <button
+                  disabled={exhausted || spent}
                   onClick={() =>
                     act({
                       type: "resume_after_diagnosis",
@@ -934,6 +995,7 @@ function Inspector() {
         </div>
       )}
       {!a &&
+        !spent &&
         t.spec.kind === "implementation" &&
         ["ready", "running", "awaiting_qc", "needs_human"].includes(
           t.status,
@@ -942,11 +1004,13 @@ function Inspector() {
             <h4>追加調査</h4>
             <textarea
               placeholder="調査したいことを入力"
+              aria-invalid={text.length > 4000}
               value={text}
               onChange={(e) => write(e.target.value)}
             />
+            <TextLimit value={text} limit={4000} />
             <button
-              disabled={!text.trim()}
+              disabled={!text.trim() || text.length > 4000}
               onClick={() =>
                 act({
                   type: "request_intervention",
@@ -961,32 +1025,7 @@ function Inspector() {
                 ? "今回の QC を調査"
                 : "次の QC 後に止めて調査"}
             </button>
-            {t.status === "needs_human" && (
-              <>
-                <label>
-                  QC の新しい上限
-                  <input
-                    type="number"
-                    max={100}
-                    value={limit}
-                    onChange={(e) => budget(+e.target.value)}
-                  />
-                </label>
-                <button
-                  disabled={!text.trim() || s.auto?.enabled}
-                  onClick={() =>
-                    act({
-                      type: "extend_qc_budget",
-                      taskId,
-                      maxRounds: limit,
-                      reason: text,
-                    })
-                  }
-                >
-                  入力した理由で上限を変更
-                </button>
-              </>
-            )}
+            {t.status === "needs_human" && exhausted && <QcBudget />}
           </>
         )}
       {s.runs
@@ -1000,6 +1039,61 @@ function Inspector() {
           </details>
         ))}
     </section>
+  );
+}
+function QcBudget() {
+  const { s, w, t, act } = useStudio();
+  const current = t.qcBudget ?? w.definition.maxQcRounds;
+  const taskId = t.spec.id;
+  const target = [w.definition.id, taskId, t.lastQc?.runId ?? null, String(current)];
+  const [reason, explain] = useDraft(["reason", ...target]);
+  const [limit, budget] = useDraft(["budget", ...target], String(current + 1));
+  const maxRounds = Number(limit);
+  const invalid = !Number.isSafeInteger(maxRounds) || maxRounds <= current || maxRounds > 100;
+  if (current >= 100)
+    return <p>QC は上限の100回に達しました。このタスクでは再作業できません。</p>;
+  return (
+    <>
+      <h4>QC の上限に達しました</h4>
+      <p>
+        {t.status === "held"
+          ? "再作業には上限の変更が必要です。変更後も「再作業を承認」を押すまで保留が続きます。"
+          : "上限を変更すると再試行できます。"}
+      </p>
+      {s.auto?.enabled && <p>新規着手を停止し、実行中の作業が終わってから変更してください。</p>}
+      <label>
+        QC の新しい上限
+        <input
+          type="number"
+          min={current + 1}
+          max={100}
+          aria-invalid={invalid}
+          value={limit}
+          onChange={(e) => budget(e.target.value)}
+        />
+      </label>
+      {invalid && <p role="alert">{current + 1}から100までの整数で入力してください。</p>}
+      <label>
+        上限を変更する理由
+        <textarea
+          aria-invalid={reason.length > 1000}
+          value={reason}
+          onChange={(e) => explain(e.target.value)}
+        />
+      </label>
+      <TextLimit value={reason} limit={1000} />
+      <button
+        disabled={invalid || !reason.trim() || reason.length > 1000 || s.auto?.enabled}
+        onClick={async () => {
+          if (await act({ type: "extend_qc_budget", taskId, maxRounds, reason })) {
+            explain("");
+            budget(String(current + 1));
+          }
+        }}
+      >
+        入力した理由で上限を変更
+      </button>
+    </>
   );
 }
 function Timeline({ items }: { items: WorkflowJournal["events"] }) {
@@ -1109,7 +1203,12 @@ function Graph({ tasks }: { tasks: TaskState[] }) {
 }
 function Review() {
   const { s, w, inspect, send } = useStudio();
-  const [diff, show] = useState("");
+  const [diff, show] = useState<{
+    taskId: string;
+    runId: string;
+    headSha: string;
+    text: string;
+  } | null>(null);
   const workflowId = w.definition.id;
   return (
     <section className="paper">
@@ -1187,11 +1286,13 @@ function Review() {
           <code>{t.lastQc?.headSha}</code>
           {!s.demo && t.lastQc && (
             <button
-              onClick={() =>
-                send("diff", { workflowId, runId: t.lastQc!.runId }, (x) =>
-                  show(x.text),
-                )
-              }
+              onClick={() => {
+                const { runId, headSha } = t.lastQc!;
+                show(null);
+                send("diff", { workflowId, runId }, (x) =>
+                  show({ taskId: t.spec.id, runId, headSha, text: x.text }),
+                );
+              }}
             >
               QC の差分
             </button>
@@ -1200,8 +1301,14 @@ function Review() {
       ))}
       {diff && (
         <>
-          <button onClick={() => show("")}>差分を閉じる</button>
-          <pre>{diff}</pre>
+          <p>
+            {diff.taskId} / {diff.runId} / <code>{diff.headSha}</code>
+          </p>
+          {w.tasks[diff.taskId]?.lastQc?.runId !== diff.runId && (
+            <p role="status">新しい QC があります。表示中の差分は以前のものです。</p>
+          )}
+          <button onClick={() => show(null)}>差分を閉じる</button>
+          <pre>{diff.text || "差分はありません。"}</pre>
         </>
       )}
       <h4>GitHub</h4>
@@ -1217,8 +1324,11 @@ function Review() {
 function Journal() {
   const { s, w, send } = useStudio();
   const j = s.journal!;
-  const [image, show] = useState(""),
-    [archive, read] = useState("");
+  const [artifact, show] = useState<{
+    label: string;
+    image?: string;
+    text?: string;
+  } | null>(null);
   return (
     <section className="paper">
       <h2>作業記録</h2>
@@ -1237,21 +1347,21 @@ function Journal() {
       {j.screenshots.map((x) => (
         <button
           key={x.id}
-          onClick={() =>
+          onClick={() => {
+            show(null);
             send(
               "auto.screenshot.preview",
               { workflowId: w.definition.id, artifactId: x.id },
               (v) =>
                 v.dataUrl
-                  ? show(v.dataUrl)
+                  ? show({ label: x.relativePath, image: v.dataUrl })
                   : set({ notice: "画像サイズが上限を超えています" }),
-            )
-          }
+            );
+          }}
         >
           {x.relativePath}
         </button>
       ))}
-      {image && <img alt="QC の確認画像" src={image} />}
       {j.local?.adrLinks.map((x, i) => (
         <p key={i}>ADR · {x.path}</p>
       ))}
@@ -1259,25 +1369,33 @@ function Journal() {
         <button
           key={x.id}
           disabled={x.state !== "ready"}
-          onClick={() =>
+          onClick={() => {
+            show(null);
             send("auto.journal.local.read", { artifactId: x.id }, (v) => {
-              show(v.dataUrl || "");
-              read(v.text || "");
-            })
-          }
+              show({ label: x.label, image: v.dataUrl, text: v.text });
+            });
+          }}
         >
           {x.label} · {x.bytes} bytes · {x.state}
         </button>
       ))}
-      {archive && <pre>{archive}</pre>}
+      {artifact && (
+        <>
+          <p>{artifact.label}</p>
+          <button onClick={() => show(null)}>プレビューを閉じる</button>
+          {artifact.image && <img alt="QC の確認画像" src={artifact.image} />}
+          {artifact.text && <pre>{artifact.text}</pre>}
+        </>
+      )}
       <Timeline items={[...j.events].reverse()} />
     </section>
   );
 }
 function Setup({ settings }: { settings: boolean }) {
   const { s, w, send } = useStudio();
-  const [localGoal, describe] = useState(""),
-    [model, choose] = useState(0);
+  const origin = w?.definition.id ?? null;
+  const [localGoal, describe] = useDraft(["localGoal", origin]),
+    [model, choose] = useDraft(["planner", origin], "0");
   const [ref, refer] = useState<{
     draftWorkflowId: string;
     runId: string;
@@ -1291,8 +1409,8 @@ function Setup({ settings }: { settings: boolean }) {
     refetchInterval: (q) =>
       q.state.data?.canAccept || q.state.error ? false : 3000,
   });
-  const [goal, write] = useState(""),
-    [text, edit] = useState(""),
+  const [goal, write] = useDraft(["goal", origin]),
+    [text, edit] = useDraft(["import", origin]),
     [test, file] = useState(s.quick.profile?.config.test.file || "node");
   const profile = s.quick.profile;
   const goalLimit = s.demo ? 160 : 4000;
@@ -1362,7 +1480,11 @@ function Setup({ settings }: { settings: boolean }) {
     select(result.definition.id);
     if (!s.demo) set({ page: "設定" });
   };
-  const create = (definition: any) => send("create", definition, opened);
+  const create = (definition: any, clear: (value: string) => void) =>
+    send("create", definition, (result) => {
+      clear("");
+      opened(result);
+    });
   return (
     <section className="paper setup">
       <h2>{settings ? "実行設定" : "新しい作業"}</h2>
@@ -1556,7 +1678,7 @@ function Setup({ settings }: { settings: boolean }) {
                         dependsOn: [],
                       },
                     ],
-                  })
+                  }, describe)
                 }
               >
                 公開なしでタスクを作成
@@ -1568,7 +1690,7 @@ function Setup({ settings }: { settings: boolean }) {
                 </p>
                 <select
                   value={model}
-                  onChange={(e) => choose(Number(e.target.value))}
+                  onChange={(e) => choose(e.target.value)}
                 >
                   {s.models.map((m, i) => (
                     <option key={i} value={i}>
@@ -1582,7 +1704,7 @@ function Setup({ settings }: { settings: boolean }) {
                     send(
                       "auto.propose",
                       {
-                        ...s.models[model],
+                        ...s.models[Number(model)],
                         goal: localGoal,
                         runtime: "durable",
                       },
@@ -1694,7 +1816,7 @@ function Setup({ settings }: { settings: boolean }) {
                             dependsOn: [],
                           },
                         ],
-                      })
+                      }, write)
                     : confirm(
                         "計画の検証後に実装を開始します。表示された権限で実行しますか？",
                       ) &&
@@ -1705,7 +1827,10 @@ function Setup({ settings }: { settings: boolean }) {
                           requestId: uuid(),
                           expectedProfileVersion: s.quick.profileVersion,
                         },
-                        (r) => select(r.workflowId),
+                        (r) => {
+                          write("");
+                          select(r.workflowId);
+                        },
                       )
                 }
               >
@@ -1727,7 +1852,7 @@ function Setup({ settings }: { settings: boolean }) {
             value={text}
             onChange={(e) => edit(e.target.value)}
           />
-          <button disabled={!text.trim()} onClick={() => parse(text, create)}>
+          <button disabled={!text.trim()} onClick={() => parse(text, (x) => create(x, edit))}>
             検証して取り込む
           </button>
         </>

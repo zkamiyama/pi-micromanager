@@ -68,3 +68,5 @@ await import("./user-views.mjs");
 await import("./user-control.mjs");
 await import("./user-memory.mjs");
 await import("./user-draft.mjs");
+await import("./owner-decision.mjs");
+await import("./owner-messages.mjs");

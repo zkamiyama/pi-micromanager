@@ -1312,6 +1312,9 @@ SOFTWARE.
       border-top: 1px solid var(--line);
       align-items: center;
     }
+    .edit:has(.messageStatus:not(:empty)) { flex-wrap: wrap; }
+    .edit .messageStatus { flex-basis: 100%; font-size: 11px; }
+    .messageStatus:empty { display: none; }
     .edit textarea {
       font-size: 12px;
       min-height: 25px;

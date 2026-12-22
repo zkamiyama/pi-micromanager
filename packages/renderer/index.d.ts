@@ -7,3 +7,7 @@ export function renderMessage(
   },
 ): HTMLDivElement;
 export const styles: string;
+export function commandOutcome(
+  requestId: string,
+  receipt: unknown,
+): "accepted" | "failed" | "unconfirmed";

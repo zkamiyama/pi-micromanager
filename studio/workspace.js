@@ -324,7 +324,6 @@ let active,
   jobs,
   stack,
   logs,
-  modes,
   anchors,
   unseen,
   events,
@@ -577,8 +576,7 @@ function graph() {
       mini = $("mini" + j),
       form = box.querySelector("form"),
       input = form.querySelector("textarea"),
-      timing = form.querySelector("select"),
-      send = form.querySelector("button");
+      timing = form.querySelector("select");
     mini.innerHTML = logs[j].map((m) => content(j, m)).join("");
     mini.scrollTop = anchors[j] ?? mini.scrollHeight;
     notifyMini(j);
@@ -615,17 +613,19 @@ function graph() {
     });
     const taskId = specs[j].id,
       key = stepKey(active, taskId);
-    input.value = drafts.get(key)?.value?.text || "";
-    input.readOnly = sending.has(key);
-    send.disabled = !input.value.trim();
+    const saved = drafts.get(key)?.value;
+    input.value = saved?.text || "";
+    timing.selectedIndex = (saved?.next ?? nextTurn.has(key)) ? 1 : 0;
     input.oninput = () => {
       const prior = drafts.get(key)?.value;
-      if ((prior?.text || "") !== input.value)
+      const next = timing.selectedIndex === 1;
+      if ((prior?.text || "") !== input.value || (prior && !!prior.next !== next))
         editDraft(
           key,
           input.value
             ? {
                 text: input.value,
+                next,
                 revision: prior?.revision ?? active.data.workflow.revision,
                 runId: prior
                   ? prior.runId
@@ -633,21 +633,15 @@ function graph() {
               }
             : null,
         );
-      send.disabled = !input.value.trim();
+      updateComposer(form, key);
     };
-    timing.selectedIndex = modes[j] || 0;
-    timing.onchange = () => (modes[j] = timing.selectedIndex);
-    input.onkeydown = (e) => {
-      if (
-        e.key === "Enter" &&
-        !e.shiftKey &&
-        !e.isComposing &&
-        e.keyCode !== 229
-      ) {
-        e.preventDefault();
-        form.requestSubmit();
-      }
+    timing.onchange = () => {
+      if (timing.selectedIndex) nextTurn.add(key);
+      else nextTurn.delete(key);
+      input.oninput();
     };
+    updateComposer(form, key);
+    bindChatEnter(input, () => form.requestSubmit());
     form.onsubmit = (e) => {
       e.preventDefault();
       if (key !== stepKey(active, specs[j]?.id))
@@ -1207,10 +1201,13 @@ overlay.oncancel = (e) => {
   restoreNode();
 };
 overlay.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === "Escape") {
     e.preventDefault();
     e.stopPropagation();
-    restoreNode();
+    if (e.repeat) return;
+    if (!$("focusSearchBar").hidden) searchOpen(false);
+    else restoreNode();
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
     e.preventDefault();
@@ -1220,7 +1217,12 @@ overlay.addEventListener("keydown", (e) => {
 function full(j) {
   if (!drawn.includes(j)) return;
   hideTip();
-  if (!overlay.open) focusReturn = $("cell" + j).querySelector(".cap");
+  if (!overlay.open) {
+    const cell = $("cell" + j);
+    focusReturn = cell.contains(document.activeElement)
+      ? document.activeElement
+      : cell.querySelector(".cap");
+  }
   focusJob = j;
   const a = j;
   const opening = !overlay.open;
@@ -1247,7 +1249,7 @@ function full(j) {
       '<svg style="transform:rotate(180deg)" ',
     ) +
     '</button><button class="icon" id="focusExit" aria-label="Restore node"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 7V3H17V14H13"/><rect x="3" y="7" width="10" height="10" rx="1"/></svg></button></div>' +
-    '<section id="focusChat"><div id="focusSearchBar" hidden><input type="search" id="focusSearch" placeholder="Find in conversation" aria-label="Search"><small id="focusCount"></small><button class="icon" id="previousResult" aria-label="Previous">' +
+    '<section id="focusChat"><div id="focusSearchBar" hidden><input type="search" id="focusSearch" placeholder="Find in conversation" aria-label="Search"><small id="focusCount" role="status"></small><button class="icon" id="previousResult" aria-label="Previous">' +
     icon("arrow-up") +
     '</button><button class="icon" id="nextResult" aria-label="Next">' +
     icon("arrow-up").replace(
@@ -1279,7 +1281,7 @@ function full(j) {
   $("nextResult").onclick = () => findMessage(1);
   $("focusSearch").oninput = () => findMessage(0);
   $("focusSearch").onkeydown = (e) => {
-    if (e.key === "Enter" && !e.isComposing) {
+    if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       findMessage(e.shiftKey ? -1 : 1);
     }
@@ -1289,14 +1291,15 @@ function full(j) {
     form = $("cell" + j).querySelector("form");
   input.value = form.querySelector("textarea").value;
   draftStatus();
-  timing.selectedIndex = modes[j] || 0;
+  const key = stepKey(active, specs[j].id);
+  timing.selectedIndex = form.querySelector("select").selectedIndex;
   input.oninput = () => {
     const source = form.querySelector("textarea");
     source.value = input.value;
     source.oninput();
-    $("focusSend").disabled = !input.value.trim();
+    updateComposer($("focusCompose"), key);
   };
-  input.oninput();
+  updateComposer($("focusCompose"), key);
   timing.onchange = () => {
     const source = form.querySelector("select");
     source.selectedIndex = timing.selectedIndex;
@@ -1307,17 +1310,7 @@ function full(j) {
     if (!input.value.trim()) return;
     form.requestSubmit();
   };
-  input.onkeydown = (e) => {
-    if (
-      e.key === "Enter" &&
-      !e.shiftKey &&
-      !e.isComposing &&
-      e.keyCode !== 229
-    ) {
-      e.preventDefault();
-      $("focusCompose").requestSubmit();
-    }
-  };
+  bindChatEnter(input, () => $("focusCompose").requestSubmit());
   $("focusMore").onclick = $("focusLatest").onclick = focusEnd;
   $("focusLog").onscroll = () => {
     if (pinned($("focusLog"))) $("focusMore").hidden = true;
@@ -1397,7 +1390,7 @@ overlay.onclose = () => {
   hideTip();
   document.body.append(tip);
   focusJob = -1;
-  focusReturn?.focus({ preventScroll: true });
+  if (focusReturn?.isConnected) focusReturn.focus({ preventScroll: true });
   focusReturn = null;
   hideTip();
 };
@@ -2200,7 +2193,6 @@ function syncGraph(fresh) {
     big = -1;
     actor = -1;
     anchors = [];
-    modes = [];
     unseen = [];
     fresh = true;
   }
@@ -2291,6 +2283,7 @@ function syncGraph(fresh) {
       text = (failed ? ui("Failed · ", "失敗 · ") : "") +
         (r.seat === "qc" ? "QC · " : "") + String(r.text || r.kind);
     logs[j].push({
+      eventId: r.id,
       who: /user|steer|followUp/i.test(r.kind) ? -1 : j,
       at,
       text,
@@ -2337,12 +2330,22 @@ function syncGraph(fresh) {
       focusJob === j && overlay.open ? $("focusLog") : null,
     ]) {
       if (!box) continue;
-      const end = pinned(box),
+      const searching = box.id === "focusLog" && $("focusSearch").value.trim();
+      const marked = searching ? box.querySelector(".marked") : null;
+      const previousHit = marked && old[j][Array.from(box.children).indexOf(marked)];
+      const end = !searching && pinned(box),
         top = box.scrollTop;
       box.innerHTML = logs[j]
         .map((m) => (box.id === "focusLog" ? message(m) : content(j, m)))
         .join("");
       box.scrollTop = end ? box.scrollHeight : top;
+      if (searching) {
+        if (previousHit) {
+          const match = logs[j].findIndex((m) => m.eventId === previousHit.eventId);
+          box.children[match]?.classList.add("marked");
+        }
+        findMessage(0, true);
+      }
       if (!end) {
         if (box.id === "focusLog") $("focusMore").hidden = false;
         else {
@@ -2357,12 +2360,29 @@ function syncGraph(fresh) {
 // Node positions can change. A message always belongs to one task ID.
 const drafts = new Map(),
   sending = new Set(),
+  nextTurn = new Set(),
   planPanels = new Map();
 const stepKey = (s, taskId) => "step/" + s.key + "/" + taskId;
-const running = (s, taskId) =>
-  s.data.runs.find(
-    (r) => r.taskId === taskId && r.phase === "running" && r.sessionId,
-  );
+const running = (s, taskId) => MicromanagerRenderer.messageTarget(s.data, taskId);
+const messageLimit = 16000;
+function updateComposer(form, key) {
+  const input = form.querySelector("textarea");
+  const busy = sending.has(key);
+  input.readOnly = busy;
+  form.querySelector("select").disabled = busy;
+  let hint = form.querySelector(".messageStatus");
+  if (!hint) {
+    hint = document.createElement("small");
+    hint.id = "message-status-" + ++serial;
+    hint.className = "messageStatus";
+    hint.setAttribute("role", "status");
+    input.setAttribute("aria-describedby", hint.id);
+    form.prepend(hint);
+  }
+  const valid = lengthHint(input, hint, messageLimit);
+  if (busy) hint.textContent = ui("Sending…", "送信中…");
+  form.querySelector("button").disabled = busy || !valid || !input.value.trim();
+}
 let homeKey,
   draftDays = 0,
   draftError = "";
@@ -2509,6 +2529,9 @@ function watchLength(input, limit, criteria = false) {
   validate();
   return validate;
 }
+// Each project's chat can wait independently. The launch preferences are
+// shared, so keep those fixed until all submitted requests have settled.
+const pendingHome = new Set();
 function requestLength() {
   const n = hubInput.value.length;
   const ja = $("lang").value === "ja";
@@ -2518,11 +2541,17 @@ function requestLength() {
     : n > 2000
       ? (ja ? "手動作成は2000文字まで" : "Manual tasks are limited to 2000 characters")
       : "";
-  counter.textContent = (warning ? warning + " · " : "") + n + "/3000";
+  const busy = pendingHome.has(homeKey);
+  const waiting = busy
+    ? ui("Waiting for Home…", "Home の回答待ち…")
+    : pendingHome.size
+      ? ui("Launch settings locked during other requests", "他の依頼が完了するまで開始設定は変更できません")
+      : "";
+  counter.textContent = [waiting, warning, n + "/3000"].filter(Boolean).join(" · ");
   counter.toggleAttribute("data-warning", !!warning);
   hubInput.setAttribute("aria-invalid", String(n > 3000));
-  $("hubForm").querySelector(".primary").disabled = n > 3000;
-  $("manual").disabled = n > 2000 || !!attachment;
+  $("hubForm").querySelector(".primary").disabled = busy || n > 3000;
+  $("manual").disabled = busy || n > 2000 || !!attachment;
   return n;
 }
 $("lang").addEventListener("change", requestLength);
@@ -2993,10 +3022,14 @@ function historyStatus() {
     chatDialog.close();
 }
 $("lang").addEventListener("change", historyStatus);
+let historyVisit = 0;
 historyButton.onclick = async () => {
+  const visit = ++historyVisit;
   const project = current;
   const { routing, home } = homeProfile();
-  const same = () => chatDialog.open && project === current && homeProfile().routing === routing;
+  const same = () => visit === historyVisit && chatDialog.open &&
+    project === current && homeProfile().routing === routing;
+  let changing = false;
   chatDialog.dataset.project = project;
   chatDialog.dataset.route = routing;
   $("chatTitle").textContent = [ui("Recent conversation", "最近の会話"), project || ui("All projects", "全案件"), home.model].join(" · ");
@@ -3011,14 +3044,18 @@ historyButton.onclick = async () => {
   fresh.disabled = hubInput.readOnly;
   fresh.onclick = async () => {
     if (!same() || !confirm(ui("Start a new chat without previous turns?", "以前の会話を引き継がず、新しく始めますか？"))) return;
-    fresh.disabled = true;
+    changing = fresh.disabled = true;
+    error.textContent = ui("Starting a new chat…", "新しい会話を開始しています…");
     try {
       await api("home.new", { project, routing, confirm: true });
       conversations.delete("home/" + project);
       await refresh();
       if (same()) chatDialog.close();
     } catch (e) {
-      if (same()) error.textContent = e.message;
+      if (same()) {
+        error.textContent = e.message;
+        fresh.disabled = hubInput.readOnly;
+      }
     }
   };
   $("chatClose").ariaLabel = ui("Close history", "会話履歴を閉じる");
@@ -3027,7 +3064,7 @@ historyButton.onclick = async () => {
   chatDialog.showModal();
   try {
     const { turns } = await api("home.history", { project, routing });
-    if (!same()) return;
+    if (!same() || changing) return;
     error.textContent = turns.length ? "" : ui("No recent messages.", "最近のメッセージはありません。");
     for (const turn of turns) {
       const item = element(entries, "article", "");
@@ -3035,7 +3072,7 @@ historyButton.onclick = async () => {
       element(item, "p", turn.text);
     }
   } catch (e) {
-    if (same()) error.textContent = e.message;
+    if (same() && !changing) error.textContent = e.message;
   }
 };
 const overviewToggle = $("homeOverview"), homeDisplay = $("homeDisplay");
@@ -3071,7 +3108,7 @@ function choices() {
   if (homeKey !== key) {
     homeKey = key;
     hubInput.value = drafts.get(key)?.value?.text || "";
-    requestLength();
+    updateHomeAvailability();
     if (homeDisplay.childElementCount) showOverview(true);
   }
   $("project").replaceChildren(
@@ -3096,7 +3133,7 @@ function openScope(s) {
   if (!s) return;
   if (active) {
     saveScroll();
-    Object.assign(active, { modes, anchors, unseen, grid });
+    Object.assign(active, { anchors, unseen, grid });
   }
   active = s;
   if (current !== s.project) clearEvidence();
@@ -3106,7 +3143,6 @@ function openScope(s) {
   big = -1;
   actor = -1;
   grid = s.grid || false;
-  modes = s.modes || [];
   anchors = s.anchors || [];
   unseen = s.unseen || Array(8).fill(0);
   document.body.classList.remove("home");
@@ -3189,13 +3225,18 @@ async function toggleRun() {
   }
 }
 async function sendNode(j, input, timing) {
-  const text = input.value.trim();
-  if (!text || input.readOnly) return;
+  const text = input.value;
+  if (!text.trim() || input.readOnly || text.length > messageLimit) return;
   const s = active,
     taskId = specs[j].id,
     key = stepKey(s, taskId),
     prior = drafts.get(key)?.value,
     run = running(s, taskId);
+  if (!run && MicromanagerRenderer.workflowActivity(s.data).questions.some((q) => q.taskId === taskId))
+    return show(
+      ui("Awaiting answer", "回答待ち"),
+      ui("Answer this step in Home. Your draft is retained.", "Home でこの工程の質問に回答してください。下書きは残っています。"),
+    );
   if (!run)
     return show(
       "No active session",
@@ -3217,18 +3258,37 @@ async function sendNode(j, input, timing) {
   // A graph rebuild can replace the form before the command is acknowledged.
   const currentIndex = () =>
     active === s ? specs.findIndex((spec) => spec.id === taskId) : -1;
+  const update = () => {
+    const index = currentIndex();
+    const form = $("cell" + index)?.querySelector("form");
+    if (form) updateComposer(form, key);
+    if (index >= 0 && overlay.open && focusJob === index)
+      updateComposer($("focusCompose"), key);
+  };
+  const requestId = crypto.randomUUID();
+  const destination = s.key + " · " + taskId + " · " + run.runId + "\n";
+  const unconfirmed = ui(
+    "Check the conversation before sending again. The message may have arrived.",
+    "メッセージが届いている可能性があります。再送する前に会話を確認してください。",
+  );
   sending.add(key);
-  input.readOnly = true;
+  update();
   try {
-    await api("agents.command", {
+    const receipt = await api("agents.command", {
       ...target(s),
       taskId,
       runId: run.runId,
       sessionId: run.sessionId,
-      requestId: crypto.randomUUID(),
+      requestId,
       action: timing.selectedIndex ? "followUp" : "steer",
       text,
     });
+    const outcome = MicromanagerRenderer.commandOutcome(requestId, receipt);
+    if (outcome === "failed")
+      return show(ui("Message failed", "送信失敗"), destination +
+        (receipt.message || ui("The agent declined the message. Your draft is retained.", "送信できませんでした。下書きは残っています。")));
+    if (outcome !== "accepted")
+      return show(ui("Delivery unconfirmed", "送信結果が不明です"), destination + unconfirmed);
     if (drafts.get(key)?.value === prior) {
       await editDraft(key, null);
       const index = currentIndex();
@@ -3244,13 +3304,15 @@ async function sendNode(j, input, timing) {
         }
       }
     }
-    await refresh();
+    await refresh().catch(() => show(
+      ui("Message accepted", "送信を受け付けました"),
+      destination + ui("Could not refresh the conversation. Do not resend.", "会話の更新に失敗しました。再送は不要です。"),
+    ));
   } catch (e) {
-    show("Message failed", e.message);
+    show(ui("Delivery unconfirmed", "送信結果が不明です"), destination + unconfirmed + "\n" + e.message);
   } finally {
     sending.delete(key);
-    const source = $("cell" + currentIndex())?.querySelector("textarea");
-    if (source) source.readOnly = false;
+    update();
   }
 }
 document.addEventListener("click", (e) => {
@@ -3351,7 +3413,6 @@ async function submitHomePlan(input, selected) {
 async function submitBatch(input, panel, original) {
   let response;
   try {
-    if (panel) input.planVersion = await savedRevision("plan/" + input.batch);
     response = await api(input.tasks ? "launch" : "launch.retry", input);
   } catch (error) {
     show(
@@ -3467,16 +3528,13 @@ function preview(result, manual = false, restoredBatch, project, route, original
           ($("lang").value === "ja" ? "。各ステップは依存先の完了と承認後に開始します。" : ". Each starts after its own dependencies and approvals."), "muted");
     }
     const steps = t.steps.map((s, i) => {
-      const group = section(
-        row,
-        i +
-          1 +
-          ". " +
-          s.title +
-          (s.after?.length ? "  ← " + s.after.join(", ") : ""),
-        manual || i === 0,
-      );
+      const heading = (name) =>
+        (i + 1) + ". " + name + (s.after?.length ? "  ← " + s.after.join(", ") : "");
+      const group = section(row, heading(s.title), manual || i === 0);
       const title = field(group, "Step", s.title, 150, 1);
+      group.querySelector("textarea").addEventListener("input", () => {
+        group.querySelector("summary").textContent = heading(title());
+      });
       const requirements = field(group, "Requirements", s.requirements, 750);
       const constraints = field(group, "Constraints", s.constraints, 350, 1);
       const nonGoals = field(group, "Out of scope", s.nonGoals, 350, 1);
@@ -3542,14 +3600,28 @@ function preview(result, manual = false, restoredBatch, project, route, original
     );
   }
   const valid = () => limits.every((check) => check());
-  const start = action(
-    panel,
-    "Start",
-    async () => {
-      if (!valid()) return;
+  const status = element(panel, "small", "", "muted");
+  status.setAttribute("role", "status");
+  const start = localize(element(panel, "button", "Start", "primary"), actionLabels.Start);
+  start.type = "button";
+  let checking = false;
+  start.onclick = async () => {
+    if (checking || !valid()) return;
+    // Each input, including an edit followed by a revert, creates a new
+    // draft value even when saving is off. Cancel and Delete retire it.
+    const reviewed = drafts.get(key)?.value;
+    const currentReview = () =>
+      panel.isConnected && reviewed && drafts.get(key)?.value === reviewed;
+    if (!currentReview()) return;
+    const tasks = routes.map((f) => f());
+    const reports = follow?.checked;
+    checking = start.disabled = true;
+    status.textContent = ui("Checking plan…", "計画を確認しています…");
+    try {
+      const planVersion = await savedRevision(key);
+      if (!currentReview()) return;
       await refresh();
-      if (!panel.isConnected || !valid()) return;
-      const tasks = routes.map((f) => f());
+      if (!currentReview() || !valid()) return;
       const changed = tasks.filter(
         (t) =>
           (Object.hasOwn(snapshot.profiles, t.project)
@@ -3585,21 +3657,28 @@ function preview(result, manual = false, restoredBatch, project, route, original
       )
         return;
       panel.inert = true;
-      try {
-        await submitBatch(
-          { batch, tasks, origin: result.origin, follow: follow?.checked,
-            ...(original?.version ? {sourceProject, sourceVersion: original.version} : {}) },
-          panel, original,
-        );
-      } finally {
-        panel.inert = false;
-      }
-    },
-    true,
-  );
+      status.textContent = ui("Starting…", "作業を開始しています…");
+      await submitBatch(
+        { batch, tasks, planVersion, origin: result.origin, follow: reports,
+          ...(original?.version ? { sourceProject, sourceVersion: original.version } : {}) },
+        panel, original,
+      );
+    } catch (error) {
+      if (currentReview())
+        show(ui("Could not check the plan", "計画を確認できませんでした"), error.message);
+    } finally {
+      panel.inert = false;
+      checking = false;
+      start.disabled = !valid();
+      status.textContent = currentReview() ? "" : ui(
+        "Plan changed. Review it and press Start again.",
+        "計画が変更されました。内容を確認し、もう一度「作業を開始」を押してください。",
+      );
+    }
+  };
   start.disabled = !valid();
   panel.oninput = () => {
-    start.disabled = !!panel.querySelector('textarea[aria-invalid="true"]');
+    start.disabled = checking || !!panel.querySelector('textarea[aria-invalid="true"]');
     savePlan();
   };
   if (!restoredBatch) savePlan();
@@ -3776,7 +3855,14 @@ function launchOptions(){
  $("autoFollowLabel").textContent=ja?"Homeの自動報告（API料金が発生する場合あり）":"Home updates (may incur charges)";
 }
 function setLaunchAvailability() {
-  autoStart.disabled = autoFollow.disabled = !launchVersion || !!launchPending;
+  autoStart.disabled = autoFollow.disabled = !launchVersion || !!launchPending || pendingHome.size > 0;
+}
+function updateHomeAvailability() {
+  const busy = pendingHome.has(homeKey);
+  hubInput.readOnly = busy;
+  previewTray.inert = $("detachImage").disabled = $("localPreview").disabled = busy;
+  requestLength();
+  setLaunchAvailability();
 }
 async function syncLaunchPreferences(input) {
   try {
@@ -3829,12 +3915,11 @@ $("hubForm").onsubmit = async (e) => {
   const conversation = conversations.get(key);
   const context = conversation && conversation.routing === routing ? conversation.turns : [];
   const selected = attachment;
-  hubInput.readOnly = true;
-  previewTray.inert = $("detachImage").disabled = $("localPreview").disabled = true;
+  pendingHome.add(key);
+  updateHomeAvailability();
   await launchPending;
   const sent = hubMessage(text, true, false, originProject, routing);
   const automatic = autoStart.checked && !conversationalReply(text);
-  autoStart.disabled=autoFollow.disabled=true;
   const waiting = hubMessage(automatic ? ui("Planning and starting validated work…", "計画を作成し、確認が済んだ作業を開始しています…") : ui("Planning…", "計画を作成しています…"), false, false, originProject, routing);
   try {
     const draftVersion = await savedRevision(key);
@@ -3899,17 +3984,19 @@ $("hubForm").onsubmit = async (e) => {
       detachImage();
     }
     waiting.parentElement.remove();
-    setLaunchAvailability();
-    previewTray.inert = $("detachImage").disabled = $("localPreview").disabled = false;
-    hubInput.readOnly = false;
+    pendingHome.delete(key);
+    updateHomeAvailability();
   }
 };
-hubInput.onkeydown = (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+function bindChatEnter(input, send) {
+  input.onkeydown = (e) => {
+    // The IME's final keydown may arrive just after compositionend.
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
-    $("hubForm").requestSubmit();
-  }
-};
+    if (!e.repeat) send();
+  };
+}
+bindChatEnter(hubInput, () => $("hubForm").requestSubmit());
 $("home").onclick = () => showHome();
 $("hubToast").onclick = () => {
   showHome();

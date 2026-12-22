@@ -83,6 +83,7 @@ function homeChoice(post, text) {
     resume: ["resume", "resume scheduling", "再開", "再開する"],
     rework: ["rework", "手直し", "修正を依頼"],
     accept_pass: ["accept pass", "合格を採用"],
+    close_failed: ["close this diagnosis without retrying", "再試行せずにこの案の診断を終了"],
     extend: ["extend qc", "qcを1回追加"],
   };
   return post.options.find(
@@ -93,6 +94,11 @@ function homeChoice(post, text) {
   );
 }
 function permissionCopy(s, p) {
+  if (p.options?.some(o => o.id === "close_failed"))
+    return {
+      question: "この案の診断を終了しますか？",
+      advice: "この案は試行回数の上限に達しました。診断を終了しても結果は残ります。続けるには、検証に合格した別の案を選んでください。",
+    };
   if (p.approval) {
     const commit = p.approval.action === "git.commit";
     const question = commit
@@ -113,6 +119,7 @@ function permissionCopy(s, p) {
     };
 }
 function choiceJa(post, choice) {
+  if (choice.id === "close_failed") return "再試行せずにこの案の診断を終了";
   if (post.approval && choice.id === "approved") return post.approval.action === "git.commit"
     ? "今回の編集とコミットを許可" : "このコミットの統合を許可";
   return { rejected: "今回は拒否", resume: "新しい作業の開始を再開", clarify: "回答を確認", rework: "手直しを依頼", extend: "QC を1回追加", accept_pass: "合格を採用" }[choice.id];
@@ -194,6 +201,7 @@ function routeHomeChoice(text, hasImage = false) {
             "rework",
             "extend",
             "accept_pass",
+            "close_failed",
           ].map((id) => ({ id, label: id })),
         },
         text,
@@ -225,12 +233,14 @@ function routeHomeChoice(text, hasImage = false) {
     row.reason.focus();
     return true;
   }
-  const key = homeKey;
+  const key = homeKey, source = drafts.get(key)?.value;
   deliver(row, choice, "", () => {
-    if (key === homeKey && hubInput.value.trim() === text) {
+    if (!source || drafts.get(key)?.value !== source) return;
+    if (key === homeKey) {
       hubInput.value = "";
-      hubInput.oninput();
+      requestLength();
     }
+    void editDraft(key, null);
   });
   return true;
 }
@@ -254,6 +264,8 @@ function homeReply(row) {
   ), "質問は " + post.planner + " に送られ、料金がかかる場合があります。選択肢を入力すると確認画面が開きます。");
   const response = element(sectionBox, "div", "");
   response.setAttribute("aria-live", "polite");
+  let edits = 0;
+  prompt.addEventListener("input", () => edits++);
   let discussion = [];
   const controls = element(sectionBox, "div", "", "homeActions");
   const send = action(
@@ -265,13 +277,16 @@ function homeReply(row) {
       if (!text) return;
       const option = homeChoice(post, text);
       if (option) return deliver(row, option, row.reason?.value);
+      const sent = edits;
       const answer = await api("home.ask", {
         ...target(s),
         id: row.post.id,
         text,
         discussion,
       });
-      if (!body.isConnected) return;
+      // The same editor can briefly leave the DOM while the host reconciles
+      // its report. Keep a paid response with that editor, never a new one.
+      if (!body.isConnected && suspendedEditors.get(row.editor) !== row) return;
       discussion = [
         ...discussion,
         "Owner: " + text,
@@ -284,16 +299,11 @@ function homeReply(row) {
         post.options,
         s,
       );
-      if (prompt.value.trim() === text) prompt.value = "";
+      if (edits === sent) prompt.value = "";
     },
     true,
   );
-  prompt.onkeydown = (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      send.click();
-    }
-  };
+  bindChatEnter(prompt, () => send.click());
   if (!["complete", "intervention"].includes(post.kind)) {
     for (const source of ["home", "supervisor"]) {
       if (source === "supervisor" && !post.supervisor) continue;
@@ -431,7 +441,24 @@ function homeCard(s, post) {
     localize(element(body,"small","The answer goes to this step and its subsequent implementation and QC runs. Do not enter credentials. Use model settings for sign-in."), "回答はこの工程と、その後の実装と QC に送られます。認証情報は入力せず、モデル設定からログインしてください。");
     row.input=field(body,"Clarify "+s.key+" · "+post.taskId,"textarea");
     row.fitsAnswer=watchLength(row.input, 700);
-    if(post.previousAnswer)action(buttons,"Review previous answer",()=>{row.input.value=post.previousAnswer;row.fitsAnswer();row.input.focus();});
+    if (post.previousAnswer) {
+      const review = action(buttons, "Review previous answer", () => {
+        const draft = row.input.value;
+        const replace = () => {
+          if (!body.isConnected || row.input.value !== draft) return;
+          row.input.value = post.previousAnswer;
+          row.fitsAnswer();
+          row.input.focus();
+        };
+        if (!draft || draft === post.previousAnswer) return replace();
+        show(
+          ui("Review previous answer", "前回の回答を確認"),
+          s.key + " · " + post.title + "\n" + post.previousAnswer,
+          [[ui("Replace my draft", "下書きを置き換える"), replace]],
+        );
+      });
+      localize(review, "前回の回答を確認");
+    }
     action(buttons,"Search across projects",()=>findEvidence(post.question.slice(0,120)));
     row.group=action(buttons,"Answer matching steps",()=>clarifySteps(row,row.matches));
     row.group.hidden=true;
