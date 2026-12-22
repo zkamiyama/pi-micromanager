@@ -3718,23 +3718,6 @@ document.addEventListener("click", (e) => {
             : Number(m[2]),
     );
 });
-// The host assigns one workflow per submitted position, including already
-// configured entries on retry. Do not retire a review on partial results.
-// A replay carries only launch facts, so only fresh results can be checked
-// against the submitted project list.
-function confirmedLaunch(launch, batch, tasks) {
-  const rows = launch?.results;
-  const text = v => typeof v === "string" && !!v.trim();
-  if (!Array.isArray(rows) || !rows.length || rows.length > 6 ||
-      (tasks && rows.length !== tasks.length)) return false;
-  return rows.every((row, index) => {
-    if (!text(row?.project) || (tasks && row.project !== tasks[index]?.project) ||
-        row.workflowId !== "wk-" + batch + "-" + index) return false;
-    if (row.started === true) return !row.existing && !row.error;
-    if (row.started !== false) return false;
-    return row.existing ? row.existing === true && text(row.status) : text(row.error);
-  });
-}
 // A truncated response can arrive after the host admitted paid work.
 function homeResult(result, requestId, lookup = false) {
   const invalid = () => Error(ui(
@@ -3749,7 +3732,7 @@ function homeResult(result, requestId, lookup = false) {
   }
   if (result.launch !== undefined || result.batch !== undefined || (requestId && result.tasks.length)) {
     if (!requestId || result.batch !== "b" + requestId ||
-        !confirmedLaunch(result.launch, result.batch, result.replayed ? undefined : result.tasks))
+        !MicromanagerRenderer.confirmedLaunch(result.launch, result.batch, result.replayed ? undefined : result.tasks))
       throw invalid();
   }
   return result;
@@ -3836,7 +3819,7 @@ async function submitBatch(input, { tasks = input.tasks, panel, original }) {
   let response;
   try {
     response = await api(input.tasks ? "launch" : "launch.retry", input);
-    if (!confirmedLaunch(response, input.batch, tasks))
+    if (!MicromanagerRenderer.confirmedLaunch(response, input.batch, tasks))
       throw Error(ui("Missing or mismatched launch results.", "開始結果が不完全か、依頼と一致しません。"));
   } catch (error) {
     show(

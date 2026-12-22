@@ -1,0 +1,201 @@
+// Exercise Pi's actual row controls, editor and owner confirmation in a phone viewport.
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, it } from "node:test";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
+import { waitFor, within } from "@testing-library/dom";
+import { DagEditor } from "../dag.tsx";
+import type { DagInfo, Review, Revision } from "../dag-api.ts";
+import type { Flow } from "../wire.ts";
+import type { WorkspaceCall } from "../workspace-api.ts";
+
+const flow: Flow = {
+	project: "alpha",
+	id: "run",
+	revision: 2,
+	generation: 3,
+	scheduling: "paused",
+	title: "Audit",
+	canPause: false,
+	canResume: true,
+	steps: [],
+	approvals: [],
+};
+const scope = { project: "alpha", workflowId: "run", revision: 2, generation: 3 };
+const info: DagInfo = {
+	tasks: [
+		{ id: "step-1", title: "Import", after: [], locked: false },
+		{ id: "step-2", title: "Verify", after: ["step-1"], locked: false },
+		{ id: "step-3", title: "Setup", after: [], locked: true },
+	],
+	remaining: 3,
+	barrier: false,
+	retired: ["step-4"],
+};
+const preview: Review = {
+	ticket: "review-1",
+	enabled: false,
+	revision: 3,
+	reason: "Validate data",
+	before: [],
+	after: [
+		{
+			id: "step-5",
+			title: "Audit inputs",
+			description: "Exact scope from host",
+			criteria: ["Check bad data"],
+			after: ["step-1"],
+		},
+	],
+};
+let page: PageStandIns;
+let changes: Revision[];
+let applies: unknown[];
+let closed: boolean;
+let lost: boolean;
+const call = (async (op: string, input: unknown) => {
+	if (op === "dag.info") {
+		assert.deepEqual(input, scope);
+		return info;
+	}
+	if (op === "dag.preview") {
+		const { change, ...target } = input as typeof scope & { change: Revision };
+		assert.deepEqual(target, scope);
+		changes.push(change);
+		return preview;
+	}
+	if (op === "dag.apply") {
+		applies.push(input);
+		if (lost) throw Error("offline");
+		return { enabled: false, revision: 3 };
+	}
+	assert.fail(op);
+}) as WorkspaceCall;
+function show(ja = false, patch: Partial<Flow> = {}, instance = "studio-1") {
+	page.render(
+		<DagEditor
+			instance={instance}
+			flow={{ ...flow, ...patch }}
+			call={call}
+			ja={ja}
+			onClose={() => {
+				closed = true;
+			}}
+		/>,
+	);
+}
+function task(id: string) {
+	const row = document.querySelector<HTMLElement>(`[data-mm-dag-id="${id}"]`);
+	assert.ok(row);
+	return within(row);
+}
+async function type(name: string, text: string) {
+	const element = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-mm-dag="${name}"]`);
+	assert.ok(element);
+	await page.user.type(element, text);
+}
+async function edit() {
+	show();
+	await page.user.click(await page.screen.findByRole("button", { name: "Add step" }));
+	await type("title", "Audit inputs");
+	await type("requirements", "Read data");
+	await type("constraints", "Offline");
+	await type("nonGoals", "No publishing");
+	await type("criteria", "Report errors{Enter}Reject bad data");
+	await type("reason", "Validate data");
+	const row = task("step-5");
+	await page.user.click(row.getByText("Prerequisites · None"));
+	await page.user.click(await row.findByRole("checkbox", { name: /Import/ }));
+	await page.user.click(page.screen.getByRole("button", { name: "Preview changes" }));
+	await page.screen.findByText("Exact scope from host");
+}
+beforeEach(async () => {
+	changes = [];
+	applies = [];
+	closed = false;
+	lost = false;
+	page = await pageStandIns({ builtIns: ["things", "preferences"] }, context);
+	page.behavior.setViewport(PHONE);
+});
+afterEach(async () => await page.close(context));
+
+it("edits, previews and confirms only the immutable ticket for this revision", async () => {
+	await edit();
+	assert.deepEqual(changes[0].add[0], {
+		id: "step-5",
+		title: "Audit inputs",
+		requirements: "Read data",
+		constraints: "Offline",
+		nonGoals: "No publishing",
+		criteria: ["Report errors", "Reject bad data"],
+		after: ["step-1"],
+	});
+	assert.equal(applies.length, 0);
+	await page.user.click(page.screen.getByRole("button", { name: "Back to edit" }));
+	assert.ok(page.screen.getByDisplayValue("Audit inputs"));
+	await page.user.click(page.screen.getByRole("button", { name: "Preview changes" }));
+	await page.user.click(await page.screen.findByRole("button", { name: "Apply changes" }));
+	await page.screen.findByText(/Saved revision 3.*paused/);
+	assert.deepEqual(applies, [{ ...scope, ticket: preview.ticket }]);
+	await page.user.click(page.screen.getByRole("button", { name: "Back to DAG" }));
+	assert.ok(closed);
+});
+
+it("blocks cycles and dangling dependencies and requires consent before discarding edits", async () => {
+	show(true);
+	await page.screen.findByText("編集不可");
+	assert.equal(task("step-3").queryByRole("button"), null);
+	const first = task("step-1");
+	await page.user.click(first.getByText("依存先 · なし"));
+	await page.user.click(await first.findByRole("checkbox", { name: /Verify/ }));
+	await page.screen.findByText(/循環/);
+	assert.ok((page.screen.getByRole("button", { name: "変更内容を確認" }) as HTMLButtonElement).disabled);
+	await page.user.click(first.getByRole("button", { name: "削除" }));
+	await page.screen.findByText(/step-2 から削除予定/);
+	await page.user.click(page.screen.getByRole("button", { name: "DAG に戻る" }));
+	const dialog = within(await page.screen.findByRole("dialog"));
+	assert.equal(closed, false);
+	await page.user.click(dialog.getByRole("button", { name: "破棄" }));
+	await waitFor(() => assert.ok(closed));
+	assert.deepEqual(changes, []);
+	assert.deepEqual(applies, []);
+});
+
+it("withdraws the preview when scheduling changes", async () => {
+	await edit();
+	show(false, { generation: 4 });
+	await page.screen.findByText(/schedule changed/);
+	assert.equal(page.screen.queryByRole("button", { name: "Apply changes" }), null);
+	assert.equal(applies.length, 0);
+});
+
+it("does not offer another apply after a lost receipt", async () => {
+	await edit();
+	lost = true;
+	await page.user.click(page.screen.getByRole("button", { name: "Apply changes" }));
+	await page.screen.findByText(/Save not confirmed/);
+	assert.equal(page.screen.queryByRole("button", { name: "Apply changes" }), null);
+	assert.equal(applies.length, 1);
+});
+
+it("restores the same draft on an app switch and never restores an approval ticket", async () => {
+	show();
+	await page.screen.findByRole("button", { name: "Add step" });
+	await page.user.click(task("step-2").getByRole("button", { name: "Remove" }));
+	await type("reason", "Revise");
+	await page.user.click(page.screen.getByRole("button", { name: "Preview changes" }));
+	await page.screen.findByRole("button", { name: "Apply changes" });
+	page.render(<div>Another app</div>);
+	await page.screen.findByText("Another app");
+	show();
+	await page.screen.findByRole("button", { name: "Restore" });
+	assert.equal(page.screen.getByRole("textbox", { name: "Reason for change" }).textContent, "Revise");
+	assert.equal(page.screen.queryByRole("button", { name: "Apply changes" }), null);
+	assert.equal(applies.length, 0);
+	page.render(<div>Another app</div>);
+	await page.screen.findByText("Another app");
+	show(false, {}, "studio-2");
+	await page.screen.findByRole("button", { name: "Add step" });
+	assert.ok(!page.screen.queryByRole("button", { name: "Restore" }));
+});

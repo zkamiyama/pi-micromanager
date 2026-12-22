@@ -843,6 +843,9 @@ export async function workspace(config, notify, planner, record) {
             }
           : {}),
         tasks: result.tasks.map((t) => {
+          // A scoped Roam goal cannot create work in a different project.
+          if (i.restrictProject === true)
+            check(t.project === project, "Requested project differs from the proposed destination.");
           check(
             valid(t.project) && (hosts.has(t.project) || base),
             "Unknown project. Review project names.",
@@ -1066,6 +1069,7 @@ export async function workspace(config, notify, planner, record) {
       return execute(op, input);
     },
     close,
+    recordReviewed: batches.recordReviewed,
     projectMedia: (project, path) => readProjectMedia(hosts.has(project) && roots.get(project), path),
     diagnosticProjects: () => [...hosts.keys()],
     diagnostics: diagnosticHome(() => homePlanner(""), consult),

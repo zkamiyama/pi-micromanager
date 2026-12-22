@@ -5,6 +5,7 @@ import { type IncomingMessage, request } from "node:http";
 import { join } from "node:path";
 import { checkValue, obj, type Schema } from "@earendil-works/pi-roam/v1";
 import { Command, Outcome, Snapshot } from "./wire.ts";
+import { Work, WorkReply } from "./workspace-api.ts";
 
 const Reply = obj({ outcome: Outcome });
 const MAX_COMMAND = 8192;
@@ -25,7 +26,13 @@ async function read<T>(response: IncomingMessage, schema: Schema<T>): Promise<T>
 	return result as T;
 }
 
-async function exchange<T>(home: string, schema: Schema<T>, body?: string, abort?: AbortSignal): Promise<T> {
+async function exchange<T>(
+	home: string,
+	schema: Schema<T>,
+	body?: string,
+	abort?: AbortSignal,
+	workspace = false,
+): Promise<T> {
 	const config = join(home, ".config");
 	const directory = join(config, "pi-micromanager");
 	const socketPath = join(directory, "roam.sock");
@@ -51,7 +58,11 @@ async function exchange<T>(home: string, schema: Schema<T>, body?: string, abort
 				signal,
 				...(body === undefined
 					? { method: "GET", path: "/v1/snapshot" }
-					: { method: "POST", path: "/v1/command", headers: { "content-type": "application/json" } }),
+					: {
+							method: "POST",
+							path: workspace ? "/v1/workspace" : "/v1/command",
+							headers: { "content-type": "application/json" },
+						}),
 			},
 			(response) => read(response, schema).then(resolve, reject),
 		);
@@ -78,5 +89,16 @@ export async function send(home: string, command: Command, signal?: AbortSignal)
 		return (await exchange(home, Reply, body, signal)).outcome;
 	} catch {
 		return "unknown";
+	}
+}
+
+export async function work(home: string, command: Work, signal?: AbortSignal): Promise<WorkReply> {
+	const body = JSON.stringify(command);
+	if (checkValue(Work, command) !== undefined || Buffer.byteLength(body) > 196608)
+		return { ok: false, error: "Invalid workspace request." };
+	try {
+		return await exchange(home, WorkReply, body, signal, true);
+	} catch {
+		return { ok: false, error: "Connection lost. Verify the outcome before trying again." };
 	}
 }

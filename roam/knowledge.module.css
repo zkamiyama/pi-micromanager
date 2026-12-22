@@ -1,0 +1,26 @@
+.root {
+	container-type: inline-size;
+}
+.layout {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--semantic-dimension-space-gap-large);
+}
+.layout > * {
+	min-inline-size: 0;
+}
+@container (width >= 44rem) {
+	.layout:has(> :nth-child(2)) {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+.caption {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+.text {
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+	-webkit-user-select: text;
+	user-select: text;
+}

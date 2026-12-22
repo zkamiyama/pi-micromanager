@@ -2,6 +2,7 @@
 import { lit, method, obj, Server, type Static, union } from "@earendil-works/pi-roam/v1";
 import { mmPlugin } from "./plugin.ts";
 import { Command, Outcome, Snapshot } from "./wire.ts";
+import { Work, WorkReply } from "./workspace-api.ts";
 
 const Feed = union([
 	obj({ status: lit("loading") }),
@@ -14,12 +15,12 @@ export type Feed = Static<typeof Feed>;
 export const Dashboard = mmPlugin.remote(
 	"dashboard",
 	{
-		version: 1,
+		version: 2,
 		params: {},
 		hostAddress: () => Server(),
 		admission: obj({}),
 		state: { feed: Feed },
-		methods: { send: method(Command, Outcome) },
+		methods: { send: method(Command, Outcome), work: method(Work, WorkReply) },
 	},
 	{ linger: false },
 );

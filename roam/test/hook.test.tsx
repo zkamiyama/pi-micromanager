@@ -48,6 +48,7 @@ it("withdraws disconnected data, only sends as owner and surfaces an uncertain r
 							Dashboard,
 							(_params, _principal, _admitted, self) => ({
 								feed: feed.watch(self),
+								work: async () => ({ ok: false as const, error: "offline" }),
 								send: async (args) => {
 									calls.push(args);
 									return reply.promise;

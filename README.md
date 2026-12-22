@@ -6,7 +6,7 @@ Manage Pi agents across Git repositories, follow their work in a live graph and 
 
 | Goal | Start here |
 | --- | --- |
-| Follow work from Pi Roam on desktop or phone | [Install the Micromanager app](roam/README.md) |
+| Run a workspace from Pi Roam on desktop or phone | [Install the Micromanager app](roam/README.md) |
 | Explore without installing anything | [Offline demo](docs/INSTALL.md#open-the-offline-demo) in the built ZIP |
 | Run the simulation locally | [Local Studio](docs/INSTALL.md#run-studio-locally) on Linux or WSL |
 | Use Home, project routing and live agents | [First workspace](docs/INSTALL.md#start-a-live-workspace) with a practice repository |
@@ -15,9 +15,9 @@ Manage Pi agents across Git repositories, follow their work in a live graph and 
 
 ## Pi Roam
 
-Install the [Micromanager app](roam/README.md) in a trusted Pi Roam server to monitor workflows, inspect dependencies and QC, pause or resume scheduling and review local Git decisions. Roam provides sign-in, navigation, translations and UI components. Studio keeps the execution history and approval rules.
+Install the [Micromanager app](roam/README.md) in a trusted Pi Roam server to launch goals from a chat answer, edit future steps and assign models. Use **Overview** for work across projects and **DAG** to inspect a workflow, pause scheduling or review local Git decisions. Home memory and evidence search use the same workspace as Studio. Roam provides sign-in, navigation, translations and UI components. Studio keeps the execution history and approval rules.
 
-Use `npm run studio:roam -- /absolute/path/to/workspace.json` instead of the normal launcher to opt in. For a read-only simulation, omit the configuration. Every owner of a connected Pi can access the entire dashboard. The ordinary Studio launcher keeps the bridge off. See the [integration and access boundaries](docs/adr/0041-roam-frontend.md).
+Use `npm run studio:roam -- /absolute/path/to/workspace.json` instead of the normal launcher to opt in. For a read-only simulation, omit the configuration. Every owner of a connected Pi can access the entire dashboard. The ordinary Studio launcher keeps the bridge off. See the [integration and access boundaries](docs/adr/0042-roam-workspace.md).
 
 ## Antigravity CLI workers (experimental)
 

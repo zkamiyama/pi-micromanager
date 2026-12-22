@@ -4,6 +4,7 @@ export { previewFile } from "./media.js";
 export { renderHomeMessage, renderOverview } from "./home-panels.js";
 export {
   workflowActivity,
+  confirmedLaunch,
   commandOutcome,
   messageTarget,
   activityBadge,

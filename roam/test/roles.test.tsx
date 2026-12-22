@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, it } from "node:test";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
+import { waitFor, within } from "@testing-library/dom";
+import { Roles } from "../roles.tsx";
+import type { RoleSettings, RolesApi } from "../roles-api.ts";
+import type { WorkspaceCall } from "../workspace-api.ts";
+
+const defaults: RoleSettings = {
+	revision: "v1",
+	models: [
+		{ provider: "pi", model: "first" },
+		{ provider: "pi", model: "second" },
+		{ provider: "agy", model: "default" },
+	],
+	roles: { home: null, planner: 0, implementer: 0, qc: 1, architect: 0, supervisor: null },
+	projectRoles: [],
+	overridden: false,
+};
+let page: PageStandIns;
+beforeEach(async () => {
+	page = await pageStandIns({ builtIns: ["things", "transcript", "mentions", "preferences"] }, context);
+});
+afterEach(async () => await page.close(context));
+
+async function choose(label: string, name: string) {
+	await page.user.click(await page.screen.findByRole("combobox", { name: label }));
+	await page.user.click(await page.screen.findByRole("option", { name }));
+}
+
+it("requires an exact review for six roles and confirms project reset on a phone", async () => {
+	page.behavior.setViewport(PHONE);
+	const writes: RolesApi["roles.save"][0][] = [];
+	const call = (async (op: string, input: RolesApi["roles.save"][0]) => {
+		assert.equal(input.project, "alpha");
+		if (op === "roles.list") return defaults;
+		if (op === "roles.check") return { conflict: null };
+		assert.equal(op, "roles.save");
+		writes.push(input);
+		return { ...defaults, roles: input.roles ?? defaults.roles, revision: "v2", overridden: !!input.roles };
+	}) as WorkspaceCall;
+	page.render(<Roles project="alpha" instance="studio" call={call} ja={false} />);
+	await page.user.click(await page.screen.findByRole("combobox", { name: "Planner" }));
+	assert.equal(page.screen.queryByRole("option", { name: /agy/ }), null);
+	assert.ok(document.querySelector("[data-mm-roles=ready] [data-mm-role=planner]"));
+	assert.ok(document.querySelector('[data-mm-role-option="planner-1"]'));
+	await page.user.click(await page.screen.findByRole("option", { name: "pi / second" }));
+	await page.screen.findByText(/pins all six/);
+	const save = page.screen.getByRole("button", { name: "Save roles" });
+	await page.user.click(save);
+	let dialog = within(await page.screen.findByRole("dialog"));
+	assert.ok(dialog.getByText("alpha"));
+	assert.ok(dialog.getByText("Planner"));
+	await page.user.click(dialog.getByRole("button", { name: "Cancel" }));
+	await waitFor(() => assert.equal(page.screen.queryByRole("dialog"), null));
+	assert.deepEqual(writes, []);
+	await page.user.click(save);
+	dialog = within(await page.screen.findByRole("dialog"));
+	await page.user.click(dialog.getByRole("button", { name: "Save roles" }));
+	await page.screen.findByText("Saved for future work.");
+	assert.ok(document.querySelector("[data-mm-roles-saved=saved]"));
+	assert.deepEqual(writes, [{ project: "alpha", revision: "v1", roles: { ...defaults.roles, planner: 1 } }]);
+	await page.user.click(await page.screen.findByRole("button", { name: "Reset roles" }));
+	dialog = within(await page.screen.findByRole("dialog"));
+	await page.user.click(dialog.getByRole("button", { name: "Reset roles" }));
+	await page.screen.findByText("Roles reset.");
+	assert.deepEqual(writes[1], { project: "alpha", revision: "v2", roles: null });
+});
+
+it("blocks an inherited QC conflict and preserves only this Studio's matching unsaved choices", async () => {
+	const call = (async (op: string) => {
+		if (op === "roles.list") return defaults;
+		assert.equal(op, "roles.check");
+		return { conflict: { project: "alpha", issue: "qc" } };
+	}) as WorkspaceCall;
+	const show = (project: string, instance = "studio") =>
+		page.render(<Roles instance={instance} project={project} ja={true} call={call} />);
+	show("");
+	await choose("実装", "pi / second");
+	await page.screen.findByText(/実装と QC/);
+	assert.match(page.screen.getByRole("alert").textContent ?? "", /alpha/);
+	assert.equal((page.screen.getByRole("button", { name: "担当を保存" }) as HTMLButtonElement).disabled, true);
+	show("alpha");
+	await waitFor(() => assert.match(page.screen.getByRole("combobox", { name: "実装" }).textContent ?? "", /first/));
+	show("");
+	await page.screen.findByText(/実装と QC/);
+	show("", "new");
+	await waitFor(() => assert.match(page.screen.getByRole("combobox", { name: "実装" }).textContent ?? "", /first/));
+});
+
+it("rechecks an uncertain save and never replays stale choices after the catalog changed", async () => {
+	let writes = 0;
+	const call = (async (op: string) => {
+		if (op === "roles.list")
+			return writes
+				? { ...defaults, revision: "other", models: [defaults.models[1], defaults.models[0], defaults.models[2]] }
+				: defaults;
+		if (op === "roles.check") return { conflict: null };
+		writes++;
+		throw Error("lost reply");
+	}) as WorkspaceCall;
+	page.render(<Roles project="" instance="studio" call={call} ja={false} />);
+	await choose("Home", "pi / second");
+	await page.screen.findByText(/projects that inherit/);
+	await page.user.click(page.screen.getByRole("button", { name: "Save roles" }));
+	const dialog = within(await page.screen.findByRole("dialog"));
+	assert.ok(dialog.getByText(/attached evidence/));
+	await page.user.click(dialog.getByRole("button", { name: "Save roles" }));
+	await page.screen.findByText(/Save not confirmed/);
+	await page.user.click(page.screen.getByRole("button", { name: "Reload settings" }));
+	await page.screen.findByText(/Discard the old edits/);
+	assert.equal((page.screen.getByRole("button", { name: "Save roles" }) as HTMLButtonElement).disabled, true);
+	assert.equal(writes, 1);
+});

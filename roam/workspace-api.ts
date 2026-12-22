@@ -1,0 +1,78 @@
+// The browser has no access to arbitrary Studio methods, URLs or credentials.
+import { lit, obj, oneOf, type Static, str, union } from "@earendil-works/pi-roam/v1";
+import type { DagApi } from "./dag-api.ts";
+import type { KnowledgeApi } from "./knowledge-api.ts";
+import type { RolesApi } from "./roles-api.ts";
+
+export interface GoalContext {
+	routing: string;
+	version: string;
+	autoStart: boolean;
+	home: string;
+	planner: string;
+	canCreate: boolean;
+}
+export type PlanStep = {
+	title: string;
+	requirements: string;
+	constraints: string;
+	nonGoals: string;
+	criteria: string[];
+	after: number[];
+};
+export type Task = { project: string; goal: string; create: boolean; steps: PlanStep[] };
+export type Destination = { project: string; workflowId: string; started: boolean; existing: boolean };
+export type Progress =
+	| { phase: "planning" | "starting" | "unknown" | "failed" }
+	| { phase: "answer"; message: string }
+	| { phase: "review"; ticket: string; tasks: Task[]; message: string }
+	| { phase: "complete"; results: Destination[] };
+export interface GoalInput {
+	project: string;
+	text: string;
+	requestId: string;
+	routing: string;
+	version: string;
+	autoStart: boolean;
+	memoryDigest?: string;
+	query?: string;
+	evidenceDigest?: string;
+}
+interface GoalsApi {
+	"goal.context": [{ project: string }, GoalContext];
+	"goal.submit": [GoalInput, Progress];
+	"goal.status": [{ requestId: string }, Progress];
+	"goal.start": [{ requestId: string; ticket: string; steps: PlanStep[][] }, Progress];
+}
+export type WorkspaceApi = GoalsApi & KnowledgeApi & RolesApi & DagApi;
+export type WorkspaceCall = <K extends keyof WorkspaceApi>(
+	op: K,
+	input: WorkspaceApi[K][0],
+) => Promise<WorkspaceApi[K][1]>;
+export const Work = obj({
+	instance: str({ min: 1, max: 128 }),
+	op: oneOf(
+		"goal.context",
+		"goal.submit",
+		"goal.status",
+		"goal.start",
+		"knowledge.list",
+		"knowledge.preview",
+		"knowledge.save",
+		"knowledge.forget",
+		"knowledge.search",
+		"dag.info",
+		"dag.preview",
+		"dag.apply",
+		"roles.list",
+		"roles.check",
+		"roles.save",
+	),
+	payload: str({ min: 2, max: 131072 }),
+});
+export type Work = Static<typeof Work>;
+export const WorkReply = union([
+	obj({ ok: lit(true), value: str({ max: 393216 }) }),
+	obj({ ok: lit(false), error: str({ max: 400 }) }),
+]);
+export type WorkReply = Static<typeof WorkReply>;

@@ -3,6 +3,7 @@ import { mmPlugin } from "./plugin.ts";
 
 export const messages = mmPlugin.messages({
 	en: {
+		locale: "en",
 		appTitle: "Micromanager",
 		connecting: "Connecting to Studio…",
 		ownerOnly: "Only the Pi owner can view this dashboard.",
@@ -88,6 +89,7 @@ export const messages = mmPlugin.messages({
 			]).get(value) ?? value,
 	},
 	ja: {
+		locale: "ja",
 		appTitle: "Micromanager",
 		connecting: "Studio に接続中…",
 		ownerOnly: "この画面を開けるのは Pi のオーナーだけです。",
