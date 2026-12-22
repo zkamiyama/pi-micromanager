@@ -1,0 +1,212 @@
+// Real Roam, the Studio socket, two Git projects and a live workspace. Only the model response is scripted.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { cp, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { DESKTOP, openPage, owner } from "@earendil-works/pi-roam/v1/testing";
+import { openStudio } from "../../studio/server.mjs";
+import { mmPlugin } from "../plugin.ts";
+
+const step = {
+	title: "Read invoices",
+	requirements: "Read local invoices",
+	constraints: "Local only",
+	nonGoals: "No publishing",
+	criteria: ["Read input", "Do not publish"],
+	after: [],
+};
+
+function repositories(home) {
+	const projects = {};
+	for (const id of ["alpha", "bravo"]) {
+		const dir = join(home, id);
+		execFileSync("git", ["init", "-q", "-b", "main", dir]);
+		execFileSync("git", [
+			"-C",
+			dir,
+			"-c",
+			"user.name=Demo",
+			"-c",
+			"user.email=demo@example.org",
+			"commit",
+			"--allow-empty",
+			"-qm",
+			"init",
+		]);
+		projects[id] = dir;
+	}
+	return projects;
+}
+
+test("A Roam owner selects a Planner, recalls a project note, launches once and edits the paused DAG", async (t) => {
+	assert.ok(process.env.CHROMIUM_BIN, "Set CHROMIUM_BIN to a Chromium executable");
+	const release = await mkdtemp(join(tmpdir(), "mm-roam-workspace-"));
+	const before = process.env.HOME;
+	const original = ModelRuntime.create;
+	const planner = Promise.withResolvers();
+	let page;
+	let studio;
+	t.after(async () => {
+		planner.resolve();
+		try {
+			await studio?.close();
+		} finally {
+			ModelRuntime.create = original;
+			if (before === undefined) delete process.env.HOME;
+			else process.env.HOME = before;
+			await page?.close(context);
+			await rm(release, { recursive: true, force: true });
+		}
+	});
+	const plugin = join(release, "roam");
+	await cp(fileURLToPath(new URL("../", import.meta.url)), plugin, {
+		recursive: true,
+		filter: (path) => basename(path) !== "node_modules",
+	});
+	page = await openPage({ plugins: [plugin], as: owner, viewport: DESKTOP }, context);
+	const { browser, server } = page;
+	process.env.HOME = server.home;
+	const calls = [];
+	ModelRuntime.create = async () => ({
+		getModel(provider, id) {
+			return { provider, id, input: ["text"] };
+		},
+		async completeSimple(model, request) {
+			const input = JSON.parse(request.messages[0].content);
+			calls.push({ model: model.id, input });
+			await planner.promise;
+			const answer = { message: "Ready", tasks: [{ project: input.current, goal: input.request, steps: [step] }] };
+			return {
+				role: "assistant",
+				provider: model.provider,
+				model: model.id,
+				stopReason: "stop",
+				content: [{ type: "text", text: JSON.stringify(answer) }],
+			};
+		},
+	});
+	studio = await openStudio(
+		{
+			projects: repositories(server.home),
+			state: join(server.home, "state"),
+			semanticMemory: false,
+			models: ["faux-1", "faux-2"].map((model) => ({ provider: "faux", model })),
+		},
+		0,
+		{ roam: true },
+	);
+
+	// The assertions read Studio independently. All writes must come from Roam.
+	async function read(op, input) {
+		const response = await fetch(`http://${studio.authority}/api/${op}`, {
+			method: "POST",
+			headers: { "content-type": "application/json", authorization: `Bearer ${studio.secret}` },
+			body: JSON.stringify(input),
+		});
+		const body = await response.json();
+		assert.equal(response.status, 200, `${op} failed: ${body.error}`);
+		return body;
+	}
+	async function observe(label, action) {
+		let timer;
+		try {
+			const timeout = new Promise((_, reject) => {
+				timer = setTimeout(() => reject(Error(`Timed out: ${label}`)), 20000);
+			});
+			return await Promise.race([action(), timeout]);
+		} catch (error) {
+			t.diagnostic(`Waiting for ${label}. Planner calls: ${calls.length}`);
+			t.diagnostic(await browser.evaluate("document.body.innerText.slice(-1500)").catch(() => "Page unavailable"));
+			t.diagnostic(JSON.stringify([browser.errors, server.errors, server.pageErrors]).slice(0, 1400));
+			throw error;
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+	const click = (selector) => observe(selector, () => browser.click(selector));
+	const type = (selector, text) => observe(selector, () => browser.type(selector, text));
+	const wait = (expression) => observe(expression, () => browser.wait(expression));
+	const has = (selector) => wait(`document.querySelector(${JSON.stringify(selector)})`);
+	const project = "alpha";
+	await page.open(`/?app=${mmPlugin.app("app")}`);
+	await click("[data-mm-view=models]");
+	await click("[data-mm-role=planner]");
+	await click('[data-mm-role-option="planner-1"]');
+	await click("[data-mm-roles-save]");
+	await click("[data-things-confirm-go]");
+	await has("[data-mm-roles-saved=saved]");
+	assert.equal((await read("pi.models", { project })).roles.planner, 1);
+	assert.equal((await read("pi.models", { project: "bravo" })).roles.planner, 0);
+
+	const note = "Keep invoice reports local";
+	await click("[data-mm-view=memory]");
+	await type("[data-mm-memory=text]", note);
+	await click("[data-mm-memory=pin]");
+	await click("[data-mm-memory=save]");
+	await has("[data-mm-memory=edit]");
+	assert.equal((await read("memory.list", { project })).items[0].pinned, true);
+	assert.deepEqual((await read("memory.list", { project: "bravo" })).items, []);
+	// An empty workspace must search both mounted repositories without inventing a match.
+	await type("[data-mm-evidence=query]", "bravo");
+	await click("[data-mm-evidence=search]");
+	await wait("/No matching evidence|一致する記録はありません/.test(document.body.innerText)");
+	assert.equal(calls.length, 0);
+
+	await click("[data-mm-view=goal]");
+	const request = "Read local invoices";
+	await type("[data-mm-goal=text]", request);
+	await wait(`document.body.innerText.includes(${JSON.stringify(note)})`);
+	await click("[data-mm-goal=send]");
+	await has("[data-mm-notice=planning]");
+	// The app must keep following this exact request when the goal form is no longer mounted.
+	await click("[data-mm-view=overview]");
+	await wait('!document.querySelector("[data-mm-goal=text]")');
+	await has("[data-mm-notice=planning]");
+	planner.resolve();
+	await has("[data-mm-open]");
+	const workflowId = await browser.evaluate('document.querySelector("[data-mm-open]").getAttribute("data-mm-open")');
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].input.current, project);
+	assert.equal(calls[0].input.request, request);
+	assert.equal(calls[0].input.projectMemory[0].text, note);
+	assert.equal(calls[0].model, "faux-2");
+
+	await click("[data-mm-open]");
+	await has('[data-mm-step="step-1"]');
+	await click("[data-mm-action=pause]");
+	await click("[data-things-confirm-go]");
+	await has("[data-mm-action=resume]");
+	await click("[data-mm-action=edit]");
+	await click("[data-mm-dag=add]");
+	for (const [name, value] of Object.entries({
+		title: "Verify totals",
+		requirements: "Read the output",
+		constraints: "Offline",
+		nonGoals: "No release",
+		criteria: "Check the sum\nTest rounding",
+		reason: "Cover invoice totals",
+	}))
+		await type(`[data-mm-dag="${name}"]`, value);
+	await click("[data-mm-dag=preview]");
+	await click("[data-mm-dag=apply]");
+	await has("[data-mm-dag=saved]");
+	await click("[data-mm-dag=close]");
+	await has('[data-mm-step="step-2"]');
+	const info = await read("dag.info", { project, workflowId });
+	assert.equal(info.enabled, false);
+	assert.deepEqual(
+		info.tasks.map((task) => task.title),
+		[step.title, "Verify totals"],
+	);
+	assert.equal(info.changes.length, 1);
+	assert.equal(calls.length, 1);
+	await browser.leave();
+	assert.deepEqual(browser.errors, []);
+	assert.deepEqual(server.errors, []);
+	assert.deepEqual(server.pageErrors, []);
+});

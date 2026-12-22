@@ -1,0 +1,23 @@
+.editor {
+	min-inline-size: 0;
+	overflow-wrap: anywhere;
+}
+.editor details > summary {
+	cursor: pointer;
+	padding-block: var(--semantic-dimension-space-padding-small);
+}
+.editor fieldset {
+	border: none;
+	min-inline-size: 0;
+	padding: 0;
+	margin: 0;
+}
+.caption {
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-secondary);
+}
+.spec {
+	white-space: pre-wrap;
+	user-select: text;
+	-webkit-user-select: text;
+}

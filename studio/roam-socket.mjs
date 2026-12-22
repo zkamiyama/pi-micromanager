@@ -23,16 +23,18 @@ async function serve(req, res, dashboard, owner) {
   if (!dashboard) return send(res, 503);
   if (req.method === "GET" && req.url === "/v1/snapshot")
     return send(res, 200, await dashboard.snapshot());
-  if (req.method !== "POST" || req.url !== "/v1/command")
+  const work = req.url === "/v1/workspace" && dashboard.owner;
+  const limit = work ? 196608 : 8192;
+  if (req.method !== "POST" || (!work && req.url !== "/v1/command"))
     return send(res, 404);
   if (req.headers["content-type"]?.split(";")[0].trim() !== "application/json")
     return send(res, 415);
-  if (Number(req.headers["content-length"]) > 8192) return send(res, 413);
+  if (Number(req.headers["content-length"]) > limit) return send(res, 413);
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 8192) return send(res, 413);
+    if (size > limit) return send(res, 413);
     chunks.push(chunk);
   }
   let command;
@@ -42,6 +44,7 @@ async function serve(req, res, dashboard, owner) {
     return send(res, 400);
   }
   owner.assertHeld();
+  if (work) return send(res, 200, await work.request(command));
   return send(res, 200, { outcome: await dashboard.command(command) });
 }
 
@@ -67,10 +70,12 @@ export async function reserveRoam() {
   });
   server.setTimeout(10000);
   async function close() {
+    const ownerOps = dashboard?.owner;
     dashboard = undefined;
     if (server.listening) await new Promise((done) => server.close(done));
     // A disconnect does not cancel a command already admitted to the host.
     await Promise.allSettled(pending);
+    await ownerOps?.drain();
     await owner.release();
   }
   try {

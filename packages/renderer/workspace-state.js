@@ -136,3 +136,21 @@ export function roleConflict({ models, policies }, selection) {
   }
   return null;
 }
+
+// The host assigns one workflow per submitted position, including already
+// configured entries on retry. Do not retire a review on partial results.
+// A replay carries only launch facts, so only fresh results can be checked
+// against the submitted project list.
+export function confirmedLaunch(launch, batch, tasks) {
+  const rows = launch?.results;
+  const text = v => typeof v === "string" && !!v.trim();
+  if (!Array.isArray(rows) || !rows.length || rows.length > 6 ||
+      (tasks && rows.length !== tasks.length)) return false;
+  return rows.every((row, index) => {
+    if (!text(row?.project) || (tasks && row.project !== tasks[index]?.project) ||
+        row.workflowId !== "wk-" + batch + "-" + index) return false;
+    if (row.started === true) return !row.existing && !row.error;
+    if (row.started !== false) return false;
+    return row.existing ? row.existing === true && text(row.status) : text(row.error);
+  });
+}

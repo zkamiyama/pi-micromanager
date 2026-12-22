@@ -1,6 +1,6 @@
 {
 	"name": "pi-micromanager-roam",
-	"version": "1.1.0",
+	"version": "1.2.0",
 	"type": "module",
 	"exports": {
 		"./contract": "./contract.ts"
@@ -25,7 +25,7 @@
 		"check": "tsc -p . && biome check --error-on-warnings . && pi-roam plugin check .",
 		"test": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/*.test.ts\"",
 		"test:page": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/page --test --test-timeout=120000 --test-force-exit \"test/*.test.tsx\"",
-		"test:browser": "node --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 test/studio.browser.mjs"
+		"test:browser": "node --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 --test-concurrency=1 test/studio.browser.mjs test/workspace.browser.mjs"
 	},
 	"private": true
 }

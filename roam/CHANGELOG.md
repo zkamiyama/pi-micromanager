@@ -1,3 +1,11 @@
+## [1.2.0]
+
+### Added
+
+- Start a goal from a Coding answer or the Micromanager app. Follow planning across apps and open launched workflows from the notification.
+- Review plans before launch, edit future DAG steps and assign models by project or workspace.
+- Manage Home memory and search evidence across projects. Share only the reviewed excerpt on one request.
+
 ## [1.1.0]
 
 ### Added

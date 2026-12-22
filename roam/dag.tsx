@@ -1,0 +1,555 @@
+// Edit future steps in one transaction. Both the diff and the applied action
+// come from Studio. A changing graph can never inherit an old confirmation.
+import { Button, Card, Field, Heading, Input, Notice, Stack, TextArea } from "@earendil-works/elanor-react";
+import { CheckRow, ConfirmSheet, plugin, RowList, usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { useEffect, useRef, useState } from "react";
+import styles from "./dag.module.css";
+import type { DagInfo, DagReceipt, DagScope, Review, Revision } from "./dag-api.ts";
+import { mmPlugin } from "./plugin.ts";
+import type { Flow } from "./wire.ts";
+import type { WorkspaceCall } from "./workspace-api.ts";
+
+interface Props {
+	instance: string;
+	flow: Flow;
+	call: WorkspaceCall;
+	ja: boolean;
+	onClose: () => void;
+}
+type Addition = {
+	requirements: string;
+	constraints: string;
+	nonGoals: string;
+	criteria: string;
+};
+type Draft = {
+	id: string;
+	after: string[];
+	title: string;
+	locked: boolean;
+	addition?: Addition;
+	removed?: boolean;
+};
+// Retain unsent edits in the current Pi tab, scoped to one graph version.
+// The preview, its authority to apply, and Studio responses never enter storage.
+const drafts = plugin(mmPlugin.name).pageSlot<{ steps: Draft[]; reason: string } | undefined>("dag-edits", {
+	initial: undefined,
+});
+type Stage =
+	| { phase: "loading" | "failed" }
+	| { phase: "editing"; info: DagInfo }
+	| { phase: "review"; info: DagInfo; preview: Review }
+	| { phase: "saved"; receipt: DagReceipt }
+	| { phase: "uncertain" };
+
+function patch(info: DagInfo, steps: Draft[], reason: string) {
+	const change: Revision = { reason, add: [], remove: [], rewire: [] };
+	for (const { id, title, after, removed, addition } of steps) {
+		if (removed) {
+			if (!addition) change.remove.push(id);
+		} else if (addition) {
+			const criteria = addition.criteria
+				.split("\n")
+				.map((line) => line.trim())
+				.filter(Boolean);
+			change.add.push({ id, title, after, ...addition, criteria });
+		} else if (info.tasks.find((t) => t.id === id)?.after.join(",") !== after.join(",")) {
+			change.rewire.push({ id, after });
+		}
+	}
+	return change;
+}
+
+function issue(steps: Draft[], change: Revision, ja: boolean) {
+	const active = steps.filter((t) => !t.removed);
+	if (!active.length) return ja ? "工程を最低1件は残してください。" : "Keep at least one step.";
+	const ids = new Set(active.map((t) => t.id));
+	const dangling = active.find((t) => t.after.some((id) => !ids.has(id)));
+	if (dangling)
+		return ja
+			? `${dangling.id} から削除予定の工程への依存を変更してください。`
+			: `Update prerequisites for ${dangling.id} before removing a step it depends on.`;
+	// The host validates the same edges again against the actual workflow.
+	while (ids.size) {
+		const ready = active.filter((t) => ids.has(t.id) && !t.after.some((id) => ids.has(id)));
+		if (!ready.length) return ja ? "依存関係が循環しています。" : "Remove the circular dependency.";
+		for (const t of ready) ids.delete(t.id);
+	}
+	for (const t of change.add) {
+		if (![t.title, t.requirements, t.constraints, t.nonGoals].every((s) => s.trim()))
+			return ja ? `${t.id} の各欄を入力してください。` : `Complete the fields for ${t.id}.`;
+		if (
+			t.criteria.length < 2 ||
+			t.criteria.length > 6 ||
+			new Set(t.criteria.map((s) => s.toLowerCase())).size !== t.criteria.length ||
+			t.criteria.some((s) => s.length > 350)
+		)
+			return ja
+				? `${t.id} の合格条件を重複なしで2〜6行、各350文字以内で入力してください。`
+				: `Enter 2–6 distinct checks for ${t.id}, up to 350 characters each.`;
+	}
+	if (!change.add.length && !change.remove.length && !change.rewire.length)
+		return ja
+			? "工程を追加・削除するか依存関係を変更してください。"
+			: "Add or remove a step, or change prerequisites.";
+	if (change.add.length + change.rewire.length + change.remove.length > 32)
+		return ja ? "1回に変更できる工程は32件までです。" : "Change up to 32 steps at a time.";
+	if (!change.reason.trim()) return ja ? "変更理由を入力してください。" : "Explain the change.";
+	return "";
+}
+
+function NewFields({
+	task,
+	edit,
+	ja,
+}: {
+	task: Draft & { addition: Addition };
+	edit: (task: Draft) => void;
+	ja: boolean;
+}) {
+	const labels = [
+		["requirements", ja ? "要件" : "Requirements", 750],
+		["constraints", ja ? "制約" : "Constraints", 350],
+		["nonGoals", ja ? "対象外" : "Out of scope", 350],
+		["criteria", ja ? "合格条件（1行に1件、2〜6件）" : "Acceptance checks (2–6, one per line)", 2105],
+	] as const;
+	return (
+		<>
+			<Field.Root>
+				<Field.Label>{ja ? "工程名" : "Step title"}</Field.Label>
+				<Input
+					data-mm-dag="title"
+					value={task.title}
+					maxLength={150}
+					onValueChange={(title: string) => edit({ ...task, title })}
+				/>
+			</Field.Root>
+			{labels.map(([name, label, max]) => (
+				<Field.Root key={name}>
+					<Field.Label>{label}</Field.Label>
+					<TextArea
+						data-mm-dag={name}
+						value={task.addition[name]}
+						rows={name === "criteria" ? 3 : 2}
+						maxLength={max}
+						onValueChange={(value: string) => edit({ ...task, addition: { ...task.addition, [name]: value } })}
+					/>
+				</Field.Root>
+			))}
+		</>
+	);
+}
+
+// Mount only the expanded list. A 32-step plan must not create 992
+// hidden checkboxes while the owner is typing a requirement on a phone.
+function Prerequisites({
+	task,
+	steps,
+	edit,
+	ja,
+	disabled,
+}: {
+	task: Draft;
+	steps: Draft[];
+	edit: (t: Draft) => void;
+	ja: boolean;
+	disabled: boolean;
+}) {
+	const [open, setOpen] = useState(false);
+	const label = ja ? "依存先" : "Prerequisites";
+	const summary = `${label} · ${task.after.join(", ") || (ja ? "なし" : "None")}`;
+	if (task.locked || steps.length === 1) return <span>{summary}</span>;
+	const removing = ja ? "削除予定" : "Marked for removal";
+	return (
+		<details onToggle={(event) => setOpen(event.currentTarget.open)}>
+			<summary>{summary}</summary>
+			{open && (
+				<RowList>
+					{steps
+						.filter((t) => t.id !== task.id)
+						.map((parent) => {
+							const checked = task.after.includes(parent.id);
+							return (
+								<CheckRow
+									key={parent.id}
+									label={`${parent.id} · ${parent.title}`}
+									description={parent.removed ? removing : undefined}
+									disabled={disabled || (!checked && !!parent.removed)}
+									checked={checked}
+									onChange={(on) =>
+										edit({
+											...task,
+											after: on ? [...task.after, parent.id] : task.after.filter((p) => p !== parent.id),
+										})
+									}
+								/>
+							);
+						})}
+				</RowList>
+			)}
+		</details>
+	);
+}
+
+function Changes({ review, ja }: { review: Review; ja: boolean }) {
+	const ids = new Set([...review.before, ...review.after].map((t) => t.id));
+	const none = ja ? "なし" : "None";
+	return (
+		<>
+			<Heading level={3} size={4}>
+				{ja ? "変更を確認" : "Review changes"} · {review.revision}
+			</Heading>
+			<div className={styles.spec}>{review.reason}</div>
+			{[...ids].map((id) => {
+				const before = review.before.find((t) => t.id === id);
+				const after = review.after.find((t) => t.id === id);
+				const step = after ?? before;
+				if (!step) return null;
+				return (
+					<Card key={id}>
+						<Stack gap="small" align="stretch">
+							<strong>
+								{!before
+									? ja
+										? "追加"
+										: "Add"
+									: !after
+										? ja
+											? "削除"
+											: "Remove"
+										: ja
+											? "依存関係を変更"
+											: "Rewire"}{" "}
+								· {id} · {step.title}
+							</strong>
+							{before && (
+								<div>
+									{ja ? "変更前の依存先" : "Previous prerequisites"} · {before.after.join(", ") || none}
+								</div>
+							)}
+							{after && (
+								<div>
+									{ja ? "変更後の依存先" : "New prerequisites"} · {after.after.join(", ") || none}
+								</div>
+							)}
+							<div className={styles.spec}>{step.description}</div>
+							<ul>
+								{step.criteria.map((s, i) => (
+									<li key={`${i}-${s}`}>{s}</li>
+								))}
+							</ul>
+						</Stack>
+					</Card>
+				);
+			})}
+			<Notice.Root semantic="warning">
+				<Notice.Icon />
+				<Notice.Title>
+					{review.enabled
+						? ja
+							? "適用すると自動実行が継続し、料金が発生する場合があります。"
+							: "Scheduling continues after this edit. New work may incur charges."
+						: ja
+							? "適用後も一時停止したままです。"
+							: "Scheduling stays paused after this edit."}
+				</Notice.Title>
+			</Notice.Root>
+		</>
+	);
+}
+
+export function DagEditor(props: Props) {
+	return <Session key={JSON.stringify([props.instance, props.flow.project, props.flow.id])} {...props} />;
+}
+
+function Session({ instance, flow, call, ja, onClose }: Props) {
+	const [scope] = useState<DagScope>(() => ({
+		project: flow.project,
+		workflowId: flow.id,
+		revision: flow.revision,
+		generation: flow.generation ?? -1,
+	}));
+	const [stage, setStage] = useState<Stage>({ phase: "loading" });
+	const [draft, save] = usePageSlot(drafts, JSON.stringify([instance, scope]));
+	const active = stage.phase === "editing" || stage.phase === "review";
+	const info = active ? stage.info : undefined;
+	const steps: Draft[] = draft?.steps ?? info?.tasks ?? [];
+	const reason = draft?.reason ?? "";
+	const clear = () => {
+		save(undefined);
+		onClose();
+	};
+	const [warning, setWarning] = useState("");
+	const [discard, setDiscard] = useState(false);
+	const [busy, setBusy] = useState(false);
+	const sending = useRef(false);
+	const data = useRef(call);
+	const top = useRef<HTMLDivElement>(null);
+	const stale =
+		scope.generation !== flow.generation ||
+		scope.revision !== flow.revision ||
+		!!(info && draft && info.tasks.some((row) => row.locked !== draft.steps.find((t) => t.id === row.id)?.locked));
+
+	// A feed update may replace the caller. Never reset the owner's draft on refresh.
+	useEffect(() => {
+		data.current = call;
+	}, [call]);
+	useEffect(() => {
+		let live = true;
+		data.current("dag.info", scope).then(
+			(info) => {
+				if (!live) return;
+				setStage({ phase: "editing", info });
+			},
+			() => {
+				if (live) setStage({ phase: "failed" });
+			},
+		);
+		return () => {
+			live = false;
+		};
+	}, [scope]);
+	useEffect(() => {
+		if (stage.phase === "review" || stage.phase === "saved" || stage.phase === "uncertain") top.current?.focus();
+	}, [stage.phase]);
+
+	const change = info ? patch(info, steps, reason) : undefined;
+	const dirty = !!(
+		draft &&
+		(!change || reason || steps.some((t) => t.addition) || change.remove.length || change.rewire.length)
+	);
+	const invalid =
+		change && info && change.add.length > info.remaining
+			? ja
+				? "追加できる工程数を超えています。"
+				: "Too many new steps for the available worktrees."
+			: change
+				? issue(steps, change, ja)
+				: "";
+	const edit = (task: Draft) => {
+		setWarning("");
+		save({ steps: steps.map((t) => (task.id === t.id ? task : t)), reason });
+	};
+	const add = () => {
+		if (!info) return;
+		const taken = new Set([...info.retired, ...steps.map((t) => t.id)]);
+		let index = 1;
+		while (taken.has(`step-${index}`)) index++;
+		save({
+			reason,
+			steps: [
+				...steps,
+				{
+					id: `step-${index}`,
+					title: "",
+					after: [],
+					locked: false,
+					addition: { requirements: "", constraints: "", nonGoals: "", criteria: "" },
+				},
+			],
+		});
+		setWarning("");
+	};
+	const submit = async () => {
+		if (!active || !change || stale || invalid || sending.current || discard) return;
+		sending.current = true;
+		setBusy(true);
+		setWarning("");
+		try {
+			if (stage.phase === "editing") {
+				const preview = await call("dag.preview", { ...scope, change });
+				setStage({ phase: "review", info: stage.info, preview });
+			} else {
+				save(undefined);
+				const receipt = await call("dag.apply", { ...scope, ticket: stage.preview.ticket });
+				setStage(
+					receipt.revision === stage.preview.revision ? { phase: "saved", receipt } : { phase: "uncertain" },
+				);
+			}
+		} catch {
+			if (stage.phase === "review") setStage({ phase: "uncertain" });
+			else
+				setWarning(
+					ja
+						? "変更を確認できません。工程の状態と依存関係、機密情報の有無を確認してください。"
+						: "Preview unavailable. Check step availability, dependencies and sensitive text.",
+				);
+		} finally {
+			sending.current = false;
+			setBusy(false);
+		}
+	};
+	return (
+		<div
+			ref={top}
+			tabIndex={-1}
+			className={styles.editor}
+			data-mm-dag={stage.phase === "editing" ? "ready" : stage.phase}
+		>
+			<Stack align="stretch" gap="medium">
+				<Heading level={2} size={3}>
+					{ja ? "DAG を編集" : "Edit DAG"} · {flow.title}
+				</Heading>
+				<span className={styles.caption}>
+					{scope.project} / {scope.workflowId} · {ja ? "変更前の版" : "Original revision"} {scope.revision}
+				</span>
+				{stage.phase === "loading" && <output>{ja ? "工程を確認中…" : "Checking steps…"}</output>}
+				{stage.phase === "failed" && (
+					<div role="alert">
+						{ja
+							? "編集できません。最新の DAG から開き直してください。"
+							: "Editing unavailable. Reopen from the current DAG."}
+					</div>
+				)}
+				{active && stale && !busy && (
+					<div role="alert">
+						{ja
+							? "DAG または実行状態が変わりました。最新の DAG から開き直してください。"
+							: "The DAG or its schedule changed. Reopen the current DAG."}
+					</div>
+				)}
+				{info?.barrier && (
+					<div role="alert">
+						{ja
+							? "介入対応中または最終統合中は編集できません。"
+							: "Resolve any outstanding intervention first. Final integration also prevents edits."}
+					</div>
+				)}
+				{stage.phase === "editing" && !stage.info.barrier && (
+					<fieldset disabled={busy || stale}>
+						<Stack align="stretch" gap="medium">
+							<div>
+								{ja
+									? "未着手の工程を変更できます。置き換えるには、元の工程を削除し、新しい工程を追加して依存関係をつなぎ直します。"
+									: "Edit future steps. To replace a step, remove it, add its replacement and reconnect the dependent steps."}
+							</div>
+							{steps.map((task) => (
+								<Card key={task.id} data-mm-dag-id={task.id}>
+									<Stack align="stretch" gap="small">
+										<Stack direction="row" wrap="wrap" align="center" gap="auto">
+											<strong>
+												{task.id} · {task.title || (ja ? "新しい工程" : "New step")}
+											</strong>
+											{task.locked ? (
+												<span className={styles.caption}>{ja ? "編集不可" : "Locked"}</span>
+											) : (
+												<Button
+													hierarchy="secondary"
+													disabled={busy || stale}
+													onClick={() => edit({ ...task, removed: !task.removed })}
+												>
+													{task.removed ? (ja ? "元に戻す" : "Restore") : ja ? "削除" : "Remove"}
+												</Button>
+											)}
+										</Stack>
+										{task.removed ? (
+											<span>{ja ? "削除予定" : "Marked for removal"}</span>
+										) : (
+											<>
+												{task.addition && (
+													<NewFields task={{ ...task, addition: task.addition }} edit={edit} ja={ja} />
+												)}
+												<Prerequisites
+													task={task}
+													steps={steps}
+													edit={edit}
+													ja={ja}
+													disabled={busy || stale}
+												/>
+											</>
+										)}
+									</Stack>
+								</Card>
+							))}
+							<Button
+								hierarchy="secondary"
+								data-mm-dag="add"
+								disabled={
+									busy || stale || steps.filter((t) => t.addition && !t.removed).length >= stage.info.remaining
+								}
+								onClick={add}
+							>
+								{ja ? "工程を追加" : "Add step"}
+							</Button>
+							<Field.Root>
+								<Field.Label>{ja ? "変更理由" : "Reason for change"}</Field.Label>
+								<TextArea
+									data-mm-dag="reason"
+									rows={2}
+									maxLength={750}
+									value={reason}
+									onValueChange={(s: string) => {
+										save({ steps, reason: s });
+										setWarning("");
+									}}
+								/>
+							</Field.Root>
+							{invalid && <output className={styles.caption}>{invalid}</output>}
+							{warning && <div role="alert">{warning}</div>}
+							<Button
+								data-mm-dag="preview"
+								pending={busy}
+								disabled={busy || !!invalid || stale}
+								onClick={submit}
+							>
+								{ja ? "変更内容を確認" : "Preview changes"}
+							</Button>
+						</Stack>
+					</fieldset>
+				)}
+				{stage.phase === "review" && !stale && (
+					<>
+						<Changes review={stage.preview} ja={ja} />
+						<Button data-mm-dag="apply" pending={busy} disabled={busy} onClick={submit}>
+							{ja ? "変更を適用" : "Apply changes"}
+						</Button>
+						<Button
+							hierarchy="secondary"
+							disabled={busy}
+							onClick={() => setStage({ phase: "editing", info: stage.info })}
+						>
+							{ja ? "編集に戻る" : "Back to edit"}
+						</Button>
+					</>
+				)}
+				{stage.phase === "saved" && (
+					<output>
+						{ja ? `版 ${stage.receipt.revision} を保存しました。` : `Saved revision ${stage.receipt.revision}. `}
+						{stage.receipt.enabled
+							? ja
+								? "自動実行中です。"
+								: "Scheduling is on."
+							: ja
+								? "自動実行は停止中です。"
+								: "Scheduling is paused."}
+					</output>
+				)}
+				{stage.phase === "uncertain" && (
+					<div role="alert">
+						{ja
+							? "保存を確認できません。再編集する前に最新の DAG を確認してください。"
+							: "Save not confirmed. Check the current DAG before making another edit."}
+					</div>
+				)}
+				<Button
+					hierarchy="secondary"
+					data-mm-dag="close"
+					disabled={busy}
+					onClick={() => (dirty ? setDiscard(true) : clear())}
+				>
+					{ja ? "DAG に戻る" : "Back to DAG"}
+				</Button>
+				{discard && (
+					<ConfirmSheet
+						title={ja ? "未保存の変更を破棄しますか？" : "Discard unsaved edits?"}
+						text={`${scope.project} / ${scope.workflowId}`}
+						act={ja ? "破棄" : "Discard"}
+						danger
+						onClose={() => setDiscard(false)}
+						onConfirm={async () => clear()}
+					/>
+				)}
+			</Stack>
+		</div>
+	);
+}

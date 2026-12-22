@@ -1,0 +1,122 @@
+// Home owns the durable claim, selected providers, memory, planner and launch.
+// This small cache only keeps in-flight state and recent review sheets. It is
+// never the authority for deciding whether an interrupted submission can run.
+import { randomUUID } from "node:crypto";
+import { digest } from "../dist/automation/quality.js";
+import { confirmedLaunch } from "../packages/renderer/workspace-state.js";
+
+const uuid = x => typeof x === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
+const hash = x => typeof x === "string" && /^[a-f0-9]{64}$/.test(x);
+const project = x => typeof x === "string" && (x === "" || /^[a-z][a-z0-9-]{0,38}$/.test(x));
+const text = (x, length) => typeof x === "string" && x.trim() && x.length <= length && !x.includes("\0");
+const only = (value, ...keys) => value && typeof value === "object" && !Array.isArray(value) &&
+  Object.keys(value).every(k => keys.includes(k));
+const check = (ok) => { if (!ok) throw Error("Invalid or stale goal"); };
+const label = m => m.label || [m.provider, m.model].join("/");
+const unknown = { phase: "unknown" };
+
+export function launchProgress(id, response, tasks) {
+  if (response?.batch !== "b" + id || !confirmedLaunch(response.launch, response.batch, tasks)) return unknown;
+  const results = response.launch.results.map(({ project, workflowId, started, existing }) =>
+    ({ project, workflowId, started, existing: !!existing }));
+  return { phase: "complete", results };
+}
+
+export function goalOperations(engine, notify) {
+  const jobs = new Map();
+  const pending = new Set();
+  const overview = () => engine.execute("overview", { activity: {} });
+  const prefs = () => engine.execute("launch.preferences", {});
+  function profile(data, id) {
+    check(project(id) && (!id || data.projects.some(p => p.id === id)));
+    return id ? data.profiles[id] : data.defaultProfile;
+  }
+  function begin(job, phase, operation) {
+    job.progress = { phase };
+    const work = Promise.resolve().then(operation).then(
+      result => { job.progress = result; },
+      () => { job.progress = { phase: "failed" }; },
+    ).finally(() => {
+      pending.delete(work);
+      job.finished = Date.now();
+      notify();
+    });
+    pending.add(work);
+    return job.progress;
+  }
+  async function plan(job, input) {
+    const { project: current, requestId, text, routing, autoStart, version, query, evidenceDigest, memoryDigest } = input;
+    const data = await overview();
+    const policy = await prefs();
+    check(profile(data, current).routing === routing && version === policy.version && (!autoStart || policy.autoStart));
+    const result = await engine.execute("plan", {
+      requestId, text, current, routing, autoStart, preferenceVersion: version,
+      follow: false, restrictProject: !!current,
+      ...(query && { query, evidenceDigest }), ...(current && { memoryDigest }),
+    });
+    if (result.replayed) return result.launch ? launchProgress(requestId, result) : unknown;
+    if (result.launch) return launchProgress(requestId, result, result.tasks);
+    if (!result.tasks.length) return { phase: "answer", message: result.message };
+    check(!autoStart);
+    const ticket = randomUUID();
+    job.review = {
+      origin: result.origin, current, routing,
+      tasks: result.tasks.map(t => ({ ...t, reviewedProfile: (data.profiles[t.project] ?? data.defaultProfile).version })),
+    };
+    return { phase: "review", ticket, tasks: result.tasks, message: result.message };
+  }
+  async function start(job, { requestId, steps }) {
+    const { current, routing, tasks, origin } = job.review;
+    check(profile(await overview(), current).routing === routing);
+    const batch = "b" + requestId;
+    const launch = await engine.execute("launch", {
+      batch, origin, tasks: tasks.map((task, i) => ({ ...task, steps: steps[i] })), follow: false,
+    });
+    job.review = undefined;
+    return launchProgress(requestId, { batch, launch }, tasks);
+  }
+  async function invoke(op, i) {
+    for (const [id, job] of jobs)
+      if (job.finished && Date.now() - job.finished > 30 * 60 * 1000) jobs.delete(id);
+    if (op === "goal.context") {
+      check(only(i, "project"));
+      const data = await overview();
+      const p = profile(data, i.project);
+      const { autoStart, version } = await prefs();
+      return { autoStart, version, routing: p.routing, home: label(p.home),
+        planner: data.homePlanner || label(p.models.planner), canCreate: data.canCreate };
+    }
+    const { requestId } = i;
+    check(uuid(requestId));
+    const job = jobs.get(requestId);
+    if (op === "goal.status") {
+      check(only(i, "requestId"));
+      if (job) return job.progress;
+      const receipt = await engine.execute("plan.receipt", { requestId }).catch(() => undefined);
+      return receipt?.replayed && receipt.requestId === requestId ? launchProgress(requestId, receipt) : unknown;
+    }
+    if (op === "goal.start") {
+      check(only(i, "requestId", "ticket", "steps") && job?.progress.phase === "review" &&
+        i.ticket === job.progress.ticket && Array.isArray(i.steps) && i.steps.length === job.review.tasks.length &&
+        i.steps.every(list => Array.isArray(list) && list.length > 0 && list.length <= 8 &&
+          list.every(step => only(step, "title", "requirements", "constraints", "nonGoals", "criteria", "after"))));
+      job.finished = undefined;
+      return begin(job, "starting", () => start(job, i));
+    }
+    check(op === "goal.submit" && only(i, "requestId", "project", "text", "routing", "version", "autoStart",
+      "query", "evidenceDigest", "memoryDigest") && project(i.project) && text(i.text, 3000) &&
+      hash(i.routing) && uuid(i.version) && typeof i.autoStart === "boolean" &&
+      (i.project ? hash(i.memoryDigest) : i.memoryDigest === undefined) &&
+      (i.query === undefined ? i.evidenceDigest === undefined : text(i.query, 120) && hash(i.evidenceDigest)));
+    const signature = digest(JSON.stringify(i));
+    if (job) {
+      check(job.signature === signature);
+      return job.progress;
+    }
+    check(pending.size < 6 && jobs.size < 128);
+    const next = { signature };
+    jobs.set(requestId, next);
+    return begin(next, "planning", () => plan(next, i));
+  }
+  return { invoke, drain: () => Promise.allSettled(pending) };
+}

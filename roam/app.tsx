@@ -22,13 +22,20 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef, useState } from "react";
 import styles from "./app.module.css";
+import { DagEditor } from "./dag.tsx";
 import { Dependencies } from "./dependencies.tsx";
+import { Goal } from "./goal.tsx";
+import { Knowledge } from "./knowledge.tsx";
+import type { Evidence } from "./knowledge-api.ts";
+import { destination, selection, view } from "./launch.tsx";
 import { messages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
+import { Roles } from "./roles.tsx";
 import type { Approval, Command, DashboardProps, Flow, Outcome, Snapshot, Step } from "./wire.ts";
+import type { WorkspaceCall } from "./workspace-api.ts";
 
 // The selection and acknowledgement survive reconnection. No task or decision data is persisted.
-const selection = plugin(mmPlugin.name).pageSlot<string>("selection", { initial: "" });
+
 const receipt = plugin(mmPlugin.name).pageSlot<Outcome | undefined>("receipt", { initial: undefined });
 const keyOf = (flow: Flow) => JSON.stringify([flow.project, flow.id]);
 
@@ -87,7 +94,7 @@ function Warning({ text }: { text: string }) {
 }
 
 /** Never mount cached owner data when admission is lost. */
-export function Dashboard({ status, snapshot, pending, send }: DashboardProps) {
+export function Dashboard({ status, snapshot, pending, send, call }: DashboardProps) {
 	const { t } = useMessages(messages);
 	const unavailable = status === "denied" || status === "loading" || snapshot === null;
 	return (
@@ -106,7 +113,17 @@ export function Dashboard({ status, snapshot, pending, send }: DashboardProps) {
 						</Chip.Root>
 					)}
 				</Stack>
-				{unavailable || !snapshot.flows.length ? (
+				{!unavailable && status === "ready" && call && snapshot.mode === "workspace" && snapshot.projects ? (
+					<Desk
+						key={snapshot.instance}
+						snapshot={snapshot}
+						projects={snapshot.projects}
+						call={call}
+						pending={pending}
+						send={send}
+						connected
+					/>
+				) : unavailable || !snapshot.flows.length ? (
 					<EmptyState.Root role="status">
 						<EmptyState.Body>
 							<EmptyState.Copy>
@@ -146,7 +163,7 @@ export function Dashboard({ status, snapshot, pending, send }: DashboardProps) {
 	);
 }
 
-type Actions = Pick<DashboardProps, "pending" | "send"> & { connected: boolean };
+type Actions = Pick<DashboardProps, "pending" | "send" | "call"> & { connected: boolean };
 
 function Workspace({ snapshot, ...actions }: Actions & { snapshot: Snapshot }) {
 	const { t } = useMessages(messages);
@@ -265,6 +282,7 @@ function Workflow({
 	flow,
 	instance,
 	demo,
+	call,
 	pending,
 	connected,
 	send,
@@ -272,6 +290,7 @@ function Workflow({
 	const { t } = useMessages(messages);
 	const { id: workflowId, project, revision, generation, steps, approvals } = flow;
 	const [review, ask] = useState<Review>();
+	const [editing, edit] = useState(false);
 	const [outcome, report] = usePageSlot(receipt, JSON.stringify([instance, project, workflowId]));
 	const submitting = useRef(false);
 	const available = connected && !demo;
@@ -362,6 +381,20 @@ function Workflow({
 					outcome && <Warning text={t(outcome)} />
 				)}
 			</Stack>
+			{call && generation !== null && !editing && (
+				<Button hierarchy="secondary" data-mm-action="edit" onClick={() => edit(true)}>
+					{t("locale") === "ja" ? "DAG を編集" : "Edit DAG"}
+				</Button>
+			)}
+			{editing && call && (
+				<DagEditor
+					flow={flow}
+					instance={instance}
+					call={call}
+					ja={t("locale") === "ja"}
+					onClose={() => edit(false)}
+				/>
+			)}
 			<div className={styles.panes}>
 				{approvals.length > 0 && (
 					<Stack align="stretch" gap="medium" className={styles.requests}>
@@ -438,6 +471,158 @@ function Workflow({
 						{review.approval && <Subject approval={review.approval} step={review.step} />}
 					</Stack>
 				</ConfirmSheet>
+			)}
+		</>
+	);
+}
+
+const scope = plugin(mmPlugin.name).pageSlot<string | undefined>("project", { initial: undefined });
+const attachment = plugin(mmPlugin.name).pageSlot<
+	{ project: string; query: string; count: number; evidenceDigest: string; routing: string } | undefined
+>("evidence", { initial: undefined });
+function Desk({
+	snapshot,
+	projects,
+	call,
+	...actions
+}: Actions & { snapshot: Snapshot; projects: string[]; call: WorkspaceCall }) {
+	const { t } = useMessages(messages);
+	const ja = t("locale") === "ja";
+	const { instance, flows } = snapshot;
+	const [tab, go] = usePageSlot(view);
+	const [selected, choose] = usePageSlot(selection, instance);
+	const [id, setId] = usePageSlot(scope, instance);
+	const current = flows.find((f) => keyOf(f) === selected);
+	const project = id ?? current?.project ?? projects[0] ?? "";
+	const [evidence, attach] = usePageSlot(attachment, instance);
+	const show = (f: Flow) => {
+		choose(destination(f.project, f.id));
+		setId(f.project);
+		go("dag");
+	};
+	const open = (section: typeof tab) => {
+		if (section !== "goal") attach(undefined);
+		if (tab === "dag" && current && section !== "dag") setId(current.project);
+		go(section);
+	};
+	const views = [
+		["overview", ja ? "全案件" : "Overview"],
+		["dag", "DAG"],
+		["goal", ja ? "新しい目標" : "New goal"],
+		["models", ja ? "モデル" : "Models"],
+		["memory", ja ? "記憶と検索" : "Memory & search"],
+	] as const;
+	const approvals = flows.reduce((total, f) => total + f.approvals.length, 0);
+	const running = flows.filter((f) => f.steps.some((s) => s.status === "running")).length;
+	const held = flows.filter((f) => f.steps.some((s) => ["waiting", "held", "needs_human"].includes(s.status))).length;
+	function receive(data: Evidence) {
+		attach(data);
+		go("goal");
+	}
+	return (
+		<>
+			<Stack direction="row" gap="small" wrap="wrap">
+				{views.map(([key, label]) => (
+					<Button
+						key={key}
+						data-mm-view={key}
+						aria-pressed={tab === key}
+						hierarchy={tab === key ? "primary" : "secondary"}
+						onClick={() => open(key)}
+					>
+						{label}
+					</Button>
+				))}
+			</Stack>
+			{snapshot.truncated && <Warning text={t("limited")} />}
+			{tab === "overview" && (
+				<>
+					<Heading level={2} size={4}>
+						{ja ? "ワークフロー" : "Workflows"} · {flows.length}
+					</Heading>
+					<div className={styles.caption}>
+						{ja ? "承認待ち" : "Approvals"} {approvals}　{ja ? "確認が必要" : "Needs input"} {held}　
+						{ja ? "実行中" : "Running"} {running}
+					</div>
+					{flows.map((f) => (
+						<Button key={keyOf(f)} hierarchy="secondary" data-mm-flow={f.id} onClick={() => show(f)}>
+							<span className={styles.summary}>
+								<bdi>
+									{f.project} · {f.title}
+								</bdi>
+								<span className={styles.caption}>
+									{f.approvals.length ? `${ja ? "承認待ち" : "Approvals"} ${f.approvals.length} · ` : ""}
+									{t(f.scheduling === "running" ? "active" : f.scheduling)} · QC{" "}
+									{f.steps.filter((s) => s.qc?.verdict === "pass").length}/{f.steps.length}
+								</span>
+							</span>
+						</Button>
+					))}
+				</>
+			)}
+			{(tab === "overview" || tab === "dag") && flows.length === 0 && (
+				<Stack gap="small" align="start">
+					<Heading level={2} size={4}>
+						{t(snapshot.truncated ? "partial" : "empty")}
+					</Heading>
+					<Button data-mm-empty="goal" onClick={() => go("goal")}>
+						{ja ? "最初の目標を作る" : "Create a goal"}
+					</Button>
+				</Stack>
+			)}
+			{tab === "dag" && flows.length > 0 && <Workspace snapshot={snapshot} call={call} {...actions} />}
+			{tab !== "dag" && tab !== "overview" && (
+				<>
+					<div data-mm-scope={project}>
+						<Picker
+							label={t("project")}
+							selected={project}
+							pick={(p) => {
+								attach(undefined);
+								setId(p);
+							}}
+							options={[
+								{
+									value: "",
+									label:
+										tab === "models"
+											? ja
+												? "ワークスペースの既定値"
+												: "Workspace defaults"
+											: ja
+												? "全案件"
+												: "All projects",
+								},
+								...projects.map((p) => ({ value: p, label: p })),
+							]}
+						/>
+					</div>
+					{project && !projects.includes(project) ? (
+						<Warning text={t("flowLost")} />
+					) : tab === "models" ? (
+						<Roles key={project} project={project} call={call} instance={instance} ja={ja} />
+					) : tab === "memory" ? (
+						<Knowledge
+							key={project}
+							instance={instance}
+							project={project}
+							projects={projects}
+							call={call}
+							ja={ja}
+							onAttach={receive}
+						/>
+					) : (
+						<Goal
+							key={project}
+							project={project}
+							instance={instance}
+							call={call}
+							ja={ja}
+							evidence={evidence}
+							detach={() => attach(undefined)}
+						/>
+					)}
+				</>
 			)}
 		</>
 	);

@@ -1,6 +1,8 @@
 // The only Studio data exposed by the owner dashboard. Validate the local socket
 // and the Roam remote with the same closed schemas, including at version skew.
+
 import { arr, bool, int, lit, nullable, obj, oneOf, opt, type Static, str } from "@earendil-works/pi-roam/v1";
+import type { WorkspaceCall } from "./workspace-api.ts";
 
 const id = str({ max: 512 });
 const token = str({ min: 1, max: 1024 });
@@ -48,6 +50,7 @@ export const Snapshot = obj({
 	version: lit(1),
 	instance: id,
 	mode: oneOf("demo", "standalone", "workspace"),
+	projects: opt(arr(id)),
 	flows: arr(Flow),
 	truncated: bool(),
 });
@@ -68,6 +71,7 @@ export const Outcome = oneOf("ok", "stale", "denied", "unknown");
 export type Outcome = Static<typeof Outcome>;
 
 export interface DashboardProps {
+	call?: WorkspaceCall | undefined;
 	status: "loading" | "denied" | "offline" | "ready";
 	snapshot: Snapshot | null;
 	pending: boolean;

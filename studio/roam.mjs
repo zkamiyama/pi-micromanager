@@ -1,5 +1,6 @@
 // Owner dashboard for one running Studio. Reuse the Studio read models and
 // commands. No raw control-plane request or stored history crosses this boundary.
+import { ownerOperations } from "./roam-workspace.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { publicText } from "../dist/automation/public-evidence.js";
 import { managedBranch } from "../dist/core/identifiers.js";
@@ -141,6 +142,10 @@ export function roamDashboard(engine, mode, notify) {
       : await standalone(engine);
     const questions = new Map();
     const snapshot = { version: 1, instance, mode, flows: [], truncated: false };
+    if (workspace) {
+      snapshot.projects = projects.slice(0, 1024).map((p) => p.id);
+      snapshot.truncated = projects.length > snapshot.projects.length;
+    }
     let bytes = Buffer.byteLength(JSON.stringify(snapshot));
     const entries = projects.flatMap(({ id, tasks }) =>
       tasks.map((data) => ({ id, data, pending: data.approvals.some((a) => a.state === "pending") })));
@@ -190,5 +195,6 @@ export function roamDashboard(engine, mode, notify) {
     notify();
     return "ok";
   }
-  return { snapshot: async () => (await read()).snapshot, command };
+  const owner = workspace ? ownerOperations(engine, instance, notify) : undefined;
+  return { snapshot: async () => (await read()).snapshot, command, owner };
 }

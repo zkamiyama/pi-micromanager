@@ -2,7 +2,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { defineFacet } from "@earendil-works/pi-roam/v1";
 import { admitOwner, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
-import { send, snapshot } from "./bridge.ts";
+import { send, snapshot, work } from "./bridge.ts";
 import { Dashboard, type Feed } from "./contract.ts";
 import type { Outcome } from "./wire.ts";
 
@@ -38,6 +38,22 @@ export default defineFacet((host) => {
 			});
 			return {
 				feed: self.derive([feed], ([current]) => current),
+				work: async (command, ctx) => {
+					const current = feed.value;
+					if (
+						lifetime?.aborted ||
+						ctx.abortSignal?.aborted ||
+						current.status !== "ready" ||
+						current.snapshot.mode !== "workspace" ||
+						command.instance !== current.snapshot.instance
+					)
+						return { ok: false as const, error: "Workspace unavailable." };
+					const signal =
+						lifetime && ctx.abortSignal
+							? AbortSignal.any([lifetime, ctx.abortSignal])
+							: (lifetime ?? ctx.abortSignal);
+					return work(home, command, signal);
+				},
 				send: async (command, ctx): Promise<Outcome> => {
 					if (writing) return "stale";
 					writing = true;
