@@ -117,6 +117,9 @@ export function draftStore(
     CREATE TABLE IF NOT EXISTS retention (
       scope TEXT PRIMARY KEY, days INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS retention_revisions (
+      scope TEXT PRIMARY KEY, version TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS drafts (
       scope TEXT NOT NULL REFERENCES retention(scope) ON DELETE CASCADE,
       key TEXT NOT NULL, version TEXT NOT NULL, at INTEGER NOT NULL,
@@ -128,6 +131,16 @@ export function draftStore(
       autoFollow INTEGER NOT NULL CHECK(autoFollow IN (0,1))
     );
   `);
+  // The revision survives switching storage off. A delayed first write
+  // with version=null must not become valid again on a later opt-in.
+  db.prepare("INSERT OR IGNORE INTO retention_revisions VALUES (?,?)").run(
+    scope,
+    randomUUID(),
+  );
+  const retentionVersion = () =>
+    db
+      .prepare("SELECT version FROM retention_revisions WHERE scope=?")
+      .get(scope).version;
   // Keep this independent of retention. Deleting drafts never resets consent.
   const previous = db
     .prepare("SELECT 1 FROM retention WHERE scope=?")
@@ -289,9 +302,33 @@ export function draftStore(
     if (op === "launch.preferences")
       return Object.keys(input).length ? savePreferences(input) : preferences();
     expire.run(now);
+    if (op === "drafts.put" || op === "drafts.settings") {
+      if (input?.retentionVersion !== retentionVersion())
+        throw Error(
+          "Draft settings changed. Review the current settings in Drafts.",
+        );
+      const { retentionVersion: _, ...rest } = input;
+      input = rest;
+    }
     if (op === "drafts.settings") {
-      fields(input, ["days"]);
+      fields(input, ["days", "reviewed"]);
       check([0, 1, 7, 30].includes(input.days));
+      // Changing the lifetime applies to every saved copy, including ones
+      // created in another tab. Compare the whole view inside this transaction.
+      const current = db
+        .prepare("SELECT version FROM drafts WHERE scope=?")
+        .all(scope)
+        .map((row) => row.version)
+        .sort();
+      if (
+        !Array.isArray(input.reviewed) ||
+        !isDeepStrictEqual(input.reviewed.toSorted(), current)
+      )
+        throw Error("Draft list changed. Review the saved copies in Drafts.");
+      db.prepare("UPDATE retention_revisions SET version=? WHERE scope=?").run(
+        randomUUID(),
+        scope,
+      );
       if (input.days === 0) {
         db.prepare("DELETE FROM retention WHERE scope=?").run(scope);
       } else {
@@ -322,7 +359,7 @@ export function draftStore(
         return false;
       })
       .map((row) => ({ ...row, value: JSON.parse(row.value) }));
-    return { days, items };
+    return { days, items, retentionVersion: retentionVersion() };
   }
   return {
     close: () => db.close(),

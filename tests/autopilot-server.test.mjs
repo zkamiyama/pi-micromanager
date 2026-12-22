@@ -1224,3 +1224,34 @@ test("Stopping the quick planner invalidates even a late, well-formed proposal",
    assert.deepEqual(await host.request("list",null),[]);
  }finally{await host.cleanup();}
 });
+
+test("A changed intervention invalidates Start while the host checks a workspace", async t => {
+  let release, entered, blocked = false;
+  const held = new Promise(resolve => release = resolve);
+  const arrived = new Promise(resolve => entered = resolve);
+  const x = fakeHost(undefined, {beforeResolve: async ({workspaceId}) => {
+    if (workspaceId === "worktree-api" && !blocked) {
+      blocked = true;
+      entered();
+      await held;
+    }
+  }});
+  t.after(async () => {release(); await x.cleanup();});
+  await x.activate();
+  const workflowId = residualDefinition.id;
+  await x.request("create", residualDefinition);
+  const {generation} = await x.request("auto.configure", {workflowId, config});
+  const flight = x.request("auto.start", {workflowId, expectedRevision: 0, expectedGeneration: generation});
+  await arrived;
+  const changed = await x.request("act", {workflowId, expectedRevision: 0, commandId: "inspect-request",
+    action: {type: "request_intervention", interventionId: "inspect", targetTaskId: "api",
+      afterQcRunId: "next", instruction: "Review this before any dependent starts"}});
+  release();
+  await assert.rejects(flight, /Workflow changed/);
+  assert.equal((await x.request("auto.status", {workflowId})).enabled, false);
+  assert.equal(x.sessions.size, 0);
+  assert.equal(changed.amendments[0].status, "planning");
+  const started = await x.request("auto.start", {workflowId, expectedRevision: 1, expectedGeneration: generation});
+  assert.equal(started.enabled, true);
+  await x.request("auto.pause", {workflowId});
+});

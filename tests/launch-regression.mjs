@@ -226,3 +226,119 @@ await run(async ({ p, calls, errors }) => {
   assert.equal(await input.inputValue(), "");
   assert.deepEqual(errors, []);
 }, undefined, "en", { semanticMemory: false });
+
+// Preparation, review and launch are separate transitions. A slow draft
+// write cannot open two panels or let Enter delegate work to a paid planner.
+await run(async ({ p, calls, errors }) => {
+  await p.click("#drafts");
+  await p.selectOption("#draftDays", "7");
+  await p.locator("#draftDays:enabled").waitFor();
+  await p.click("#draftClose");
+  const input = p.locator("#hubInput");
+  const target = p.getByLabel("Target project", { exact: true });
+  const start = p.getByRole("button", { name: "Start", exact: true });
+  const text = "work: prepare one manual review";
+  const release = Promise.withResolvers();
+  await p.route("**/api/drafts.put", async route => {
+    await release.promise;
+    await route.continue();
+  }, { times: 1 });
+  const saving = p.waitForRequest("**/api/drafts.put");
+  await input.fill(text);
+  await p.press("#manual", "Enter");
+  await saving;
+  try {
+    assert.ok(await p.isDisabled("#manual"));
+    assert.ok(await p.isDisabled("#hubForm .primary"));
+    assert.match(await p.innerText("#requestLength"), /Preparing manual/);
+    await p.evaluate(() => {
+      document.querySelector("#manual").click();
+      document.querySelector("#hubForm").requestSubmit();
+    });
+    await p.selectOption("#project", "bravo");
+    assert.ok(await p.isEnabled("#manual"));
+    await p.selectOption("#project", "alpha");
+    await p.focus("#drafts");
+    assert.ok(await p.isDisabled("#manual"));
+  } finally {
+    release.resolve();
+  }
+  await target.waitFor();
+  assert.ok(await p.evaluate(() => document.activeElement.id === "drafts"));
+  await p.press("#manual", "Enter");
+  assert.equal(await start.count(), 1);
+  assert.ok(await target.evaluate(el => el === document.activeElement));
+  for (const [label, invalid, reason] of [
+    ["Target project", "123", /lowercase/],
+    ["Target project", "new", /reserved/],
+    ["Target project", "typo", /existing project/],
+    ["Goal", "   ", /Required/],
+    ["Constraints", "", /Required/],
+  ]) {
+    const field = p.getByLabel(label, { exact: true });
+    const original = await field.inputValue();
+    await field.fill(invalid);
+    assert.equal(await field.getAttribute("aria-invalid"), "true");
+    assert.ok(await start.isDisabled());
+    assert.match(await field.evaluate(el =>
+      document.getElementById(el.getAttribute("aria-describedby")).textContent), reason);
+    await field.fill(original);
+    assert.ok(await start.isEnabled());
+  }
+
+  // The real host accepts the launch, but the tab receives an unrelated
+  // acknowledgement. Keep the source and retry with the original batch.
+  let batch;
+  await p.route("**/api/launch", async route => {
+    batch = route.request().postDataJSON().batch;
+    const result = await (await route.fetch()).json();
+    assert.equal(result.results[0].started, true);
+    result.results[0].project = "bravo";
+    await route.fulfill({ json: result });
+  }, { times: 1 });
+  await start.click();
+  await p.locator("#detail", { hasText: "mismatched" }).waitFor();
+  assert.equal(await input.inputValue(), text);
+  assert.doesNotMatch(await p.innerText("#hubChat"), /bravo · wk-/);
+  await p.keyboard.press("Escape");
+  const retry = p.waitForResponse("**/api/launch");
+  await start.click();
+  const response = await retry;
+  assert.equal(response.request().postDataJSON().batch, batch);
+  assert.equal((await response.json()).results[0].existing, true);
+  await p.getByText(/alpha · wk-.* · Existing/).waitFor();
+  assert.equal(await start.count(), 0);
+  assert.equal(await input.inputValue(), "");
+  assert.equal(await p.locator("#task option").count(), 1);
+  await input.fill(text);
+  await p.press("#manual", "Enter");
+  await target.waitFor();
+  assert.ok(await target.evaluate(el => el === document.activeElement));
+  assert.equal(calls.length, 0);
+  assert.deepEqual(errors, []);
+}, undefined, "en", { semanticMemory: false });
+
+// An automatic reply with a different workflow cannot settle this request.
+// The same tab can recover the original receipt without paying for a retry.
+await run(async ({ p, calls, errors }) => {
+  await p.uncheck("#autoFollow");
+  await p.locator("#autoStart:enabled").waitFor();
+  const lookup = p.waitForRequest("**/api/plan.receipt");
+  await p.route("**/api/plan", async route => {
+    const result = await (await route.fetch()).json();
+    result.launch.results[0].workflowId = "wk-unrelated-0";
+    await route.fulfill({ json: result });
+  }, { times: 1 });
+  const sent = p.waitForRequest("**/api/plan");
+  await p.fill("#hubInput", "work: start automatically");
+  await p.press("#hubInput", "Enter");
+  const { requestId } = (await sent).postDataJSON();
+  await p.locator("#hubInput:not([readonly])").waitFor();
+  const chat = await p.innerText("#hubChat");
+  assert.doesNotMatch(chat, /wk-unrelated/);
+  assert.ok(chat.includes("wk-b" + requestId + "-0 · Started"));
+  assert.equal((await lookup).postDataJSON().requestId, requestId);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(errors, []);
+}, undefined, "en", { semanticMemory: false });
+console.log("PASS manual admission, required fields and batch receipt recovery");

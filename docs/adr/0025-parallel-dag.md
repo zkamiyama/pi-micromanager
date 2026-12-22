@@ -15,3 +15,7 @@ Retain fast-forwards where possible. For divergent inputs require managed histor
 ## Verification boundary
 
 Parallel.lean checks abstract launch, capacity and join guards. Run npm run test:lean to compare the executable cases with TypeScript. Git operations, recovery, provider behavior and scheduling progress need separate tests. The proof makes no claim of optimal throughput or fairness.
+
+## Partial completion after an automatic stop
+
+[Owner recovery](0038-owner-recovery.md) separates permission to start work from the duty to record results. A missing completion report closes admission. Independent runs already admitted may still settle against their own evidence. An explicit Pause stops scheduler transitions. An authorized retry keeps its own Start choice even if a sibling still needs a decision.

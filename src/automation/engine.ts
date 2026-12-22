@@ -1,3 +1,4 @@
+import {MissingCompletion} from "../runtime/completion.js";
 import {launchFeedback} from "./launch-feedback.js";
 import {plannerTransition} from "./intervention-planner.js";
 import {canContinueInput} from "../core/clarification.js";
@@ -326,8 +327,14 @@ export class AutopilotEngine {
       if(this.stopping)return;
       if(error instanceof StaleControlError||
         error instanceof WorkflowError&&error.code==="revision_conflict")return;
+      // Close admission first. A different, already paid run may still have
+      // a valid result to record in the next settlement-only generation.
+      const drain=admitted.enabled&&error instanceof MissingCompletion&&
+        this.agents.listWorkflow(admitted.projectId,admitted.orchestraWorkspaceId,admitted.workflowId,"all")
+          .some(b=>b.runId!==error.runId&&b.requestId.startsWith("auto:")&&
+            (b.phase==="running"||b.phase==="settled"));
       this.ledger.setProgress(admitted,
-        false,"Paused safely: "+String(error).slice(0,900));
+        false,"Paused safely: "+String(error).slice(0,900),drain);
     }finally{this.busy.delete(key);}
   }
   private act(record:AutopilotRecord,current:WorkflowInstance,action:WorkflowAction,commandId:string):WorkflowInstance{
@@ -411,10 +418,10 @@ export class AutopilotEngine {
       if(b.seat==="qc"&&b.requestId.startsWith("auto:")&&["running","settled"].includes(b.phase))
         acknowledgeQc(this.ledger,this.workflow,this.agents,current,b);
     }
-    // A bad proposal must not end automatic settlement before another
-    // worker's result is recorded. Explicit Pause never enters this path.
-    if(!record.enabled&&await this.settle(record,current,known,parked))return;
-    let plannerFault:Error|undefined;
+    // A missing report must not strand an independent result. An explicit
+    // Pause never enters this path. Re-read proof after each durable change.
+    const faults:MissingCompletion[]=[];
+    if(!record.enabled&&await this.settle(record,current,known,parked,faults))return;
     // Resolve the planner's typed proposal, even when the human QC hold was
     // armed before the QC completed.
     let pendingPlanner:WorkflowInstance["amendments"][number]|undefined;
@@ -446,7 +453,7 @@ export class AutopilotEngine {
         this.port.assertCompleted?.(existing);
         if(existing.abortRequested===1||
           existing.latestKind==="agent_settled"&&existing.latestText==="Agent interrupted")
-          throw new Error("Interrupted planner cannot arm a human intervention");
+          throw new MissingCompletion(planRunId,"Interrupted planner cannot arm a human intervention");
         if(!this.ledger.report(existing)&&this.port.recoverReport){
           await this.port.recoverReport(existing);
           // Cancellation can change the proposal into evidence only. Re-read
@@ -455,7 +462,7 @@ export class AutopilotEngine {
         }
         report=this.ledger.report(existing);
         if(!report||report.kind!=="plan")
-          throw new Error("Sol settled without a structured intervention plan");
+          throw new MissingCompletion(planRunId,"Sol settled without a structured intervention plan");
         if(this.stopping)return;
         this.ledger.assertCurrent(record,record.enabled);
         if(transition==="apply"){
@@ -463,14 +470,15 @@ export class AutopilotEngine {
             const role=agent.role==="architect"?"architect":"qc";
             const configured=record.config.models[role];
             if(agent.model!==configured.provider+"/"+configured.model)
-              throw new Error("Sol proposed an unconfigured diagnosis model: "+agent.model);
+              throw new MissingCompletion(planRunId,"Sol proposed an unconfigured diagnosis model: "+agent.model);
           }
         }
       }catch(error){
-        if(record.enabled||this.stopping||error instanceof StaleControlError)throw error;
+        if(record.enabled||this.stopping||!(error instanceof MissingCompletion))throw error;
+        this.ledger.assertCurrent(record,false);
         // Other admitted planners can still return valid evidence. Retry the
         // check from durable state while the remaining sessions finish.
-        plannerFault??=error instanceof Error?error:new Error(String(error));
+        faults.push(error);
         continue;
       }
       // Cancellation is already durable. Preserve the exact late evidence
@@ -483,11 +491,11 @@ export class AutopilotEngine {
       return;
     }
     if(!record.enabled){
-      if(plannerFault){
-        if(known.some(b=>b.phase==="running"&&b.requestId.startsWith("auto:")))return;
-        throw plannerFault;
-      }
-      if(!this.needsSettlement(record))this.ledger.setProgress(record,false,record.status);
+      // A parked question cannot finish without a new admission. Do not
+      // keep polling it after the last independently running session ends.
+      if(known.some(b=>b.phase==="running"&&b.requestId.startsWith("auto:")&&!parked.has(b.runId)))return;
+      if(faults.length)throw faults[0];
+      this.ledger.setProgress(record,false,record.status);
       return;
     }
     // Finish work before competing for another session. A full host can
@@ -860,7 +868,7 @@ export class AutopilotEngine {
       }
     }
   }
-  private async settle(record:AutopilotRecord,current:WorkflowInstance,known:AgentBinding[],parked:Set<string>):Promise<boolean>{
+  private async settle(record:AutopilotRecord,current:WorkflowInstance,known:AgentBinding[],parked:Set<string>,faults?:MissingCompletion[]):Promise<boolean>{
     // Finalize only *settled* Sessions with independently captured evidence.
     for(const binding of known.filter(b=>b.phase==="settled"&&b.requestId.startsWith("auto:"))){
       const task=current.tasks[binding.taskId];
@@ -868,18 +876,27 @@ export class AutopilotEngine {
       const kind=binding.seat==="qc"&&task.spec.kind==="implementation"?"qc":kindOf(task);
       const desired=expectedRunId(task);
       if(binding.runId!==desired)continue; // Historical settled Run, not current attempt.
-      if(kind==="qc"&&task.status==="awaiting_qc"&&record.config.recovery&&
-        (!this.ledger.report(binding)||this.ledger.evidence(binding)?.kind===missingQc)){
-        if(!record.enabled&&!known.some(b=>b.runId===recoveryRunId(binding.runId)))
-          throw Error("QC report missing for "+binding.taskId+". Review before resuming read-only QC.");
-        if(await this.reinspect(record,current,task,binding,known,parked))return true;
-        continue;
-      }
-      if(kind==="implementation"&&task.status==="running"||
-        kind==="qc"&&task.status==="awaiting_qc"||
-        (kind==="diagnosis"||kind==="synthesis")&&task.status==="running"){
-        await this.finalize(record,current,task,binding,kind);
-        return true;
+      try{
+        if(kind==="qc"&&task.status==="awaiting_qc"&&record.config.recovery&&
+          (!this.ledger.report(binding)||this.ledger.evidence(binding)?.kind===missingQc)){
+          if(binding.abortRequested||binding.latestKind==="agent_settled"&&binding.latestText==="Agent interrupted")
+            throw new MissingCompletion(binding.runId,"Run "+binding.runId+" was interrupted, not completed");
+          if(!record.enabled&&!known.some(b=>b.runId===recoveryRunId(binding.runId)))
+            throw new MissingCompletion(binding.runId,"QC report missing for "+binding.taskId+". Review before resuming read-only QC.");
+          if(await this.reinspect(record,current,task,binding,known,parked))return true;
+          continue;
+        }
+        if(kind==="implementation"&&task.status==="running"||
+          kind==="qc"&&task.status==="awaiting_qc"||
+          (kind==="diagnosis"||kind==="synthesis")&&task.status==="running"){
+          await this.finalize(record,current,task,binding,kind);
+          return true;
+        }
+      }catch(error){
+        if(!faults||!(error instanceof MissingCompletion)||this.stopping)throw error;
+        this.ledger.assertCurrent(record,false);
+        if(this.workflow.get(record.projectId,record.orchestraWorkspaceId,record.workflowId).revision!==current.revision)return true;
+        faults.push(error);
       }
     }
     return false;
@@ -916,7 +933,7 @@ export class AutopilotEngine {
     if(!this.ledger.report(retry)){
       this.ledger.assertCurrent(record,record.enabled);
       if(record.enabled)await this.port.exhaustedReport?.(record,current,task.spec.id,retry.runId);
-      throw Error("QC report still missing after read-only reinspection of "+task.spec.id+"; human review required");
+      throw new MissingCompletion(retry.runId,"QC report still missing after read-only reinspection of "+task.spec.id+"; human review required");
     }
     await this.finalize(record,current,task,retry,"qc");
     return true;
@@ -960,7 +977,8 @@ export class AutopilotEngine {
     binding:AgentBinding,kind:JobKind):Promise<void>{
     try { this.port.assertCompleted?.(binding); }
     catch(error){
-      if(record.enabled&&record.config.recovery&&!binding.abortRequested&&(kind==="implementation"||kind==="qc"))
+      if(error instanceof MissingCompletion&&record.enabled&&record.config.recovery&&
+        !binding.abortRequested&&(kind==="implementation"||kind==="qc"))
         await this.port.anomaly?.(record,current,"uncertain-run",binding.taskId,binding.runId);
       throw error;
     }
@@ -969,10 +987,10 @@ export class AutopilotEngine {
     const report=this.ledger.report(binding);
     if(binding.abortRequested===1||
       (binding.latestKind==="agent_settled"&&binding.latestText==="Agent interrupted"))
-      throw new Error("Run "+binding.runId+" was interrupted, not completed");
+      throw new MissingCompletion(binding.runId,"Run "+binding.runId+" was interrupted, not completed");
     if(kind!=="implementation"&&(!report||(kind==="qc"&&report.kind!=="qc")||
       (kind!=="qc"&&report.kind!=="task")))
-      throw new Error("Run "+binding.runId+" settled without a valid structured "+kind+" report");
+      throw new MissingCompletion(binding.runId,"Run "+binding.runId+" settled without a valid structured "+kind+" report");
     const p=record.projectId,o=record.orchestraWorkspaceId,w=record.workflowId;
     const verifyOutcome=async(expected?:string)=>{
       try { return await this.port.verify(binding,record.config,expected); }

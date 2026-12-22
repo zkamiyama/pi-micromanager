@@ -1,3 +1,4 @@
+import {MissingCompletion} from "./completion.js";
 import {failureRoute} from "../core/clarification.js";
 import {validatedInput,type Question} from "../security/clarification.js";
 import {publicText} from "../automation/public-evidence.js";
@@ -192,7 +193,7 @@ export class DurableRunHost {
       !["settled","sealed"].includes(binding.phase)||
       binding.abortRequested===1||
       this.safety.get(sessionHash(this.reservation(binding)))?.outcome!=="completed")
-      throw new Error("Durable Run lacks a persisted successful input outcome");
+      throw new MissingCompletion(binding.runId,"Durable Run lacks a persisted successful input outcome");
   }
   private configuredModels():Promise<Models>{
     if(this.options.models)return Promise.resolve(this.options.models);

@@ -230,9 +230,11 @@ async function checkHomeScope(page) {
     const json = { message: "Reply for " + payload.current, tasks: [] };
     if (payload.autoStart) {
       offline = true;
+      json.batch = "b" + payload.requestId;
+      json.tasks = [{ project: "lint", goal: payload.text }];
       json.launch = {
         results: [
-          { project: "lint", workflowId: "wk-received", started: true },
+          { project: "lint", workflowId: "wk-" + json.batch + "-0", started: true },
         ],
       };
     }
@@ -293,7 +295,7 @@ async function checkHomeScope(page) {
   assert.equal(fresh.routing, "next");
   await ready();
   assert.equal(await page.inputValue("#hubInput"), "");
-  assert.match(await page.textContent("#hubChat"), /wk-received · Started/);
+  assert.ok((await page.textContent("#hubChat")).includes("wk-b" + fresh.requestId + "-0 · Started"));
   assert.equal(requests.length, 4);
   console.log(
     "PASS Home context by project and provider, confirmed launch during outage",

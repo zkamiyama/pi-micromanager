@@ -105,7 +105,30 @@ async function api(op: string, input: unknown) {
   if (!r.ok) throw Error(result.error || "操作できませんでした");
   return result;
 }
+type ProposalRef = { draftWorkflowId: string; runId: string };
+type QuickAttempt = { requestId: string; goal: string; expectedProfileVersion: string | null };
+function matchesAttempt(receipt: QuickGoal | undefined, request: QuickAttempt) {
+  return receipt?.requestId === request.requestId &&
+    receipt.goal === request.goal.trim() &&
+    typeof receipt.workflowId === "string" && !!receipt.workflowId &&
+    (["reserved", "planning", "starting", "running", "paused"].includes(receipt.phase) ||
+      available(receipt.phase));
+}
+function storedProposal(): ProposalRef | null {
+  if (preview) return null;
+  try {
+    const ref = JSON.parse(sessionStorage.getItem("proposal") || "null");
+    return ref?.draftWorkflowId && ref.runId ? ref : null;
+  } catch {
+    return null;
+  }
+}
+
 const useUI = create(() => ({
+  visit: 0,
+  blank: false,
+  proposal: storedProposal(),
+  quickAttempt: null as QuickAttempt | null,
   page: "Orchestra",
   task: "",
   selection: preview ? "" : sessionStorage.getItem("workflow") || "",
@@ -140,9 +163,13 @@ function TextLimit({ value, limit }: { value: string; limit: number }) {
   ) : null;
 }
 
-function select(selection: string) {
+// A later visit to the same page is a new navigation decision.
+function navigate(page: string, changes: Partial<ReturnType<typeof useUI.getState>> = {}) {
+  set((state) => ({ ...changes, page, visit: state.visit + 1 }));
+}
+function select(selection: string, page = "Orchestra") {
   if (!preview) sessionStorage.setItem("workflow", selection);
-  set({ selection, task: "", notice: "", expanded: false, page: "Orchestra" });
+  navigate(page, { selection, blank: !selection, task: "", notice: "", expanded: false });
 }
 function invalidate() {
   return cache.invalidateQueries();
@@ -202,7 +229,10 @@ const useStudio = () =>
     inspect: (id: string) => void;
   };
 function App() {
-  const { page, task, selection, notice, busy, online, expanded } = useUI();
+  const { page, task, selection, notice, busy, online, expanded, blank } = useUI();
+  const unassignedDraft = useDrafts((drafts) =>
+    ["goal", "localGoal", "planner", "import"].some((field) =>
+      drafts.has(JSON.stringify([field, null]))));
   const q = useQuery<Snapshot>({
     queryKey: ["studio", selection],
     queryFn: () => api("snapshot", { workflowId: selection }),
@@ -238,15 +268,22 @@ function App() {
       socket.close();
     };
   }, []);
-  const s = q.data,
+  // An idle page follows the first arriving workflow. Pin only an editor
+  // the owner actually opened or changed, or an explicit unassigned selection.
+  const s = blank && q.data
+    ? { ...q.data, workflow: undefined, auto: undefined, permissions: undefined, runs: [], journal: undefined }
+    : q.data,
     w = s?.workflow,
     workflowId = w?.definition.id;
   useEffect(() => {
-    if (workflowId && !selection && !preview) {
+    if (preview || blank || !s) return;
+    if (!workflowId) {
+      if (unassignedDraft || page === "設定" || page === "新規作成") set({ blank: true });
+    } else if (!selection) {
       sessionStorage.setItem("workflow", workflowId);
       set({ selection: workflowId });
     }
-  }, [workflowId, selection]);
+  }, [workflowId, selection, blank, s, unassignedDraft, page]);
   const current =
     s?.quick.goals.find((g) => !available(g.phase)) || s?.quick.goals[0];
   if (!s)
@@ -269,13 +306,16 @@ function App() {
     tasks.find((t) => !done(t)) ||
     tasks[0];
   const inspect = (task: string) => {
-    set({ task, page: "Orchestra", expanded: false });
-    if (innerWidth <= 760)
-      requestAnimationFrame(() =>
-        document
-          .querySelector(".inspector")
-          ?.scrollIntoView({ block: "start" }),
-      );
+    navigate("Orchestra", { task, expanded: false });
+    const { visit } = useUI.getState();
+    const from = document.activeElement;
+    requestAnimationFrame(() => {
+      if (useUI.getState().visit !== visit ||
+          (document.activeElement !== from && document.activeElement !== document.body)) return;
+      const panel = document.querySelector<HTMLElement>(".inspector");
+      panel?.focus({ preventScroll: true });
+      panel?.scrollIntoView({ block: innerWidth <= 760 ? "start" : "nearest" });
+    });
   };
   async function send(op: string, input: any, after?: (result: any) => void) {
     if (
@@ -305,6 +345,8 @@ function App() {
       return true;
     } catch (e) {
       const message = String(e);
+      if (op === "auto.quick.start" && message.includes("Project settings changed"))
+        set({ quickAttempt: null });
       set({
         notice: message.includes("Settings changed.")
           ? "別の操作で設定が変わったため、保存しませんでした。最新の設定を確認してください。"
@@ -343,8 +385,10 @@ function App() {
             <button
               key={name}
               aria-label={name}
-              className={page === name ? "selected" : ""}
-              onClick={() => set({ page: name })}
+              disabled={!w}
+              aria-current={w && page === name ? "page" : undefined}
+              className={w && page === name ? "selected" : ""}
+              onClick={() => navigate(name)}
             >
               <Icon size={17} />
               {name}
@@ -366,7 +410,7 @@ function App() {
           <button title="更新" onClick={() => invalidate()}>
             <RefreshCw size={16} />
           </button>
-          <button title="設定" onClick={() => set({ page: "設定" })}>
+          <button title="設定" onClick={() => navigate("設定")}>
             <Settings2 size={18} />
           </button>
         </div>
@@ -382,7 +426,9 @@ function App() {
             value={workflowId || ""}
             onChange={(e) => select(e.target.value)}
           >
-            {!w && <option value="">未選択</option>}
+            {(!w || unassignedDraft) && (
+              <option value="">{unassignedDraft ? "未選択（下書きあり）" : "未選択"}</option>
+            )}
             {s.workflows.map((x) => (
               <option key={x.id} value={x.id}>
                 {x.id}
@@ -392,7 +438,7 @@ function App() {
           <span className="mode">
             {s.demo ? "デモ · 外部操作なし" : "LOCAL · Durable"}
           </span>
-          <button className="right" onClick={() => set({ page: "新規作成" })}>
+          <button className="right" onClick={() => navigate("新規作成")}>
             <Plus size={16} />
             新規作成
           </button>
@@ -505,7 +551,7 @@ function App() {
                     className="right"
                     onClick={() =>
                       approvals.length
-                        ? set({ page: "Review" })
+                        ? navigate("Review")
                         : inspect(needs[0].spec.id)
                     }
                   >
@@ -684,7 +730,7 @@ function Desk({ tasks }: { tasks: TaskState[] }) {
       )}
       <div className="line toolbar">
         <h2>最近の動き</h2>
-        <button className="right" onClick={() => set({ page: "Journal" })}>
+        <button className="right" onClick={() => navigate("Journal")}>
           すべて見る <ChevronRight size={14} />
         </button>
       </div>
@@ -812,7 +858,7 @@ function Inspector() {
   const capacity = canStartRole(w, t);
   const pending = t.pendingWork;
   return (
-    <section className="inspector">
+    <section className="inspector" tabIndex={-1} aria-label={t.spec.title}>
       <div className="line">
         <PanelRight size={17} />
         タスク詳細
@@ -1464,16 +1510,20 @@ function Setup({ settings }: { settings: boolean }) {
   const origin = w?.definition.id ?? null;
   const [localGoal, describe] = useDraft(["localGoal", origin]),
     [model, choose] = useDraft(["planner", origin], "0");
-  const [ref, refer] = useState<{
-    draftWorkflowId: string;
-    runId: string;
-  } | null>(() =>
-    s.demo ? null : JSON.parse(sessionStorage.getItem("proposal") || "null"),
-  );
+  const visit = useUI((ui) => ui.visit);
+  const sameVisit = () => useUI.getState().visit === visit;
+  const ref = useUI((ui) => s.demo ? null : ui.proposal);
+  const attempt = useUI((ui) => ui.quickAttempt);
+  const busy = useUI((ui) => ui.busy);
   const proposal = useQuery({
     queryKey: ["proposal", ref],
     enabled: !!ref,
-    queryFn: () => api("auto.proposal", ref),
+    queryFn: async () => {
+      const result = await api("auto.proposal", ref);
+      if (!ref || result?.runId !== ref.runId || result?.draftWorkflowId !== ref.draftWorkflowId)
+        throw Error("依頼した計画と一致しません。更新して確認してください。");
+      return result;
+    },
     refetchInterval: (q) =>
       q.state.data?.canAccept || q.state.error ? false : 3000,
   });
@@ -1524,6 +1574,27 @@ function Setup({ settings }: { settings: boolean }) {
     },
   };
   const expectedProfileVersion = s.quick.profileVersion ?? null;
+  // Keep one unresolved request for this project's single quick-launch slot.
+  // Explicitly retrying the same intent must replay the original reservation.
+  const retry = attempt && attempt.goal.trim() === goal.trim() &&
+    attempt.expectedProfileVersion === expectedProfileVersion;
+  const recorded = attempt && s.quick.goals.find((entry) => matchesAttempt(entry, attempt));
+  const quickStart = () => {
+    const warning = !attempt || recorded ? "" : retry
+      ? "前回と同じ依頼を再送します。未受付の場合は開始します。\n"
+      : "前回の受付が未確認です。別の依頼として開始すると、重複して費用が発生する可能性があります。\n";
+    if (!confirm(warning + "計画の検証後に実装を開始します。表示された権限で実行しますか？")) return;
+    const request = retry ? attempt : { requestId: uuid(), goal, expectedProfileVersion };
+    set({ quickAttempt: request });
+    void send("auto.quick.start", request, (receipt) => {
+      if (!matchesAttempt(receipt, request))
+        throw Error("依頼の受付を確認できません。作業状況を確認してください。");
+      set({ quickAttempt: null });
+      write("");
+      if (sameVisit()) select(receipt.workflowId);
+      else set({ notice: receipt.workflowId + " の依頼を受け付けました。" });
+    });
+  };
   const expectedGeneration = s.auto?.generation ?? null;
   const project = useSettingsEditor("project", expectedProfileVersion, profile || initial);
   const workflow = useSettingsEditor("workflow:" + origin, expectedGeneration, s.auto?.config || defaults);
@@ -1539,7 +1610,7 @@ function Setup({ settings }: { settings: boolean }) {
       config: editTest({ ...profile.config }, test, profile.config.test.args),
     });
   const leaveSettings = (page: string) => {
-    if (useUI.getState().page === "設定") set({ page });
+    if (sameVisit()) navigate(page);
   };
   const saveProfile = (value: object, openGoal: boolean) =>
     send("auto.quick.configure", { ...value, expectedProfileVersion }, () => {
@@ -1554,11 +1625,14 @@ function Setup({ settings }: { settings: boolean }) {
     }
   };
   const opened = (result: any) => {
-    select(result.definition.id);
-    if (!s.demo) set({ page: "設定" });
+    const id = result.definition.id;
+    if (sameVisit()) select(id, s.demo ? "Orchestra" : "設定");
+    else set({ notice: id + " を作成しました。ワークフローから開けます。" });
   };
   const create = (definition: any, clear: (value: string) => void) =>
     send("create", definition, (result) => {
+      if (!definition?.id || result?.definition?.id !== definition.id)
+        throw Error("作成結果が一致しません。ワークフローを確認してください。");
       clear("");
       opened(result);
     });
@@ -1792,7 +1866,8 @@ function Setup({ settings }: { settings: boolean }) {
                       },
                       ({ draftWorkflowId, runId }) => {
                         const target = { draftWorkflowId, runId };
-                        refer(target);
+                        if (!draftWorkflowId || !runId) throw Error("計画の受付を確認できません。");
+                        set({ proposal: target });
                         sessionStorage.setItem(
                           "proposal",
                           JSON.stringify(target),
@@ -1805,21 +1880,23 @@ function Setup({ settings }: { settings: boolean }) {
                 </button>
                 {ref && (
                   <>
-                    <p>
+                    <p role={proposal.error ? "alert" : "status"}>
                       {proposal.error?.message ||
                         proposal.data?.notice ||
                         proposal.data?.phase ||
                         "計画中"}
                     </p>
-                    <pre>
+                    {!proposal.error && <pre>
                       {JSON.stringify(proposal.data?.proposal, null, 2)}
-                    </pre>
+                    </pre>}
                     <button
-                      disabled={!proposal.data?.canAccept}
+                      disabled={!!proposal.error || !proposal.data?.canAccept || !proposal.data.proposal?.id}
                       onClick={() =>
                         send("auto.acceptProposal", ref, (r) => {
+                          if (r?.definition?.id !== proposal.data.proposal.id)
+                            throw Error("採用した計画と一致しません。ワークフローを確認してください。");
                           sessionStorage.removeItem("proposal");
-                          refer(null);
+                          set({ proposal: null });
                           opened(r);
                         })
                       }
@@ -1829,7 +1906,7 @@ function Setup({ settings }: { settings: boolean }) {
                     <button
                       onClick={() => {
                         sessionStorage.removeItem("proposal");
-                        refer(null);
+                        set({ proposal: null });
                       }}
                     >
                       表示を解除（実行は継続）
@@ -1877,9 +1954,25 @@ function Setup({ settings }: { settings: boolean }) {
               {active && (
                 <p>進行中または一時停止中の目標を先に完了してください。</p>
               )}
+              {attempt && !busy && (recorded ? (
+                <div role="status">
+                  前回の依頼は受付済みです。{recorded.workflowId} · {recorded.phase}
+                  <button onClick={() => {
+                    set({ quickAttempt: null });
+                    if (retry) write("");
+                    select(recorded.workflowId);
+                  }}>
+                    {retry ? "入力をクリアして受付済みの依頼を開く" : "受付済みの依頼を開く"}
+                  </button>
+                </div>
+              ) : (
+                <p role="alert">前回の受付を確認できません。再送する前に作業状況を確認してください。
+                  {retry ? "同じ依頼として再送できます。" : "目標や設定を変更すると別の依頼になります。"}
+                </p>
+              ))}
               <button
                 className="primary"
-                disabled={!goal.trim() || goal.length > goalLimit || active}
+                disabled={!goal.trim() || goal.length > goalLimit || active || !!(retry && recorded)}
                 onClick={() =>
                   s.demo
                     ? create({
@@ -1902,21 +1995,7 @@ function Setup({ settings }: { settings: boolean }) {
                           },
                         ],
                       }, write)
-                    : confirm(
-                        "計画の検証後に実装を開始します。表示された権限で実行しますか？",
-                      ) &&
-                      send(
-                        "auto.quick.start",
-                        {
-                          goal,
-                          requestId: uuid(),
-                          expectedProfileVersion: s.quick.profileVersion,
-                        },
-                        (r) => {
-                          write("");
-                          select(r.workflowId);
-                        },
-                      )
+                    : quickStart()
                 }
               >
                 {s.demo ? "デモタスクを作成" : "計画して実行"}
@@ -1927,7 +2006,7 @@ function Setup({ settings }: { settings: boolean }) {
               {destination
                 ? "目標を実行するには設定を保存してください。"
                 : "公開を伴う自動実行は無効です。"}
-              <button onClick={() => set({ page: "設定" })}>設定を開く</button>
+              <button onClick={() => navigate("設定")}>設定を開く</button>
             </p>
           )}
           <h4>ワークフローを取り込む</h4>
@@ -1943,7 +2022,7 @@ function Setup({ settings }: { settings: boolean }) {
         </>
       )}
       {w && (
-        <button onClick={() => set({ page: "Orchestra" })}>作業に戻る</button>
+        <button onClick={() => navigate("Orchestra")}>作業に戻る</button>
       )}
     </section>
   );

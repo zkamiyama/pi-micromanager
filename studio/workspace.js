@@ -2061,7 +2061,7 @@ function renderInbox() {
             "\n\nStart unconfigured tasks from this approved batch? Existing workflows will stay unchanged.",
         )
       ) {
-        await submitBatch({ batch: batch.id });
+        await submitBatch({ batch: batch.id }, { tasks: batch.items });
       }
     });
     attention(row, "batch/" + batch.id);
@@ -2479,17 +2479,20 @@ function updateComposer(form, key) {
 }
 let homeKey,
   draftDays = 0,
+  retentionVersion,
+  retentionPhase = "idle",
+  retentionIssue = "",
   draftError = "";
 function draftStatus() {
   const all = Array.from(drafts.values());
-  const error = draftError || all.find((d) => d.error)?.error;
-  const busy = all.some((d) => d.pending || d.timer);
+  const error = draftError || retentionIssue || all.find((d) => d.error)?.error;
+  const busy = retentionPhase !== "idle" || all.some((d) => d.pending || d.timer);
   const state = error
     ? "error"
-    : !draftDays
-      ? "off"
-      : busy
-        ? "saving"
+    : busy
+      ? "saving"
+      : !draftDays
+        ? "off"
         : all.some((d) => d.version)
           ? "saved"
           : "on";
@@ -2515,6 +2518,7 @@ async function loadDrafts() {
   try {
     const data = await api("drafts.list");
     draftDays = data.days;
+    retentionVersion = data.retentionVersion;
     for (const d of data.items) drafts.set(d.key, d);
   } catch (e) {
     draftError = "Drafts unavailable. Reopen Studio. " + e.message;
@@ -2526,6 +2530,17 @@ function editDraft(key, value, immediate = false) {
   d.value = value;
   d.at = Date.now();
   drafts.set(key, d);
+  // The dialog can close before the policy write returns. Do not autosave
+  // later input under either the old or the unconfirmed new policy.
+  if (retentionPhase === "submitting" || retentionIssue) {
+    d.error = ui(
+      "Kept in this tab. Check draft settings before saving.",
+      "このタブだけに残っています。保存する前に設定を確認してください。",
+    );
+    if (!value && !d.version) drafts.delete(key);
+    draftStatus();
+    return;
+  }
   if (!draftDays) {
     if (!value) drafts.delete(key);
     return;
@@ -2548,7 +2563,7 @@ function flushDraft(d) {
       // browser's shared keepalive budget and use ordinary fetch.
       const result = await api(
         "drafts.put",
-        { key, version, value },
+        { key, version, value, retentionVersion },
         JSON.stringify(value).length < 14000,
       );
       d.version = result.version;
@@ -2564,6 +2579,7 @@ function flushDraft(d) {
   })()
     .catch(async (e) => {
       d.error = e.message;
+      if (/^Draft settings changed/.test(d.error)) retentionIssue = d.error;
       if (/^Draft changed or expired/.test(d.error)) {
         const data = await api("drafts.list").catch(() => null);
         if (data) d.conflict = data.items.find((row) => row.key === d.key) ?? null;
@@ -2610,21 +2626,27 @@ function lengthHint(input, counter, limit, always = false, criteria = false) {
   input.setAttribute("aria-invalid", String(!!label));
   return !label;
 }
-function watchLength(input, limit, criteria = false) {
+function watchLength(input, limit, criteria = false, required = false) {
   const warning = document.createElement("small");
   warning.id = "length-" + ++serial;
   warning.setAttribute("role", "status");
   input.after(warning);
   input.setAttribute("aria-describedby", warning.id);
-  const validate = () => lengthHint(input, warning, limit, false, criteria);
+  const validate = () => {
+    if (!required || input.value.trim()) return lengthHint(input, warning, limit, false, criteria);
+    input.setAttribute("aria-invalid", "true");
+    warning.setAttribute("data-warning", "");
+    warning.textContent = ui("Required. Enter a value.", "必須項目です。入力してください。");
+    return false;
+  };
   translatedNodes.set(warning, [validate]);
   warning.dataset.studioLabel = "";
   input.addEventListener("input", validate);
   validate();
   return validate;
 }
-// A project can have one send or one thread reset outstanding. Closing
-// history or switching projects does not finish either operation.
+// A project can prepare a manual review, send or reset its thread.
+// Closing history or changing projects does not release a pending operation.
 const pendingHome = new Map();
 const launchLocked = () => [...pendingHome.values()].some(job => job.phase === "sending");
 const startingChat = () => ui("Starting a new chat…", "新しい会話を開始しています…");
@@ -2641,6 +2663,7 @@ function requestLength() {
   const busy = !!phase;
   let waiting = "";
   if (phase === "resetting") waiting = startingChat();
+  else if (phase === "preparing") waiting = ui("Preparing manual review…", "手動作成の準備中…");
   else if (phase === "sending") waiting = ui("Waiting for Home…", "Home の回答待ち…");
   else if (launchLocked()) waiting = ui(
     "Launch settings locked during other requests", "他の依頼が完了するまで開始設定は変更できません",
@@ -2900,6 +2923,8 @@ const memoryPreviews = new Map();
 // A persisted revision is a single intent. Wait for the latest edit instead
 // of accidentally associating this submission with an earlier saved revision.
 async function savedRevision(key) {
+  if (retentionPhase === "submitting")
+    throw Error(ui("Wait for draft settings to finish.", "下書きの保存設定を変更中です。"));
   if (!draftDays) return;
   const draft = drafts.get(key);
   if (!draft) return;
@@ -2970,11 +2995,70 @@ function compareDraft(row, d) {
     renderDrafts();
   });
 }
+// Only adopt a changed storage policy after an explicit review. Preserve
+// local edits and compare them with the current host revisions individually.
+async function reviewRetention() {
+  if (retentionPhase !== "idle") return;
+  retentionPhase = "checking";
+  const dialog = $("draftDialog");
+  const view = draftVisit;
+  renderDrafts();
+  try {
+    await flushDrafts();
+    const data = await api("drafts.list");
+    if (!dialog.open || view !== draftVisit) return;
+    const { days, items } = data;
+    if (!confirm(ui(
+      `Use the host settings in this tab? Draft retention: ${days ? days + " day(s)" : "off"}. Saved copies: ${items.length}. Conflicting edits stay in this tab. No edits will be sent now.`,
+      `このタブに現在の保存設定を反映しますか？ 保存期間は${days ? days + " 日" : "オフ"}、保存済みの下書きは ${items.length} 件です。編集中の内容は残り、今は保存しません。`,
+    ))) return;
+    draftDays = days;
+    retentionVersion = data.retentionVersion;
+    retentionIssue = "";
+    const saved = new Map(items.map(d => [d.key, d]));
+    for (const [key, d] of drafts) {
+      const host = saved.get(key);
+      saved.delete(key);
+      if (!days) {
+        d.version = null;
+        d.error = "";
+        delete d.conflict;
+      } else if (d.error || d.version !== host?.version) {
+        d.conflict = host ?? null;
+        d.error = ui("Compare copies before saving.", "保存する前に内容を比較してください。");
+      }
+    }
+    for (const [key, d] of saved) {
+      drafts.set(key, d);
+      if (key === homeKey && !hubInput.value) {
+        hubInput.value = d.value.text;
+        requestLength();
+      }
+    }
+  } catch (err) {
+    retentionIssue = err.message;
+  } finally {
+    retentionPhase = "idle";
+    draftStatus();
+    renderDrafts();
+  }
+}
 function renderDrafts() {
   const list = $("draftList");
   list.replaceChildren();
   $("draftDays").value = String(draftDays);
-  $("draftDays").disabled = !!draftError;
+  $("draftDays").disabled = !!draftError || retentionPhase !== "idle";
+  if (retentionPhase !== "idle") {
+    const progress = element(list, "p", ui("Checking draft settings…", "保存設定を確認中…"));
+    progress.setAttribute("role", "status");
+    return;
+  }
+  if (retentionIssue) {
+    const warning = element(list, "div", "", "danger");
+    warning.setAttribute("role", "alert");
+    element(warning, "p", retentionIssue);
+    action(warning, ui("Review current settings", "現在の保存設定を確認"), reviewRetention);
+  }
   if (draftError) return element(list, "p", draftError, "danger");
   if (!draftDays) return;
   for (const d of Array.from(drafts.values()).sort((a, b) => b.at - a.at)) {
@@ -3034,6 +3118,10 @@ function renderDrafts() {
         renderDrafts();
       });
     action(buttons, "Delete", async () => {
+      if (!confirm(ui(
+        "Delete this draft and clear its editor? This cannot be undone.",
+        "この下書きを削除して入力欄も空にしますか？ 元には戻せません。",
+      ))) return;
       const prior = d.value;
       await editDraft(key, null, true);
       // The dialog may have closed and the owner resumed editing this draft.
@@ -3042,6 +3130,7 @@ function renderDrafts() {
       else {
         if (key === homeKey) {
           hubInput.value = "";
+          requestLength();
           detachImage();
           clearEvidence();
         }
@@ -3064,8 +3153,11 @@ function renderDrafts() {
   if (!list.childNodes.length)
     element(list, "p", "No saved drafts yet.", "muted");
 }
+let draftVisit = 0;
 $("drafts").onclick = async () => {
+  const view = ++draftVisit;
   await flushDrafts();
+  if (view !== draftVisit || $("draftDialog").open) return;
   renderDrafts();
   $("draftDialog").showModal();
 };
@@ -3081,18 +3173,41 @@ $("draftDays").onchange = async (e) => {
     e.target.value = "0";
     return;
   }
+  if (retentionPhase !== "idle" || days === draftDays) return;
+  retentionPhase = "checking";
   e.target.disabled = true;
+  const dialog = $("draftDialog");
+  const view = draftVisit;
+  draftStatus();
+  renderDrafts();
   try {
     await flushDrafts();
-    const data = await api("drafts.settings", { days });
+    if (!dialog.open || view !== draftVisit) return;
+    const reviewed = [...drafts.values()].map(d =>
+      "conflict" in d ? d.conflict?.version : d.version,
+    ).filter(Boolean);
+    if (days < draftDays && reviewed.length && !confirm(ui(
+      days
+        ? `Shorten retention to ${days} day(s)? Older drafts will be deleted immediately and cannot be recovered.`
+        : `Turn off draft saving and permanently delete all ${reviewed.length} saved drafts? Text in this tab stays until you leave.`,
+      days
+        ? `保存期間を ${days} 日に短縮しますか？ 期限を過ぎた下書きはすぐに削除され、元に戻せません。`
+        : `保存をオフにして下書き ${reviewed.length} 件をすべて削除しますか？ このタブの入力内容は閉じるまで残ります。`,
+    ))) return;
+    retentionPhase = "submitting";
+    const data = await api("drafts.settings", { days, retentionVersion, reviewed });
     draftDays = data.days;
+    retentionVersion = data.retentionVersion;
+    retentionIssue = "";
     if (enabling) {
+      retentionPhase = "saving";
       // A preview created before opt-in needs the revision acknowledged
       // for its exact source, not the Home text after subsequent editing.
-      const pending = [...drafts.values()];
+      const pending = [...drafts.values()].filter(d => !d.error);
       await Promise.all(pending.filter((d) => !d.original).map(flushDraft));
       await Promise.all(pending.filter((d) => d.original).map((d) => {
         const source = drafts.get(d.original.key);
+        if (!d.value || drafts.get(d.key) !== d) return;
         if (source?.version && source.value === d.original.value) {
           d.original.version = source.version;
           d.value.sourceVersion = source.version;
@@ -3102,16 +3217,24 @@ $("draftDays").onchange = async (e) => {
       return;
     }
     for (const d of drafts.values()) {
-      if (!days || d.at <= Date.now() - days * 86400000) {
+      if (!days || (reviewed.includes(d.version) &&
+          !data.items.some(item => item.version === d.version))) {
         d.version = null;
         d.error = "";
+        delete d.conflict;
       }
     }
   } catch (err) {
-    show("Draft settings unchanged", err.message);
+    retentionIssue = retentionPhase === "submitting" && !err.status
+      ? ui("Could not confirm draft settings. Review them before continuing.",
+           "保存設定の変更を確認できませんでした。現在の設定を確認してください。")
+      : err.message;
   } finally {
+    retentionPhase = "idle";
     draftStatus();
     renderDrafts();
+    if (dialog.open && view === draftVisit && document.activeElement === document.body)
+      $("draftDays").focus();
   }
 };
 
@@ -3505,6 +3628,23 @@ document.addEventListener("click", (e) => {
             : Number(m[2]),
     );
 });
+// The host assigns one workflow per submitted position, including already
+// configured entries on retry. Do not retire a review on partial results.
+// A replay carries only launch facts, so only fresh results can be checked
+// against the submitted project list.
+function confirmedLaunch(launch, batch, tasks) {
+  const rows = launch?.results;
+  const text = v => typeof v === "string" && !!v.trim();
+  if (!Array.isArray(rows) || !rows.length || rows.length > 6 ||
+      (tasks && rows.length !== tasks.length)) return false;
+  return rows.every((row, index) => {
+    if (!text(row?.project) || (tasks && row.project !== tasks[index]?.project) ||
+        row.workflowId !== "wk-" + batch + "-" + index) return false;
+    if (row.started === true) return !row.existing && !row.error;
+    if (row.started !== false) return false;
+    return row.existing ? row.existing === true && text(row.status) : text(row.error);
+  });
+}
 // A truncated response can arrive after the host admitted paid work.
 function homeResult(result, requestId, lookup = false) {
   const invalid = () => Error(ui(
@@ -3516,12 +3656,10 @@ function homeResult(result, requestId, lookup = false) {
   if (lookup || result.replayed) {
     if (!requestId || result.replayed !== true || result.requestId !== requestId || result.tasks.length)
       throw invalid();
-    if (result.launch && result.batch !== "b" + requestId) throw invalid();
   }
-  if (result.launch) {
-    const { results } = result.launch;
-    if (!Array.isArray(results) || !results.length ||
-        results.some(row => !row?.project || !row.workflowId || typeof row.started !== "boolean"))
+  if (result.launch !== undefined || result.batch !== undefined || (requestId && result.tasks.length)) {
+    if (!requestId || result.batch !== "b" + requestId ||
+        !confirmedLaunch(result.launch, result.batch, result.replayed ? undefined : result.tasks))
       throw invalid();
   }
   return result;
@@ -3592,15 +3730,19 @@ async function submitHomePlan(input, selected, waiting) {
       : "前の依頼は作業を開始せずに完了しました。";
   return submitted ? result : { ...result, recovered: true, acknowledge: forget };
 }
-async function submitBatch(input, panel, original) {
+async function submitBatch(input, { tasks = input.tasks, panel, original }) {
   let response;
   try {
     response = await api(input.tasks ? "launch" : "launch.retry", input);
+    if (!confirmedLaunch(response, input.batch, tasks))
+      throw Error(ui("Missing or mismatched launch results.", "開始結果が不完全か、依頼と一致しません。"));
   } catch (error) {
     show(
-      "Check launch status",
-      error.message +
+      ui("Check launch status", "作業の開始状況を確認してください"),
+      error.message + ui(
         "\nCheck the inbox before retrying. Some projects may have started.",
+        "\nすでに作業が始まった案件があるかもしれません。再試行の前に受信箱をご確認ください。",
+      ),
     );
     return;
   }
@@ -3679,6 +3821,10 @@ function preview(result, manual = false, restoredBatch, project, route, original
     name.placeholder = "project-id";
     name.setAttribute("aria-label", "Target project");
     row.append(name);
+    const warning = element(row, "small", "");
+    warning.id = "project-warning-" + ++serial;
+    warning.setAttribute("role", "status");
+    name.setAttribute("aria-describedby", warning.id);
     const meta = element(row, "small", "", "policy");
     const field = (box, label, value, max, lines = 2) => {
       const fieldLabel = element(box, "label", "");
@@ -3688,7 +3834,7 @@ function preview(result, manual = false, restoredBatch, project, route, original
       const area = element(fieldLabel, "textarea", "");
       area.rows = lines;
       area.value = value;
-      limits.push(watchLength(area, max, label === "Criteria · one per line"));
+      limits.push(watchLength(area, max, label === "Criteria · one per line", true));
       area.setAttribute("aria-label", label);
       localize(area, ja, "ariaLabel");
       return () => area.value.trim();
@@ -3740,8 +3886,27 @@ function preview(result, manual = false, restoredBatch, project, route, original
     });
     const creating = () =>
       !snapshot.projects.some((p) => p.id === name.value.trim());
+    const validateProject = () => {
+      const id = name.value.trim();
+      const issue = !/^[a-z][a-z0-9-]{0,38}$/.test(id)
+        ? ui("Start with a lowercase letter. Use up to 39 lowercase letters, digits or hyphens.",
+             "先頭は英小文字で、英小文字・数字・ハイフンの39文字以内で入力してください。")
+        : ["constructor", "prototype", "new"].includes(id)
+          ? ui("This project name is reserved.", "この案件名は予約されています。")
+          : creating() && !snapshot.canCreate
+            ? ui("Select an existing project. Creation is disabled.", "新規作成は無効です。既存の案件を指定してください。")
+            : "";
+      name.setAttribute("aria-invalid", String(!!issue));
+      warning.toggleAttribute("data-warning", !!issue);
+      warning.textContent = issue;
+      return !issue;
+    };
+    translatedNodes.set(warning, [validateProject]);
+    warning.dataset.studioLabel = "";
+    limits.push(validateProject);
     let reviewedProfile, reviewedCreate;
     name.oninput = () => {
+      validateProject();
       row.firstChild.textContent = creating() ? ui("New project", "新しい案件") : ui("Project", "案件");
       const p = Object.hasOwn(snapshot.profiles, name.value.trim())
         ? snapshot.profiles[name.value.trim()]
@@ -3843,7 +4008,7 @@ function preview(result, manual = false, restoredBatch, project, route, original
       await submitBatch(
         { batch, tasks, planVersion, origin: result.origin, follow: reports,
           ...(original?.version ? { sourceProject, sourceVersion: original.version } : {}) },
-        panel, original,
+        { panel, original },
       );
     } catch (error) {
       if (currentReview())
@@ -3860,7 +4025,7 @@ function preview(result, manual = false, restoredBatch, project, route, original
   };
   start.disabled = !valid();
   panel.oninput = () => {
-    start.disabled = checking || !!panel.querySelector('textarea[aria-invalid="true"]');
+    start.disabled = checking || !!panel.querySelector('[aria-invalid="true"]');
     savePlan();
   };
   if (!restoredBatch) savePlan();
@@ -3871,19 +4036,36 @@ function preview(result, manual = false, restoredBatch, project, route, original
     return editDraft(key, null);
   });
   if (!box.parentElement.hidden) hubChat.scrollTop = hubChat.scrollHeight;
+  return panel;
 }
 $("manual").onclick = async () => {
   const goal = hubInput.value.trim();
   if (!goal || attachment || hubInput.readOnly || requestLength() > 2000) return hubInput.focus();
   const key = homeKey, value = drafts.get(key)?.value;
+  // A second activation of the same edit returns to the existing review.
+  // A newly typed request gets a new identity even for identical text.
+  for (const [id, panel] of planPanels) {
+    if (value && drafts.get(id)?.original?.value === value) {
+      panel.scrollIntoView({ block: "start" });
+      panel.querySelector("input")?.focus({ preventScroll: true });
+      return;
+    }
+  }
+  const progress = $("requestLength");
+  if (document.activeElement === $("manual")) progress.focus({ preventScroll: true });
+  pendingHome.set(key, { phase: "preparing" });
+  updateHomeAvailability();
   let version;
   try {
     version = await savedRevision(key);
   } catch (error) {
     return show(ui("Check drafts", "下書きを確認してください"), error.message);
+  } finally {
+    pendingHome.delete(key);
+    updateHomeAvailability();
   }
   if (key !== homeKey || value !== drafts.get(key)?.value) return;
-  preview(
+  const panel = preview(
     {
       message: ui("Review the target before starting.", "作業を始める前に対象を確認してください。"),
       tasks: [
@@ -3910,6 +4092,7 @@ $("manual").onclick = async () => {
     },
     true, undefined, current, undefined, { key, value, version },
   );
+  if (document.activeElement === progress) panel.querySelector("input")?.focus();
 };
 const autoStart=$("autoStart"),autoFollow=$("autoFollow");
 $("localPreview").onclick = () => $("previewFile").click();

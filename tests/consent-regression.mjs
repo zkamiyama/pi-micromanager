@@ -81,9 +81,13 @@ await run(async ({ p, errors, restart, newPage }) => {
   await p.fill("#hubInput", "work on the next plan");
   await review();
   assert.equal(await p.locator(".homeFollow input").first().isChecked(), true);
-  await p.route("**/api/launch", (route) =>
-    route.fulfill({ json: { results: [] } }),
-  );
+  await p.route("**/api/launch", (route) => {
+    const { batch, tasks } = route.request().postDataJSON();
+    const results = tasks.map(({ project }, i) => ({
+      project, workflowId: "wk-" + batch + "-" + i, started: true,
+    }));
+    return route.fulfill({ json: { results } });
+  });
   for (const expected of [true, false]) {
     const launch = p.waitForRequest("**/api/launch");
     await p.getByRole("button", { name: "Start", exact: true }).first().click();

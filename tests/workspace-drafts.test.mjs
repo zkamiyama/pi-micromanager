@@ -7,6 +7,26 @@ import { DatabaseSync } from "node:sqlite";
 import { workspace } from "../studio/workspace.mjs";
 import { draftStore } from "../studio/drafts.mjs";
 
+// A single current client for existing storage and expiry scenarios.
+// Tests for concurrent views below submit their own captured versions.
+function withReview(op, input, { retentionVersion, items }) {
+  return {
+    ...input,
+    retentionVersion,
+    ...(op === "settings" ? { reviewed: items.map((d) => d.version) } : {}),
+  };
+}
+async function draftCall(host, op, input = {}) {
+  const view = await host.execute("drafts.list", {});
+  if (op === "put")
+    return host.execute("drafts.put", withReview(op, input, view));
+  const { days, items } =
+    op === "list"
+      ? view
+      : await host.execute("drafts." + op, withReview(op, input, view));
+  return { days, items };
+}
+
 const home = { key: "home/", version: null, value: { text: "  調査中\n" } };
 const step = {
   key: "step/alpha/wk-one-0/step-1",
@@ -56,7 +76,7 @@ test("Drafts require opt-in, survive restart and remain separate from launches a
     );
   let host = await open();
   t.after(() => host.close());
-  const call = (op, input = {}) => host.execute("drafts." + op, input);
+  const call = (op, input) => draftCall(host, op, input);
   const empty = { days: 0, items: [] };
   assert.deepEqual(await call("list"), empty);
   await assert.rejects(call("put", home), /disabled/);
@@ -109,7 +129,13 @@ test("Draft metadata is bounded by project roots and explicit editable fields", 
     store.close();
     rmSync(state, { recursive: true, force: true });
   });
-  const call = (op, input = {}) => store.execute("drafts." + op, input);
+  const call = (op, input = {}) =>
+    store.execute(
+      "drafts." + op,
+      op === "list"
+        ? input
+        : withReview(op, input, store.execute("drafts.list", {})),
+    );
   call("settings", { days: 30 });
   call("put", step);
   call("put", { ...home, key: "home/alpha" });
@@ -145,7 +171,8 @@ test("Draft metadata is bounded by project roots and explicit editable fields", 
     () => true,
   );
   try {
-    assert.deepEqual(other.execute("drafts.list", {}), { days: 0, items: [] });
+    const { days, items } = other.execute("drafts.list", {});
+    assert.deepEqual({ days, items }, { days: 0, items: [] });
   } finally {
     other.close();
   }
@@ -155,7 +182,7 @@ test("Editing resets expiry. Longer retention never resurrects expired text", as
   const cfg = config(t);
   const w = await workspace(cfg, () => {});
   t.after(() => w.close());
-  const call = (op, input = {}) => w.execute("drafts." + op, input);
+  const call = (op, input) => draftCall(w, op, input);
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
   const day = 86400000;
@@ -178,7 +205,7 @@ test("Storage limits reject excess entries without evicting or replacing previou
   const cfg = config(t);
   const w = await workspace(cfg, () => {});
   t.after(() => w.close());
-  const call = (op, input = {}) => w.execute("drafts." + op, input);
+  const call = (op, input) => draftCall(w, op, input);
   await call("settings", { days: 7 });
   const first = await call("put", plan);
   const task = plan.value.tasks[0];
@@ -220,8 +247,8 @@ test("Storage limits reject excess entries without evicting or replacing previou
 test("Older workspaces with port-specific preferences require fresh consent", async (t) => {
   const cfg = config(t);
   let w = await workspace(cfg, () => {});
-  await w.execute("drafts.settings", { days: 7 });
-  await w.execute("drafts.put", home);
+  await draftCall(w, "settings", { days: 7 });
+  await draftCall(w, "put", home);
   await w.close();
   const db = new DatabaseSync(join(cfg.state, "drafts.sqlite"));
   db.exec("DROP TABLE launch_preferences");
@@ -254,8 +281,8 @@ test("Home preferences persist independently of drafts and reject stale tabs", a
     preferences({ ...initial, autoStart: false }),
     /changed/,
   );
-  await w.execute("drafts.settings", { days: 7 });
-  await w.execute("drafts.settings", { days: 0 });
+  await draftCall(w, "settings", { days: 7 });
+  await draftCall(w, "settings", { days: 0 });
   await w.close();
   w = await workspace(cfg, () => {});
   assert.deepEqual(await preferences(), changed);
@@ -363,8 +390,8 @@ test("Tabs cannot spend twice on one saved revision, including across launch and
     );
   let w = await open();
   t.after(() => w.close());
-  await w.execute("drafts.settings", { days: 7 });
-  const { version } = await w.execute("drafts.put", home);
+  await draftCall(w, "settings", { days: 7 });
+  const { version } = await draftCall(w, "put", home);
   const payload = {
     current: "",
     text: home.value.text,
@@ -385,7 +412,7 @@ test("Tabs cannot spend twice on one saved revision, including across launch and
     );
     assert.equal(calls, 1);
     // The newer edit can even be byte-for-byte identical.
-    const newer = await w.execute("drafts.put", { ...home, version });
+    const newer = await draftCall(w, "put", { ...home, version });
     assert.notEqual(newer.version, version);
     release.resolve();
     const startedPlan = await first;
@@ -448,8 +475,8 @@ test("Review-only requests claim a revision without authorizing a launch", async
     },
   );
   t.after(() => w.close());
-  await w.execute("drafts.settings", { days: 7 });
-  const { version } = await w.execute("drafts.put", home);
+  await draftCall(w, "settings", { days: 7 });
+  const { version } = await draftCall(w, "put", home);
   const input = {
     current: "",
     draftVersion: version,
@@ -493,4 +520,51 @@ test("Review-only requests claim a revision without authorizing a launch", async
     /already submitted/,
   );
   assert.equal(calls, 1);
+});
+
+test("A change to the draft lifetime requires every saved revision and the current policy, even after restart", async (t) => {
+  const cfg = config(t);
+  let host = await workspace(cfg, () => {});
+  t.after(() => host.close());
+  const list = () => host.execute("drafts.list", {});
+  const settings = (base, days, reviewed = base.items.map((d) => d.version)) =>
+    host.execute("drafts.settings", {
+      days,
+      reviewed,
+      retentionVersion: base.retentionVersion,
+    });
+  const initial = await list();
+  await assert.rejects(
+    host.execute("drafts.settings", { days: 7 }),
+    /settings changed/,
+  );
+  const active = await settings(initial, 7);
+  await assert.rejects(host.execute("drafts.put", home), /settings changed/);
+  const put = (item) =>
+    host.execute("drafts.put", {
+      ...item,
+      retentionVersion: active.retentionVersion,
+    });
+  const first = await put(home);
+  const one = await list();
+  const second = await put(plan);
+  const both = await list();
+  for (const days of [0, 1, 30]) {
+    await assert.rejects(settings(one, days), /list changed/);
+    await assert.rejects(
+      settings(both, days, [first.version, first.version]),
+      /list changed/,
+    );
+    assert.deepEqual(await list(), both);
+  }
+  const off = await settings(both, 0, [second.version, first.version]);
+  assert.deepEqual(off.items, []);
+  await host.close();
+  host = await workspace(cfg, () => {});
+  assert.deepEqual(await list(), off);
+  const again = await settings(off, 7);
+  assert.notEqual(again.retentionVersion, active.retentionVersion);
+  await assert.rejects(put(home), /settings changed/);
+  await assert.rejects(settings(active, 0), /settings changed/);
+  assert.deepEqual(await list(), again);
 });
