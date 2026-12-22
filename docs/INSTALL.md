@@ -146,7 +146,7 @@ Omit fields to keep their defaults. Studio rejects unknown fields inside `limits
 
 ## Stop, restart and troubleshoot
 
-Before stopping, check for running tasks and save any drafts. Press **Ctrl+C** and restart with `npm run studio -- /absolute/path/to/workspace.json` using your saved path. Open the newly printed URL. Project and task records persist in the configured state directory. Workspace chat, drafts and unstarted plans last only for the page session.
+Before stopping, check for running tasks and save any drafts. Press **Ctrl+C** and restart with `npm run studio -- /absolute/path/to/workspace.json` using your saved path. Open the newly printed URL. Project and task records persist in the configured state directory. Native Pi Home history persists even when draft saving is off. Use **Chat history** to see up to 12 recent messages. **Start a new chat** opens a fresh thread for that project and Home identity. Older records, existing workflows and project notes remain. To restore unsent text and unstarted plans, enable **Drafts** and wait for **Saved**. If tabs disagree, compare both copies before closing the tab.
 
 | Symptom | What to check |
 | --- | --- |

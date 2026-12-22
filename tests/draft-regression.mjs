@@ -141,7 +141,10 @@ await run(
     await p.uncheck("#autoStart");
     await p.locator("#autoFollow:enabled").waitFor();
     await p.fill("#hubInput", "work: README");
+    const planning = p.waitForRequest("**/api/plan");
     await p.press("#hubInput", "Enter");
+    const { draftVersion } = (await planning).postDataJSON();
+    assert.ok(draftVersion);
     const constraints = p.locator('textarea[aria-label="Constraints"]');
     await constraints.fill("Keep all examples");
     await saved(p);
@@ -156,6 +159,15 @@ await run(
       await p.evaluate(() => document.activeElement.getAttribute("aria-label")),
       "Target project",
     );
+    await p.reload();
+    await ready(p);
+    await p.click("#drafts");
+    await click(p, "Review plan");
+    const launch = p.waitForRequest("**/api/launch");
+    await manual(p);
+    const payload = (await launch).postDataJSON();
+    assert.equal(payload.sourceProject, "alpha");
+    assert.equal(payload.sourceVersion, draftVersion);
     assert.deepEqual(errors, []);
   },
   undefined,

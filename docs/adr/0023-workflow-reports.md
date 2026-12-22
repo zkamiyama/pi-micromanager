@@ -51,7 +51,7 @@ The DAG header and the step inspector both confirm scheduling changes against th
 
 ### Declined implementation attempts
 
-Declining a commit attempt stops new admissions for the whole DAG, including independent work. The next review identifies the declined attempt by the current revision and worktree. Historical decisions remain visible after a revision. If an unstarted, editable step has no dependents and another step remains, the owner can preview removing just that step. Other cases use the existing manual and assisted planning controls. Applying the reviewed plan leaves scheduling paused. A distinct owner confirmation is required to resume, and each new attempt still needs its own permission.
+Declining an attempt or Git integration closes admission for the DAG before the host records the rejection. A crash between these writes leaves scheduling paused. Already admitted work can finish and record its result. No new review or unrelated worker may start. The declined implementation stays bound to the next attempt, worktree and reviewed plan through unrelated progress. A reviewed plan change invalidates that refusal for future requests. Historical decisions remain visible. If an unstarted, editable step has no dependents and another step remains, the owner can preview removing just that step. Other cases use the existing manual and assisted planning controls. Applying the reviewed plan leaves scheduling paused. A distinct owner confirmation is required to resume, and each new attempt still needs its own permission.
 
 ## Verification boundary
 

@@ -841,7 +841,13 @@ export async function workspace(config, notify, planner, record) {
           };
         }),
       };
-      if (!auto || !plan.tasks.length) return plan;
+      if (!auto || !plan.tasks.length) {
+        // A reviewed preview may outlive its source text. Its later launch
+        // still competes with any automatic or manual use of that revision.
+        if (!auto && plan.tasks.length && i.draftVersion !== undefined)
+          plan.sourceVersion = i.draftVersion;
+        return plan;
+      }
       checkConsent();
       const batch = "b" + i.requestId;
       const tasks = plan.tasks.map((t) => ({
@@ -1002,10 +1008,17 @@ export async function workspace(config, notify, planner, record) {
   return {
     execute: async (op, input) => {
       if (op === "plan.receipt") return batches.receipt(input.requestId);
-      if (op === "plan" && (input.autoStart === true || input.requestId !== undefined))
-        return batches.planOnce(input, () => execute(op, input),
+      if (op === "plan" && (input.autoStart === true || input.requestId !== undefined ||
+          input.draftVersion !== undefined)) {
+        // A review-only send still spends a model call. Give each preview
+        // its own internal claim without relaxing automatic request IDs.
+        const claim = input.autoStart !== true && input.requestId === undefined
+          ? { ...input, requestId: randomUUID() }
+          : input;
+        return batches.planOnce(claim, () => execute(op, input),
           input.draftVersion === undefined ? undefined :
             drafts.source("home/" + (input.current || ""), input.draftVersion));
+      }
       return execute(op, input);
     },
     close,

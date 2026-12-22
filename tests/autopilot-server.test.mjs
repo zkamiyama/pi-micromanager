@@ -1149,3 +1149,53 @@ test("A stale Studio recovery inspector cannot resume or pause a different contr
     assert.equal(host.sessions.size,0);
   }finally{await host.cleanup();}
 });
+
+for(const parallel of [false,true])test("Standalone one-command refusal retires the goal "+
+  (parallel?"only after admitted work seals":"without starting code"),async()=>{
+  const host=fakeHost();
+  try{
+    await host.activate();
+    const profile=quickProfile();
+    profile.permissions.actions["git.commit"]="ask";
+    profile.config.maxConcurrentRuns=2;
+    profile.config.convergenceMode="parallel";
+    const {profileVersion}=await host.request("auto.quick.configure",profile);
+    const request={expectedProfileVersion:profileVersion,requestId:quickRequestId,goal:"Build two endpoints"};
+    const next={...request,requestId:"a22bb553-9309-492f-8cc2-22fd00444cb1",goal:"Build a different endpoint"};
+    const {workflowId,runId}=await host.request("auto.quick.start",request);
+    const sessionFor=id=>eventually(()=>[...host.sessions.values()].find(s=>
+      s.commands.some(c=>c.type==="configure"&&c.job?.runId===id)&&
+      s.commands.some(c=>c.type==="message")),15000);
+    const planner=await sessionFor(runId);
+    planner.finish({kind:"workflow_plan",runId,summary:"Two independent endpoints",
+      definition:!parallel?definition:{...definition,maxParallelByRole:{...definition.maxParallelByRole,implementer:2},
+        tasks:[...definition.tasks,{...definition.tasks[0],id:"second",title:"Second API"}]},at:Date.now()});
+    const permission=()=>host.request("auto.permissions",{workflowId});
+    const pending=()=>eventually(async()=>(await permission()).approvals.find(a=>a.state==="pending"),15000);
+    const status=async()=>(await host.request("auto.quick.status",null)).goals[0].phase;
+    let refusal=await pending(),running;
+    if(parallel){
+      await host.request("auto.permission.decide",{workflowId,approvalId:refusal.id,decision:"approved"});
+      running=await sessionFor(refusal.runId);
+      refusal=await pending();
+    }else{
+      await host.request("auto.pause",{workflowId});
+      await eventually(async()=>await status()==="paused");
+      await assert.rejects(host.request("auto.quick.start",next),/active or paused/);
+      await host.request("auto.start",{workflowId});
+      refusal=await pending();
+    }
+    await host.request("auto.permission.decide",{workflowId,approvalId:refusal.id,decision:"rejected"});
+    assert.equal((await permission()).declinedStep,refusal.taskId);
+    if(running){
+      await eventually(async()=>await status()==="paused");
+      await assert.rejects(host.request("auto.quick.start",next),/active or paused/);
+      running.finish();
+    }
+    await eventually(async()=>await status()==="needs_attention",15000);
+    assert.equal(host.sessions.size,parallel?2:1,"no additional implementation or QC admitted");
+    await assert.rejects(host.request("auto.start",{workflowId}),/declined attempt/);
+    assert.equal((await host.request("auto.quick.start",request)).phase,"needs_attention");
+    assert.notEqual((await host.request("auto.quick.start",next)).workflowId,workflowId);
+  }finally{await host.cleanup();}
+});

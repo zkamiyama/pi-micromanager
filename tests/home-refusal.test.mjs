@@ -131,12 +131,19 @@ test("Home rejection recorded while the other branch is being verified", async (
   const b = await getApproval("impl-step-2-1");
   assert.deepEqual(launches, ["impl-step-1-1"]);
   settle();
-  await Promise.race([
-    entered.promise,
-    sleep(6000, null, { ref: false }).then(() => {
-      throw Error("Verification did not start");
-    }),
-  ]);
+  // The production scheduler unrefs its poller. Keep the fixture alive until
+  // verification actually reaches the gate, including on a quiet Node 22 host.
+  let timer;
+  try {
+    await Promise.race([
+      entered.promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error("Verification did not start")), 15000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
   const receipt = await call("home.decide", {
     ...scope,
     id: b.id,

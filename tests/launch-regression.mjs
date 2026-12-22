@@ -97,3 +97,76 @@ await run(async ({ p, calls, errors }) => {
     "PASS lost Home launch responses reuse one planner call, DAG and approval",
   );
 });
+
+// The initial submission succeeds, but its response and two receipt lookups
+// are lost. Rechecking a durable receipt does not submit a new attachment.
+// If cleanup of a retyped copy fails too, reload must still find the old ID.
+await run(
+  async ({ p, calls, errors }) => {
+    const text = "work: review timezone handling";
+    const input = p.locator("#hubInput");
+    const ready = () => p.locator("#hubInput:not([readonly])").waitFor();
+    await p.uncheck("#autoFollow");
+    await p.locator("#autoStart:enabled").waitFor();
+    await p.click("#drafts");
+    await p.selectOption("#draftDays", "7");
+    await p.locator("#draftDays:enabled").waitFor();
+    await p.click("#draftClose");
+    let submits = 0,
+      lookups = 0,
+      retire = 0;
+    await p.route("**/api/plan", async (r) => {
+      submits++;
+      const result = await (await r.fetch()).json();
+      assert.ok(result.launch.results[0].started);
+      await r.abort("connectionreset");
+    });
+    await p.route("**/api/plan.receipt", (r) =>
+      ++lookups <= 2 ? r.abort("connectionreset") : r.continue(),
+    );
+    await input.fill(text);
+    await input.press("Enter");
+    await ready();
+    assert.equal(lookups, 1);
+    await p.reload();
+    await ready();
+    await p.setInputFiles("#previewFile", {
+      name: "later.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    });
+    await p.click("#previewTray .attachImage");
+    await p.route("**/api/drafts.put", (r) =>
+      r.request().postDataJSON().value === null && !retire++
+        ? r.abort("connectionreset")
+        : r.continue(),
+    );
+    await input.fill(text);
+    await input.press("Enter");
+    await ready();
+    assert.equal(lookups, 3);
+    assert.equal(submits, 1);
+    assert.doesNotMatch(await p.innerText("#hubChat"), /1 image sent/);
+    assert.equal(await p.locator("#previewTray mm-local-preview").count(), 1);
+    assert.equal(await p.locator("#detachImage").isVisible(), false);
+    assert.equal(retire, 1);
+    await p.reload();
+    await ready();
+    assert.equal(await input.inputValue(), text);
+    await input.press("Enter");
+    await ready();
+    assert.equal(submits, 1);
+    assert.equal(lookups, 4);
+    assert.equal(calls.length, 1);
+    await p.reload();
+    await ready();
+    assert.equal(await input.inputValue(), "");
+    assert.deepEqual(errors, []);
+  },
+  undefined,
+  "en",
+  { semanticMemory: false },
+);

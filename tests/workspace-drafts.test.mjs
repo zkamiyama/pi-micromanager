@@ -378,6 +378,10 @@ test("Tabs cannot spend twice on one saved revision, including across launch and
   await started.promise;
   try {
     await assert.rejects(other(), /already being planned/);
+    await assert.rejects(
+      submit({ autoStart: false, requestId: undefined }),
+      /already being planned/,
+    );
     assert.equal(calls, 1);
     // The newer edit can even be byte-for-byte identical.
     const newer = await w.execute("drafts.put", { ...home, version });
@@ -408,4 +412,84 @@ test("Tabs cannot spend twice on one saved revision, including across launch and
     release.resolve();
     await first.catch(() => {});
   }
+});
+
+test("Review-only requests claim a revision without authorizing a launch", async (t) => {
+  const entered = Promise.withResolvers(),
+    gate = Promise.withResolvers();
+  let calls = 0;
+  const w = await workspace(
+    config(t),
+    () => {},
+    async () => {
+      calls++;
+      entered.resolve();
+      await gate.promise;
+      return {
+        message: "Preview",
+        tasks: [
+          {
+            project: "example",
+            goal: "Review the file",
+            steps: [
+              {
+                title: "Read",
+                requirements: "Read existing files",
+                constraints: "Local",
+                nonGoals: "No publishing",
+                criteria: ["Read", "No writes"],
+                after: [],
+              },
+            ],
+          },
+        ],
+      };
+    },
+  );
+  t.after(() => w.close());
+  await w.execute("drafts.settings", { days: 7 });
+  const { version } = await w.execute("drafts.put", home);
+  const input = {
+    current: "",
+    draftVersion: version,
+    text: home.value.text,
+    autoStart: false,
+  };
+  await assert.rejects(
+    w.execute("plan", { ...input, autoStart: true }),
+    /Invalid Home request ID/,
+  );
+  const pending = w.execute("plan", input);
+  await entered.promise;
+  try {
+    await assert.rejects(
+      w.execute("plan", {
+        ...input,
+        autoStart: true,
+        requestId: crypto.randomUUID(),
+      }),
+      /already being planned/,
+    );
+    await assert.rejects(w.execute("plan", input), /already being planned/);
+    assert.equal(calls, 1);
+  } finally {
+    gate.resolve();
+  }
+  const preview = await pending;
+  assert.equal(preview.launch, undefined);
+  assert.equal(preview.sourceVersion, version);
+  assert.deepEqual((await w.execute("overview")).projects, []);
+  const launch = {
+    tasks: preview.tasks,
+    batch: "first",
+    sourceVersion: preview.sourceVersion,
+    sourceProject: "",
+  };
+  const response = await w.execute("launch", launch);
+  assert.ok(response.results[0].started);
+  await assert.rejects(
+    w.execute("launch", { ...launch, batch: "again" }),
+    /already submitted/,
+  );
+  assert.equal(calls, 1);
 });

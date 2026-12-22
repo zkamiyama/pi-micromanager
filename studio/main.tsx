@@ -67,6 +67,7 @@ type Snapshot = {
   workflow?: WorkflowInstance;
   auto?: { enabled: boolean; generation: number; status: string; config: any };
   permissions?: {
+    declinedStep?: string;
     approvals: ApprovalRequest[];
     publication: PublishedOperation[];
   };
@@ -408,7 +409,12 @@ function App() {
                         : "自動実行は未設定です。設定から実行条件を登録してください。")}
                   </p>
                 </div>
-                {s.auto && (
+                {s.auto && !s.auto.enabled && s.permissions?.declinedStep ? (
+                  <p role="status">
+                    {s.permissions.declinedStep} の実装を拒否したため、この計画は再開できません。
+                    進行中の作業が終了したら、「新規作成」から別の作業を開始できます。
+                  </p>
+                ) : s.auto && (
                   <button
                     className="primary"
                     onClick={() => {

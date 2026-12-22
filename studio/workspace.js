@@ -3288,7 +3288,13 @@ document.addEventListener("click", (e) => {
             : Number(m[2]),
     );
 });
-async function submitHomePlan(input) {
+async function submitHomePlan(input, selected) {
+  let submitted = false;
+  const submit = async (plan) => {
+    if (selected) plan.images = [await imageForSend(selected)];
+    submitted = true;
+    return api("plan", plan);
+  };
   // Even if launch preferences or conversation history changed, check
   // the original durable receipt before constructing a replacement request.
   // Keep unresolved submissions across reloads without copying draft text,
@@ -3298,7 +3304,7 @@ async function submitHomePlan(input) {
   const key = "home-request/" + Array.from(new Uint8Array(hash),
     (byte) => byte.toString(16).padStart(2, "0")).join("");
   const previous = sessionStorage.getItem(key);
-  if (!previous && !input.autoStart) return api("plan", input);
+  if (!previous && !input.autoStart) return submit(input);
   const requestId = previous || crypto.randomUUID();
   sessionStorage.setItem(key, requestId);
   const forget = () => {
@@ -3309,13 +3315,13 @@ async function submitHomePlan(input) {
   try {
     if (previous) {
       const receipt = await api("plan.receipt", { requestId });
-      if (receipt.received !== false) result = { ...receipt, recovered: true };
+      if (receipt.received !== false) result = receipt;
       else if (!input.autoStart) {
         forget();
-        return api("plan", input);
+        return submit(input);
       }
     }
-    if (!result) result = await api("plan", { ...input, requestId });
+    if (!result) result = await submit({ ...input, requestId });
   } catch (error) {
     if (error.status === 403) throw error;
     if (error.status === 400) {
@@ -3332,12 +3338,15 @@ async function submitHomePlan(input) {
       throw Error(ja ? "受付状況を確認できません。同じ文を再送すると同じ依頼 ID で再試行します。"
                      : "Status unknown. Send the same text to retry with the same request ID.");
   }
-  forget();
+  // A second lookup can succeed after the first one failed. It still did
+  // not send this tab's text or attachment. Retain the ID until any retyped
+  // saved copy is gone, even if the browser loses the draft deletion.
+  if (submitted) forget();
   if (result.replayed && ja)
     result.message = result.launch
       ? "前の依頼の開始結果です。作業の追加はありません。"
       : "前の依頼は作業を開始せずに完了しました。";
-  return result;
+  return submitted ? result : { ...result, recovered: true, acknowledge: forget };
 }
 async function submitBatch(input, panel, original) {
   let response;
@@ -3400,8 +3409,9 @@ async function showLaunch(response) {
 }
 
 function preview(result, manual = false, restoredBatch, project, route, original) {
-  if (restoredBatch && result.sourceVersion) {
-    const key = "home/" + result.project;
+  const sourceProject = result.project ?? project;
+  if (result.sourceVersion) {
+    const key = "home/" + sourceProject;
     const source = drafts.get(key);
     original = {
       key, version: result.sourceVersion,
@@ -3512,7 +3522,7 @@ function preview(result, manual = false, restoredBatch, project, route, original
   // Only persist editable input. Restore always rebuilds the policy review.
   const savePlan = () =>
     editDraft(key, {
-      project,
+      project: sourceProject,
       ...(original?.version ? { sourceVersion: original.version } : {}),
       tasks: routes.map((f) => {
         const { project, goal, steps } = f();
@@ -3578,7 +3588,7 @@ function preview(result, manual = false, restoredBatch, project, route, original
       try {
         await submitBatch(
           { batch, tasks, origin: result.origin, follow: follow?.checked,
-            ...(original?.version ? {sourceProject: project, sourceVersion: original.version} : {}) },
+            ...(original?.version ? {sourceProject, sourceVersion: original.version} : {}) },
           panel, original,
         );
       } finally {
@@ -3832,7 +3842,6 @@ $("hubForm").onsubmit = async (e) => {
     const r = await submitHomePlan({
       draftVersion,
       autoStart:automatic,follow:automatic&&autoFollow.checked,
-      ...(selected ? { images: [await imageForSend(selected)] } : {}),
       text,
       current: originProject,
       routing,
@@ -3840,7 +3849,12 @@ $("hubForm").onsubmit = async (e) => {
       query: attachedQuery,
       ...(evidenceDigest ? { evidenceDigest } : {}),
       ...(memory?.text === text ? { memoryDigest: memory.memoryDigest } : {}),
-    });
+    }, selected);
+    if (r.recovered && (selected || attachedQuery)) {
+      if (selected && selected === attachment) detachImage();
+      element(sent, "small", ui("Only the previous receipt was checked. No new attachments were sent. Attach again to share.",
+        "前の受付結果だけを確認しました。新しい添付は送っていません。送信する場合はもう一度添付してください。"));
+    }
     if (selected && !r.recovered) {
       element(sent, "small", ($("lang").value === "ja" ? "画像1件を送信 · " : "1 image sent · ") + selected.recipient);
       selected.row.remove();
@@ -3868,8 +3882,14 @@ $("hubForm").onsubmit = async (e) => {
           clearEvidence();
         }
         await editDraft(key, null);
+        const remaining = drafts.get(key);
+        if (r.recovered && remaining?.error) {
+          if (remaining.conflict === null && !remaining.value) forgetSubmitted(key);
+          else return;
+        }
       }
     }
+    r.acknowledge?.();
   } catch (e) {
     hubMessage(e.message, false, false, originProject, routing);
   } finally {

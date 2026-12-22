@@ -725,6 +725,16 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       const workflow=store.get(p,o,current.workflowId);
       const completed=Object.values(workflow.tasks).every(t=>
         t.status==="integrated"||t.status==="done");
+      // Standalone Studio cannot review a plan change. Once all admitted
+      // work has closed, retire only the one-command receipt. The declined
+      // attempt and the restart fence stay attached to the original DAG.
+      if(!completed&&!plans&&config&&!config.settling&&
+        !agents.hasUnsealedWorkflow(p,o,current.workflowId)&&
+        declinedStep(config,permissions.list(p,o,current.workflowId,true))){
+        quick.phase(p,o,current.requestId,"needs_attention",
+          "Implementation declined. This DAG stays paused. Start a new goal to continue.");
+        return;
+      }
       quick.phase(p,o,current.requestId,completed?"finished":"paused",
         completed?"GitHub merge / DAG complete":
           "Autopilot paused: "+(config?.status??"inspect the Workflow"));
@@ -819,6 +829,12 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
     if(quickFlights.has(key))return;
     const flight=advanceQuick(job).catch(error=>{
       const current=quick.find(job.projectId,job.orchestraWorkspaceId,job.requestId);
+      // A failed status read cannot establish that a running goal is safe
+      // to retire. Keep the slot and let the next scheduler poll retry.
+      if(current?.phase==="running"||current?.phase==="paused"){
+        host.logger.error("One-command status check failed; keeping the current reservation");
+        return;
+      }
       if(current&&current.phase!=="cancelled"&&current.phase!=="needs_attention"){
         quick.phase(job.projectId,job.orchestraWorkspaceId,job.requestId,
           "needs_attention","Paused safely: "+String(error).slice(0,610));
@@ -1085,7 +1101,9 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
           }
           case "auto.permissions":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
-            return j({approvals:permissions.list(p,o,workflowId),
+            const approvals=permissions.list(p,o,workflowId,true);
+            const declined=declinedStep(ledger.get(p,o,workflowId)??undefined,approvals);
+            return j({approvals,...(declined?{declinedStep:declined}:{}),
               publication:publisher.list(p,o,workflowId),
               convergence:convergence.list(p,o,workflowId)});
           }
