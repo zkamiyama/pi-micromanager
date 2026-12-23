@@ -548,3 +548,97 @@ it("retains an investigation refused at a stale revision without re-opening the 
 	assert.equal(page.screen.queryByRole("dialog", { name: "Hold after next QC" }), null);
 	assert.equal(requests.length, 1);
 });
+
+it("keeps typing through a failed refresh while suspending dispatch until the run is verified", async () => {
+	show();
+	const input = await page.screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Instruction for this run" });
+	await click("Hold after next QC");
+	const question = await page.screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Investigation brief" });
+	await page.user.type(question, "Check tax");
+	await page.user.type(input, "金額");
+	const outage = Promise.withResolvers<NodeInfo>();
+	refresh = outage.promise;
+	show(3);
+	await page.screen.findByText("Checking step…");
+	outage.reject(Error("offline"));
+	await page.screen.findByText(/Cannot verify the current step/);
+	assert.ok(document.activeElement === input);
+	assert.ok(question.isConnected);
+	assert.equal(question.value, "Check tax");
+	await page.user.keyboard("を再確認");
+	assert.ok(((await button("Send instruction")) as HTMLButtonElement).disabled);
+	assert.ok(((await button("Review investigation")) as HTMLButtonElement).disabled);
+	assert.equal(page.screen.queryByRole("button", { name: "Stop this run" }), null);
+	refresh = undefined;
+	await click("Refresh details");
+	await waitFor(() =>
+		assert.ok(!(page.screen.getByRole("button", { name: "Send instruction" }) as HTMLButtonElement).disabled),
+	);
+	assert.equal(input.value, "金額を再確認");
+	assert.equal(requests.length, 0);
+});
+
+it("can inspect and stop a concurrent planner without deleting or redirecting a worker draft", async () => {
+	show();
+	const input = await page.screen.findByRole<HTMLTextAreaElement>("textbox");
+	await page.user.type(input, "Worker only");
+	await click("Next turn");
+	const planner = { ...run, seat: "planner", target: "token2", runId: "plan-2" };
+	info = { ...info, runs: [run, planner] };
+	show(3);
+	const choose = async (name: string) => {
+		await page.user.click(await page.screen.findByText("Run"));
+		await page.user.click(await page.screen.findByRole("menuitemradio", { name }));
+	};
+	await choose("plan-2 · faux-1");
+	await page.screen.findByText("Worker only");
+	assert.equal(page.screen.queryByRole("textbox"), null);
+	assert.equal(page.screen.queryByRole("button", { name: "Send instruction" }), null);
+	await click("Stop this run");
+	const dialog = within(await page.screen.findByRole("dialog", { name: "Stop this run" }));
+	dialog.getByText(/plan-2/);
+	await page.user.click(dialog.getByRole("button", { name: "Stop this run" }));
+	await page.screen.findByText(/Accepted/);
+	assert.equal(requests.length, 1);
+	assert.equal(requests[0].action, "abort");
+	assert.equal(requests[0].target, "token2");
+	assert.match(atDispatch, /Worker only/);
+	await choose("impl-1 · faux-1");
+	await page.screen.findByDisplayValue("Worker only");
+	await click("Send instruction");
+	assert.equal(requests.length, 2);
+	assert.equal(requests[1].action, "followUp");
+	assert.equal(requests[1].target, "token1");
+});
+
+it("explains closing the last failed investigation without promising a retry", async () => {
+	info = {
+		...info,
+		runs: [],
+		actions: ["close_failed"],
+		qcBudget: 1,
+		amendment: {
+			id: "a",
+			status: "activated",
+			instruction: "Review VAT",
+			rationale: "Inspect",
+			summary: "Failure confirmed",
+		},
+	};
+	page.render(
+		<Inspector
+			flow={flow}
+			instance="owner"
+			step={{ ...flow.steps[0], status: "held", qcRounds: 1 }}
+			call={call}
+			close={() => {}}
+		/>,
+	);
+	await click("Close without retry");
+	const dialog = within(await page.screen.findByRole("dialog", { name: "Close without retry" }));
+	dialog.getByText(/will not retry it or release dependent steps/);
+	assert.ok(!page.screen.queryByText(/before increasing it/));
+	assert.equal(requests.length, 0);
+	await page.user.click(dialog.getByRole("button", { name: "Close without retry" }));
+	assert.equal(requests[0].action, "close_failed");
+});

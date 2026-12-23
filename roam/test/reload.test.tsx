@@ -5,11 +5,13 @@ import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { fireEvent, waitFor } from "@testing-library/dom";
+import { useState } from "react";
 import { Discussion } from "../discussion.tsx";
+import { goalPart } from "../draft-state.ts";
 import { Goal } from "../goal.tsx";
-import { activity, Tracker } from "../launch.tsx";
+import { activity, expectsEvidence, Tracker } from "../launch.tsx";
 import type { Origin } from "../return-link.ts";
-import type { WorkspaceCall } from "../workspace-api.ts";
+import type { GoalInput, WorkspaceCall } from "../workspace-api.ts";
 
 function visit(storage: Record<string, string> = {}, name = "amy") {
 	return pageStandIns(
@@ -35,8 +37,17 @@ const targets: [Destination, string][] = [
 	[{ origin: chat, instance: "other" }, "other Studio"],
 	[{}, "independent editor"],
 ];
-function Scene({ instance = "studio", project = "alpha", origin, sheet, call }: Destination & { call: WorkspaceCall }) {
+function Scene({
+	instance = "studio",
+	project = "alpha",
+	origin,
+	sheet,
+	call,
+	withEvidence = false,
+}: Destination & { call: WorkspaceCall; withEvidence?: boolean }) {
 	const [id] = usePageSlot(activity);
+	const [attached, attach] = useState(withEvidence);
+	const [expected, expect] = usePageSlot(expectsEvidence, goalPart(instance, project, origin));
 	return (
 		<>
 			{id && <Tracker id={id} instance={instance} call={call} />}
@@ -48,8 +59,16 @@ function Scene({ instance = "studio", project = "alpha", origin, sheet, call }: 
 				call={call}
 				surface={sheet ? "sheet" : origin ? "inline" : "workspace"}
 				replyTo={origin}
-				evidence={undefined}
-				detach={() => {}}
+				evidence={
+					attached
+						? { project, query: "private query", routing: "route", evidenceDigest: "private digest", count: 1 }
+						: undefined
+				}
+				expectsEvidence={expected}
+				detach={() => {
+					attach(false);
+					expect(false);
+				}}
 			/>
 		</>
 	);
@@ -356,13 +375,15 @@ it("waits for the initial submission to settle across visits before polling the 
 	}
 });
 
-for (const variant of ["answer", "cancel", "recheck"]) {
+for (const variant of ["answer", "cancel", "discard", "recheck"]) {
 	it(`restores the review requirement and update opt-out only to the revised goal (${variant})`, async () => {
 		let page = await visit();
-		const requests: { autoStart: boolean; homeUpdates: boolean; text: string; requestId: string }[] = [];
+		const requests: GoalInput[] = [];
+		const withEvidence = variant === "answer" || variant === "cancel";
 		let reads = 0;
 		const call = (async (op: string, input: (typeof requests)[number]) => {
-			if (op === "goal.context") return { autoStart: true, autoFollow: true, home: "Luna", planner: "Sol" };
+			if (op === "goal.context")
+				return { autoStart: true, autoFollow: true, home: "Luna", planner: "Sol", routing: "route" };
 			if (op === "goal.submit") {
 				requests.push(input);
 				return { phase: "planning" };
@@ -372,7 +393,7 @@ for (const variant of ["answer", "cancel", "recheck"]) {
 			reads++;
 			if (requests.length > 1) return { phase: "complete", results: [] };
 			if (variant === "recheck" && reads === 1) return { phase: "failed" };
-			if (variant !== "cancel") return { phase: "answer", message: "What should I build?" };
+			if (variant !== "cancel" && variant !== "discard") return { phase: "answer", message: "What should I build?" };
 			return {
 				phase: "review",
 				tasks: [
@@ -399,30 +420,53 @@ for (const variant of ["answer", "cancel", "recheck"]) {
 		const click = async (name: string) =>
 			page.user.click(await page.screen.findByRole("button", { name }, { timeout: 4000 }));
 		const updates = () => page.screen.getByRole("checkbox", { name: /Home updates/ });
-		const compose = () => page.render(<Scene project="" call={call} />);
+		const compose = () =>
+			page.render(<Scene project="" call={call} withEvidence={withEvidence && !requests.length} />);
+		const checkEvidence = () => {
+			const reminder = page.screen.queryByRole("button", { name: "Continue without evidence" });
+			assert.equal(!!reminder, withEvidence);
+			assert.equal(
+				page.screen.getByRole("button", { name: "Generate Task Graph" }).hasAttribute("disabled"),
+				withEvidence,
+			);
+			assert.ok(!page.screen.queryByText(/Attached evidence/));
+		};
 		try {
 			compose();
 			await page.user.type(await page.screen.findByRole("textbox"), "Build it");
 			await page.user.click(await page.screen.findByRole("checkbox", { name: /Review Task Graph/ }));
-			if (variant !== "cancel") await page.user.click(updates());
+			if (variant !== "cancel" && variant !== "discard") await page.user.click(updates());
 			await click("Generate Task Graph");
 			if (variant === "recheck") await click("Check again");
-			if (variant === "cancel") {
+			if (variant === "cancel" || variant === "discard") {
 				await page.screen.findByRole("button", { name: "Cancel" }, { timeout: 4000 });
 				await page.user.click(updates());
+				if (variant === "discard")
+					await page.user.type(page.screen.getByRole("textbox", { name: "Step title" }), " my edits");
 				await click("Cancel");
+				if (variant === "discard") {
+					await click("Discard edits");
+					assert.doesNotMatch(JSON.stringify(window.localStorage), /my edits/);
+				}
 			} else await click("Revise goal");
 			await page.screen.findByDisplayValue("Build it");
 			assert.equal(requests.length, 1);
+			assert.equal(requests[0].evidenceDigest, withEvidence ? "private digest" : undefined);
+			checkEvidence();
 			const storage = { ...window.localStorage };
+			assert.doesNotMatch(JSON.stringify(storage), /private query|private digest/);
 			await page.close(context);
 			page = await visit(storage);
 			compose();
 			await page.screen.findByDisplayValue("Build it");
 			await page.screen.findByRole("checkbox", { name: /Review Task Graph/, checked: true });
 			await page.screen.findByRole("checkbox", { name: /Home updates/, checked: false });
+			checkEvidence();
+			if (withEvidence) await click("Continue without evidence");
 			await click("Generate Task Graph");
 			assert.equal(requests.length, 2);
+			assert.equal(requests[1].evidenceDigest, undefined);
+			assert.equal(requests[1].query, undefined);
 			assert.notEqual(requests[0].requestId, requests[1].requestId);
 			assert.equal(requests[1].autoStart, false);
 			assert.equal(requests[1].homeUpdates, false);

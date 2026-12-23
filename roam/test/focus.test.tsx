@@ -377,3 +377,43 @@ it("skips a running task without a worker, but honors live activity and the simu
 	await expectFocus("build");
 	assert.deepEqual(opened, []);
 });
+
+it("cancels a drag that returns to its starting point, without swallowing the next tap", async () => {
+	show([build, step("docs", "running", 1)]);
+	await expectFocus();
+	const button = element('[data-mm-step="build"] button');
+	const press = { isPrimary: true, button: 0, pointerId: 7, clientX: 100, clientY: 100 };
+	fireEvent.pointerDown(button, press);
+	fireEvent.pointerMove(button, { ...press, clientX: 30 });
+	fireEvent.pointerUp(button, press);
+	fireEvent.click(button, { detail: 1 });
+	assert.deepEqual(opened, []);
+	await expectFocus();
+	fireEvent.pointerDown(button, press);
+	fireEvent.pointerUp(button, press);
+	fireEvent.click(button, { detail: 1 });
+	assert.deepEqual(opened, ["build"]);
+});
+
+it("does not scroll the dashboard away from an editor when the last focused run finishes", async () => {
+	const render = (step: Step) =>
+		page.render(
+			<div data-mm-dashboard="">
+				<input aria-label="Outside graph" />
+				<Dependencies steps={[step]} onOpen={(s) => opened.push(s.id)} />
+			</div>,
+		);
+	render(build);
+	await page.user.click(await page.screen.findByRole("button", { name: "Focus a running step" }));
+	await expectFocus("build");
+	const editor = page.screen.getByRole("textbox");
+	await page.user.type(editor, "abc");
+	const dashboard = element("[data-mm-dashboard]");
+	dashboard.getBoundingClientRect = () => new DOMRect(0, 0, 400, 300);
+	graph().getBoundingClientRect = () => new DOMRect(0, 200, 400, 300);
+	dashboard.scrollTop = 30;
+	render(step("build", "done"));
+	await expectFocus();
+	assert.equal(dashboard.scrollTop, 30);
+	assert.ok(document.activeElement === editor);
+});

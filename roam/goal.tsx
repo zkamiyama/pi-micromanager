@@ -1,9 +1,26 @@
 import { Button, Card, Field, Heading, Input, Stack, TextArea } from "@earendil-works/elanor-react";
 import { bool } from "@earendil-works/pi-roam/v1";
-import { CheckRow, plugin, RowList, slotOf, useHost, usePageSlot, useScreenId } from "@earendil-works/pi-roam/v1/web";
+import {
+	CheckRow,
+	ConfirmSheet,
+	plugin,
+	RowList,
+	slotOf,
+	useHost,
+	usePageSlot,
+	useScreenId,
+} from "@earendil-works/pi-roam/v1/web";
 import { type ReactNode, useEffect, useState } from "react";
 import styles from "./app.module.css";
-import { goalPart, launchState, retireWords, reviewForRetry, reviseWords, revisionChoices } from "./draft-state.ts";
+import {
+	evidenceState,
+	goalPart,
+	launchState,
+	retireWords,
+	reviewForRetry,
+	reviseWords,
+	revisionChoices,
+} from "./draft-state.ts";
 import {
 	draftWarning,
 	edits,
@@ -15,7 +32,16 @@ import {
 	useWords,
 } from "./drafts.ts";
 import type { Evidence, Recall } from "./knowledge-api.ts";
-import { activity, handoff, originKey, scope, state, submitted, transferred } from "./launch.tsx";
+import {
+	activity,
+	expectsEvidence as evidenceReminder,
+	handoff,
+	originKey,
+	scope,
+	state,
+	submitted,
+	transferred,
+} from "./launch.tsx";
 
 import { mmPlugin } from "./plugin.ts";
 import type { Origin } from "./return-link.ts";
@@ -27,6 +53,7 @@ type Props = {
 	ja: boolean;
 	call: WorkspaceCall;
 	evidence: Evidence | undefined;
+	expectsEvidence?: boolean;
 	detach: () => void;
 	onSubmitted?: () => void;
 	secondary?: ReactNode;
@@ -80,6 +107,7 @@ export function Goal({
 	call,
 	ja,
 	evidence,
+	expectsEvidence = false,
 	detach,
 	onSubmitted,
 	secondary,
@@ -149,16 +177,33 @@ export function Goal({
 		};
 	}, [words, project, call, context]);
 	const recall = preview?.text === words ? preview.recall : undefined;
-	const attached = evidence && evidence.project === project && evidence.routing === context?.routing;
+	const evidenceStatus = evidenceState(expectsEvidence, evidence, project, context?.routing);
+	const attached = evidenceStatus === "attached";
 	const ready =
-		!!context && !!words && words.length <= 3000 && (!project || recall) && (!evidence || attached) && !error && !id;
+		!!context &&
+		!!words &&
+		words.length <= 3000 &&
+		(!project || recall) &&
+		(evidenceStatus === "none" || attached) &&
+		!error &&
+		!id;
 	const submit = async () => {
 		if (!ready || !context || slotOf(host, activity).read()) return;
 		const requestId = crypto.randomUUID();
 		if (!retireWords(handle, text)) return;
 		slotOf(host, manualChoice, draftKey).remove();
 		slotOf(host, declinedUpdates, draftKey).remove();
-		sent({ project, text, requestId, draftKey, temporary, autoStart, homeUpdates, ...(replyTo && { replyTo }) });
+		sent({
+			project,
+			text,
+			requestId,
+			draftKey,
+			temporary,
+			autoStart,
+			homeUpdates,
+			hadEvidence: attached,
+			...(replyTo && { replyTo }),
+		});
 		const progress = slotOf(host, state, instance + requestId);
 		progress.set({ phase: "submitting" });
 		detach();
@@ -196,11 +241,14 @@ export function Goal({
 				const choices = revisionChoices(source.autoStart, source.homeUpdates, declinedInReview);
 				const manualSaved = !choices.manual || slotOf(host, manualChoice, source.draftKey).set(true);
 				const declineSaved = !choices.declined || slotOf(host, declinedUpdates, source.draftKey).set(true);
+				// Restore only the reminder alongside the original words. A new submission
+				// needs a fresh selection or an explicit decision to omit the evidence.
+				const reminderSaved = !source.hadEvidence || slotOf(host, evidenceReminder, source.draftKey).set(true);
 				slotOf(
 					host,
 					unsaved,
 					JSON.stringify([(source.temporary ? unbound : savedWords).name, source.draftKey]),
-				).set(!saved || !manualSaved || !declineSaved);
+				).set(!saved || !manualSaved || !declineSaved || !reminderSaved);
 			}
 			if (surface === "workspace") {
 				setProject(source.project);
@@ -233,6 +281,7 @@ export function Goal({
 				part={JSON.stringify([instance, id, result.tasks.map((t) => t.project)])}
 				result={result}
 				ja={ja}
+				current={() => slotOf(host, activity).read() === id && slotOf(host, state, instance + id).read() === result}
 				cancel={revisit}
 				start={async (steps, updates, retire) => {
 					if (slotOf(host, activity).read() !== id || slotOf(host, state, instance + id).read() !== result) return;
@@ -310,8 +359,10 @@ export function Goal({
 					disabled={waiting}
 					onValueChange={(value) => {
 						write(value);
-						if (value.trim() !== words) show(undefined);
-						report(false);
+						if (value.trim() !== words) {
+							show(undefined);
+							report(false);
+						}
 					}}
 				/>
 				<Field.Description>
@@ -359,16 +410,32 @@ export function Goal({
 					</ul>
 				</Card>
 			)}
+			{evidenceStatus === "detached" && (
+				<Stack direction="row" align="center" gap="small" wrap="wrap">
+					<output>
+						{ja
+							? "添付した記録が外れました。「記憶と検索」で再度添付してください。"
+							: "Evidence was detached. Reattach the evidence in Memory & search."}
+					</output>
+					<Button hierarchy="tertiary" onClick={detach}>
+						{ja ? "記録を添付せずに続ける" : "Continue without evidence"}
+					</Button>
+				</Stack>
+			)}
 			{evidence && (
 				<Stack direction="row" align="center" gap="small" wrap="wrap">
 					<span>
-						{attached
+						{evidenceStatus === "checking"
 							? ja
-								? "添付した記録"
-								: "Attached evidence"
-							: ja
-								? "送信先を確認できません。もう一度検索してください。"
-								: "Check the recipient and search again."}{" "}
+								? "送信先を確認中…"
+								: "Checking recipient…"
+							: attached
+								? ja
+									? "添付した記録"
+									: "Attached evidence"
+								: ja
+									? "送信先を確認できません。もう一度検索してください。"
+									: "Check the recipient and search again."}{" "}
 						· {evidence.query} ({evidence.count})
 					</span>
 					<Button hierarchy="tertiary" onClick={detach}>
@@ -469,6 +536,7 @@ function Review({
 	ja,
 	start,
 	cancel,
+	current,
 }: {
 	receipt: string;
 	part: string;
@@ -476,6 +544,7 @@ function Review({
 	ja: boolean;
 	start: (steps: PlanStep[][], homeUpdates: boolean, retire: () => void) => Promise<void>;
 	cancel: (declined: boolean) => void;
+	current: () => boolean;
 }) {
 	const pending = useDraftRecord(edits, part);
 	const host = useHost();
@@ -507,6 +576,18 @@ function Review({
 		preference.clear();
 	};
 	const [busy, setBusy] = useState(false);
+	const [discard, confirmDiscard] = useState<typeof patches>();
+	const unchanged = () =>
+		current() &&
+		pending.handle.read() === pending.value &&
+		preference.handle.read() === preference.value &&
+		slotOf(host, reviewRetry, receipt).read() === last;
+	const cancelReview = () => {
+		if (!unchanged()) return;
+		remember(undefined);
+		clear();
+		cancel(declined);
+	};
 	const steps = plans.map((list) =>
 		list.map(({ links, lines, ...step }) => ({
 			...step,
@@ -649,12 +730,7 @@ function Review({
 					data-mm-goal="start"
 					disabled={busy || !valid}
 					onClick={() => {
-						if (
-							pending.handle.read() !== pending.value ||
-							preference.handle.read() !== preference.value ||
-							slotOf(host, reviewRetry, receipt).read() !== last
-						)
-							return;
+						if (!unchanged()) return;
 						void start(steps, !!result.updatesHome && !declined, () => {
 							remember({ ticket: result.ticket, part, patches, declined });
 							clear();
@@ -667,15 +743,25 @@ function Review({
 				<Button
 					hierarchy="tertiary"
 					disabled={busy}
-					onClick={() => {
-						remember(undefined);
-						clear();
-						cancel(declined);
-					}}
+					onClick={() => (patches.length ? confirmDiscard(patches) : cancelReview())}
 				>
 					{ja ? "キャンセル" : "Cancel"}
 				</Button>
 			</Stack>
+			{discard === patches && (
+				<ConfirmSheet
+					danger
+					title={ja ? "計画の編集内容を破棄しますか？" : "Discard your plan edits?"}
+					text={
+						ja
+							? "編集した工程は失われます。作業は開始しません。"
+							: "Your step edits will be lost. No work will start."
+					}
+					act={ja ? "編集内容を破棄" : "Discard edits"}
+					onClose={() => confirmDiscard(undefined)}
+					onConfirm={async () => cancelReview()}
+				/>
+			)}
 		</Stack>
 	);
 }

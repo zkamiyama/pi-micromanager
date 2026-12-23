@@ -15,7 +15,7 @@ import { Dashboard, type Feed } from "../contract.ts";
 import { goalPart } from "../draft-state.ts";
 import { words } from "../drafts.ts";
 import { useDashboard } from "../hook.ts";
-import { attachment } from "../launch.tsx";
+import { attachment, expectsEvidence } from "../launch.tsx";
 import web from "../web.tsx";
 import type { GoalInput } from "../workspace-api.ts";
 
@@ -256,6 +256,7 @@ it("keeps an unbound answer separate from the workspace draft, evidence and perm
 		const route = useRoute();
 		const dashboard = useDashboard();
 		const [, attach] = usePageSlot(attachment, "desk");
+		const [, expect] = usePageSlot(expectsEvidence, goalPart("desk", "app"));
 		const [, write] = usePageSlot(words, goalPart("desk", "app"));
 		return route.kind === "home" && route.app ? (
 			<Desk {...dashboard} />
@@ -265,6 +266,7 @@ it("keeps an unbound answer separate from the workspace draft, evidence and perm
 					type="button"
 					onClick={() => {
 						write("Direct workspace draft");
+						expect(true);
 						attach({ project: "app", query: "Private search", count: 1, evidenceDigest: "digest", routing: "r" });
 					}}
 				>
@@ -293,6 +295,13 @@ it("keeps an unbound answer separate from the workspace draft, evidence and perm
 		await user.click(screen.getByRole("tab", { name: "Overview" }));
 		await user.click(screen.getByRole("tab", { name: "New goal" }));
 		await screen.findByDisplayValue("Direct workspace draft");
+		assert.doesNotMatch(document.body.textContent, /Private search/);
+		await screen.findByText(/Reattach the evidence/);
+		assert.ok(screen.getByRole("button", { name: "Plan and run" }).hasAttribute("disabled"));
+		await user.click(screen.getByRole("button", { name: "Continue without evidence" }));
+		await waitFor(() => assert.ok(!screen.getByRole("button", { name: "Plan and run" }).hasAttribute("disabled")), {
+			timeout: 3000,
+		});
 		await screen.findByRole("checkbox", { name: /Review Task Graph/, checked: false }, { timeout: 3000 });
 		await screen.findByRole("checkbox", { name: /Home updates/, checked: true }, { timeout: 3000 });
 		assert.deepEqual(requests, []);

@@ -120,7 +120,12 @@ function Details({ step, flow, instance, call, activity }: Props) {
 	// A run can park, resume or stop without changing the DAG revision.
 	// Invalidate permissions immediately while checking the new activity.
 	const activityKey = useMemo(() => [step.status, step.active, step.role], [step.status, step.active, step.role]);
-	const [snapshot, update] = useState<{ scope: NodeScope; activityKey: typeof activityKey; info?: NodeInfo }>();
+	const [snapshot, update] = useState<{
+		scope: NodeScope;
+		activityKey: typeof activityKey;
+		info?: NodeInfo;
+		previous?: NodeInfo | undefined;
+	}>();
 	const [tick, reload] = useState(0);
 	const current = snapshot?.scope === scope && snapshot?.activityKey === activityKey;
 	const info = current ? snapshot.info : undefined;
@@ -134,7 +139,13 @@ function Details({ step, flow, instance, call, activity }: Props) {
 				const data = await call("node.info", scope);
 				if (!done) update({ scope, activityKey, info: data });
 			} catch {
-				if (!done) update({ scope, activityKey });
+				// Retain only the editor from the same generation. A failed read grants no actions.
+				if (!done)
+					update((last) => ({
+						scope,
+						activityKey,
+						previous: last?.scope.generation === scope.generation ? (last.info ?? last.previous) : undefined,
+					}));
 			}
 			if (!done) timer = setTimeout(poll, 3000);
 		};
@@ -163,7 +174,7 @@ function Details({ step, flow, instance, call, activity }: Props) {
 						id={key}
 						step={step}
 						info={info}
-						editor={snapshot?.scope.generation === generation ? snapshot?.info : undefined}
+						editor={snapshot?.scope.generation === generation ? (snapshot.info ?? snapshot.previous) : undefined}
 						scope={scope}
 						call={call}
 						ja={ja}
@@ -325,10 +336,16 @@ function Controls({
 	// until the new snapshot confirms the target.
 	const active = editor?.runs.filter((r) => !!r.target) ?? [];
 	const [choice, pick] = useState<string>();
-	const current = message?.target || choice;
+	// Inspecting a concurrent planner must not transfer or discard a worker's draft.
+	const chosen = choice && active.some((r) => r.target === choice) ? choice : undefined;
+	const current = chosen ?? message?.target ?? choice;
 	const run = current ? active.find((r) => r.target === current) : active.length === 1 ? active[0] : undefined;
-	const changed = info && current && !run && step.status !== "queued" && step.status !== "waiting";
-	const writable = editor?.actions.includes("steer") || editor?.actions.includes("followUp");
+	const draftRun = message?.text ? active.find((r) => r.target === message.target) : undefined;
+	const missing = message?.text ? !draftRun : current && !run;
+	const changed = info && missing && step.status !== "queued" && step.status !== "waiting";
+	const writable =
+		(!message?.text || message.target === run?.target) &&
+		(editor?.actions.includes("steer") || editor?.actions.includes("followUp"));
 	const canInvestigate = editor?.actions.includes("investigate");
 	const a = info?.amendment;
 	const mode = message?.mode ?? "steer";
@@ -444,6 +461,10 @@ function Controls({
 			return ja
 				? "保留を解除すると後続の処理が進む場合があります。"
 				: "Cancelling a hold can allow dependent work to start.";
+		if (op === "close_failed")
+			return ja
+				? "調査を終了しても、この工程は未合格のままです。再試行や後続工程の開始は行いません。"
+				: "This step remains unverified. Closing the investigation will not retry it or release dependent steps.";
 		if (op === "extend")
 			return ja
 				? "上限の変更だけでは再作業を開始しません。"
@@ -513,16 +534,15 @@ function Controls({
 					</Button>
 				</div>
 			)}
-			{info && active.length > 1 && !message?.text && (
+			{info && (active.length > 1 || (active.length === 1 && !run)) && (
 				<RowList>
 					<PickRow
 						label={ja ? "送信先" : "Run"}
-						value={current ?? ""}
+						value={run?.target ?? ""}
 						placeholder={ja ? "実行を選択" : "Select a run"}
 						options={active.map((r) => ({ value: r.target ?? "", label: `${r.runId} · ${r.model}` }))}
 						onPick={(value) => {
-							write(undefined);
-							words.clear();
+							if (!message?.text) write(undefined);
 							pick(value);
 						}}
 					/>
@@ -615,6 +635,13 @@ function Controls({
 			{info && !changed && (!run || !writable) && words.value && (
 				<details open>
 					<summary>{ja ? "指示の下書き（読み取り専用）" : "Instruction draft (read only)"}</summary>
+					{draftRun && draftRun.target !== run?.target && (
+						<div>
+							{ja
+								? `編集するには ${draftRun.runId} を選択してください。`
+								: `Select ${draftRun.runId} to edit this instruction.`}
+						</div>
+					)}
 					<div className={styles.copy}>{words.value.text}</div>
 				</details>
 			)}
@@ -695,6 +722,7 @@ function Controls({
 				</Button>
 			) : (
 				info &&
+				!can("close_failed") &&
 				step.qcRounds >= info.qcBudget &&
 				(step.status === "held" || step.status === "needs_human") && (
 					<div className={styles.muted}>

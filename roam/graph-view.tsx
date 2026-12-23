@@ -18,8 +18,8 @@ type Geometry = { width: number; height: number; bounds: Map<string, Box> };
 type GraphStep = { id: string; dependsOn: readonly string[]; active: boolean; finished: boolean };
 type Position =
 	| { mode: "focus"; id: string; slotHeight: number | undefined; follow?: "card" | "view" }
-	| { mode: "fit" };
-type Gesture = "idle" | "cancelled" | { x: number; y: number; pointer: number };
+	| { mode: "fit"; follow?: "view" };
+type Gesture = "idle" | "cancelled" | { x: number; y: number; pointer: number; moved: boolean };
 
 function inEditor(target: EventTarget | null) {
 	return (
@@ -109,8 +109,9 @@ export function useGraphView(
 	};
 	useLayoutEffect(() => {
 		if (!id || nextId === id) return;
+		const keepPlace = !graph.current?.contains(document.activeElement) || inEditor(document.activeElement);
 		if (!nextId) {
-			setView({ mode: "fit" });
+			setView(keepPlace ? { mode: "fit", follow: "view" } : { mode: "fit" });
 			return;
 		}
 		// A new step and its incoming edges may arrive together. Measure its
@@ -121,7 +122,7 @@ export function useGraphView(
 			mode: "focus",
 			id: nextId,
 			slotHeight: slot.height,
-			follow: graph.current?.contains(document.activeElement) && !inEditor(document.activeElement) ? "card" : "view",
+			follow: keepPlace ? "view" : "card",
 		});
 	}, [id, nextId, layout]);
 	useLayoutEffect(() => {
@@ -144,7 +145,7 @@ export function useGraphView(
 	}, [board, layout, id]);
 	useLayoutEffect(() => {
 		const el = graph.current;
-		if (!el || (view.mode === "focus" && view.follow === "view")) return;
+		if (!el || view.follow === "view") return;
 		const parent = el.closest<HTMLElement>("[data-mm-dashboard]");
 		if (parent) {
 			const frame = parent.getBoundingClientRect(),
@@ -194,8 +195,14 @@ export function useGraphView(
 	const onPointerDown = (event: PointerEvent) => {
 		gesture.current =
 			event.isPrimary && event.button === 0
-				? { x: event.clientX, y: event.clientY, pointer: event.pointerId }
+				? { x: event.clientX, y: event.clientY, pointer: event.pointerId, moved: false }
 				: "cancelled";
+	};
+	const onPointerMove = (event: PointerEvent) => {
+		const origin = gesture.current;
+		if (typeof origin === "string" || origin.pointer !== event.pointerId || origin.moved) return;
+		// Returning to the starting point cancels a swipe. It cannot turn it into a tap.
+		if (Math.hypot(event.clientX - origin.x, event.clientY - origin.y) >= 10) origin.moved = true;
 	};
 	const onPointerUp = (event: PointerEvent) => {
 		const origin = gesture.current;
@@ -204,7 +211,7 @@ export function useGraphView(
 			dy = event.clientY - origin.y;
 		// Allow small movements on a tap. A drag below the swipe threshold
 		// cancels the tap without navigating to another step.
-		gesture.current = Math.hypot(dx, dy) < 10 ? "idle" : "cancelled";
+		gesture.current = !origin.moved && Math.hypot(dx, dy) < 10 ? "idle" : "cancelled";
 		if (Math.abs(dx) >= 44 && Math.abs(dx) >= 1.6 * Math.abs(dy)) move(dx < 0 ? 1 : -1);
 	};
 	const label = ja ? "実行中の工程に移動" : "Focus a running step";
@@ -270,6 +277,7 @@ export function useGraphView(
 			"data-swipe": active.length > 0,
 			onKeyDown,
 			onPointerDown,
+			onPointerMove,
 			onPointerUp,
 			onPointerCancel: () => {
 				gesture.current = "cancelled";

@@ -56,13 +56,13 @@ function reserve(i) {
     targetTaskId: i.taskId, instruction: i.text, afterQcRunId: "next" };
 }
 
-function canInvestigate(g, task) {
+function canInvestigate(g, task, maxAttempts) {
   const contest = contestFor(g, task.spec.id);
   if (contest && task.attempts >= contest.attemptLimit) return false;
   try {
     // Reuse the exact transition guard (including graph capacity and QC
     // exhaustion). The immutable candidate and its events are discarded.
-    applyAction(g, reserve({ requestId: "preview", taskId: task.spec.id, text: "Check" }), g.updatedAt);
+    applyAction(g, reserve({ requestId: "preview", taskId: task.spec.id, text: "Check" }), g.updatedAt, maxAttempts);
     return true;
   } catch {
     return false;
@@ -106,7 +106,7 @@ async function capabilities(host, i, state, home, bindings, task) {
     targets.set(key, r);
   }
   if (targets.size) actions.push(...live);
-  if (!amendment && spec.kind === "implementation" && canInvestigate(g, task))
+  if (!amendment && spec.kind === "implementation" && canInvestigate(g, task, auto.config?.maxAttempts))
     actions.push("investigate");
   if (amendment && visible(amendment.instruction, 4000) &&
       ["planning", "armed"].includes(amendment.status)) actions.push("cancel");

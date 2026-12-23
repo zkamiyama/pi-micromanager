@@ -51,7 +51,7 @@ test("Only the selected future implementation can reserve a QC investigation acr
 // Insert simulated, sealed model reports into an offline test workspace. The
 // workflow, Home report, Git lookup, release decision and CAS all run normally.
 const synthesisText = "Reviewed missing input. ".repeat(35) + "Check the final exception.";
-function held(x, verdict, proof) {
+function held(x, verdict, proof, exhausted = false) {
   const db = (name) => join(x.state, name + ".sqlite");
   const ledger = new AutopilotLedger(db("autopilot"));
   const agents = new AgentRegistry(db("agents"));
@@ -93,11 +93,16 @@ function held(x, verdict, proof) {
       act(action, "auto:complete:" + runId);
       agents.seal(projectId, orchestraWorkspaceId, b.sessionId, receipt.ref);
     };
+    const attempt = exhausted ? config.maxAttempts : 1;
+    for (let i = 1; i < attempt; ++i) {
+      act({ type: "start", taskId });
+      act({ type: "implementation_finished", taskId, headSha, criteriaRevision: 0, testsPassed: false });
+    }
     act({ type: "start", taskId });
     act({ type: "implementation_finished", taskId, headSha, criteriaRevision: 0, testsPassed: true });
     act({ type: "plan_intervention", interventionId, rationale: "Independent audit",
       agents: [{ id: "audit", title: "Audit", role: "architect", model: "faux/faux-1" }] });
-    seal("qc", "qc", { type: "qc_finalized", taskId, runId: "qc-step-1-1", headSha, criteriaRevision: 0, attempt: 1, verdict });
+    seal("qc", "qc", { type: "qc_finalized", taskId, runId: internalRunId("qc", taskId, attempt), headSha, criteriaRevision: 0, attempt, verdict });
     const diagnosis = Object.values(graph().tasks).find((t) => t.spec.kind === "diagnosis").spec.id;
     act({ type: "start", taskId: diagnosis });
     act({ type: "complete", taskId: diagnosis });
@@ -271,4 +276,25 @@ test("Inspector retains current controls beyond the history limit and withdraws 
   const history = await node("node.info", scope);
   assert.equal(history.runs[0].phase, "settled");
   assert.equal(history.runs[0].target, undefined);
+});
+
+test("A final unsuccessful QC without cascade can be closed once from the Roam inspector after restart", async (t) => {
+  const x = await fixture(t);
+  await x.pause();
+  await x.act(await x.target(), { action: "investigate", text: "Review missing input" });
+  await x.restart(() => held(x, "fail", true, true));
+  const at = await x.target();
+  const info = await x.info(at);
+  assert.deepEqual(info.actions, ["close_failed"]);
+  const amendmentId = info.amendment.id;
+  const decide = (action) => x.act(at, { action, amendmentId });
+  assert.equal((await decide("rework")).status, "stale");
+  assert.equal((await decide("accept_pass")).status, "stale");
+  assert.equal((await decide("close_failed")).status, "accepted");
+  await x.restart();
+  assert.equal((await decide("close_failed")).status, "stale");
+  const flow = await x.flow();
+  assert.deepEqual(flow.steps.slice(0, 2).map((s) => s.status), ["needs_human", "blocked"]);
+  assert.equal(flow.steps[0].qcRounds, 1);
+  assert.equal(flow.scheduling, "paused");
 });

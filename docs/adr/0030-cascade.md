@@ -29,3 +29,35 @@ Admission, dependent Git integration, finalization and publication check that th
 [EvilGenie](https://arxiv.org/abs/2511.21654) studies test editing and hardcoded answers. [SpecBench](https://arxiv.org/abs/2605.21384) distinguishes visible checks from the intended specification. [Self-Preference Bias](https://arxiv.org/abs/2410.21819) motivates separating reviewers. We pin and rerun earlier host-recorded RED and coverage tests on each later verification for the same task. These protections do not detect every hardcoded answer, freeze arbitrary repository tests or prove that a model is impartial.
 
 Cascade.lean covers streak thresholds, incomplete history, the lifetime stop, retry and comparison budgets, permits and the two-input pass condition. Conformance tests compare the scheduling arithmetic. Database durability, session isolation, provider responses and sandbox checks require integration tests.
+
+### Resolving the last unsuccessful review in Pi Roam
+
+A writer can spend several attempts on failing host checks before reaching QC.
+The owner may request an investigation while the final attempt is running.
+After the investigators and the synthesis finish, Home must offer a decision
+even when the writer has no further attempts.
+
+| Current review and evidence | Owner decision | Result |
+|---|---|---|
+| Missing report, stale attempt, wrong run or unfinished investigation | No decision about the result | Keep the hold |
+| PASS at the attempt limit | Accept the pass | Apply ordinary dependency checks |
+| Failure or inconclusive verdict at the attempt limit | Close without retry | Keep the step in `needs_human`. Preserve the verdict and all counters. Allow edits to unstarted work once all interventions are resolved. |
+| Attempts remaining | Use existing rework and QC budget rules | A cascade stop still requires its own retry permit |
+
+The workflow records the decision and exact QC run with the amendment.
+Closing the investigation never selects a winner, approves work or opens
+a dependent, including one gated on `qc_finalized`. A failed host check
+on the last attempt has no upcoming QC to reserve. The inspector and
+the command handler both check the limit. For ordinary tasks without a
+pinned cascade or comparison, the host supplies its configured attempt
+limit separately from the owner's command. If the owner lowers the limit
+while paused, previously spent attempts still count. A simulation without that
+context cannot infer a limit from the number of QC rounds.
+
+[CoreDiagnosis.lean](../../formal/CoreDiagnosis.lean) checks the decision
+rules. Its [adapter](../../formal/core-diagnosis.mjs) exercises 192 states
+with a pinned limit and 288 with a host limit, including 96 after a reduction. [Core tests](../../tests/core-diagnosis.test.mjs)
+exercise all four dependency gates and both orders of planning and review.
+The [Roam restart test](../../tests/roam-node.test.mjs) checks the inspector,
+host, Home receipt and SQLite state with simulated agent reports. The proof
+assumes the evidence flags and the limit are accurate.

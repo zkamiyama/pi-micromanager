@@ -1,7 +1,7 @@
 import { recoveryBudget } from "../core/cascade.js";
 import {impact} from "../core/clarification.js";
 import { contestFor, sidelined } from "../core/future-plan.js";
-import { canCloseFailedAlternative, diagnosisDecisionReady } from "../core/diagnosis.js";
+import { canCloseFailedDiagnosis, diagnosisDecisionReady, implementationLimit } from "../core/diagnosis.js";
 import type { QCRecord } from "../core/workflow.js";
 import type { AutopilotRecord } from "./ledger.js";
 import type { ApprovalRequest } from "./permissions.js";
@@ -244,7 +244,7 @@ export function questions(state: ReportSnapshot): Question[] {
   }
   const budget = (id: string) => {
     const t = g.tasks[id]!;
-    const ceiling = Math.min(t.cascade?.ceiling ?? auto.config.maxAttempts, auto.config.maxAttempts);
+    const ceiling = implementationLimit(t, auto.config.maxAttempts);
     return recoveryBudget(t.attempts, ceiling, contestFor(g, id)?.attemptLimit ?? ceiling,
       t.qcRounds, t.qcBudget ?? g.definition.maxQcRounds);
   };
@@ -331,9 +331,15 @@ export function questions(state: ReportSnapshot): Question[] {
         status:t.cascade.rethink?"Paused for replanning":"Owner decision required",rounds});
       continue;
     }
+    if (t.status === "needs_human" && budget(id).remaining === 0 && !contestFor(g, id)) {
+      include("intervention", id, "This step has no implementation attempts left.",
+        "No retry is available. Keep paused and plan a different approach.", [],
+        { rounds, runId: t.lastQc?.runId, verdict: t.lastQc?.verdict, headSha: t.lastQc?.headSha });
+      continue;
+    }
     if (report && t.lastQc?.verdict === "pass")
       options.push(option("accept_pass", "Accept verified pass"));
-    const closeFailed = report && a && canCloseFailedAlternative(g, t, a);
+    const closeFailed = report && a && canCloseFailedDiagnosis(g, t, a, auto.config.maxAttempts);
     if (closeFailed) options.push(option("close_failed", "Close this diagnosis without retrying"));
     if (report && budget(id).canRetry)
       options.push(option("rework", "Request rework"));
@@ -359,7 +365,9 @@ export function questions(state: ReportSnapshot): Question[] {
             ? "This step is on hold."
             : "The QC budget is exhausted.",
       closeFailed
-        ? "This alternative has no attempts left. Closing its diagnosis preserves the result. You must still choose a verified alternative separately."
+        ? contestFor(g, id)
+          ? "This alternative has no attempts left. Closing its diagnosis preserves the result. You must still choose a verified alternative separately."
+          : "This step has no attempts left. Closing the investigation keeps this step and its dependents paused. You can revise future work."
         : "Review the findings first. Resuming scheduling alone cannot release a held step.",
       options,
       {

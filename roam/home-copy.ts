@@ -59,6 +59,7 @@ const prompts = new Map<string, string>([
 	],
 	["How should the completed diagnosis be resolved?", "調査が終わりました。次の操作を選んでください。"],
 	["This step is on hold.", "この工程は保留中です。"],
+	["This step has no implementation attempts left.", "この工程は実装の試行回数が上限に達しました。"],
 	["The QC budget is exhausted.", "QC 回数が上限に達しました。"],
 	[
 		"Review the findings first. Resuming scheduling alone cannot release a held step.",
@@ -67,6 +68,10 @@ const prompts = new Map<string, string>([
 	[
 		"This alternative has no attempts left. Closing its diagnosis preserves the result. You must still choose a verified alternative separately.",
 		"この案は再試行できません。調査を終了しても結果は残ります。別途、検証済みの案を選んでください。",
+	],
+	[
+		"This step has no attempts left. Closing the investigation keeps this step and its dependents paused. You can revise future work.",
+		"試行回数が上限に達しました。調査を終了しても、この工程とその完了を待つ工程は停止したままです。未着手の工程は変更できます。",
 	],
 	["Pi authentication is unavailable.", "Pi の認証が必要です。"],
 	[

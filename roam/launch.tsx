@@ -1,7 +1,7 @@
 // A page hold follows the opaque receipt across app switches and reloads.
 // Drafts live separately. A receipt never restores input or replays a write.
 import { Notice } from "@earendil-works/elanor-react";
-import { nullable, str } from "@earendil-works/pi-roam/v1";
+import { bool, nullable, str } from "@earendil-works/pi-roam/v1";
 import { homePath, navigate, plugin, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useState } from "react";
 import { type Launch, launchState } from "./draft-state.ts";
@@ -26,6 +26,7 @@ export const submitted = web.pageSlot<
 			temporary: boolean;
 			autoStart: boolean;
 			homeUpdates: boolean;
+			hadEvidence?: boolean;
 			replyTo?: Origin;
 	  }
 	| undefined
@@ -49,6 +50,12 @@ export const scope = web.pageSlot<string | null>("project", {
 export const attachment = web.pageSlot<
 	{ project: string; query: string; count: number; evidenceDigest: string; routing: string } | undefined
 >("evidence", { initial: undefined });
+// Only the reminder survives a reload. The excerpt, query, digest and
+// permission to share it still belong to one open workspace editor.
+export const expectsEvidence = web.pageSlot<boolean>("expects-evidence", {
+	initial: false,
+	stored: { version: 1, schema: bool(), evict: "last" },
+});
 export const openWorkspace = () => navigate(homePath([], mmPlugin.app("app")));
 
 export const openCard = web.pageSlot<string>("open-home-card", { initial: "" });

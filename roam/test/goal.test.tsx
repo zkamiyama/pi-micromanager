@@ -4,6 +4,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { waitFor } from "@testing-library/dom";
 import { useEffect } from "react";
 import { Goal } from "../goal.tsx";
 import { activity, state, Tracker } from "../launch.tsx";
@@ -47,6 +48,11 @@ it("keeps the draft when changing language, localizes the invalid field and acce
 		const field = (await screen.findAllByRole("textbox", { name: "Prerequisite step numbers" }))[2];
 		await user.type(field, "1,1");
 		await screen.findByText(/without duplicates/);
+		await user.click(screen.getByRole("button", { name: "Cancel" }));
+		await screen.findByRole("dialog", { name: "Discard your plan edits?" });
+		await user.keyboard("{Escape}");
+		await screen.findByDisplayValue("1,1");
+		assert.equal(launches.length, 0);
 		assert.ok((screen.getByRole("button", { name: "Run Task Graph" }) as HTMLButtonElement).disabled);
 		page.render(<Editor ja={true} />);
 		const jp = (await screen.findAllByRole("textbox", { name: "前提工程の番号" }))[2] as HTMLInputElement;
@@ -147,6 +153,37 @@ it("keeps a reviewed launch locked across remounts and checks a lost acknowledge
 		assert.deepEqual(page.errors, []);
 	} finally {
 		ack.resolve();
+		await page.close(context);
+	}
+});
+
+it("keeps a failed note check recoverable when only surrounding whitespace changes", async () => {
+	const page = await pageStandIns({ builtIns: ["things", "preferences"] }, context);
+	let reads = 0;
+	const call = (async (op: string) => {
+		if (op === "goal.context") return { home: "Home", planner: "Home", autoStart: true };
+		if (op === "knowledge.list") return { revision: "current" };
+		assert.equal(op, "knowledge.preview");
+		if (!reads++) throw Error("offline");
+		return { memoryDigest: "digest", hints: [] };
+	}) as WorkspaceCall;
+	try {
+		const { screen, user } = page;
+		page.render(
+			<Goal instance="studio" project="site" ja={false} call={call} evidence={undefined} detach={() => {}} />,
+		);
+		const field = await screen.findByRole("textbox");
+		await user.type(field, "Invoice");
+		await screen.findByRole("alert");
+		await user.type(field, " ");
+		await user.click(screen.getByRole("button", { name: "Reload" }));
+		await screen.findByText("Home / Planner · Home");
+		await waitFor(() => assert.ok(!screen.getByRole("button", { name: "Plan and run" }).hasAttribute("disabled")), {
+			timeout: 3000,
+		});
+		assert.equal(reads, 2);
+		assert.equal((field as HTMLTextAreaElement).value, "Invoice ");
+	} finally {
 		await page.close(context);
 	}
 });

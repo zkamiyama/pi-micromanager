@@ -104,6 +104,7 @@ it("uses the original chat form to answer just the selected Inbox question throu
 	};
 	const projection = standInValue<Feed>(feed);
 	const replies: HomeReply[] = [];
+	const results = ["withheld", "stale", "unconfirmed", "accepted"];
 	const forbidden = async (): Promise<never> => {
 		throw Error("Unexpected native action");
 	};
@@ -130,8 +131,9 @@ it("uses the original chat form to answer just the selected Inbox question throu
 										assert.equal(op, "home.reply");
 										assert.ok(!JSON.stringify(window.localStorage).includes("Tokyo"));
 										replies.push(JSON.parse(payload));
-										frame.cards.shift();
-										return { ok: true as const, value: JSON.stringify({ status: "accepted" }) };
+										const status = results.shift();
+										if (status === "accepted") frame.cards.shift();
+										return { ok: true as const, value: JSON.stringify({ status }) };
 									},
 								}),
 								{ admit: () => constant(allow({})) },
@@ -201,8 +203,36 @@ it("uses the original chat form to answer just the selected Inbox question throu
 		await confirm.findByText(answer);
 		assert.equal(replies.length, 0);
 		await user.click(confirm.getByRole("button", act));
+		const again = async () => {
+			await user.click(await screen.findByRole("button", act));
+			await user.click(within(await screen.findByRole("dialog")).getByRole("button", act));
+		};
+		await screen.findByText(/Check your answer/);
+		await screen.findByDisplayValue(answer);
+		assert.ok(!JSON.stringify(window.localStorage).includes(answer));
+		assert.equal(replies.length, 1);
+		await again();
+		await screen.findByText(/request changed/);
+		await screen.findByDisplayValue(answer);
+		assert.equal(replies.length, 2);
+		await again();
+		await screen.findByText(/Unconfirmed/);
+		const blank = (await screen.findByRole("textbox", { name: "Answer" })) as HTMLTextAreaElement;
+		assert.equal(blank.value, "");
+		assert.ok(screen.getByRole("button", act).hasAttribute("disabled"));
+		assert.equal(replies.length, 3);
+		await user.type(blank, "Kyoto");
+		await again();
 		await screen.findByText("This request has closed.");
-		assert.deepEqual(replies, [{ ...target, id: card.id, choice: "clarify", answer }]);
+		assert.deepEqual(
+			replies,
+			[answer, answer, answer, "Kyoto"].map((value) => ({
+				...target,
+				id: card.id,
+				choice: "clarify",
+				answer: value,
+			})),
+		);
 		view.outcome = { request, kind: "closed", why: "withdrawn", at: ids.epochMs(Date.now()) };
 		view.canAnswer = false;
 		view.canWithdraw = false;
