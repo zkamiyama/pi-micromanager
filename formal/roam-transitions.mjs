@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { hasSettlementSibling, recheckTransition, recoveryRunId } from "../dist/automation/report-recovery.js";
 import { questions } from "../dist/automation/report-projection.js";
-import { launchState, revisionChoices } from "../roam/draft-state.ts";
+import { launchState, reviewForRetry, revisionChoices } from "../roam/draft-state.ts";
 import { explicitRun } from "../roam/order-intent.ts";
 import { roamDashboard } from "../studio/roam.mjs";
 
@@ -90,6 +90,12 @@ for (const row of rows) {
       assert.equal(explicitRun(ja), yes(b), ja);
       break;
     }
+    case "retry": {
+      const copy = { ticket: "preview", part: "a,b", declined: true };
+      const retry = reviewForRetry(bit(a,0) ? copy : undefined, bit(a,1) ? "preview" : "new", bit(a,2) ? "a,b" : "b,a");
+      assert.equal(retry, yes(b) ? copy : undefined, row);
+      break;
+    }
     case "choices":
       assert.deepEqual(revisionChoices(bit(a,0), bit(a,1), bit(a,2)), { manual: yes(b), declined: yes(c) }, row);
       break;
@@ -116,5 +122,5 @@ for (const row of rows) {
     default: assert.fail(row);
   }
 }
-assert.equal(seen.size, 8 + 8 + 10 + 48 + 66 + 88 + 160);
+assert.equal(seen.size, 8 + 8 + 8 + 10 + 48 + 66 + 88 + 160);
 console.log(seen.size, "Lean / Roam dispatch, consent, live work, recovery and scheduling cases passed");

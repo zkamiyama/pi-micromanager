@@ -36,6 +36,12 @@ theorem no_new_grant (a u d : Bool) :
     ((restrict a u d).2 = false → u = true ∧ d = false) := by
   cases a <;> cases u <;> cases d <;> decide
 
+def reopen (localCopy ticket destinations : Bool) := localCopy && ticket && destinations
+
+theorem retry_is_scoped (copy ticket dest : Bool) :
+    reopen copy ticket dest = true ↔ copy = true ∧ ticket = true ∧ dest = true := by
+  cases copy <;> cases ticket <;> cases dest <;> decide
+
 inductive Control where
   | enabled | settling | paused
   deriving Repr, DecidableEq
@@ -100,6 +106,7 @@ def main : IO Unit := do
     let b := i.testBit 1
     let c := i.testBit 2
     IO.println s!"order {i} {order a b c}"
+    IO.println s!"retry {i} {reopen a b c}"
     IO.println s!"choices {i} {(restrict a b c).1} {(restrict a b c).2}"
   for p in [Launch.restored, .submitting, .planning, .dispatching, .starting, .review,
             .answer, .unknown, .failed, .complete] do

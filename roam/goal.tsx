@@ -1,10 +1,19 @@
 import { Button, Card, Field, Heading, Input, Stack, TextArea } from "@earendil-works/elanor-react";
-import { arr, bool, int, obj, oneOf, type Static, str } from "@earendil-works/pi-roam/v1";
+import { bool } from "@earendil-works/pi-roam/v1";
 import { CheckRow, plugin, RowList, slotOf, useHost, usePageSlot, useScreenId } from "@earendil-works/pi-roam/v1/web";
 import { type ReactNode, useEffect, useState } from "react";
 import styles from "./app.module.css";
-import { goalPart, launchState, retireWords, reviseWords, revisionChoices } from "./draft-state.ts";
-import { draftWarning, words as savedWords, unbound, unsaved, useDraftRecord, useWords } from "./drafts.ts";
+import { goalPart, launchState, retireWords, reviewForRetry, reviseWords, revisionChoices } from "./draft-state.ts";
+import {
+	draftWarning,
+	edits,
+	reviewRetry,
+	words as savedWords,
+	unbound,
+	unsaved,
+	useDraftRecord,
+	useWords,
+} from "./drafts.ts";
 import type { Evidence, Recall } from "./knowledge-api.ts";
 import { activity, handoff, originKey, scope, state, submitted, transferred } from "./launch.tsx";
 
@@ -34,18 +43,6 @@ const declinedUpdates = web.pageSlot<boolean>("declined-updates", {
 	stored: { version: 1, schema: bool() },
 });
 
-// The host owns the reviewed plan and one-use ticket. The device stores
-// only changed fields for that receipt, never the ticket or model response.
-const fieldPatch = obj({
-	task: int({ min: 0 }),
-	step: int({ min: 0 }),
-	name: oneOf("title", "requirements", "constraints", "nonGoals", "links", "lines"),
-	value: str(),
-});
-const edits = web.pageSlot<Static<typeof fieldPatch>[]>("review-fields", {
-	initial: [],
-	stored: { version: 1, evict: "last", schema: arr(fieldPatch) },
-});
 type Preview = { text: string; recall: Recall };
 
 function HomeUpdates({
@@ -232,12 +229,14 @@ export function Goal({
 		return (
 			<Review
 				key={id}
+				receipt={JSON.stringify([instance, id])}
 				part={JSON.stringify([instance, id, result.tasks.map((t) => t.project)])}
 				result={result}
 				ja={ja}
 				cancel={revisit}
-				start={async (steps, updates) => {
+				start={async (steps, updates, retire) => {
 					if (slotOf(host, activity).read() !== id || slotOf(host, state, instance + id).read() !== result) return;
+					retire();
 					update({ phase: "dispatching" });
 					try {
 						const receipt = call("goal.start", {
@@ -464,32 +463,48 @@ export function Goal({
 }
 
 function Review({
+	receipt,
 	part,
 	result,
 	ja,
 	start,
 	cancel,
 }: {
+	receipt: string;
 	part: string;
 	result: Extract<Progress, { phase: "review" }>;
 	ja: boolean;
-	start: (steps: PlanStep[][], homeUpdates: boolean) => Promise<void>;
+	start: (steps: PlanStep[][], homeUpdates: boolean, retire: () => void) => Promise<void>;
 	cancel: (declined: boolean) => void;
 }) {
 	const pending = useDraftRecord(edits, part);
-	const [declined, decline] = usePageSlot(declinedUpdates, part);
-	const preference = slotOf(useHost(), declinedUpdates, part);
+	const host = useHost();
+	const preference = useDraftRecord(declinedUpdates, part);
+	const [last, remember] = usePageSlot(reviewRetry, receipt);
+	const retry = reviewForRetry(last, result.ticket, part);
+	const patches = retry?.patches ?? pending.value;
+	const declined = retry?.declined ?? preference.value;
+	// Only a new edit can turn a retry into a stored draft again.
+	const change = (next: typeof patches, optOut: boolean) => {
+		if (next.length) pending.save(next);
+		else pending.clear();
+		if (optOut !== preference.handle.read()) {
+			if (optOut) preference.save(true);
+			else preference.clear();
+		}
+		if (last) remember(undefined);
+	};
 	const original = result.tasks.map((task) =>
 		task.steps.map((step) => ({ ...step, links: step.after.join(", "), lines: step.criteria.join("\n") })),
 	);
 	const plans = original.map((list) => list.map((s) => ({ ...s })));
-	for (const patch of pending.value) {
+	for (const patch of patches) {
 		const step = plans[patch.task]?.[patch.step];
 		if (step) step[patch.name] = patch.value;
 	}
 	const clear = () => {
 		pending.clear();
-		preference.remove();
+		preference.clear();
 	};
 	const [busy, setBusy] = useState(false);
 	const steps = plans.map((list) =>
@@ -551,6 +566,13 @@ function Review({
 				{ja ? "タスクグラフを確認" : "Review Task Graph"}
 			</Heading>
 			{result.message}
+			{retry && (
+				<output>
+					{ja
+						? "サーバーでは確認待ちです。前回の変更はこのページでのみ保持しています。実行前に内容を確認してください。"
+						: "The server is still waiting for review. Your previous changes are only on this page. Check them before running."}
+				</output>
+			)}
 			{result.tasks.map((task, k) => (
 				<Stack gap="medium" align="stretch" key={JSON.stringify([task.project, task.goal, k])}>
 					<strong>
@@ -570,12 +592,9 @@ function Review({
 										value: s[key],
 										disabled: busy,
 										onValueChange: (value: string) => {
-											const next = pending.handle
-												.read()
-												.filter((p) => p.task !== k || p.step !== i || p.name !== key);
+											const next = patches.filter((p) => p.task !== k || p.step !== i || p.name !== key);
 											if (value !== original[k][i][key]) next.push({ task: k, step: i, name: key, value });
-											if (next.length) pending.save(next);
-											else pending.clear();
+											change(next, declined);
 										},
 									};
 									return (
@@ -606,7 +625,7 @@ function Review({
 					))}
 				</Stack>
 			))}
-			{pending.failed && <output>{draftWarning(ja)}</output>}
+			{(pending.failed || preference.failed) && <output>{draftWarning(ja)}</output>}
 			{!valid && (
 				<output>
 					{ja
@@ -621,7 +640,7 @@ function Review({
 						recipient={result.updatesHome}
 						checked={!declined}
 						disabled={busy}
-						onChange={(enabled) => decline(!enabled)}
+						onChange={(enabled) => change(patches, !enabled)}
 					/>
 				</RowList>
 			)}
@@ -630,10 +649,17 @@ function Review({
 					data-mm-goal="start"
 					disabled={busy || !valid}
 					onClick={() => {
-						if (pending.handle.read() !== pending.value) return;
-						clear();
-						setBusy(true);
-						void start(steps, !!result.updatesHome && !declined);
+						if (
+							pending.handle.read() !== pending.value ||
+							preference.handle.read() !== preference.value ||
+							slotOf(host, reviewRetry, receipt).read() !== last
+						)
+							return;
+						void start(steps, !!result.updatesHome && !declined, () => {
+							remember({ ticket: result.ticket, part, patches, declined });
+							clear();
+							setBusy(true);
+						});
 					}}
 				>
 					{ja ? "タスクグラフを実行" : "Run Task Graph"}
@@ -642,6 +668,7 @@ function Review({
 					hierarchy="tertiary"
 					disabled={busy}
 					onClick={() => {
+						remember(undefined);
 						clear();
 						cancel(declined);
 					}}

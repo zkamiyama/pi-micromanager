@@ -135,7 +135,7 @@ it("restores only the owner's exact unsent draft after a cold page load and reti
 it("keeps only the changed review fields for one receipt and erases them before the run", async () => {
 	let page = await visit();
 	let phase = "review";
-	const starts: string[] = [];
+	const starts: { title: string; updates: boolean }[] = [];
 	const receipt = "review-id";
 	const ticket = "never-store-this-ticket";
 	const step = {
@@ -146,18 +146,25 @@ it("keeps only the changed review fields for one receipt and erases them before 
 		after: [],
 		criteria: ["test", "review"],
 	};
-	const call = (async (op: string, input: { steps: { title: string }[][] }) => {
+	const call = (async (op: string, input: { steps: { title: string }[][]; homeUpdates: boolean }) => {
 		if (op === "goal.context") return {};
 		if (op === "goal.start") {
 			assert.ok(!JSON.stringify(window.localStorage).includes("Edited title"));
-			starts.push(input.steps[0][0].title);
+			starts.push({ title: input.steps[0][0].title, updates: input.homeUpdates });
+			if (starts.length === 1) throw new Error("Disconnected before the host received the launch");
 			phase = "complete";
 			return { phase: "starting" };
 		}
 		assert.equal(op, "goal.status");
 		return phase === "complete"
 			? { phase, results: [{ project: "alpha", workflowId: "workflow", started: true, existing: false }] }
-			: { phase, ticket, tasks: [{ project: "alpha", goal: "Plan", steps: [step] }], message: "Ready" };
+			: {
+					phase,
+					ticket,
+					updatesHome: "Luna",
+					tasks: [{ project: "alpha", goal: "Plan", steps: [step] }],
+					message: "Ready",
+				};
 	}) as WorkspaceCall;
 	function Start() {
 		const [, launch] = usePageSlot(activity);
@@ -185,9 +192,25 @@ it("keeps only the changed review fields for one receipt and erases them before 
 		page.render(<Scene call={call} />);
 		await page.screen.findByDisplayValue("Edited title", {}, { timeout: 4000 });
 		assert.deepEqual(starts, []);
+		await page.user.click(page.screen.getByRole("checkbox", { name: /Home updates/ }));
+		await page.user.click(page.screen.getByRole("button", { name: "Run Task Graph" }));
+		await page.screen.findByRole("button", { name: "Run Task Graph" }, { timeout: 4000 });
+		const expected = { title: "Edited title", updates: false };
+		assert.deepEqual(starts, [expected]);
+		assert.equal(
+			(page.screen.getByRole("textbox", { name: "Step title" }) as HTMLInputElement).value,
+			expected.title,
+		);
+		page.screen.getByRole("checkbox", { name: /Home updates/, checked: false });
+		page.screen.getByText(/still waiting for review/);
+		assert.ok(!JSON.stringify(window.localStorage).includes("Edited title"));
+		assert.ok(!JSON.stringify(window.localStorage).includes(ticket));
+		fireEvent.change(page.screen.getByRole("textbox", { name: "Step title" }), { target: { value: "Final title" } });
+		page.screen.getByRole("checkbox", { name: /Home updates/, checked: false });
 		await page.user.click(page.screen.getByRole("button", { name: "Run Task Graph" }));
 		await page.screen.findByRole("button", { name: "Open Task Graph" }, { timeout: 4000 });
-		assert.deepEqual(starts, ["Edited title"]);
+		assert.deepEqual(starts, [expected, { ...expected, title: "Final title" }]);
+		assert.ok(!JSON.stringify(window.localStorage).includes("Final title"));
 		assert.ok(!JSON.stringify(window.localStorage).includes("Edited title"));
 	} finally {
 		await page.close(context);

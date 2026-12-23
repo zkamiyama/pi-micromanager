@@ -30,6 +30,16 @@ export function revisionChoices(autoStart: boolean, homeUpdates: boolean, declin
 	return { manual: !autoStart, declined: !homeUpdates || declinedInReview };
 }
 
+// A receipt alone is not a reason to reopen a review. The server must still
+// offer the same one-use ticket for the exact ordered destinations.
+export function reviewForRetry<T extends { ticket: string; part: string }>(
+	last: T | undefined,
+	ticket: string,
+	part: string,
+) {
+	return last?.ticket === ticket && last.part === part ? last : undefined;
+}
+
 export function homePart(
 	kind: "answer" | "discussion",
 	instance: string,

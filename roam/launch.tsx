@@ -5,6 +5,7 @@ import { nullable, str } from "@earendil-works/pi-roam/v1";
 import { homePath, navigate, plugin, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useState } from "react";
 import { type Launch, launchState } from "./draft-state.ts";
+import { reviewRetry } from "./drafts.ts";
 import styles from "./launch.module.css";
 import { useUiMessages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
@@ -66,6 +67,7 @@ export function Tracker({
 	const [seen, hide] = useState(false);
 	const [result, update] = usePageSlot(state, instance + id);
 	const [source, sent] = usePageSlot(submitted, instance);
+	const [, keepRetry] = usePageSlot(reviewRetry, JSON.stringify([instance, id]));
 	const { pending, polling, review, keepSource } = launchState(result?.phase);
 	useEffect(() => {
 		if (!keepSource && source?.requestId === id) sent((value) => (value?.requestId === id ? undefined : value));
@@ -94,6 +96,8 @@ export function Tracker({
 					timer = setTimeout(poll, 1000);
 					return;
 				}
+				if (next.phase === "review") keepRetry((last) => (last?.ticket === next.ticket ? last : undefined));
+				else if (next.phase !== "unknown") keepRetry(undefined);
 				update(next);
 			} catch {
 				if (gone) return;
@@ -106,10 +110,11 @@ export function Tracker({
 			gone = true;
 			clearTimeout(timer);
 		};
-	}, [id, call, polling, update]);
+	}, [id, call, polling, update, keepRetry]);
 	const complete = result?.phase === "complete";
 	const rows = complete ? result.results : [];
 	const dismiss = () => {
+		keepRetry(undefined);
 		sent((value) => (value?.requestId === id ? undefined : value));
 		remember((current) => (current === id ? "" : current));
 	};
