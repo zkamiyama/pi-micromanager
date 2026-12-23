@@ -1,0 +1,273 @@
+// One disposable first visit. Only the planner and agent responses are scripted.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { cp, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { BACKGROUND_CONTEXT as context, LocaleChoice } from "@earendil-works/pi-roam/v1";
+import { DESKTOP, openPage, owner, PHONE, TEST_MODEL_PROVIDER } from "@earendil-works/pi-roam/v1/testing";
+import { openStudio } from "../../studio/server.mjs";
+import { codingSession } from "./coding-session.mjs";
+
+const goal = "請求書のタブ区切りデータを読み込み、空の入力にも対応してください。";
+const source = "invoices.mjs";
+const step = {
+	title: "請求データを読み込む",
+	requirements: goal,
+	constraints: "外部通信は不要",
+	nonGoals: "公開",
+	criteria: ["タブで分割する", "空の入力は空配列にする"],
+	after: [],
+};
+const failure = "空の入力が空配列になりません。";
+const success = "タブ区切りと空の入力を確認しました。";
+function responses(first) {
+	const models = createModels(),
+		faux = fauxProvider({ tokensPerSecond: 100000 });
+	models.setProvider(faux.provider);
+	let round = 1;
+	const respond = async ({ messages }) => {
+		const tools = new Set(
+			messages
+				.filter((m) => m.role === "system")
+				.flatMap((m) => m.toolsAdded ?? [])
+				.map((t) => t.name),
+		);
+		const calls = messages
+			.filter((m) => m.role === "assistant")
+			.flatMap((m) => m.content ?? [])
+			.filter((c) => c.type === "toolCall");
+		const called = (name, path) => calls.some((c) => c.name === name && (!path || c.arguments.path === path));
+		const prompt = messages
+			.filter((m) => m.role === "user")
+			.map((m) => (typeof m.content === "string" ? m.content : m.content.map((x) => x.text ?? "").join(" ")))
+			.join("\n");
+		const file = prompt.match(/Reproduction test: (test\/mm-[a-f0-9]+\.test\.mjs)/)?.[1];
+		const use = (name, args) => fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+		if (tools.has("mm_git_commit")) {
+			await first.promise;
+			assert.ok(file, "Expected the host's reproduction test");
+			const code =
+				round === 1
+					? 'export const read = text => text.split("\\t");'
+					: 'export const read = text => text ? text.split("\\t") : [];';
+			const testBody = [
+				'import test from "node:test";',
+				'import assert from "node:assert/strict";',
+				'import {existsSync} from "node:fs";',
+				'test("parse invoice", async () => {',
+				'assert.ok(existsSync("invoices.mjs"));',
+				'const {read}=await import("../invoices.mjs");',
+				'assert.deepEqual(read("B\\t5"),["B","5"]);',
+				round === 2 ? 'assert.deepEqual(read(""),[]);' : "",
+				"});",
+			].join("\n");
+			if (!called("write", file)) return use("write", { path: file, content: `${testBody}\n` });
+			if (!called("mm_red")) return use("mm_red", {});
+			if (!called("write", source)) return use("write", { path: source, content: `${code}\n` });
+			if (!called("mm_git_commit"))
+				return use("mm_git_commit", { message: round === 1 ? "Parse invoice fields" : "Handle empty invoices" });
+		} else if (tools.has("mm_plan_intervention")) {
+			if (!called("mm_plan_intervention"))
+				return use("mm_plan_intervention", {
+					summary: "空の入力を調べます。",
+					agents: [{ id: "audit", title: "空欄を確認", role: "architect", model: "faux/faux-1" }],
+				});
+		} else if (tools.has("mm_qc_report")) {
+			for (const path of [source, file]) if (path && !called("read", path)) return use("read", { path });
+			if (!called("mm_qc_report")) {
+				const ok = round === 2;
+				return use("mm_qc_report", {
+					verdict: ok ? "pass" : "fail",
+					summary: ok ? success : failure,
+					counterexample: ok ? 'read("") returns []' : 'read("") returns [""]',
+					checks: [
+						"Splits on tabs",
+						ok ? "Returns an empty array" : "Returns an array with one empty string",
+						"No network calls",
+					].map((evidence, i) => ({
+						id: i + 1,
+						file: source,
+						line: 1,
+						evidence,
+						verdict: i === 1 && !ok ? "fail" : "pass",
+					})),
+				});
+			}
+		} else if (tools.has("mm_task_report")) {
+			if (!called("mm_task_report"))
+				return use("mm_task_report", { summary: "入力が空なら分割前に空配列を返してください。" });
+		} else throw Error("Unexpected tool set");
+		return fauxAssistantMessage("確認しました。");
+	};
+	faux.setResponses(Array.from({ length: 60 }, () => respond));
+	return {
+		models,
+		rework() {
+			round = 2;
+		},
+		calls: () => faux.state.callCount,
+	};
+}
+
+test("From a Coding goal through investigation, failed QC and corrected files in Roam", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "mm-first-")),
+		project = join(root, "invoices"),
+		plugin = join(root, "roam");
+	const before = process.env.HOME,
+		original = ModelRuntime.create;
+	const first = Promise.withResolvers(),
+		script = responses(first);
+	let studio,
+		page,
+		plans = 0;
+	t.after(async () => {
+		first.resolve();
+		try {
+			await studio?.close();
+		} finally {
+			ModelRuntime.create = original;
+			if (before === undefined) delete process.env.HOME;
+			else process.env.HOME = before;
+			await page?.close(context);
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+	await cp(fileURLToPath(new URL("../", import.meta.url)), plugin, {
+		recursive: true,
+		filter: (p) => basename(p) !== "node_modules",
+	});
+	execFileSync("git", ["init", "-q", "-b", "main", project]);
+	const git = (...args) => execFileSync("git", ["-C", project, ...args], { encoding: "utf8" });
+	git("-c", "user.name=Demo", "-c", "user.email=demo@example.org", "commit", "--allow-empty", "-qm", "init");
+	page = await openPage({ plugins: [plugin, TEST_MODEL_PROVIDER], as: owner, viewport: DESKTOP }, context);
+	process.env.HOME = page.server.home;
+	await page.server.host.root(async (c) => (await c.get(LocaleChoice, {})).choose("ja", c), context, {
+		principal: page.as,
+	});
+	ModelRuntime.create = async () =>
+		plans
+			? script.models
+			: {
+					getModel: (provider, id) => ({ provider, id, input: ["text"] }),
+					async completeSimple(model, turn) {
+						const request = JSON.parse(turn.messages[0].content).request;
+						assert.equal(request, goal);
+						plans++;
+						return {
+							role: "assistant",
+							provider: model.provider,
+							model: model.id,
+							stopReason: "stop",
+							content: [
+								{
+									type: "text",
+									text: JSON.stringify({
+										message: "準備ができました",
+										tasks: [{ project: "invoices", goal, steps: [step] }],
+									}),
+								},
+							],
+						};
+					},
+				};
+	studio = await openStudio(
+		{
+			projects: { invoices: project },
+			state: join(root, "state"),
+			semanticMemory: false,
+			models: [{ provider: "faux", model: "faux-1" }],
+		},
+		0,
+		{ roam: true },
+	);
+	const b = page.browser;
+	const has = async (selector, ms = 18000) => {
+		const until = Date.now() + ms;
+		while (!(await b.evaluate(`!!document.querySelector(${JSON.stringify(selector)})`))) {
+			if (Date.now() > until) assert.fail(`Missing ${selector}`);
+			await delay(150);
+		}
+	};
+	const click = async (selector) => {
+		await has(selector);
+		await b.evaluate(
+			`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center',behavior:'instant'})`,
+		);
+		await b.settled(selector);
+		await b.click(selector);
+	};
+	const observe = async (stage) => {
+		console.log("VISIT", stage, await b.evaluate("document.body.innerText.slice(-1350)"));
+	};
+	const confirm = "[data-things-confirm-go]",
+		node = "[data-mm-step=step-1]",
+		details = "[data-mm-node=inspector]";
+	const approve = async () => {
+		await has("[data-mm-action=approve]:enabled");
+		if (!(await b.evaluate("document.querySelector('[data-mm-action=requests]').parentElement.open")))
+			await click("[data-mm-action=requests]");
+		await click("[data-mm-action=approve]");
+		await has(confirm);
+		await observe("approval");
+		await click(confirm);
+	};
+	try {
+		const chat = await codingSession(page, "請求書");
+		await page.open(chat);
+		await click("[data-coding-session] [data-mm-chat=goal]");
+		await b.settled("[data-mm-goal=text]");
+		await b.type("[data-mm-goal=text]", goal);
+		await has("[data-mm-goal=send]:enabled");
+		await observe("new goal");
+		await click("[data-mm-goal=manual]");
+		await click("[data-mm-goal=send]:enabled");
+		await click("[data-mm-notice=review] button");
+		await has("[data-mm-edit=title]");
+		await observe("review");
+		await click("[data-mm-goal=start]:enabled");
+		await click("[data-mm-open]");
+		await has(node);
+		await observe("start");
+		await approve();
+		await has(`${node}[data-status=running]`);
+		await click(`${node} button`);
+		await click("[data-mm-node=investigate]");
+		await b.type("[data-mm-node=question]", "空欄の場合を追加で確認してください。");
+		await click("[data-mm-node=review]:enabled");
+		await click(confirm);
+		await has("[data-mm-node=cancel]");
+		await observe("investigation");
+		first.resolve();
+		await has("[data-mm-node=rework]:enabled", 50000);
+		await b.size(PHONE);
+		await b.settled("[data-mm-node=rework]");
+		await observe("failure");
+		script.rework();
+		await click("[data-mm-node=rework]");
+		await click(confirm);
+		await has("[data-mm-node-receipt=accepted]");
+		await click("[data-mm-node=close]");
+		await b.wait(`!document.querySelector('${details}')`);
+		await observe("rework");
+		await approve();
+		await has(`${node}[data-status=passed],${node}[data-status=integrated]`, 35000);
+		await click(`${node} button`);
+		await has("[data-mm-run]");
+		await observe("results");
+		await click("[data-mm-node=close]");
+		await observe("graph after QC");
+		console.log("FILES", git("log", "--all", "--format=%s", "--name-only"));
+		assert.equal(plans, 1);
+	} catch (e) {
+		t.diagnostic(`Agent calls ${script.calls()}`);
+		await observe("stopped");
+		throw e;
+	}
+});
