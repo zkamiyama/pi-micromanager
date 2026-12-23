@@ -4,6 +4,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { waitFor } from "@testing-library/dom";
 import { Dependencies } from "../dependencies.tsx";
+import { prerequisiteNames, stepName } from "../home-copy.ts";
 import web from "../web.tsx";
 
 const step = (id: string, ...dependsOn: string[]) => ({
@@ -144,4 +145,21 @@ it("moves existing cards and curves, draws new links once and respects reduced m
 	await waitFor(() => assert.equal(paths().length, 1));
 	assert.equal(cancelled, 5);
 	assert.equal(motions.length, 5);
+});
+
+it("localizes the generated synthesis label and reads prerequisite names without changing user text", () => {
+	const investigation = { ...step("diag-human-long-audit"), title: "空の入力を確認する", qcEligible: false };
+	const summary = {
+		...step("synthesis-human-long", investigation.id),
+		role: "planner",
+		qcEligible: false,
+		title: "Synthesize independent diagnoses",
+	};
+	const user = { ...summary, id: "customer-report", qcEligible: true };
+	assert.equal(stepName(summary, true), "調査結果をまとめる");
+	assert.equal(stepName(summary, false), summary.title);
+	assert.equal(stepName(user, true), user.title);
+	assert.equal(stepName({ ...summary, title: "A custom title" }, true), "A custom title");
+	assert.equal(prerequisiteNames(summary, [investigation, summary], true), "01 空の入力を確認する");
+	assert.equal(prerequisiteNames(summary, [summary], true), investigation.id);
 });

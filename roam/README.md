@@ -40,7 +40,11 @@ Keep this process running. All the following workspace operations work in Roam w
 2. Select the project explicitly. The first project is selected initially. **All projects** lets Home route to multiple projects and propose new ones if configured. Check which models and notes will receive your request. Only the text you choose and the displayed Home context are submitted. This does not copy a Coding session or its attachments.
 3. **Plan and run** requests a new Task Graph, even for a direct instruction such as “Fix the bug now.” If you configured a separate Home model, it summarizes the request for Planner. The host validates the plan before scheduling it. Fresh workspaces allow automatic starts. Existing manual settings still require review. To review once, select **Review Task Graph before running**, then **Generate Task Graph**. Edit the generated steps and prerequisites, then select **Run Task Graph** or cancel.
 4. **Automatic Home updates** inherits your Studio preference. Clear it before submitting or starting a reviewed plan to opt out. The service can send the displayed model your request excerpt, goal, decisions, evidence and results for a completion report even when the Studio web UI is closed. Reading the live graph in Roam does not request explanations.
-5. Continue using Roam while the indicator shows progress. Select **Open Task Graph** on the in-app notification to follow a started workflow. Each destination has its own link. If Planner returns no tasks, no work starts. Choose **Revise goal** to clarify the draft.
+5. Continue using Roam while the indicator shows progress. Select **Open Task Graph** on the in-app notification to follow a started workflow. Each destination has its own link. If Planner returns no tasks, no work starts. If the original draft is still available, choose **Revise goal** to clarify it. After a reload, **Back to goal editor** returns to the current draft.
+
+## Check the result
+
+When the workflow is complete, choose **View results** in the original chat for the verified local commits. You can do this even with automatic Home updates turned off. To see files, open the Task Graph and select the step. Its latest QC shows the review summary, commit and changed file names. A missing file list means the list could not be loaded. A passing QC count alone does not establish completion.
 
 ## Manage a goal in its original chat
 
@@ -92,7 +96,7 @@ Select a step to open its full-screen details. On a wide screen, you can guide t
 |---|---|
 | Guide a running agent | Choose the run if several are active. Enter your instruction and select **Send now** or **Next turn**, then press the send arrow. A receipt confirms acceptance. Check activity for the outcome. |
 | Investigate before continuing | Choose **Hold after next QC** and describe what to check. Independent tasks can continue. You can cancel before the investigation takes effect. |
-| Decide after investigation | Review the findings and QC result. Depending on the evidence, you can approve rework, accept a pass or close without retry. If another implementation attempt is available, pause scheduling and wait for active runs to settle before adding a QC round. At the implementation limit, **Close without retry** ends a failed investigation. The step and its dependents remain stopped. |
+| Decide after investigation | Review the findings and QC result. Depending on the evidence, you can approve rework, accept a pass or close without retry. If another implementation attempt is available, pause scheduling and wait for active runs to settle before adding a QC round. At the implementation limit, **Close without retry** ends a failed investigation. The step and its dependents remain stopped. If you approve rework while scheduling is paused, close the details and select **Resume** on the graph. Other eligible steps can start too. |
 | Stop one run | Choose **Stop this run** and confirm the run and model. Partial changes can remain. Stopping can pause the entire Task Graph and may require recovery in Studio. |
 
 The same invoice example in dark mode shows a running step, its instruction box and the graph in a separate Japanese test run. The browser test uses scripted Pi SDK responses.

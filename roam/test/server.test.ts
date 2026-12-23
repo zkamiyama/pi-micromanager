@@ -61,6 +61,8 @@ async function listen(t: TestContext, studio: Server, home: string) {
 
 it("accepts only the versioned projection and the four bounded operations", () => {
 	assert.equal(checkValue(Snapshot, snapshot), undefined);
+	assert.equal(checkValue(Snapshot, { ...snapshot, flows: [{ ...snapshot.flows[0], complete: true }] }), undefined);
+	assert.ok(checkValue(Snapshot, { ...snapshot, flows: [{ ...snapshot.flows[0], complete: "yes" }] }));
 	assert.ok(checkValue(Snapshot, { ...snapshot, version: 2 }));
 	assert.ok(checkValue(Snapshot, { ...snapshot, flows: [{ ...snapshot.flows[0], history: [] }] }));
 	for (const action of ["pause", "resume", "approve", "decline"]) {

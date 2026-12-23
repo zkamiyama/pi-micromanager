@@ -38,6 +38,26 @@ function keyOf(flow, p) {
   return digest(JSON.stringify([flow.project, flow.id, p.kind, p.taskId, identity, p.runId, p.question]));
 }
 
+// The graph and Home use the same delivered report. A pause or a full QC
+// counter cannot prove completion. A parked run is still unsealed, even if
+// the graph counts no active workers.
+export function verifiedCompletion(flow, data) {
+  const posts = data.home?.posts;
+  if (posts?.length !== 1 || data.home.reconciling || data.starting || data.settling ||
+      !version(flow.revision) || !version(flow.generation)) return false;
+  const [p] = posts;
+  if (p.kind !== "complete" || !hash(p.id) || p.revision !== flow.revision ||
+      p.generation !== flow.generation || p.taskId || !Array.isArray(p.results)) return false;
+  const selected = flow.steps.filter((s) => s.qcEligible !== false);
+  const verified = selected.filter((s) => ["passed", "integrated"].includes(s.status) &&
+    s.qc?.verdict === "pass" && id(s.qc.runId) && p.results.some((r) =>
+      r?.taskId === s.id && r.runId === s.qc.runId && r.headSha === s.qc.headSha && commit(r.headSha)));
+  return mayComplete(selected.length, verified.length, flow.scheduling === "paused",
+    selected.length !== p.results.length || flow.approvals.length > 0 ||
+    flow.steps.some((s) => s.active || s.qcEligible === false && s.status !== "done") ||
+    (data.runs ?? []).some((r) => r.phase !== "sealed"));
+}
+
 async function projectCard(engine, flow, questions, p, spec) {
   const { project, revision, generation } = flow;
   const { kind, taskId } = p;
@@ -93,11 +113,7 @@ async function projectCard(engine, flow, questions, p, spec) {
     card.criteria = (spec.acceptanceCriteria ?? []).map((c) => show(c, 500));
     allowed = retry;
   } else if (kind === "complete") {
-    const selected = flow.steps.filter((s) => s.qcEligible !== false);
-    const verified = selected.filter((s) => s.qc?.verdict === "pass" && p.results.some((r) =>
-      r.taskId === s.id && r.runId === s.qc.runId && r.headSha === s.qc.headSha && commit(r.headSha)));
-    if (!mayComplete(selected.length, verified.length, flow.scheduling === "paused",
-      selected.length !== p.results.length || flow.steps.some((s) => s.active))) throw Error("Home changed");
+    if (!flow.complete) throw Error("Home changed");
     const message = p.brief?.message;
     if (typeof message === "string" && message.trim() && message === publicText(message, 700) &&
         !message.includes("[withheld]")) card.summary = message;

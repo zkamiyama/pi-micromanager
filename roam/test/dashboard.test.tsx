@@ -91,7 +91,12 @@ it("labels simulation, puts prerequisites first and opens QC details on a phone"
 		Array.from(document.querySelectorAll("[data-mm-step]"), (node) => node.getAttribute("data-mm-step")),
 		["spec", "test"],
 	);
-	await page.user.click(await page.screen.findByRole("button", { name: /Specify reports/ }));
+	const dependent = page.screen.getByRole("button", {
+		name: /Test reports/,
+		description: /Depends on · 02 Specify reports/,
+	});
+	assert.equal(dependent.closest("[data-mm-step]")?.getAttribute("data-mm-step"), "test");
+	await page.user.click(page.screen.getByRole("button", { name: /Specify reports/ }));
 	await page.screen.findByText("qc-1");
 	assert.deepEqual(sent, []);
 });
@@ -318,4 +323,37 @@ it("requires an explicit decision about missing evidence after reload, without s
 	assert.equal(submitted.length, 1);
 	assert.doesNotMatch(JSON.stringify(submitted), /evidenceDigest|query/);
 	assert.deepEqual(page.errors, []);
+});
+
+it("distinguishes a verified result from an ordinary pause even after every step has passed", async () => {
+	const paused: Flow = { ...flow, scheduling: "paused", canPause: false, approvals: [], steps: [flow.steps[1]] };
+	const render = (record: Flow) =>
+		show({ snapshot: { ...snapshot, projects: ["blue"], flows: [record] }, call: noWork });
+	render(paused);
+	await page.screen.findByText("Scheduling paused");
+	const complete = { ...paused, complete: true };
+	render(complete);
+	await page.screen.findByText("Completed");
+	assert.ok(!page.screen.queryByText("Scheduling paused"));
+	await page.user.click(page.screen.getByRole("tab", { name: "Overview" }));
+	const summary = () => document.querySelector("[data-mm-flow]")?.textContent ?? "";
+	assert.match(summary(), /Completed/);
+	render(paused);
+	await waitFor(() => assert.match(summary(), /Scheduling paused/));
+	assert.doesNotMatch(summary(), /Completed/);
+	assert.deepEqual(sent, []);
+});
+
+it("keeps the actual scope in approval review without repeating the goal and step", async () => {
+	const step = {
+		...flow.steps[0],
+		description: [flow.title, flow.steps[0].title, "No network calls", "Two approval checks"].join("\n"),
+	};
+	show({ snapshot: { ...snapshot, flows: [{ ...flow, steps: [step, flow.steps[1]] }] } });
+	await page.user.click(await page.screen.findByText("Awaiting approval · 1"));
+	await page.user.click(await page.screen.findByRole("button", { name: "Approve" }));
+	const dialog = await page.screen.findByRole("dialog");
+	for (const phrase of [flow.title, step.title, "No network calls", "Two approval checks"])
+		assert.equal(dialog.textContent?.split(phrase).length, 2, phrase);
+	assert.deepEqual(sent, []);
 });

@@ -1,6 +1,7 @@
 // Translate only known Studio prompts. Model replies, evidence, target refs and
 // free-form questions must remain in their original language.
 import type { HomeCard } from "./home-api.ts";
+import type { Step } from "./wire.ts";
 
 const prompts = new Map<string, string>([
 	[
@@ -148,6 +149,21 @@ export function wording(c: HomeCard, ja: boolean, enabled: boolean) {
 		};
 	}
 	const adviceText = olderAdvice.get(c.advice) ?? c.advice;
+	// The inspector checks the remaining attempts and the live schedule.
+	// A spent QC budget alone cannot authorize an extension.
+	if (
+		c.kind === "intervention" &&
+		c.taskId &&
+		c.question === "The QC budget is exhausted." &&
+		adviceText === "Review the findings first. Resuming scheduling alone cannot release a held step."
+	) {
+		return {
+			question: ja ? japanese(c.question) : c.question,
+			advice: ja
+				? `${enabled ? "自動実行を一時停止し、" : ""}実行中の作業が終わったら、「タスクグラフを開く」でこの工程を選び、「QC をもう1回許可」が使えるか確認してください。`
+				: `${enabled ? "Pause scheduling and wait" : "Wait"} for active runs to finish. Choose Open Task Graph, select this step and check whether Add one QC round is available.`,
+		};
+	}
 	if (!ja) return { question: c.question, advice: adviceText };
 	if (c.approval) {
 		const commit = c.approval.action === "git.commit";
@@ -173,4 +189,24 @@ export function criterion(text: string, ja: boolean) {
 	return ja && text === "The full requirements and constraints hold. No out-of-scope changes or weakened checks."
 		? "すべての要件と制約を満たし、範囲外の変更や検証条件の緩和がない。"
 		: text;
+}
+
+// Localize only the synthesis step created by the workflow. An owner's
+// implementation goal with the same title keeps its original text.
+export function stepName(step: Step, ja: boolean) {
+	return ja &&
+		step.qcEligible === false &&
+		step.id.startsWith("synthesis-") &&
+		step.title === "Synthesize independent diagnoses"
+		? "調査結果をまとめる"
+		: step.title;
+}
+
+export function prerequisiteNames(step: Step, steps: readonly Step[], ja: boolean) {
+	return step.dependsOn
+		.map((id) => {
+			const index = steps.findIndex((s) => s.id === id);
+			return index < 0 ? id : `${String(index + 1).padStart(2, "0")} ${stepName(steps[index], ja)}`;
+		})
+		.join(" · ");
 }

@@ -134,6 +134,8 @@ for (const [verdict, proof, action] of [
   assert.equal(info.runs[0].verdict, verdict);
   assert.equal(info.runs[0].checks[0].evidence, "Tab separator");
   assert.deepEqual(info.runs[0].files, ["tsv.mjs"]);
+  assert.equal(info.runs[0].headSha, (await x.flow()).steps[0].qc.headSha);
+  assert.doesNotMatch(JSON.stringify(info), /export const parse/);
   const amendmentId = info.amendment.id;
   const decide = (action) => x.act(at, { action, amendmentId });
   assert.equal((await decide("cancel")).status, "stale");
@@ -297,4 +299,57 @@ test("A final unsuccessful QC without cascade can be closed once from the Roam i
   assert.deepEqual(flow.steps.slice(0, 2).map((s) => s.status), ["needs_human", "blocked"]);
   assert.equal(flow.steps[0].qcRounds, 1);
   assert.equal(flow.scheduling, "paused");
+});
+
+test("Changed paths follow the sealed review of this attempt even outside the history window", async () => {
+  const scope = { project: "app", workflowId: "billing", taskId: "tax", revision: 5, generation: 2 };
+  const spec = { id: "tax", title: "Calculate tax", kind: "implementation", role: "implementer" };
+  const lastQc = { runId: "qc-tax-2", verdict: "pass", headSha: "b".repeat(40), attempt: 2, criteriaRevision: 1 };
+  const task = { spec, status: "passed", attempts: 2, lastQc };
+  const workflow = { definition: { id: "billing", title: "Bill", maxQcRounds: 4 }, revision: 5,
+    amendments: [], tasks: { tax: task } };
+  const review = (qc) => ({ id: qc.runId, phase: "sealed", seat: "qc",
+    evidence: { runId: qc.runId, kind: "qc" },
+    action: { ...qc, taskId: "tax", type: "qc_finalized" } });
+  const current = review(lastQc);
+  const old = review({ ...lastQc, runId: "qc-tax-1", headSha: "a".repeat(40), attempt: 1 });
+  const history = Array.from({ length: 28 }, (_, i) => ({ id: "audit-" + i, phase: "sealed", seat: "planner" }));
+  let paths = ["src/invoice.ts", ".env"];
+  const reads = [];
+  const host = {
+    async request(op) {
+      if (op === "agents.list") return [];
+      if (op === "auto.report.state") return { workflow, auto: { generation: 2 }, approvals: [] };
+      assert.fail(op);
+    },
+    async inspect() { return { spec, generation: 2, runs: [old, ...history, current] }; },
+    async diff(...args) {
+      reads.push(args);
+      if (!paths) throw Error("Worktree retired");
+      return paths;
+    },
+  };
+  const node = nodeOperations(new Map([["app", host]]), { present: () => ({ posts: [] }) }, () => false, () => {});
+  const load = async () => (await node("node.info", scope)).runs;
+  const runs = await load();
+  assert.deepEqual(reads, [["billing", lastQc.runId, true]]);
+  assert.equal(runs.length, 24);
+  assert.equal(runs.find(r => r.runId === old.id).files, undefined);
+  assert.deepEqual(runs.find(r => r.runId === current.id).files, ["src/invoice.ts", "[withheld]"]);
+  paths = [];
+  assert.deepEqual((await load()).find(r => r.runId === current.id).files, []);
+  paths = undefined;
+  assert.equal((await load()).find(r => r.runId === current.id).files, undefined);
+  reads.length = 0;
+  history.length = 0;
+  for (const patch of [{ headSha: old.action.headSha }, { attempt: 1 }, { verdict: "fail" }, { criteriaRevision: 2 }]) {
+    current.action = { ...review(lastQc).action, ...patch };
+    const mismatched = await load();
+    assert.ok(mismatched.every(run => run.files === undefined));
+    assert.equal(mismatched.find(r => r.runId === current.id).verdict, undefined);
+  }
+  current.action = review(lastQc).action;
+  task.attempts++;
+  await load();
+  assert.deepEqual(reads, []);
 });

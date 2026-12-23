@@ -1,6 +1,7 @@
 // Owner dashboard for one running Studio. Reuse the Studio read models and
 // commands. No raw control-plane request or stored history crosses this boundary.
 import { ownerOperations } from "./roam-workspace.mjs";
+import { verifiedCompletion } from "./roam-home.mjs";
 import { activityReader, matchesAttempt } from "./roam-activity.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { schedulingState } from "../dist/automation/report-projection.js";
@@ -139,6 +140,7 @@ function projectFlow(instance, project, data, workspace, questions) {
     }
     flow.approvals.push(item);
   }
+  if (workspace && verifiedCompletion(flow, data)) flow.complete = true;
   return flow;
 }
 

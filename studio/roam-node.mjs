@@ -158,17 +158,30 @@ async function inspect(h, i, task, state, bindings, allowed) {
   // The detail read is newer than the initial target check. A run that
   // settled between reads belongs in history without any live controls.
   const current = (r) => r.phase === "running" && keys.has(r.id) && byId.get(r.id)?.seat === r.seat;
+  // Retain the reviewed commit alongside live controls even after many
+  // planning sessions. A conflicting record cannot supply current findings.
+  const last = task.lastQc;
+  const checked = last && task.attempts > 0 && last.attempt === task.attempts;
+  const reviewed = checked && detail.runs.find(r =>
+    r.id === last.runId && r.seat === "qc" && r.phase === "sealed" &&
+    r.action?.attempt === last.attempt && r.action.criteriaRevision === last.criteriaRevision &&
+    r.action.headSha === last.headSha && r.action.verdict === last.verdict);
+  const retain = (r) => current(r) || r === reviewed;
   const recent = detail.runs.slice(0, 24);
   for (const r of detail.runs.slice(24)) {
-    if (!current(r)) continue;
-    const index = recent.findLastIndex((item) => !current(item));
+    if (!retain(r)) continue;
+    const index = recent.findLastIndex((item) => !retain(item));
     if (index < 0) break;
     recent.splice(index, 1);
     recent.push(r);
   }
-  const runs = recent.map((r) => projectRun(r, i.taskId, byId.get(r.id), current(r) && keys.get(r.id)));
-  const qc = runs.find((r) => r.verdict && r.headSha);
-  if (qc) {
+  const runs = recent.map((r) => {
+    const conflict = checked && r.id === last.runId && r !== reviewed;
+    return projectRun(conflict ? { ...r, evidence: undefined } : r,
+      i.taskId, byId.get(r.id), current(r) && keys.get(r.id));
+  });
+  const qc = reviewed && runs.find((r) => r.runId === reviewed.id);
+  if (qc?.verdict && qc.headSha) {
     try {
       const paths = await h.diff(i.workflowId, qc.runId, true);
       qc.files = paths.slice(0, 40).map((s) => publicText(s, 240));

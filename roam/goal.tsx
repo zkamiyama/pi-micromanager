@@ -45,7 +45,7 @@ import {
 
 import { mmPlugin } from "./plugin.ts";
 import type { Origin } from "./return-link.ts";
-import type { GoalContext, PlanStep, Progress, WorkspaceCall } from "./workspace-api.ts";
+import type { GoalContext, LocalMode, PlanStep, Progress, WorkspaceCall } from "./workspace-api.ts";
 
 type Props = {
 	project: string;
@@ -54,6 +54,7 @@ type Props = {
 	call: WorkspaceCall;
 	evidence: Evidence | undefined;
 	expectsEvidence?: boolean;
+	localModes?: LocalMode[] | undefined;
 	detach: () => void;
 	onSubmitted?: () => void;
 	secondary?: ReactNode;
@@ -70,7 +71,33 @@ const declinedUpdates = web.pageSlot<boolean>("declined-updates", {
 	stored: { version: 1, schema: bool() },
 });
 
-type Preview = { text: string; recall: Recall };
+type Preview = { text: string; context: GoalContext; recall?: Recall };
+
+// New graphs inherit the project's Git policy at launch, even if it was
+// enabled on another device. A plan may target only a subset of projects.
+function GitPolicy({ localModes, project, ja }: Pick<Props, "localModes" | "project" | "ja">) {
+	const modes = localModes?.filter((mode) => !project || mode.project === project);
+	if (!modes?.length) return null;
+	const automatic = modes.filter((mode) => mode.enabled).map((mode) => mode.project);
+	return (
+		<div data-mm-goal="permissions" className={styles.caption}>
+			{automatic.length ? (
+				<>
+					<strong>
+						YOLO · <bdi>{automatic.join(ja ? "、" : ", ")}</bdi>
+					</strong>
+					{ja
+						? " では新しいグラフのローカルコミットと統合を自動承認します。QC は必須です。外部公開はありません。"
+						: " · Local commits and integration are automatically approved for new graphs. QC required. No publishing."}
+				</>
+			) : ja ? (
+				"ローカルコミットと統合には承認が必要です。外部公開はありません。"
+			) : (
+				"Local commits and integration require your approval. No publishing."
+			)}
+		</div>
+	);
+}
 
 function HomeUpdates({
 	ja,
@@ -91,7 +118,7 @@ function HomeUpdates({
 			checked={checked}
 			disabled={disabled}
 			onChange={onChange}
-			label={ja ? "Home の自動報告" : "Automatic Home updates"}
+			label={<span className={styles.choiceLabel}>{ja ? "Home の自動報告" : "Automatic Home updates"}</span>}
 			description={
 				ja
 					? `報告のために依頼の抜粋・目標・判断履歴・関連する記録・結果を ${recipient} に送ることがあります。Studio の画面を開かなくても完了時に送信されます。`
@@ -108,6 +135,7 @@ export function Goal({
 	ja,
 	evidence,
 	expectsEvidence = false,
+	localModes,
 	detach,
 	onSubmitted,
 	secondary,
@@ -129,11 +157,17 @@ export function Goal({
 	const screen = useScreenId();
 	const [offer, consume] = usePageSlot(handoff);
 	const answer = (temporary || replyTo) && offer?.origin === origin ? offer.text : undefined;
-	const [context, route] = useState<GoalContext>();
+	const settingsKey = JSON.stringify([
+		instance,
+		project,
+		localModes?.find((mode) => mode.project === project)?.version,
+	]);
+	const [settings, route] = useState<{ key: string; context?: GoalContext }>();
+	const currentSettings = settings?.key === settingsKey ? settings : undefined;
+	const context = currentSettings?.context;
 	const [manual, setManual] = usePageSlot(manualChoice, draftKey);
 	const [declined, decline] = usePageSlot(declinedUpdates, draftKey);
 	const [preview, show] = useState<Preview>();
-	const [error, report] = useState(false);
 
 	const host = useHost();
 	const autoStart = !!context?.autoStart && !manual;
@@ -145,20 +179,20 @@ export function Goal({
 		? "案件の設定やメモを確認できません。再読み込みしてください。"
 		: "Could not verify project settings or notes. Reload to try again.";
 	useEffect(() => {
-		if (context || error) return;
+		if (currentSettings) return;
 		let live = true;
 		call("goal.context", { project }).then(
 			(data) => {
-				if (live) route(data);
+				if (live) route({ key: settingsKey, context: data });
 			},
 			() => {
-				if (live) report(true);
+				if (live) route({ key: settingsKey });
 			},
 		);
 		return () => {
 			live = false;
 		};
-	}, [call, project, context, error]);
+	}, [call, project, currentSettings, settingsKey]);
 	useEffect(() => {
 		let live = true;
 		if (!project || !words || words.length > 3000 || !context) return;
@@ -166,9 +200,9 @@ export function Goal({
 			try {
 				const { revision } = await call("knowledge.list", { project });
 				const recall = await call("knowledge.preview", { project, revision, text: words });
-				if (live) show({ text: words, recall });
+				if (live) show({ text: words, context, recall });
 			} catch {
-				if (live) report(true);
+				if (live) show({ text: words, context });
 			}
 		}, 350);
 		return () => {
@@ -176,7 +210,9 @@ export function Goal({
 			clearTimeout(timer);
 		};
 	}, [words, project, call, context]);
-	const recall = preview?.text === words ? preview.recall : undefined;
+	const notes = preview?.text === words && preview.context === context ? preview : undefined;
+	const recall = notes?.recall;
+	const error = (!!currentSettings && !context) || (!!notes && !recall);
 	const evidenceStatus = evidenceState(expectsEvidence, evidence, project, context?.routing);
 	const attached = evidenceStatus === "attached";
 	const ready =
@@ -280,6 +316,7 @@ export function Goal({
 				receipt={JSON.stringify([instance, id])}
 				part={JSON.stringify([instance, id, result.tasks.map((t) => t.project)])}
 				result={result}
+				localModes={localModes}
 				ja={ja}
 				current={() => slotOf(host, activity).read() === id && slotOf(host, state, instance + id).read() === result}
 				cancel={revisit}
@@ -314,8 +351,21 @@ export function Goal({
 						: "No Task Graph generated. No work started."}
 				</Heading>
 				<div className={styles.description}>{result.message}</div>
+				{source?.requestId !== id && (
+					<output>
+						{ja
+							? "送信した目標の原文はこのページに残っていません。プロジェクトを確認してから入力してください。"
+							: "The original text is unavailable on this page. Check the project before entering your goal."}
+					</output>
+				)}
 				<Button data-mm-goal="revise" onClick={() => revisit()}>
-					{ja ? "目標を見直す" : "Revise goal"}
+					{source?.requestId === id
+						? ja
+							? "目標を見直す"
+							: "Revise goal"
+						: ja
+							? "目標の入力に戻る"
+							: "Back to goal editor"}
 				</Button>
 			</Stack>
 		);
@@ -361,13 +411,12 @@ export function Goal({
 						write(value);
 						if (value.trim() !== words) {
 							show(undefined);
-							report(false);
 						}
 					}}
 				/>
 				<Field.Description>
 					{words.length} / 3000
-					{project && words && words.length <= 3000 && !recall && !error && (
+					{context && project && words && words.length <= 3000 && !recall && !error && (
 						<span> · {ja ? "関連メモを確認中…" : "Checking related notes…"}</span>
 					)}
 				</Field.Description>
@@ -389,7 +438,7 @@ export function Goal({
 					)}
 				</div>
 			)}
-			{!project && (
+			{context && !project && (
 				<strong>
 					{context?.canCreate
 						? ja
@@ -469,7 +518,11 @@ export function Goal({
 							checked={manual}
 							disabled={!!id}
 							onChange={setManual}
-							label={ja ? "実行前にタスクグラフを確認・編集" : "Review Task Graph before running"}
+							label={
+								<span className={styles.choiceLabel}>
+									{ja ? "実行前にタスクグラフを確認・編集" : "Review Task Graph before running"}
+								</span>
+							}
 						/>
 					)}
 					{context.autoFollow && (
@@ -489,26 +542,30 @@ export function Goal({
 					hierarchy="tertiary"
 					onClick={() => {
 						route(undefined);
-						report(false);
 						show(undefined);
 					}}
 				>
 					{ja ? "再読み込み" : "Reload"}
 				</Button>
 			)}
-			<div className={styles.caption}>
-				{autoStart
-					? ja
-						? "計画の作成後、自動で実行します。Git 操作には承認設定が適用されます。"
-						: "Work starts automatically after planning. Git approvals still apply."
-					: ja
-						? "計画の作成後、実行前に確認できます。"
-						: "Review the plan before starting."}
-			</div>
+			{context?.autoStart && (
+				<div className={styles.caption}>
+					{autoStart
+						? ja
+							? "計画の作成後、自動で実行します。"
+							: "Work starts automatically after planning."
+						: ja
+							? "計画の作成後、実行前に確認できます。"
+							: "Review the plan before starting."}
+				</div>
+			)}
+			{context && <GitPolicy localModes={localModes} project={project} ja={ja} />}
 			<Stack direction="row" gap={secondary ? "auto" : "small"} align="center" wrap="wrap">
 				{secondary}
 				{id && !waiting ? (
 					<Button onClick={clear}>{ja ? "前回の結果を閉じる" : "Dismiss previous result"}</Button>
+				) : !waiting && !context ? (
+					!error && <output>{ja ? "プロジェクト設定を確認中…" : "Checking project settings…"}</output>
 				) : (
 					<Button data-mm-goal="send" disabled={!ready} onClick={submit}>
 						{waiting
@@ -533,6 +590,7 @@ function Review({
 	receipt,
 	part,
 	result,
+	localModes,
 	ja,
 	start,
 	cancel,
@@ -541,6 +599,7 @@ function Review({
 	receipt: string;
 	part: string;
 	result: Extract<Progress, { phase: "review" }>;
+	localModes: LocalMode[] | undefined;
 	ja: boolean;
 	start: (steps: PlanStep[][], homeUpdates: boolean, retire: () => void) => Promise<void>;
 	cancel: (declined: boolean) => void;
@@ -660,6 +719,7 @@ function Review({
 						{task.create ? (ja ? "新規案件 · " : "New project · ") : ""}
 						{task.project} · {task.goal}
 					</strong>
+					<GitPolicy localModes={localModes} project={task.project} ja={ja} />
 					{plans[k].map((s, i) => (
 						<Card key={JSON.stringify([k, i])}>
 							<Stack gap="small" align="stretch">

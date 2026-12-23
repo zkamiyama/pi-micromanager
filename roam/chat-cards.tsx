@@ -233,6 +233,10 @@ function LiveCard({
 	const current =
 		frame && frame.revision === flow.revision && frame.generation === flow.generation ? frame : undefined;
 	const cards = current?.cards.filter((c) => !decision || c.key === decision) ?? [];
+	const report =
+		!decision && !onNavigate && link.complete && current?.complete
+			? cards.find((c) => c.kind === "complete")
+			: undefined;
 	const selected = review === "pause" ? undefined : review;
 	const valid =
 		current &&
@@ -374,6 +378,7 @@ function LiveCard({
 			) : decision && !cards.length && !current.truncated ? (
 				<span>{ja ? "この依頼は終了しました" : "This request has closed."}</span>
 			) : null}
+			{report && current && <Results key={report.id} card={report} frame={current} ja={ja} />}
 			{current &&
 				cards
 					.filter((card) => card.kind !== "complete" || !!onNavigate)
@@ -421,6 +426,9 @@ function LiveCard({
 							<>
 								<strong>{selected.card.title}</strong>
 								<Facts card={selected.card} ja={ja} title={flow.title} />
+								{selected.card.kind === "recovery" && (
+									<div>{wording(selected.card, ja, current.enabled).advice}</div>
+								)}
 								<div>{selected.answer}</div>
 							</>
 						)}
@@ -431,11 +439,55 @@ function LiveCard({
 	);
 }
 
+// The optional AI summary and the verified local results have separate lifetimes.
+// Remount collapsed when the current Home post changes or goes offline.
+function Results({ card, frame, ja }: { card: HomeCard; frame: HomeCards; ja: boolean }) {
+	const [expanded, toggle] = useState(false);
+	const { question, advice } = wording(card, ja, frame.enabled);
+	return (
+		<div className={styles.content}>
+			<Button
+				data-mm-home="results"
+				aria-expanded={expanded}
+				hierarchy="secondary"
+				density="compact"
+				onClick={() => toggle((v) => !v)}
+			>
+				{expanded ? (ja ? "結果を閉じる" : "Hide results") : ja ? "結果を確認" : "View results"}
+			</Button>
+			{expanded && (
+				<div data-mm-home="verified" className={styles.content}>
+					<strong>{question}</strong>
+					<Facts card={card} title={frame.title} ja={ja} />
+					{advice && <div>{advice}</div>}
+					<div className={styles.meta}>
+						{ja
+							? "変更ファイルはタスクグラフを開き、確認したい工程を選ぶと表示されます。"
+							: "Open the Task Graph and select a step to see its changed files."}
+					</div>
+				</div>
+			)}
+		</div>
+	);
+}
+
 function Facts({ card: c, ja, title }: { card: HomeCard; ja: boolean; title: string }) {
 	const heading = `${title}\n${c.title}\n`;
 	const body = c.requirements?.startsWith(heading) ? c.requirements.slice(heading.length) : c.requirements;
 	return (
 		<>
+			{c.kind === "recovery" && c.status && (
+				<div className={styles.target} data-mm-home="pause-reason">
+					<strong>{ja ? "一時停止の理由" : "Reason for pause"}</strong>
+					<div>
+						{c.status.includes("[withheld]")
+							? ja
+								? "詳細を表示できません。Studio で実行履歴を確認してください。"
+								: "Pause details are unavailable. Check the run history in Studio."
+							: c.status}
+					</div>
+				</div>
+			)}
 			{c.approval && (
 				<div className={styles.target}>
 					<code>

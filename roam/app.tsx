@@ -37,7 +37,7 @@ import { exampleText } from "./demo-text.ts";
 import { Dependencies } from "./dependencies.tsx";
 import { goalPart } from "./draft-state.ts";
 import { Goal } from "./goal.tsx";
-import { requirements } from "./home-copy.ts";
+import { criterion, requirements } from "./home-copy.ts";
 import { Inspector } from "./inspector.tsx";
 import { Knowledge } from "./knowledge.tsx";
 import type { Evidence } from "./knowledge-api.ts";
@@ -271,16 +271,28 @@ function integrationTarget(approval: Approval): string[] | undefined {
 	}
 }
 
-function Subject({ approval, step }: { approval: Approval; step?: Step }) {
+function Subject({ approval, step, goal }: { approval: Approval; step?: Step; goal: string }) {
 	const { t } = useUiMessages();
 	const target = integrationTarget(approval);
+	const ja = t("locale") === "ja";
+	// The workflow goal and step name are already visible above both reviews.
+	const prefix = `${goal}\n${step?.title}\n`;
+	const body = step?.description?.startsWith(prefix) ? step.description.slice(prefix.length) : step?.description;
 	return (
 		<Stack gap="small" align="stretch" className={styles.copy}>
 			<strong>
 				<bdi>{step?.title ?? approval.taskId}</bdi>
 			</strong>
-			{step?.description && (
-				<div className={styles.description}>{requirements(step.description, t("locale") === "ja")}</div>
+			{body && (
+				<div className={styles.description}>
+					{requirements(
+						body
+							.split("\n")
+							.map((line) => criterion(line, ja))
+							.join("\n"),
+						ja,
+					)}
+				</div>
 			)}
 			<KeyValue.Grid className={styles.details}>
 				<KeyValue.Key>{t("task")}</KeyValue.Key>
@@ -413,9 +425,11 @@ function Workflow({
 							<span>{t("passedCount", passes, qcCount(steps))}</span>
 							{running > 0 && <span>{t("runningCount", running)}</span>}
 							{!demo && (
-								<span className={styles.badge} data-state={flow.scheduling}>
+								<span className={styles.badge} data-state={flow.complete ? "completed" : flow.scheduling}>
 									<span className={styles.dot} />
-									{t(flow.scheduling === "running" ? "active" : flow.scheduling)}
+									{flow.complete
+										? t("status", "completed")
+										: t(flow.scheduling === "running" ? "active" : flow.scheduling)}
 								</span>
 							)}
 						</div>
@@ -482,7 +496,7 @@ function Workflow({
 									return (
 										<Card key={approval.id}>
 											<Stack gap="medium" align="stretch">
-												<Subject approval={approval} step={step} />
+												<Subject goal={flow.title} approval={approval} step={step} />
 												{actionable ? (
 													<Stack direction="row" gap="small" align="center" wrap="wrap">
 														<Button
@@ -587,7 +601,7 @@ function Workflow({
 						<div className={styles.caption}>
 							<bdi>{workflowId}</bdi> · {t("revision", revision)}
 						</div>
-						{review.approval && <Subject approval={review.approval} step={review.step} />}
+						{review.approval && <Subject goal={flow.title} approval={review.approval} step={review.step} />}
 					</Stack>
 				</ConfirmSheet>
 			)}
@@ -648,7 +662,7 @@ function Desk({
 			f.approvals.length && (ja ? "承認待ち " : "Approvals ") + f.approvals.length,
 			summary.attention && needsInput,
 			summary.running && t("runningCount", summary.running),
-			t(f.scheduling === "running" ? "active" : f.scheduling),
+			f.complete ? t("status", "completed") : t(f.scheduling === "running" ? "active" : f.scheduling),
 		]
 			.filter(Boolean)
 			.join(" · ");
@@ -781,6 +795,7 @@ function Desk({
 						/>
 					) : (
 						<Goal
+							localModes={snapshot.localModes}
 							replyTo={transfer?.replyTo}
 							surface={transfer && !transfer.replyTo ? "sheet" : "workspace"}
 							key={JSON.stringify([project, transfer])}

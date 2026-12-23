@@ -145,7 +145,6 @@
 .muted,
 .metrics,
 .body code,
-.evidence,
 .receipt {
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-secondary);
@@ -201,7 +200,12 @@
 .body p {
 	line-height: 1.5;
 }
-.evidence,
+.results {
+	display: grid;
+	gap: 0.4rem;
+	grid-template-columns: minmax(0, 1fr);
+}
+.results,
 .review {
 	overflow-wrap: anywhere;
 }

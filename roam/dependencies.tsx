@@ -1,12 +1,12 @@
 // Lay out prerequisites first. Use columns on desktop and rows for
 // wide parallel groups. A step always lists its inputs in accessible text.
 import { ChevronRightIcon, LockIcon, TaskAltIcon } from "@earendil-works/pi-roam/v1/web";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Row } from "./activity.ts";
 import styles from "./app.module.css";
 import { CardLog } from "./card-log.tsx";
 import { useGraphView } from "./graph-view.tsx";
-import { criterion, requirements } from "./home-copy.ts";
+import { criterion, prerequisiteNames, requirements, stepName } from "./home-copy.ts";
 import { useUiMessages } from "./messages.ts";
 import type { Step } from "./wire.ts";
 
@@ -131,9 +131,10 @@ function Node({
 	const focused = focus === step.id;
 	const description = focused && focusedDescription(step, ja);
 	const next = focused ? steps.filter((s) => s.dependsOn.includes(step.id)) : [];
+	const related = useId();
 	const needs = focused ? steps.filter((s) => step.dependsOn.includes(s.id)) : [];
 	const number = (s: Step) => String(steps.indexOf(s) + 1).padStart(2, "0");
-	const names = (linked: Step[]) => linked.map((s) => `${number(s)} ${s.title}`).join(" · ");
+	const names = (linked: Step[]) => linked.map((s) => `${number(s)} ${stepName(s, ja)}`).join(" · ");
 	return (
 		<div
 			data-mm-step={step.id}
@@ -146,6 +147,7 @@ function Node({
 				ref={button}
 				type="button"
 				aria-haspopup="dialog"
+				aria-describedby={!needs.length && step.dependsOn.length ? related : undefined}
 				aria-expanded={selected}
 				onClick={open}
 				className={styles.open}
@@ -160,7 +162,7 @@ function Node({
 						{label}
 					</span>
 				</span>
-				<strong>{step.title}</strong>
+				<strong>{stepName(step, ja)}</strong>
 				{!focused && step.brief && (
 					<span className={styles.brief} title={step.brief}>
 						{step.brief}
@@ -214,12 +216,12 @@ function Node({
 					</span>
 					<ChevronRightIcon />
 				</span>
-				{!needs.length && step.dependsOn.length > 0 && (
-					<span className={styles.accessible}>
-						{t("needs")} · {step.dependsOn.join(", ")}
-					</span>
-				)}
 			</button>
+			{!needs.length && step.dependsOn.length > 0 && (
+				<span hidden id={related}>
+					{t("needs")} · {prerequisiteNames(step, steps, ja)}
+				</span>
+			)}
 		</div>
 	);
 }

@@ -4,13 +4,14 @@ import { allow, constant, BACKGROUND_CONTEXT as context } from "@earendil-works/
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { pageStandIns, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import type { EntryRendererProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { waitFor } from "@testing-library/dom";
+import { waitFor, within } from "@testing-library/dom";
 import { ChatEntry } from "../chat-cards.tsx";
 import { Dashboard, type Feed } from "../contract.ts";
-import type { HomeCards } from "../home-api.ts";
+import type { HomeCard, HomeCards } from "../home-api.ts";
+import { wording } from "../home-copy.ts";
 import web from "../web.tsx";
 
-it("ignores copied or transient entries, withdraws a stale review and shows a verified report without opening the DAG", async () => {
+async function setup() {
 	const session = ids.session("coding");
 	const conversation = ids.conversation("1");
 	const { project, workflowId } = { project: "site", workflowId: "report" };
@@ -56,9 +57,9 @@ it("ignores copied or transient entries, withdraws a stale review and shows a ve
 					title: frame.title,
 					revision: frame.revision,
 					generation: frame.generation,
-					scheduling: "running",
+					scheduling: frame.enabled ? "running" : "paused",
 					canPause: false,
-					canResume: false,
+					canResume: frame.cards.some((c) => c.options.some((o) => o.id === "resume")),
 					steps: [],
 					approvals: [],
 				},
@@ -107,6 +108,11 @@ it("ignores copied or transient entries, withdraws a stale review and shows a ve
 		},
 		context,
 	);
+	return { page, props, entry, receipt, card, frame, state, feed, operations };
+}
+
+it("ignores copied or transient entries, withdraws a stale review and shows a verified report without opening the DAG", async () => {
+	const { page, props, entry, receipt, card, frame, state, feed, operations } = await setup();
 	try {
 		const { user, screen } = page;
 		const start = page.history.url;
@@ -176,6 +182,115 @@ it("ignores copied or transient entries, withdraws a stale review and shows a ve
 		assert.equal(screen.queryByText("Home verified the invoice."), null);
 		assert.deepEqual([...new Set(operations)], ["home.cards"]);
 		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(context);
+	}
+});
+
+it("shows the pause reason before and during review, then retires it when recovery changes", async () => {
+	const { page, props, frame, state, feed, operations } = await setup();
+	const { user, screen } = page;
+	const cause = "Paused safely. Supervisor unavailable or at capacity for invoices";
+	const incident: HomeCard = {
+		id: "pause",
+		key: "recovery",
+		kind: "recovery",
+		question: "The workflow needs your attention.",
+		advice: "Check the cause before resuming. Eligible steps can start.",
+		status: cause,
+		options: [{ id: "resume", label: "Resume" }],
+	};
+	try {
+		frame.enabled = false;
+		frame.cards = [incident];
+		feed.set(state("paused"));
+		page.render(<ChatEntry {...props} />);
+		await screen.findByText(incident.question);
+		assert.ok(screen.queryByText(cause));
+		await user.click(screen.getByRole("button", { name: "Resume" }));
+		const dialog = within(await screen.findByRole("dialog"));
+		assert.ok(dialog.queryByText(cause));
+		assert.ok(dialog.queryByText(incident.advice));
+		frame.generation++;
+		frame.cards = [{ ...incident, id: "blocked", status: "[withheld]", options: [] }];
+		feed.set(state("blocked"));
+		await screen.findByText(/Pause details are unavailable/);
+		await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
+		assert.ok(!screen.queryByText(cause));
+		assert.ok(!screen.queryByRole("button", { name: "Resume" }));
+		assert.deepEqual([...new Set(operations)], ["home.cards"]);
+		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(context);
+	}
+});
+
+it("points an exhausted QC to the step without promising a retry or guessing for other failures", () => {
+	const card: HomeCard = {
+		id: "post",
+		key: "step",
+		kind: "intervention",
+		taskId: "invoice",
+		question: "The QC budget is exhausted.",
+		advice: "Review the findings first. Resuming scheduling alone cannot release a held step.",
+		options: [],
+	};
+	assert.match(wording(card, false, true).advice, /Pause.*Open Task Graph.*Add one QC round/);
+	assert.doesNotMatch(wording(card, false, false).advice, /Pause/);
+	assert.match(wording(card, true, false).advice, /タスクグラフを開く.*QC をもう1回許可/);
+	assert.equal(wording({ ...card, kind: "clarification" }, false, false).advice, card.advice);
+	assert.equal(
+		wording({ ...card, question: "This step has no implementation attempts left." }, false, false).advice,
+		card.advice,
+	);
+});
+
+it("opens verified local results in the original conversation without requiring an AI summary", async () => {
+	const { page, props, frame, state, feed, operations } = await setup();
+	try {
+		const { user, screen } = page;
+		frame.complete = true;
+		frame.enabled = false;
+		frame.passed = 1;
+		frame.cards = [
+			{
+				key: "report",
+				id: "receipt",
+				kind: "complete",
+				question: "Ready for review",
+				advice: "Review before publishing.",
+				options: [],
+				results: [{ taskId: "invoice", headSha: "b".repeat(40), summary: "TSV verified." }],
+			},
+		];
+		const update = (stamp: string) => {
+			const f = state(stamp);
+			if (f.status === "ready" && f.links) delete f.links[0].summary;
+			feed.set(f);
+		};
+		update("ready");
+		page.render(<ChatEntry {...props} />);
+		const button = await screen.findByRole("button", { name: "View results" });
+		assert.equal(button.getAttribute("aria-expanded"), "false");
+		await user.click(button);
+		await screen.findByText(/TSV verified/);
+		screen.getByText("b".repeat(40));
+		screen.getByText("Review before publishing.");
+		await user.click(screen.getByRole("button", { name: "Hide results" }));
+		assert.ok(!screen.queryByText(/TSV verified/));
+		await user.click(screen.getByRole("button", { name: "View results" }));
+		update("changed");
+		frame.revision++;
+		await screen.findByRole("button", { name: "Reload" });
+		assert.ok(!screen.queryByText(/TSV verified/));
+		assert.ok(!screen.queryByRole("button", { name: "View results" }));
+		frame.revision--;
+		await user.click(screen.getByRole("button", { name: "Reload" }));
+		await screen.findByRole("button", { name: "View results" });
+		assert.ok(!screen.queryByText(/TSV verified/));
+		feed.set({ status: "offline" });
+		await waitFor(() => assert.ok(!screen.queryByRole("button", { name: "View results" })));
+		assert.deepEqual([...new Set(operations)], ["home.cards"]);
 	} finally {
 		await page.close(context);
 	}
