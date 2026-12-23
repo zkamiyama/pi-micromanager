@@ -642,3 +642,73 @@ it("explains closing the last failed investigation without promising a retry", a
 	await page.user.click(dialog.getByRole("button", { name: "Close without retry" }));
 	assert.equal(requests[0].action, "close_failed");
 });
+
+it("shows changed paths and findings for the current QC without opening history on a phone", async () => {
+	page.behavior.setViewport(PHONE);
+	const qc = { runId: "qc-2", verdict: "pass", headSha: "b".repeat(40) };
+	const step = { ...flow.steps[0], qc, status: "passed", attempts: 2, qcRounds: 2 };
+	const matching = { ...qc, seat: "qc", phase: "sealed", model: "reviewer", summary: "Preserved decimals" };
+	const old = { ...matching, runId: "qc-1", summary: "Outdated summary", files: ["old.ts"] };
+	let revision = 2;
+	const render = async (row: NodeInfo["runs"][number]) => {
+		info = { ...info, description: `Review snapshot ${++revision}`, runs: [old, row], actions: [] };
+		page.render(
+			<Inspector
+				flow={{ ...flow, revision, steps: [step] }}
+				instance="owner"
+				step={step}
+				call={call}
+				close={() => {}}
+			/>,
+		);
+		await page.screen.findByText(info.description);
+		return document.querySelector<HTMLElement>('[data-mm-node="results"]');
+	};
+	const results = await render({ ...matching, files: ["src/bill.ts"] });
+	assert.ok(results);
+	assert.ok(!results.closest("details:not([open])"));
+	const view = within(results);
+	view.getByText("Preserved decimals");
+	view.getByText("Changed files");
+	view.getByText("src/bill.ts");
+	view.getByText(qc.headSha);
+	assert.ok(!view.queryByText("old.ts"));
+	assert.ok(!view.queryByText("Outdated summary"));
+	assert.match((await render({ ...matching, files: [] }))?.textContent ?? "", /No files listed for this commit/);
+	assert.match((await render(matching))?.textContent ?? "", /File list unavailable/);
+	const files = [...Array.from({ length: 40 }, (_, i) => `unit-${i}.ts`), "…"];
+	assert.match((await render({ ...matching, files }))?.textContent ?? "", /unit-39.ts.*Showing the first 40 files/);
+	for (const patch of [
+		{ headSha: "a".repeat(40) },
+		{ runId: "qc-3" },
+		{ verdict: "fail" },
+		{ phase: "running" },
+		{ seat: "implementer" },
+	]) {
+		assert.ok(!(await render({ ...matching, ...patch, files: ["other.ts"] })));
+	}
+	assert.deepEqual(requests, []);
+	assert.deepEqual(page.errors, []);
+});
+
+it("confirms investigation of an existing failed review without promising another QC", async () => {
+	const step = {
+		...flow.steps[0],
+		status: "needs_human",
+		qcRounds: 1,
+		qc: { verdict: "fail", headSha: "b".repeat(40), runId: "review" },
+	};
+	info = { ...info, actions: ["investigate"], runs: [] };
+	page.render(
+		<Inspector flow={{ ...flow, steps: [step] }} instance="owner" step={step} call={call} close={() => {}} />,
+	);
+	await click("Investigate QC result");
+	await page.user.type(
+		await page.screen.findByRole("textbox", { name: "Investigation brief" }),
+		"Check missing fields",
+	);
+	await click("Review investigation");
+	const dialog = within(await page.screen.findByRole("dialog", { name: "Investigate QC result" }));
+	dialog.getByText(/Investigate the latest QC result/);
+	assert.equal(requests.length, 0);
+});

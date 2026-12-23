@@ -187,3 +187,162 @@ it("keeps a failed note check recoverable when only surrounding whitespace chang
 		await page.close(context);
 	}
 });
+
+it("waits for project policy without promising manual review or changing a draft after an error", async () => {
+	const page = await pageStandIns({ builtIns: ["things", "preferences"] }, context);
+	const first = Promise.withResolvers<void>();
+	const second = Promise.withResolvers<void>();
+	let pending = first;
+	let reads = 0;
+	const call = (async (op: string) => {
+		if (op === "goal.context") {
+			reads++;
+			await pending.promise;
+			return { home: "Sol", planner: "Sol", autoStart: true, autoFollow: true };
+		}
+		if (op === "knowledge.list") return { revision: "current" };
+		assert.equal(op, "knowledge.preview");
+		return { memoryDigest: "digest", hints: [] };
+	}) as WorkspaceCall;
+	try {
+		page.behavior.setViewport(PHONE);
+		const { user, screen } = page;
+		page.render(
+			<Goal instance="studio" project="site" ja={false} call={call} evidence={undefined} detach={() => {}} />,
+		);
+		const field = await screen.findByRole("textbox");
+		await user.type(field, "Invoice");
+		const checkNeutral = () => {
+			assert.ok(
+				!screen.queryByText(/Review the plan before starting|Work starts automatically|Checking related notes/),
+			);
+			assert.ok(!screen.queryByRole("button", { name: /Plan and run|Generate Task Graph/ }));
+			assert.ok(!screen.queryByRole("checkbox"));
+		};
+		checkNeutral();
+		first.reject(Error("Offline"));
+		await screen.findByRole("alert", {}, { timeout: 2000 });
+		const beforeRetry = reads;
+		pending = second;
+		await user.type(field, " PDF");
+		checkNeutral();
+		assert.equal(reads, beforeRetry);
+		await user.click(screen.getByRole("button", { name: "Reload" }));
+		await screen.findByText("Checking project settings…");
+		checkNeutral();
+		second.resolve();
+		await screen.findByRole("checkbox", { name: /Review Task Graph/ });
+		await screen.findByText(/Work starts automatically/);
+		await waitFor(() => assert.ok(!screen.getByRole("button", { name: "Plan and run" }).hasAttribute("disabled")), {
+			timeout: 3000,
+		});
+		assert.equal((field as HTMLTextAreaElement).value, "Invoice PDF");
+		assert.equal(reads, beforeRetry + 1);
+		assert.deepEqual(page.errors, []);
+	} finally {
+		first.resolve();
+		second.resolve();
+		await page.close(context);
+	}
+});
+
+it("names the projects with automatic local Git approval before sending and on each reviewed plan", async () => {
+	const page = await pageStandIns({ builtIns: ["things", "preferences"] }, context);
+	const localModes = [
+		{ project: "blue", enabled: true, version: "a" },
+		{ project: "red", enabled: false, version: "b" },
+	];
+	const call = (async (op: string) => {
+		assert.equal(op, "goal.context");
+		return { home: "Sol", planner: "Sol", autoStart: true, autoFollow: false };
+	}) as WorkspaceCall;
+	function Scene({ project, review = false }: { project: string; review?: boolean }) {
+		const [, launch] = usePageSlot(activity);
+		const [, result] = usePageSlot(state, "studio-id");
+		useEffect(() => {
+			if (!review) return;
+			launch("-id");
+			result({
+				phase: "review",
+				message: "Plan",
+				ticket: "review",
+				tasks: localModes.map(({ project }) => ({
+					project,
+					goal: "Review changes",
+					create: false,
+					steps: [
+						{
+							title: "Build",
+							requirements: "Report",
+							constraints: "Local",
+							nonGoals: "Deploy",
+							after: [],
+							criteria: ["Offline", "Verified"],
+						},
+					],
+				})),
+			});
+		}, [launch, result, review]);
+		return (
+			<Goal
+				instance="studio"
+				project={project}
+				ja={false}
+				call={call}
+				localModes={localModes}
+				evidence={undefined}
+				detach={() => {}}
+			/>
+		);
+	}
+	const policies = () =>
+		Array.from(document.querySelectorAll("[data-mm-goal=permissions]"), (el) => el.textContent || "");
+	try {
+		page.behavior.setViewport(PHONE);
+		page.render(<Scene project="red" />);
+		await page.screen.findByRole("button", { name: "Plan and run" });
+		assert.match(policies()[0] ?? "", /require your approval/);
+		assert.doesNotMatch(policies()[0], /blue/);
+		page.render(<Scene project="" />);
+		await page.screen.findByText("Home can choose any project.", {}, { timeout: 3000 });
+		assert.match(policies()[0] ?? "", /blue.*automatic.*QC.*No publishing/);
+		assert.doesNotMatch(policies()[0], /\bred\b/);
+		page.render(<Scene project="" review />);
+		await page.screen.findByRole("button", { name: "Run Task Graph" });
+		assert.equal(policies().length, 2);
+		assert.match(policies()[0], /blue.*automatic.*QC.*No publishing/);
+		assert.match(policies()[1], /require your approval/);
+		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(context);
+	}
+});
+
+it("returns to the available editor after reload without promising to restore a submitted goal", async () => {
+	const page = await pageStandIns({ builtIns: ["things", "preferences"] }, context);
+	const call = (async (op: string) => {
+		assert.equal(op, "goal.context");
+		return { home: "Sol", planner: "Sol", autoStart: true };
+	}) as WorkspaceCall;
+	function Scene() {
+		const [, launch] = usePageSlot(activity);
+		const [, result] = usePageSlot(state, "studio-id");
+		useEffect(() => {
+			launch("-id");
+			result({ phase: "answer", message: "Which invoice?" });
+		}, [launch, result]);
+		return <Goal instance="studio" project="site" ja={false} call={call} evidence={undefined} detach={() => {}} />;
+	}
+	try {
+		page.render(<Scene />);
+		const { screen, user } = page;
+		await screen.findByText("Which invoice?");
+		assert.ok(!screen.queryByRole("button", { name: "Revise goal" }));
+		await screen.findByText(/original text is unavailable/i);
+		await user.click(screen.getByRole("button", { name: "Back to goal editor" }));
+		assert.equal(((await screen.findByRole("textbox")) as HTMLTextAreaElement).value, "");
+		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(context);
+	}
+});

@@ -44,6 +44,7 @@ const Flow = obj({
 	revision: count,
 	generation: nullable(count),
 	scheduling: oneOf("running", "paused", "off"),
+	complete: opt(bool()),
 	canPause: bool(),
 	canResume: bool(),
 	steps: arr(Step),

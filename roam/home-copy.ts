@@ -148,6 +148,21 @@ export function wording(c: HomeCard, ja: boolean, enabled: boolean) {
 		};
 	}
 	const adviceText = olderAdvice.get(c.advice) ?? c.advice;
+	// The inspector checks the remaining attempts and the live schedule.
+	// A spent QC budget alone cannot authorize an extension.
+	if (
+		c.kind === "intervention" &&
+		c.taskId &&
+		c.question === "The QC budget is exhausted." &&
+		adviceText === "Review the findings first. Resuming scheduling alone cannot release a held step."
+	) {
+		return {
+			question: ja ? japanese(c.question) : c.question,
+			advice: ja
+				? `${enabled ? "自動実行を一時停止し、" : ""}実行中の作業が終わったら、「タスクグラフを開く」でこの工程を選び、「QC をもう1回許可」が使えるか確認してください。`
+				: `${enabled ? "Pause scheduling and wait" : "Wait"} for active runs to finish. Choose Open Task Graph, select this step and check whether Add one QC round is available.`,
+		};
+	}
 	if (!ja) return { question: c.question, advice: adviceText };
 	if (c.approval) {
 		const commit = c.approval.action === "git.commit";

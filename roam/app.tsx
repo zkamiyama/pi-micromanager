@@ -413,9 +413,11 @@ function Workflow({
 							<span>{t("passedCount", passes, qcCount(steps))}</span>
 							{running > 0 && <span>{t("runningCount", running)}</span>}
 							{!demo && (
-								<span className={styles.badge} data-state={flow.scheduling}>
+								<span className={styles.badge} data-state={flow.complete ? "completed" : flow.scheduling}>
 									<span className={styles.dot} />
-									{t(flow.scheduling === "running" ? "active" : flow.scheduling)}
+									{flow.complete
+										? t("status", "completed")
+										: t(flow.scheduling === "running" ? "active" : flow.scheduling)}
 								</span>
 							)}
 						</div>
@@ -648,7 +650,7 @@ function Desk({
 			f.approvals.length && (ja ? "承認待ち " : "Approvals ") + f.approvals.length,
 			summary.attention && needsInput,
 			summary.running && t("runningCount", summary.running),
-			t(f.scheduling === "running" ? "active" : f.scheduling),
+			f.complete ? t("status", "completed") : t(f.scheduling === "running" ? "active" : f.scheduling),
 		]
 			.filter(Boolean)
 			.join(" · ");
@@ -781,6 +783,7 @@ function Desk({
 						/>
 					) : (
 						<Goal
+							localModes={snapshot.localModes}
 							replyTo={transfer?.replyTo}
 							surface={transfer && !transfer.replyTo ? "sheet" : "workspace"}
 							key={JSON.stringify([project, transfer])}

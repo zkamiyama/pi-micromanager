@@ -129,6 +129,17 @@ function Details({ step, flow, instance, call, activity }: Props) {
 	const [tick, reload] = useState(0);
 	const current = snapshot?.scope === scope && snapshot?.activityKey === activityKey;
 	const info = current ? snapshot.info : undefined;
+	const qc = step.qc;
+	const reviewed =
+		qc &&
+		info?.runs.find(
+			(r) =>
+				r.seat === "qc" &&
+				r.phase === "sealed" &&
+				r.runId === qc.runId &&
+				r.headSha === qc.headSha &&
+				r.verdict === qc.verdict,
+		);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: manual refresh restarts the poll immediately
 	useEffect(() => {
 		if (!call || !scope) return;
@@ -208,6 +219,23 @@ function Details({ step, flow, instance, call, activity }: Props) {
 							{t("needs")} · {step.dependsOn.join(", ")}
 						</div>
 					)}
+					{qc && (
+						<section className={styles.results} data-mm-node={reviewed ? "results" : undefined}>
+							<strong>
+								{t("lastQc")} · {t("status", qc.verdict)}
+							</strong>
+							{reviewed?.summary && <div className={styles.copy}>{reviewed.summary}</div>}
+							{reviewed ? (
+								<ChangedFiles files={reviewed.files} ja={ja} />
+							) : info ? (
+								<div className={styles.muted}>
+									{ja ? "この QC の詳細を確認できません。" : "QC details unavailable."}
+								</div>
+							) : null}
+							<div className={styles.muted}>{qc.runId}</div>
+							<code>{qc.headSha}</code>
+						</section>
+					)}
 					{(info?.description || step.description || !!info?.criteria.length) && (
 						<details open>
 							<summary>{ja ? "要件と合格条件" : "Requirements and checks"}</summary>
@@ -221,23 +249,33 @@ function Details({ step, flow, instance, call, activity }: Props) {
 							)}
 						</details>
 					)}
-					{step.qc && (
-						<div className={styles.evidence}>
-							<strong>
-								{t("lastQc")} · {t("status", step.qc.verdict)}
-							</strong>
-							<div>{step.qc.runId}</div>
-							<code>{step.qc.headSha}</code>
-						</div>
-					)}
 				</div>
-				{info && <History info={info} ja={ja} />}
+				{info && <History info={info} ja={ja} reviewed={reviewed} />}
 			</div>
 		</div>
 	);
 }
 
-function History({ info, ja }: { info: NodeInfo; ja: boolean }) {
+function ChangedFiles({ files, ja }: { files: NodeRun["files"]; ja: boolean }) {
+	let notice: string | undefined;
+	if (!files) notice = ja ? "ファイル一覧を取得できません。" : "File list unavailable.";
+	else if (!files.length)
+		notice = ja ? "このコミットの変更ファイルはありません。" : "No files listed for this commit.";
+	else if (files.length > 40) notice = ja ? "最初の40件を表示しています。" : "Showing the first 40 files.";
+	return (
+		<div>
+			<strong>{ja ? "変更ファイル" : "Changed files"}</strong>
+			{files?.slice(0, 40).map((f, i) => (
+				<div key={String(i) + f}>
+					<code>{f}</code>
+				</div>
+			))}
+			{notice && <div className={styles.muted}>{notice}</div>}
+		</div>
+	);
+}
+
+function History({ info, ja, reviewed }: { info: NodeInfo; ja: boolean; reviewed: NodeRun | undefined }) {
 	const { t } = useUiMessages();
 	return (
 		<section>
@@ -252,18 +290,9 @@ function History({ info, ja }: { info: NodeInfo; ja: boolean }) {
 						{t("status", run.seat)} · {run.model} · {t("status", run.verdict ?? run.phase)}
 					</summary>
 					<div className={styles.muted}>{run.runId}</div>
-					{run.summary && <p className={styles.copy}>{run.summary}</p>}
+					{run !== reviewed && run.summary && <p className={styles.copy}>{run.summary}</p>}
 					{run.headSha && <code>{run.headSha}</code>}
-					{!!run.files?.length && (
-						<div>
-							<strong>{ja ? "変更ファイル" : "Changed files"}</strong>
-							{run.files.map((f, i) => (
-								<div key={String(i) + f}>
-									<code>{f}</code>
-								</div>
-							))}
-						</div>
-					)}
+					{run !== reviewed && run.files && <ChangedFiles files={run.files} ja={ja} />}
 					{run.checks?.map((c, i) => (
 						<div key={String(i) + c.file + c.line}>
 							<strong>{t("status", c.verdict)}</strong> {c.file} {c.line > 0 ? c.line : ""}
@@ -453,6 +482,10 @@ function Controls({
 			return ja
 				? "実行を中断すると、途中の変更が残ることがあります。タスクグラフ全体が一時停止し、Studio での復旧が必要になる場合があります。"
 				: "Stopping can leave partial changes and pause the Task Graph. You may need to recover the run in Studio.";
+		if (op === "investigate" && step.status === "needs_human")
+			return ja
+				? "直近の QC 結果を調査します。調査結果を確認して判断するまで、この工程は保留になります。"
+				: "Investigate the latest QC result. This step stays on hold until you review the findings and decide.";
 		if (op === "investigate")
 			return ja
 				? "QC 後にこの工程を保留して調査します。独立した工程は続行できます。"

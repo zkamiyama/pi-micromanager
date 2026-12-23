@@ -197,6 +197,7 @@ function OrderFields({ origin, ja, close }: { origin: Origin; ja: boolean; close
 			)}
 			{project && projects.includes(project) ? (
 				<Goal
+					localModes={snapshot.localModes}
 					key={JSON.stringify([snapshot.instance, project, refresh])}
 					instance={snapshot.instance}
 					call={call}
@@ -457,6 +458,7 @@ function SheetContents({
 				<output>{ja ? "対象プロジェクトを選び直してください。" : "Choose another project."}</output>
 			) : (
 				<Goal
+					localModes={snapshot.localModes}
 					key={JSON.stringify([project, refresh])}
 					surface="sheet"
 					instance={instance}

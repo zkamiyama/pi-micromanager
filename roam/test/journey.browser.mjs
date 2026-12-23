@@ -234,6 +234,7 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await click("[data-mm-goal=start]:enabled");
 		await click("[data-mm-open]");
 		await has(node);
+		assert.ok(await b.evaluate("!document.querySelector('[data-mm-notice=review],[data-mm-goal=start]')"));
 		await observe("start");
 		await approve();
 		await has(`${node}[data-status=running]`);
@@ -248,6 +249,7 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await has("[data-mm-node=rework]:enabled", 50000);
 		await b.size(PHONE);
 		await b.settled("[data-mm-node=rework]");
+		await has("[data-mm-node=results]");
 		await observe("failure");
 		script.rework();
 		await click("[data-mm-node=rework]");
@@ -255,19 +257,32 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await has("[data-mm-node-receipt=accepted]");
 		await click("[data-mm-node=close]");
 		await b.wait(`!document.querySelector('${details}')`);
+		await has(`${node}[data-status=ready]`);
 		await observe("rework");
-		await approve();
+		await click("[data-mm-action=resume]:enabled");
+		await click(confirm);
+		await has("[data-mm-action=approve]:enabled,[data-mm-step=step-1][data-status=running]");
+		if (await b.evaluate("!!document.querySelector('[data-mm-action=approve]:enabled')")) await approve();
 		await has(`${node}[data-status=passed],${node}[data-status=integrated]`, 35000);
 		await click(`${node} button`);
-		await has("[data-mm-run]");
+		await has("[data-mm-node=results]");
 		await observe("results");
 		await click("[data-mm-node=close]");
 		await observe("graph after QC");
+		await has("[data-mm-action=approve]:enabled,[data-mm-overlay] [data-state=completed]", 24000);
+		if (await b.evaluate("!!document.querySelector('[data-mm-action=approve]:enabled')")) await approve();
+		await has("[data-mm-overlay] [data-state=completed]", 20000);
+		await observe("complete");
+		await page.open(chat);
+		await click("[data-mm-home=transcript] [data-mm-home=results]");
+		await has("[data-mm-home=verified]");
+		await observe("report");
 		console.log("FILES", git("log", "--all", "--format=%s", "--name-only"));
 		assert.equal(plans, 1);
 	} catch (e) {
 		t.diagnostic(`Agent calls ${script.calls()}`);
 		await observe("stopped");
+		console.log("History", git("log", "--all", "--format=%s", "--name-only"));
 		throw e;
 	}
 });

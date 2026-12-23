@@ -319,3 +319,22 @@ it("requires an explicit decision about missing evidence after reload, without s
 	assert.doesNotMatch(JSON.stringify(submitted), /evidenceDigest|query/);
 	assert.deepEqual(page.errors, []);
 });
+
+it("distinguishes a verified result from an ordinary pause even after every step has passed", async () => {
+	const paused: Flow = { ...flow, scheduling: "paused", canPause: false, approvals: [], steps: [flow.steps[1]] };
+	const render = (record: Flow) =>
+		show({ snapshot: { ...snapshot, projects: ["blue"], flows: [record] }, call: noWork });
+	render(paused);
+	await page.screen.findByText("Scheduling paused");
+	const complete = { ...paused, complete: true };
+	render(complete);
+	await page.screen.findByText("Completed");
+	assert.ok(!page.screen.queryByText("Scheduling paused"));
+	await page.user.click(page.screen.getByRole("tab", { name: "Overview" }));
+	const summary = () => document.querySelector("[data-mm-flow]")?.textContent ?? "";
+	assert.match(summary(), /Completed/);
+	render(paused);
+	await waitFor(() => assert.match(summary(), /Scheduling paused/));
+	assert.doesNotMatch(summary(), /Completed/);
+	assert.deepEqual(sent, []);
+});

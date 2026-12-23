@@ -143,6 +143,7 @@ async function scenario() {
         }));
         const data = { workflow, generation, enabled, approvals: state.approvals, runs: state.runs,
           publication: state.publication, home: { posts, request: "private prompt" } };
+        state.beforeRead?.(data);
         return { projects: [{ id: scope.project, tasks: [data] }] };
       }
       assert.equal(op, "home.decide");
@@ -266,7 +267,8 @@ test("Only a verified diagnosis or an eligible paused retry receives an action",
 });
 
 test("Progress alone never implies completion. The host's verified result reaches the owner.", async () => {
-  const { state, auto, task, read } = await scenario();
+  const { state, auto, task, read, dashboard } = await scenario();
+  const graph = async () => (await dashboard.snapshot()).flows[0];
   state.runs = [{ taskId: "step", runId: "run", phase: "running" }];
   assert.equal((await read()).running, 1);
   state.runs = [];
@@ -275,17 +277,60 @@ test("Progress alone never implies completion. The host's verified result reache
   const running = await read();
   assert.equal(running.passed, 1);
   assert.equal(running.complete, false);
+  assert.equal((await graph()).complete, undefined);
   assert.deepEqual(running.cards, []);
   auto.enabled = false;
   auto.status = "Paused by operator";
   const paused = await read();
   assert.equal(paused.complete, false);
+  assert.equal((await graph()).complete, undefined);
   assert.equal(paused.cards[0].options[0].id, "resume");
   state.results = [{ taskId: "step", ...qc, summary: "private diagnostic" }];
   const completed = await read();
   assert.equal(completed.complete, true);
+  const verified = await graph();
+  assert.equal(verified.complete, true);
+  assert.equal(verified.canResume, false);
+  assert.doesNotMatch(JSON.stringify(verified), /diagnostic|private|summary/);
   assert.deepEqual(completed.cards[0].results, [{ taskId: "step", headSha: qc.headSha, summary: "[withheld]" }]);
   assert.deepEqual(completed.cards[0].options, []);
+});
+
+test("Home and the Task Graph require the same current, exact completion evidence", async () => {
+  const { state, auto, task, read, dashboard } = await scenario();
+  const qc = { runId: "qc-step", headSha: "a".repeat(40), attempt: 1, verdict: "pass" };
+  Object.assign(task, { status: "passed", lastQc: qc });
+  auto.enabled = false;
+  state.results = [{ taskId: "step", ...qc, summary: "Reviewed" }];
+  const graph = async () => (await dashboard.snapshot()).flows[0];
+  for (const [name, corrupt] of Object.entries({
+    revision: (p) => p.revision++,
+    generation: (p) => p.generation++,
+    invalid: (p) => p.id = "bad",
+    run: (p) => p.results[0].runId = "other",
+    commit: (p) => p.results[0].headSha = "b".repeat(40),
+    other: (p) => p.results[0].taskId = "tax",
+    missing: (p) => delete p.results,
+    duplicate: (p) => p.results.push(p.results[0]),
+    active: (_p, data) => data.runs = [{ taskId: "step", runId: "worker", phase: "running" }],
+    parked: (_p, data) => data.runs = [{ taskId: "step", runId: "worker", phase: "running", inputState: "waiting" }],
+    unsealed: (_p, data) => data.runs = [{ taskId: "step", runId: "worker", phase: "failed" }],
+    starting: (_p, data) => data.starting = true,
+    settling: (_p, data) => data.settling = true,
+    reconciling: (_p, data) => data.home.reconciling = true,
+    running: (_p, data) => data.enabled = true,
+  })) {
+    state.beforeRead = (data) => corrupt(data.home.posts[0], data);
+    assert.equal((await graph()).complete, undefined, name);
+    await assert.rejects(read(), undefined, name);
+  }
+  state.beforeRead = undefined;
+  task.status = "held";
+  assert.equal((await graph()).complete, undefined);
+  await assert.rejects(read());
+  task.status = "integrated";
+  assert.equal((await graph()).complete, true);
+  assert.equal((await read()).complete, true);
 });
 
 test("Graph and Home invalidate the same approval when the reviewed scope changes", async () => {
