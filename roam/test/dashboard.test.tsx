@@ -258,3 +258,64 @@ it("counts workflows doing real work, including QC after a pause, independently 
 	assert.match(document.querySelector('[data-mm-flow="idle"]')?.textContent ?? "", /Needs input/);
 	assert.deepEqual(sent, []);
 });
+
+it("requires an explicit decision about missing evidence after reload, without storing the search or excerpt", async () => {
+	const item = {
+		project: "red",
+		workflowId: "old",
+		taskId: "test",
+		runId: "qc",
+		attempt: 1,
+		headSha: "a".repeat(40),
+		outcome: "fail",
+		kind: "qc",
+		summary: "Private finding",
+	};
+	const submitted: unknown[] = [];
+	const call = (async (op: string, input: unknown) => {
+		if (op === "knowledge.list") return { items: [], suggestions: [], revision: "rev" };
+		if (op === "knowledge.search")
+			return { rows: [item], excerpt: [item], routing: "route", evidenceDigest: "private-digest" };
+		if (op === "knowledge.preview") return { memoryDigest: "preview", hints: [] };
+		if (op === "goal.context")
+			return { autoStart: true, routing: "route", version: "v", home: "Home", planner: "Home" };
+		assert.equal(op, "goal.submit");
+		submitted.push(input);
+		return { phase: "planning" };
+	}) as NonNullable<DashboardProps["call"]>;
+	const open = async (name: string) => page.user.click(await page.screen.findByRole("tab", { name }));
+	const workspace = { snapshot: { ...snapshot, projects: ["blue", "red"], flows: [] }, call };
+	show(workspace);
+	await open("Memory & search");
+	await page.user.type(await page.screen.findByRole("searchbox"), "sensitive query");
+	await page.user.click(page.screen.getByRole("button", { name: "Search evidence" }));
+	await page.user.click(await page.screen.findByRole("button", { name: "Attach to next goal" }));
+	await page.screen.findByText(/Attached evidence/);
+	await page.user.type(page.screen.getByRole("textbox"), "Fix invoices");
+	const storage = { ...window.localStorage };
+	assert.doesNotMatch(JSON.stringify(storage), /sensitive query|Private finding|private-digest/);
+	await page.close(context);
+	page = await pageStandIns(
+		{
+			storage,
+			builtIns: ["things", "transcript", "mentions", "preferences"],
+			facets: [{ name: "micromanager.studio", facet: web }],
+		},
+		context,
+	);
+	show(workspace);
+	await open("New goal");
+	await page.screen.findByDisplayValue("Fix invoices");
+	await page.screen.findByText(/Reattach the evidence/);
+	await page.screen.findByRole("button", { name: "Plan and run" });
+	const button = () => page.screen.getByRole("button", { name: "Plan and run" });
+	await waitFor(() => assert.ok(!page.screen.queryByText(/Checking related notes/)));
+	assert.ok(button().hasAttribute("disabled"));
+	await page.user.click(page.screen.getByRole("button", { name: "Continue without evidence" }));
+	await waitFor(() => assert.ok(!button().hasAttribute("disabled")));
+	assert.equal(submitted.length, 0);
+	await page.user.click(button());
+	assert.equal(submitted.length, 1);
+	assert.doesNotMatch(JSON.stringify(submitted), /evidenceDigest|query/);
+	assert.deepEqual(page.errors, []);
+});

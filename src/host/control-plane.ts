@@ -1009,7 +1009,8 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             const action=object(input.action) as unknown as WorkflowAction;
             if(["revise_future","compare_future","adopt_future","cancel_comparison"].includes(action.type))
               throw Error("Use the reviewed Studio plan operation");
-            const running=ledger.get(p,o,workflowId)?.enabled===true;
+            const schedule=ledger.get(p,o,workflowId);
+            const running=schedule?.enabled===true;
             const automatedRuns=agents.hasAutomatedRun(p,o,workflowId);
             if((running||automatedRuns)&&
               !["request_intervention","cancel_amendment","resume_after_diagnosis","extend_qc_budget","resolve_cascade"].includes(action.type))
@@ -1026,7 +1027,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
               throw new Error("Pause and reconcile unsealed Runs before extending a QC budget");
             if(!Number.isSafeInteger(input.expectedRevision))throw new WorkflowError("invalid_revision","Expected revision required");
             const next=store.act(p,o,workflowId,input.expectedRevision as number,
-              id(input.commandId),action);
+              id(input.commandId),action,undefined,schedule?.config.maxAttempts);
             reportChange(p,o,workflowId);
             if(running)scheduleAutopilot(p,o,workflowId);
             return j(next);

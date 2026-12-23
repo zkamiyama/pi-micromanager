@@ -1,5 +1,7 @@
 // The SDK already partitions stored slots by signed-in person. Use tuples so
 // a separator in a project or conversation cannot turn it into another key.
+
+import type { HomeReceipt } from "./home-api.ts";
 import type { Origin } from "./return-link.ts";
 import type { Progress } from "./workspace-api.ts";
 
@@ -67,4 +69,38 @@ export function retireWords(slot: Words, reviewed: string) {
 export function reviseWords(slot: Words, requestId: string, current: string, text: string) {
 	if (!requestId || current !== requestId || slot.read() !== "" || !text) return;
 	return slot.set(text);
+}
+
+// The host rejects stale or withheld answers before home.decide. Keep these
+// only on the open page. An uncertain write may already have been accepted.
+export type ReplyAttempt = { phase: "sending"; id: string } | { phase: "rejected"; text: string };
+export function settleReply(
+	current: ReplyAttempt | undefined,
+	id: string,
+	answer: string,
+	status: HomeReceipt["status"],
+	fresh: string,
+): ReplyAttempt | undefined {
+	if (current?.phase !== "sending" || current.id !== id) return current;
+	if (!fresh && (status === "withheld" || status === "stale")) return { phase: "rejected", text: answer };
+	return undefined;
+}
+
+export function claimReply(slot: Words, attempt: ReplyAttempt | undefined, reviewed: string) {
+	if (!reviewed.trim() || attempt?.phase === "sending") return false;
+	if (slot.read()) return retireWords(slot, reviewed);
+	return attempt?.text === reviewed;
+}
+
+// A missing attachment and an editor that never had one require different
+// decisions. Reading a reminder does not restore authorization to share data.
+export function evidenceState(
+	expected: boolean,
+	evidence: { project: string; routing: string } | undefined,
+	project: string,
+	routing: string | undefined,
+) {
+	if (!evidence) return expected ? "detached" : "none";
+	if (!routing) return "checking";
+	return evidence.project === project && evidence.routing === routing ? "attached" : "mismatch";
 }

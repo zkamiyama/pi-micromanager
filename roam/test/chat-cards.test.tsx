@@ -135,6 +135,22 @@ it("ignores copied or transient entries, withdraws a stale review and shows a ve
 		feed.set(state("two"));
 		await screen.findByText("New request");
 		await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
+		// The dashboard can advance before the Home feed. A mismatched
+		// response must not leave a permanently spinning or actionable card.
+		const ahead = state("ahead");
+		frame.revision++;
+		feed.set(ahead);
+		await screen.findByRole("button", { name: "Reload" });
+		assert.equal(screen.queryByRole("button", { name: "Allow this change" }), null);
+		frame.revision--;
+		await user.click(screen.getByRole("button", { name: "Reload" }));
+		await screen.findByText("New request");
+		// A transient return of the old stamp must never reopen a confirmation.
+		frame.cards = [card];
+		frame.generation--;
+		feed.set(state("one"));
+		await screen.findByText(card.question);
+		assert.equal(screen.queryByRole("dialog"), null);
 		frame.complete = true;
 		frame.passed = 1;
 		frame.cards = [

@@ -1,13 +1,21 @@
 // Conversation entries and personal requests resolve a live, owner-only
 // projection. The transcript is neither an authorization nor model input.
 import { Button, Notice, TextArea } from "@earendil-works/elanor-react";
-import { ConfirmSheet, SheetFrame, slotOf, useHost, usePageSlot, useSheet } from "@earendil-works/pi-roam/v1/web";
+import {
+	ConfirmSheet,
+	plugin,
+	SheetFrame,
+	slotOf,
+	useHost,
+	usePageSlot,
+	useSheet,
+} from "@earendil-works/pi-roam/v1/web";
 import type { ComposerButtonProps, EntryRendererProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useRef, useState } from "react";
 import styles from "./chat-cards.module.css";
 import { originOf, ReturnSource } from "./chat-goal.tsx";
 import { Discussion } from "./discussion.tsx";
-import { homePart, retireWords } from "./draft-state.ts";
+import { claimReply, homePart, type ReplyAttempt, settleReply } from "./draft-state.ts";
 import { draftWarning, useWords, words } from "./drafts.ts";
 import type { HomeCard, HomeCards, HomeReceipt } from "./home-api.ts";
 import { criterion, requirements, wording } from "./home-copy.ts";
@@ -15,6 +23,7 @@ import { useDashboard } from "./hook.ts";
 import toast from "./launch.module.css";
 import { activity, destination, openCard, openWorkspace, scope, selection, view } from "./launch.tsx";
 import { useUiMessages } from "./messages.ts";
+import { mmPlugin } from "./plugin.ts";
 import type { ReturnLink } from "./return-link.ts";
 import type { DashboardProps, Flow } from "./wire.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
@@ -175,6 +184,7 @@ export function ChatCard(props: CardProps) {
 	);
 }
 type Review = { card: HomeCard; choice: string; label: string; answer?: string };
+const replies = plugin(mmPlugin.name).pageSlot<ReplyAttempt | undefined>("answer-attempt", { initial: undefined });
 function LiveCard({
 	link,
 	instance,
@@ -193,10 +203,13 @@ function LiveCard({
 	const host = useHost();
 	const [result, set] = useState<{ stamp: string; frame: HomeCards | null }>();
 	const [refresh, reload] = useState(0);
-	const token = stamp + refresh;
+	const token = JSON.stringify([stamp, flow.revision, flow.generation, refresh]);
 	const [check, reviewAction] = useState<{ stamp: string; review: Review | "pause" }>();
-	const review = check?.stamp === stamp ? check.review : undefined;
-	const ask = (review?: Review | "pause") => reviewAction(review ? { stamp, review } : undefined);
+	const review = check?.stamp === token ? check.review : undefined;
+	const ask = (review?: Review | "pause") => reviewAction(review ? { stamp: token, review } : undefined);
+	useEffect(() => {
+		if (check && check.stamp !== token) reviewAction(undefined);
+	}, [check, token]);
 	const [status, note] = useState<HomeReceipt["status"]>();
 	const [busy, lock] = useState(false);
 	const running = useRef(false);
@@ -228,13 +241,20 @@ function LiveCard({
 			: cards.some((c) => c.id === selected?.card.id && c.options.some((o) => o.id === selected?.choice)));
 	const submit = async () => {
 		if (!current || !review || !valid || running.current) return;
+		let settle: ((status: HomeReceipt["status"]) => void) | undefined;
 		if (review !== "pause" && review.answer !== undefined) {
 			const part = homePart("answer", instance, project, workflowId, link.binding, review.card.key);
-			if (!retireWords(slotOf(host, words, part), review.answer)) {
+			const slot = slotOf(host, words, part);
+			const attempt = slotOf(host, replies, part);
+			const answer = review.answer;
+			const id = crypto.randomUUID();
+			if (!claimReply(slot, attempt.read(), answer)) {
 				ask(undefined);
 				note("stale");
 				return;
 			}
+			attempt.set({ phase: "sending", id });
+			settle = (status) => attempt.set((before) => settleReply(before, id, answer, status, slot.read()));
 		}
 		running.current = true;
 		lock(true);
@@ -254,9 +274,11 @@ function LiveCard({
 					choice,
 					...(answer !== undefined && { answer }),
 				});
+				settle?.(receipt.status);
 				note(receipt.status);
 			}
 		} catch {
+			settle?.("unconfirmed");
 			note("unconfirmed");
 		} finally {
 			running.current = false;
@@ -342,10 +364,13 @@ function LiveCard({
 						</div>
 					))}
 			{status && (!current?.complete || status !== "accepted") && <output>{feedback[status]}</output>}
-			{frame === null ? (
-				<Button onClick={() => reload((n) => n + 1)}>{ja ? "再読み込み" : "Reload"}</Button>
+			{frame !== undefined && !current ? (
+				<>
+					<output>{ja ? "最新の依頼を確認できませんでした。" : "Could not verify the latest request."}</output>
+					<Button onClick={() => reload((n) => n + 1)}>{ja ? "再読み込み" : "Reload"}</Button>
+				</>
 			) : !current ? (
-				<span className={styles.meta}>{ja ? "更新中…" : "Updating…"}</span>
+				<output className={styles.meta}>{ja ? "更新中…" : "Updating…"}</output>
 			) : decision && !cards.length && !current.truncated ? (
 				<span>{ja ? "この依頼は終了しました" : "This request has closed."}</span>
 			) : null}
@@ -460,11 +485,12 @@ function Question({
 	ja: boolean;
 	ask: (v: Review) => void;
 }) {
-	const {
-		text: answer,
-		write: edit,
-		failed,
-	} = useWords(homePart("answer", instance, frame.project, frame.workflowId, binding, c.key));
+	const part = homePart("answer", instance, frame.project, frame.workflowId, binding, c.key);
+	const { text, write, failed } = useWords(part);
+	const [attempt, setAttempt] = usePageSlot(replies, part);
+	const rejected = attempt?.phase === "rejected" && !text;
+	const answer = rejected ? attempt.text : text;
+	const sending = attempt?.phase === "sending";
 	const clarify = c.options.some((o) => o.id === "clarify");
 	const commit = c.approval?.action === "git.commit";
 	const labels: Record<string, string> = {
@@ -495,15 +521,20 @@ function Question({
 			{clarify && (
 				<TextArea
 					rows={2}
-					disabled={busy}
+					disabled={busy || sending}
 					maxLength={700}
 					data-mm-home="answer"
 					aria-label={ja ? "回答" : "Answer"}
 					value={answer}
-					onValueChange={edit}
+					onValueChange={(value) => {
+						if (sending) return;
+						if (rejected) setAttempt(undefined);
+						write(value);
+					}}
 				/>
 			)}
-			{clarify && failed && <output>{draftWarning(ja)}</output>}
+			{clarify && (failed || rejected) && <output>{draftWarning(ja)}</output>}
+			{sending && <output>{ja ? "回答を送信中…" : "Sending answer…"}</output>}
 			<div className={styles.actions}>
 				{c.options.map((o) => {
 					const label = ja
@@ -520,7 +551,7 @@ function Question({
 							hierarchy={o.id === "rejected" || o.id === "close_failed" ? "secondary" : "primary"}
 							density="compact"
 							data-mm-reply={o.id}
-							disabled={busy || (o.id === "clarify" && !answer.trim())}
+							disabled={busy || sending || (o.id === "clarify" && !answer.trim())}
 							onClick={() => ask({ card: c, choice: o.id, label, ...(o.id === "clarify" && { answer }) })}
 						>
 							{label}

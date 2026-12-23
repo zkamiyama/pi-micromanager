@@ -131,7 +131,7 @@ export class WorkflowStore {
     return row?.applied===1;
   }
   /** Atomic CAS + durable request deduplication. Unsafe retry never replays an action. */
-  act(projectId: string, workspaceId: string, id: string, expectedRevision: number, commandId: string, action: WorkflowAction, at = new Date().toISOString()): WorkflowInstance {
+  act(projectId: string, workspaceId: string, id: string, expectedRevision: number, commandId: string, action: WorkflowAction, at = new Date().toISOString(), maxAttempts?: number): WorkflowInstance {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(commandId)) throw new WorkflowError("invalid_command_id", "Invalid command ID");
     const scope = this.scope(projectId, workspaceId);
     const payloadHash = createHash("sha256").update(JSON.stringify(action)).digest("hex");
@@ -147,7 +147,7 @@ export class WorkflowStore {
       if (!Number.isSafeInteger(expectedRevision) || row.revision !== expectedRevision) {
         throw new WorkflowError("revision_conflict", `Expected revision ${expectedRevision}, current revision ${row.revision}`);
       }
-      const next = applyAction(JSON.parse(row.state_json) as WorkflowInstance, action, at);
+      const next = applyAction(JSON.parse(row.state_json) as WorkflowInstance, action, at, maxAttempts);
       const write = this.db.prepare("UPDATE workflows SET revision=?, state_json=?, updated_at=? WHERE scope=? AND id=? AND revision=?")
         .run(next.revision, JSON.stringify(next), at, scope, id, expectedRevision);
       if (write.changes !== 1) throw new WorkflowError("revision_conflict", "Concurrent workflow mutation");

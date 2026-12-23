@@ -67,7 +67,8 @@ function held(g, id, verdict) {
 }
 const snapshot = (workflow) => ({
   workflow,
-  auto: { enabled: false, config: { maxAttempts: 1 } },
+  // Ordinary one-round fixtures lack QC room but still have a writer attempt.
+  auto: { enabled: false, config: { maxAttempts: workflow.contests?.[0]?.attemptLimit ?? 2 } },
   approvals: [],
   canExtend: true,
   diagnoses: [{ amendment: "check", runId: "task-synthesis-check-1", summary: "Keep the other candidate." }],

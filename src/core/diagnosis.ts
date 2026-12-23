@@ -63,3 +63,20 @@ export function canCloseFailedAlternative(g: WorkflowInstance, t: TaskState, a: 
     (t.lastQc?.verdict === "fail" || t.lastQc?.verdict === "inconclusive") &&
     diagnosisDecisionReady(g, t, a);
 }
+
+export function implementationLimit(t: TaskState, maxAttempts?: number) {
+  return Math.min(t.cascade?.ceiling ?? Infinity, maxAttempts ?? Infinity);
+}
+
+/** A host without cascade supplies its limit at decision time. Reaching
+ * the earlier cascade stop or running out of QC rounds is insufficient. */
+export function canCloseFailedDiagnosis(g: WorkflowInstance, t: TaskState, a: Amendment, maxAttempts?: number): boolean {
+  if (contestFor(g, t.spec.id)) return canCloseFailedAlternative(g, t, a);
+  // A paused host can lower its limit below the number of attempts already
+  // spent. Pinned cascades cannot change their ceiling after the first start.
+  const limit = t.cascade?.ceiling ?? maxAttempts;
+  return limit !== undefined && Number.isSafeInteger(limit) && limit > 0 &&
+    (t.cascade ? t.attempts === limit : t.attempts >= limit) &&
+    (t.lastQc?.verdict === "fail" || t.lastQc?.verdict === "inconclusive") &&
+    diagnosisDecisionReady(g, t, a);
+}

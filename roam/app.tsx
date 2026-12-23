@@ -35,12 +35,13 @@ import { useWorkspaceTransfer } from "./chat-goal.tsx";
 import { DagEditor } from "./dag.tsx";
 import { exampleText } from "./demo-text.ts";
 import { Dependencies } from "./dependencies.tsx";
+import { goalPart } from "./draft-state.ts";
 import { Goal } from "./goal.tsx";
 import { requirements } from "./home-copy.ts";
 import { Inspector } from "./inspector.tsx";
 import { Knowledge } from "./knowledge.tsx";
 import type { Evidence } from "./knowledge-api.ts";
-import { activity, attachment, destination, scope, selection, view } from "./launch.tsx";
+import { activity, attachment, destination, expectsEvidence, scope, selection, view } from "./launch.tsx";
 import { useUiMessages } from "./messages.ts";
 import { listState, workSummary } from "./owner-state.ts";
 import { mmPlugin } from "./plugin.ts";
@@ -610,7 +611,13 @@ function Desk({
 	const current = flows.find((f) => keyOf(f) === selected);
 	const project = id ?? current?.project ?? projects[0] ?? "";
 	const [evidence, attach] = usePageSlot(attachment, instance);
+	const [expected, expect] = usePageSlot(expectsEvidence, goalPart(instance, project));
 	const transfer = useWorkspaceTransfer(instance, project, tab === "goal" && !activeGoal);
+	// A Home card or chat transfer can navigate without invoking the tab picker.
+	useEffect(() => {
+		if (evidence && (tab !== "goal" || transfer || evidence.project !== project))
+			attach((current) => (current === evidence ? undefined : current));
+	}, [tab, transfer, project, evidence, attach]);
 	const show = (f: Flow) => {
 		choose(destination(f.project, f.id));
 		setId(f.project);
@@ -647,6 +654,9 @@ function Desk({
 			.join(" · ");
 	}
 	function receive(data: Evidence) {
+		if (data.project !== project) return;
+		setId(project);
+		expect(true);
 		attach(data);
 		go("goal");
 	}
@@ -778,8 +788,13 @@ function Desk({
 							instance={instance}
 							call={call}
 							ja={ja}
-							evidence={transfer ? undefined : evidence}
-							detach={() => !transfer && attach(undefined)}
+							evidence={transfer || evidence?.project !== project ? undefined : evidence}
+							expectsEvidence={!transfer && expected}
+							detach={() => {
+								if (transfer) return;
+								expect(false);
+								attach(undefined);
+							}}
 						/>
 					)}
 				</div>

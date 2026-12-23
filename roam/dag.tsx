@@ -1,7 +1,7 @@
 // Edit future steps in one transaction. Both the diff and the applied action
 // come from Studio. A changing graph can never inherit an old confirmation.
 import { Button, Card, Field, Heading, Input, Notice, Stack, TextArea } from "@earendil-works/elanor-react";
-import { CheckRow, ConfirmSheet, plugin, RowList, usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { CheckRow, ConfirmSheet, plugin, RowList, slotOf, useHost, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useMemo, useRef, useState } from "react";
 import styles from "./dag.module.css";
 import type { DagInfo, DagScope, Review, Revision } from "./dag-api.ts";
@@ -326,10 +326,12 @@ export function DagEditor(props: Props) {
 function Session({ instance, flow, call, ja, onClose }: Props) {
 	const key = JSON.stringify([instance, flow.project, flow.id]);
 	const [stored, remember] = usePageSlot(drafts, key);
+	const session = slotOf(useHost(), drafts, key);
 	const device = useDraftRecord(graphDraft, key);
 	// Roam may finish identifying the owner after the first render.
 	const [original] = useState({ revision: flow.revision, generation: flow.generation ?? -1 });
-	const source = stored ?? device.value ?? original;
+	const entry = stored ?? device.value;
+	const source = entry ?? original;
 	const { revision, generation } = source;
 	const scope = useMemo<DagScope>(
 		() => ({
@@ -348,20 +350,30 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 	const draft = stored && "edits" in stored ? stored.edits : restored?.edits;
 	const save = (edits: Edits) => {
 		if (!info) return;
-		remember({ phase: "draft", revision, generation, edits });
 		const delta = changesOnly(info, edits, scope);
-		if (delta.reason || delta.changes.length) device.save(delta);
-		else device.clear();
+		if (delta.reason || delta.changes.length) {
+			remember({ phase: "draft", revision, generation, edits });
+			device.save(delta);
+		} else {
+			remember(undefined);
+			device.clear();
+		}
 	};
 	const steps: Draft[] = draft?.steps ?? info?.tasks ?? [];
 	const reason = draft?.reason ?? "";
+	// A second pane can replace the draft or start applying it while this sheet is open.
 	const clear = () => {
+		if ((session.read() ?? device.handle.read()) !== entry) return;
 		device.clear();
 		remember(undefined);
 		onClose();
 	};
 	const [warning, setWarning] = useState(false);
-	const [discard, setDiscard] = useState(false);
+	const [discarding, setDiscard] = useState<typeof entry>(null);
+	const discard = !!discarding && discarding === entry;
+	useEffect(() => {
+		if (discarding && !discard) setDiscard(null);
+	}, [discarding, discard]);
 	const [previewing, setPreviewing] = useState(false);
 	const busy = previewing || stage.phase === "applying";
 	const sending = useRef(false);
@@ -440,6 +452,7 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 	};
 	const submit = async () => {
 		if (!active || !change || stale || invalid || sending.current || discard) return;
+		if ((session.read() ?? device.handle.read()) !== entry) return;
 		sending.current = true;
 		setWarning(false);
 		try {
@@ -636,7 +649,7 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 								: "This tab keeps your edits when you return to the graph. Copy what you need, then discard this copy to start a new edit."}
 						</div>
 						<Recovery {...draft} ja={ja} />
-						<Button hierarchy="tertiary" onClick={() => setDiscard(true)}>
+						<Button hierarchy="tertiary" onClick={() => setDiscard(entry)}>
 							{ja ? "控えを破棄" : "Discard copy"}
 						</Button>
 					</>
@@ -645,7 +658,7 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 					hierarchy="secondary"
 					data-mm-dag="close"
 					disabled={busy}
-					onClick={() => (recovery ? onClose() : dirty ? setDiscard(true) : clear())}
+					onClick={() => (recovery ? onClose() : dirty ? setDiscard(entry) : clear())}
 				>
 					{ja ? "タスクグラフに戻る" : "Back to Task Graph"}
 				</Button>
@@ -663,7 +676,7 @@ function Session({ instance, flow, call, ja, onClose }: Props) {
 						text={`${scope.project} / ${scope.workflowId}`}
 						act={ja ? "破棄" : "Discard"}
 						danger
-						onClose={() => setDiscard(false)}
+						onClose={() => setDiscard(null)}
 						onConfirm={async () => clear()}
 					/>
 				)}

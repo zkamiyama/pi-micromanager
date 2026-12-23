@@ -268,8 +268,13 @@ export function canPropagate(g: WorkflowInstance, id: string) {
   const contest = contestFor(g, id);
   const task = g.tasks[id];
   if (!task) return false;
-  // Non-terminal tasks may have a qc_finalized dependency, including failures.
-  if (!contest && task.status !== "passed" && task.status !== "integrated") return true;
+  // Ordinary failures can satisfy qc_finalized. Explicitly closing a
+  // failed investigation keeps that particular review from opening it.
+  if (!contest && task.status !== "passed" && task.status !== "integrated") {
+    return !task.lastQc || !g.amendments.some(a =>
+      a.targetTaskId === id && a.status === "completed" && a.resolution === "close_failed" &&
+      a.afterQcRunId === task.lastQc?.runId);
+  }
   if (!hasCurrentPass(g, task)) return false;
   if (!contest) return true;
   const selected = contest.winner;

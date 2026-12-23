@@ -4,7 +4,7 @@ import { afterEach, beforeEach, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
-import { waitFor, within } from "@testing-library/dom";
+import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { DagEditor } from "../dag.tsx";
 import type { DagInfo, Review, Revision } from "../dag-api.ts";
 import type { Flow } from "../wire.ts";
@@ -328,4 +328,56 @@ it("a review cannot retire newer words typed in another pane", async () => {
 	await reloadEditor();
 	await page.screen.findByDisplayValue("Revise again");
 	assert.equal(applies.length, 0);
+});
+
+it("withdraws discard consent when another pane edits the same graph", async () => {
+	page.render(
+		["first", "second"].map((pane) => (
+			<section key={pane} aria-label={pane}>
+				<DagEditor
+					instance="studio-1"
+					flow={flow}
+					call={call}
+					ja={false}
+					onClose={() => {
+						closed = true;
+					}}
+				/>
+			</section>
+		)),
+	);
+	const left = within(await page.screen.findByRole("region", { name: "first" }));
+	const right = within(await page.screen.findByRole("region", { name: "second" }));
+	const reason = await right.findByRole("textbox", { name: "Reason for change" });
+	await page.user.type(reason, "Original");
+	await page.user.click(left.getByRole("button", { name: "Back to Task Graph" }));
+	await page.screen.findByRole("dialog", { name: "Discard unsaved edits?" });
+	// A second view's edit can arrive while its sibling shows the confirmation.
+	fireEvent.input(reason, { target: { value: "Revised" } });
+	await waitFor(() => assert.ok(!page.screen.queryByRole("dialog")));
+	assert.ok(!closed);
+	await reloadEditor();
+	await page.screen.findByDisplayValue("Revised");
+	assert.equal(applies.length, 0);
+});
+
+it("drops the original revision when all draft edits were undone before switching away", async () => {
+	show();
+	await page.screen.findByRole("button", { name: "Add step" });
+	await page.user.click(task("step-2").getByRole("button", { name: "Remove" }));
+	await page.user.click(task("step-2").getByRole("button", { name: "Restore" }));
+	page.render(<div>Another app</div>);
+	await page.screen.findByText("Another app");
+	const calls: unknown[] = [];
+	const read = (async (op: string, input: unknown) => {
+		calls.push([op, input]);
+		return info;
+	}) as WorkspaceCall;
+	page.render(
+		<DagEditor instance="studio-1" flow={{ ...flow, revision: 3 }} call={read} ja={false} onClose={() => {}} />,
+	);
+	await page.screen.findByRole("button", { name: "Add step" });
+	assert.ok(calls.length > 0);
+	for (const request of calls) assert.deepEqual(request, ["dag.info", { ...scope, revision: 3 }]);
+	assert.equal(page.screen.queryByRole("textbox", { name: "Copy of your edits" }), null);
 });
