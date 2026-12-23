@@ -110,6 +110,55 @@ it("does not move the graph during IME key processing", async () => {
 	assert.deepEqual(opened, []);
 });
 
+it("leaves arrows with a focused editor even if a shortcut is delivered to the graph or a control", async () => {
+	show([build, step("docs", "running", 1)]);
+	await expectFocus();
+	await page.user.click(control("next"));
+	await expectFocus("build");
+	const input = page.screen.getByRole<HTMLInputElement>("textbox");
+	await page.user.type(input, "ac{ArrowLeft}b");
+	assert.equal(input.value, "abc");
+	for (const target of [graph(), control("next"), control("previous")]) {
+		for (const key of ["ArrowLeft", "ArrowRight", "Escape"]) {
+			assert.equal(fireEvent.keyDown(target, { key }), true, key);
+			assert.equal(document.activeElement, input);
+			assert.equal(graph().dataset.focus, "build");
+		}
+	}
+	await page.user.keyboard("{ArrowRight}d");
+	assert.equal(input.value, "abcd");
+	assert.deepEqual(opened, []);
+	graph().focus();
+	await page.user.keyboard("{ArrowRight}");
+	await expectFocus("docs");
+});
+
+it("respects text areas, selects and rich text editors inside the graph without requiring IME composition", async () => {
+	show([build, step("docs", "running", 1)]);
+	await expectFocus();
+	for (const markup of [
+		"<textarea></textarea>",
+		"<select><option>One</option></select>",
+		"<div contenteditable><span>Draft</span></div>",
+		'<div contenteditable="plaintext-only"><span>Draft</span></div>',
+		'<div role="textbox"><span>Draft</span></div>',
+	]) {
+		const host = document.createElement("div");
+		host.innerHTML = markup;
+		graph().append(host);
+		const editor = host.firstElementChild as HTMLElement;
+		editor.tabIndex = 0;
+		editor.focus();
+		for (const key of ["ArrowLeft", "ArrowRight"]) {
+			assert.equal(fireEvent.keyDown(editor.querySelector("span") ?? editor, { key }), true, markup);
+			assert.equal(document.activeElement, editor);
+			assert.equal(graph().dataset.focus, undefined);
+		}
+		host.remove();
+	}
+	assert.deepEqual(opened, []);
+});
+
 it("cycles through live steps in graph order, including active QC, without opening the inspector", async () => {
 	// Check appears first in the snapshot but follows finished in the graph.
 	show([check, ...inactive, build]);

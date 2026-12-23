@@ -138,6 +138,65 @@ it("dismisses nested confirmation first and returns to the node on Escape, Back 
 	await returned();
 	assert.equal(requests.length, 0);
 });
+it("keeps unsent instructions and investigations separate when switching between two steps", async () => {
+	const steps = [flow.steps[0], { ...flow.steps[0], id: "step-2", title: "Check tax" }];
+	function Nodes() {
+		const [step, select] = useState<(typeof steps)[number]>();
+		return (
+			<>
+				{steps.map((item) => (
+					<button type="button" key={item.id} onClick={() => select(item)}>
+						{item.title}
+					</button>
+				))}
+				{step && (
+					<Inspector
+						flow={{ ...flow, steps }}
+						instance="owner"
+						step={step}
+						call={call}
+						close={() => select(undefined)}
+					/>
+				)}
+			</>
+		);
+	}
+	page.render(<Nodes />);
+	const enter = async (index: number) => {
+		info = { ...info, runs: [{ ...run, runId: `impl-${index}`, target: `run-${index}` }] };
+		await click(steps[index].title);
+		return page.screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Instruction for this run" });
+	};
+	const leave = async () => {
+		await click("Close details");
+		await waitFor(() => assert.ok(!page.screen.queryByRole("dialog")), { timeout: 2000 });
+	};
+	const brief = () => page.screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Investigation brief" });
+	await page.user.type(await enter(0), "請求額を{Enter}再確認");
+	await click("Next turn");
+	await click("Hold after next QC");
+	await page.user.type(await brief(), "小数点の確認");
+	await leave();
+	const other = await enter(1);
+	assert.equal(other.value, "");
+	await page.user.type(other, "Check VAT");
+	await click("Hold after next QC");
+	assert.equal((await brief()).value, "");
+	await page.user.type(await brief(), "Tax rate");
+	await leave();
+	assert.equal((await enter(0)).value, "請求額を\n再確認");
+	assert.equal((await brief()).value, "小数点の確認");
+	assert.equal(requests.length, 0);
+	await click("Send instruction");
+	await page.screen.findByText(/Accepted/);
+	assert.equal(requests[0].action, "followUp");
+	assert.equal(requests[0].taskId, "step-1");
+	await leave();
+	assert.equal((await enter(1)).value, "Check VAT");
+	assert.equal((await brief()).value, "Tax rate");
+	assert.equal(requests.length, 1);
+});
+
 it("keeps keyboard focus across a parallel step update without enabling stale actions", async () => {
 	show();
 	const input = await page.screen.findByRole("textbox");
@@ -317,6 +376,8 @@ it("reuses each unconfirmed request ID after another instruction was sent in bet
 it("suspends pending controls on a new activity state even at the same revision", async () => {
 	show();
 	await page.user.type(await page.screen.findByRole("textbox"), "Keep this draft");
+	await click("Hold after next QC");
+	await page.user.type(await page.screen.findByRole("textbox", { name: "Investigation brief" }), "Check again");
 	const check = Promise.withResolvers<NodeInfo>();
 	refresh = check.promise;
 	page.render(
@@ -334,9 +395,14 @@ it("suspends pending controls on a new activity state even at the same revision"
 	check.resolve({ ...info, runs: [], actions: [] });
 	await page.screen.findByText(/Answer recorded/);
 	assert.equal(page.screen.queryByText(/This run changed/), null);
+	page.screen.getByText("Keep this draft");
+	page.screen.getByText("Check again");
+	assert.equal(page.screen.queryByRole("button", { name: "Send instruction" }), null);
+	assert.equal(page.screen.queryByRole("button", { name: "Review investigation" }), null);
 	refresh = undefined;
 	show();
 	await page.screen.findByDisplayValue("Keep this draft");
+	await page.screen.findByDisplayValue("Check again");
 	assert.equal(requests.length, 0);
 });
 
