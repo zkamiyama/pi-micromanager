@@ -23,13 +23,4 @@ export const CodingOrder = mmPlugin.remote("coding-order", {
 	},
 });
 
-// Intention is judged by Coding. A question, example, or negation is not a grant.
-export function explicitRun(text: string) {
-	return (
-		/(?:\bdag\b|task graph|multi[- ]?agent|タスクグラフ|マルチエージェント|複数のエージェント)/iu.test(text) &&
-		/(?:\b(?:run|execute|launch|start|dispatch)\b|実行|走らせ|発注|着手|開始|実装して|進めて)/iu.test(text) &&
-		!/(?:[?？]|\b(?:don.t|not|never|example|explain|hypothetical|without (?:executing|running|starting)|only plan|plan only|dry run|just plan|how to)\b|しない|してほしくない|実行はしない|しないで|せず|やめ|禁止|できる|例え|たとえば|とは|まだ|だけで|見送|待って|説明|しなく|不要|計画だけ|見積もり|禁止)/iu.test(
-			text,
-		)
-	);
-}
+export { explicitRun } from "./order-intent.ts";

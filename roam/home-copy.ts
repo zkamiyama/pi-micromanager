@@ -4,6 +4,10 @@ import type { HomeCard } from "./home-api.ts";
 
 const prompts = new Map<string, string>([
 	[
+		"Attempt declined. Scheduling is paused for this DAG.",
+		"実行を拒否したため、このタスクグラフの自動実行を一時停止しました。",
+	],
+	[
 		"All selected steps passed verification and independent QC.",
 		"すべての対象工程が検証と独立した QC に合格しました。",
 	],
@@ -70,6 +74,11 @@ const prompts = new Map<string, string>([
 		"モデル設定でプロバイダーに再ログインしてから再開してください。認証情報は Home に貼り付けないでください。",
 	],
 	["Scheduling is paused. Resume this assignment?", "自動実行は一時停止中です。再開しますか？"],
+	["Scheduling is paused while active runs finish.", "実行中の作業が終わるまで、自動実行は一時停止中です。"],
+	[
+		"No new steps will start. Check the results before resuming.",
+		"新しい工程は始まりません。再開前に結果を確認してください。",
+	],
 	["The workflow needs your attention.", "対応が必要です。"],
 	["Address the reported issue before continuing.", "報告された問題を解決してから続行してください。"],
 	[

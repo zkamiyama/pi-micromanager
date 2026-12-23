@@ -85,3 +85,4 @@ await import("./roam-owner.mjs");
 await import("./roam-draft.mjs");
 await import("./parallel-baseline.mjs");
 await import("./publication-source.mjs");
+await import("./roam-transitions.mjs");

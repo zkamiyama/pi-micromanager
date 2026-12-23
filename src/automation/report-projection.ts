@@ -96,6 +96,20 @@ export function declinedStep(
       : auto.config.workspaces[a.taskId]))?.taskId;
 }
 
+// Both Home and the Roam graph must withdraw Resume while the scheduler
+// can only settle existing work or requires operator reconciliation.
+export function schedulingState(auto: Pick<AutopilotRecord, "enabled" | "settling" | "status">) {
+  // The Supervisor's free-form advice follows the first sentence. Only the
+  // host prefix identifies a task or carries a scheduling restriction.
+  const reviewed =
+    /^Paused (?:after|for) supervisor review of ([a-z][a-z0-9-]*)(?:\.|$)/.exec(
+      auto.status,
+    )?.[1];
+  const blockedResume = !reviewed && /^(Implementation permission denied|Automatic dependent Git integration denied)|exceeded .* attempts|manual reconciliation/i.test(auto.status);
+  const canResume = !auto.enabled && !auto.settling && !blockedResume;
+  return { reviewed, canResume };
+}
+
 // Project decisions come from authoritative host state. Neither a model nor a
 // client supplies an approval ID, Git SHA, revision, or executable action.
 export function questions(state: ReportSnapshot): Question[] {
@@ -265,14 +279,7 @@ export function questions(state: ReportSnapshot): Question[] {
   const stopped = live.some(t => t.status === "needs_human" || t.status === "held");
   const retry = live.find(t => t.status === "ready" && t.cascade?.permit === t.attempts + 1 &&
     (stopped || posts.length || contestFor(g, t.spec.id)) && budget(t.spec.id).canRetry);
-  // The Supervisor's free-form advice follows the first sentence. Only the
-  // host prefix identifies a task or carries a scheduling restriction.
-  const reviewed =
-    /^Paused (?:after|for) supervisor review of ([a-z][a-z0-9-]*)(?:\.|$)/.exec(
-      auto.status,
-    )?.[1];
-  const blockedResume = !reviewed && /^(Implementation permission denied|Automatic dependent Git integration denied)|exceeded .* attempts|manual reconciliation/i.test(auto.status);
-  const canResume = !auto.enabled && !auto.settling && !blockedResume;
+  const { reviewed, canResume } = schedulingState(auto);
   if (queued && !auto.enabled) {
     const count = state.queuedInputs.length;
     const summary = count === 1 ? "A reply is queued." : count + " replies are queued.";
@@ -373,6 +380,12 @@ export function questions(state: ReportSnapshot): Question[] {
   }
   if (posts.length) return posts;
   if (!auto.enabled) {
+    if (auto.settling) {
+      include("paused", undefined, "Scheduling is paused while active runs finish.",
+        "No new steps will start. Check the results before resuming.", [],
+        { status: publicText(auto.status, 500) });
+      return posts;
+    }
     const interrupted = auto.status.startsWith(
       "Paused after interrupted recovery review",
     );
@@ -406,10 +419,10 @@ export function questions(state: ReportSnapshot): Question[] {
       human
         ? "Scheduling is paused. Resume this assignment?"
         : "The workflow needs your attention.",
-      blockedResume
+      !canResume
         ? "Address the reported issue before continuing."
         : "Check the cause before resuming. Eligible steps can start.",
-      blockedResume ? [] : [resume],
+      canResume ? [resume] : [],
       {
         status: publicText(auto.status, 500),
         report:

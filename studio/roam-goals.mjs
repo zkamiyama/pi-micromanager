@@ -72,18 +72,23 @@ export function goalOperations(engine, notify) {
       ...(homeUpdates && { updatesHome: label(route.home) }) };
   }
   async function start(job, { requestId, steps, homeUpdates }) {
-    const { current, routing, tasks, origin, version } = job.review;
-    check(profile(await overview(), current).routing === routing);
-    const policy = await prefs();
+    const { tasks, origin } = job.review;
     const follow = homeUpdates === true;
-    check(version === policy.version && (!follow || (policy.autoFollow && job.review.homeUpdates)));
     const batch = "b" + requestId;
-    const launch = await engine.execute("launch", {
+    const launch = await engine.launchReviewed({
       batch, origin, tasks: tasks.map((task, i) => ({ ...task, steps: steps[i] })), follow,
-    });
+    }, job.review);
     job.review = undefined;
     const result = launchProgress(requestId, { batch, launch }, tasks);
-    if (result.phase === "complete") engine.recordReviewed(requestId, launch);
+    if (result.phase === "complete") {
+      try { engine.recordReviewed(requestId, launch); }
+      catch {
+        // The graph may already be running. Poll the original receipt with
+        // the reviewed destinations, without offering another start.
+        job.awaitingReceipt = tasks.map(({ project }) => ({ project }));
+        return unknown;
+      }
+    }
     return result;
   }
   async function invoke(op, i) {
@@ -102,9 +107,10 @@ export function goalOperations(engine, notify) {
     const job = jobs.get(requestId);
     if (op === "goal.status") {
       check(only(i, "requestId"));
-      if (job) return job.progress;
+      if (job && !job.awaitingReceipt) return job.progress;
       const receipt = await engine.execute("plan.receipt", { requestId }).catch(() => undefined);
-      return receipt?.replayed && receipt.requestId === requestId ? launchProgress(requestId, receipt) : unknown;
+      return receipt?.replayed && receipt.requestId === requestId
+        ? launchProgress(requestId, receipt, job?.awaitingReceipt) : unknown;
     }
     if (op === "goal.start") {
       check(only(i, "requestId", "ticket", "steps", "homeUpdates") && job?.progress.phase === "review" &&
@@ -122,7 +128,8 @@ export function goalOperations(engine, notify) {
       (i.homeUpdates === undefined || typeof i.homeUpdates === "boolean") &&
       (i.project ? hash(i.memoryDigest) : i.memoryDigest === undefined) &&
       (i.query === undefined ? i.evidenceDigest === undefined : text(i.query, 120) && hash(i.evidenceDigest)));
-    const signature = digest(JSON.stringify(i));
+    // A retransmitted flat command may have been serialized in another key order.
+    const signature = digest(JSON.stringify(i, Object.keys(i).sort()));
     if (job) {
       check(job.signature === signature);
       return job.progress;

@@ -646,7 +646,9 @@ test("Coding dispatches only an explicit owner order and returns the graph to th
 	);
 	const b = page.browser;
 	const dispatch = callAnswer("micromanager_dispatch", { goal: request });
-	await page.open(await codingSession(page, [dispatch, "No action taken.", dispatch, "Check Home."]));
+	await page.open(
+		await codingSession(page, [dispatch, "No action taken.", dispatch, "No new job.", dispatch, "Check Home."]),
+	);
 	const send = async (text) => {
 		const s = "[data-composer-field] [contenteditable=true]";
 		await b.settled(s);
@@ -655,6 +657,10 @@ test("Coding dispatches only an explicit owner order and returns the graph to th
 	};
 	await send("How do I run a task graph?");
 	await b.wait('document.body.innerText.includes("No action taken.")');
+	assert.equal(plans, 0);
+	// Even if Coding calls the tool, a cancellation cannot authorize a start.
+	await send("DAGの実行を中止してください");
+	await b.wait('document.body.innerText.includes("No new job.")');
 	assert.equal(plans, 0);
 	await send(`Create a task graph and run this with multiple agents. ${request}`);
 	await b.wait('document.querySelector("[data-mm-home=transcript] [data-mm-home=dag]")');

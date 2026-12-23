@@ -40,10 +40,11 @@ function entry({ kind, text, at }) {
 // Bind automatic work to the current attempt, including a QC reinspection
 // and a planner operating alongside the implementer. Cancellation, retirement
 // and a new attempt must not leave the previous worker on the card.
-function matches(g, r) {
+export function matchesAttempt(g, r) {
   const t = g.tasks[r.taskId];
+  if (!t || g.definition.id !== r.workflowId) return false;
   if (r.seat === "planner" && t.spec.kind === "implementation")
-    return g.amendments.some((a) => a.targetTaskId === r.taskId && a.status === "planning" &&
+    return !!g.amendments?.some((a) => a.targetTaskId === r.taskId && a.status === "planning" &&
       r.runId === internalRunId("plan", a.id));
   if (t.status === "awaiting_qc" && t.pendingWork?.attempt === t.attempts && r.seat === "qc") {
     const qc = internalRunId("qc", r.taskId, t.attempts);
@@ -114,7 +115,7 @@ export function activityReader(engine, mode, instance) {
     const { active, archived, pausedTasks } = workflowActivity({ workflow: g, runs, home });
     const occupied = new Set(runs.filter((r) => !["sealed", "settled", "failed"].includes(r.phase)).map((r) => r.taskId));
     const candidates = [
-      ...active.filter((r) => matches(g, r)),
+      ...active.filter((r) => matchesAttempt(g, r)),
       ...runs.filter((r) => !occupied.has(r.taskId) && !pausedTasks.has(r.taskId) &&
         !archived.has(r.taskId) && completed(g.tasks[r.taskId], r)),
     ];

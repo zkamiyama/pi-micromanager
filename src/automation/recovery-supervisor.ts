@@ -9,7 +9,7 @@ import {requestRecoveryAdvice} from "../runtime/recovery-model.js";
 import type {CounselRequest,CounselResult} from "./counsel.js";
 import {AutopilotLedger,StaleControlError,type AutopilotRecord} from "./ledger.js";
 import type {PermissionLedger} from "./permissions.js";
-import {recoveryRunId,recoveryHandoffs} from "./report-recovery.js";
+import {hasSettlementSibling,recoveryRunId,recoveryHandoffs} from "./report-recovery.js";
 import {recoveryOutcomes,recoveryProofs} from "./recovery-outcomes.js";
 import {recoveryContext,recoveryPrompt,parseRecoveryPlan,type Incident,type Anomaly} from "./recovery-plan.js";
 
@@ -182,8 +182,15 @@ export class RecoverySupervisor {
     const incident:Incident={role:"supervisor",reason,taskId,...(runId?{runId}:{})};
     const {ledger}=this.deps;
     if(ledger.recovery.lookup(r,incident))return;
+    // This pause advances the control generation before the engine catches
+    // MissingCompletion. Preserve settlement permission in the same write.
+    // Unknown delivery, dirty worktrees and verification errors stay fenced.
+    const {agents}=this.deps;
+    const missing=runId && (reason==="missing-qc"||reason==="uncertain-run") &&
+      agents.getRun(...scope(r),runId)?.phase==="settled";
     const plan=await this.decide(r,g,incident);
-    ledger.setProgress(r,false,"Paused for supervisor review of "+taskId+". "+plan.advice);
+    const drain=!!missing&&hasSettlementSibling(agents.listWorkflow(...scope(r),"all"),runId);
+    ledger.setProgress(r,false,"Paused for supervisor review of "+taskId+". "+plan.advice,drain);
   }
   stall(b:AgentBinding,detail:StallDetail) {
     if(!this.canNudge(b))return;

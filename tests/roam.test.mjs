@@ -254,3 +254,70 @@ test("Snapshot budget counts UTF-8 bytes and never transports half a graph", asy
   assert.ok(result.flows.every((f) => f.steps.length === 4));
   assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 512 * 1024);
 });
+
+test("The graph and original conversation drop cancelled planners and superseded attempts together", async () => {
+  const spec = { id: "tax", title: "Calculate tax", kind: "implementation", role: "implementer", dependsOn: [] };
+  const task = { spec, status: "running", attempts: 2, qcRounds: 1 };
+  const amendment = { id: "review", targetTaskId: "tax", status: "planning" };
+  const workflow = { definition: { id: "billing", title: "Bill", tasks: [spec], maxQcRounds: 3 },
+    tasks: { tax: task }, revision: 3, amendments: [amendment] };
+  const writer = { workflowId: "billing", taskId: "tax", phase: "running", requestId: "auto:job",
+    runId: "impl-tax-2", seat: "implementer", sessionId: "current" };
+  const planner = { ...writer, runId: "plan-review", seat: "planner", sessionId: "planning" };
+  const runs = [planner, writer];
+  const data = { workflow, approvals: [], enabled: false, generation: 2, runs, home: { posts: [] } };
+  const dashboard = roamDashboard({
+    execute: () => ({ projects: [{ id: "app", tasks: [data] }] }),
+  }, "workspace", () => assert.fail("Read issued a command"));
+  async function check(count, status, role) {
+    const { instance, flows: [flow] } = await dashboard.snapshot();
+    const [step] = flow.steps;
+    assert.deepEqual([step.active, step.status, step.role], [count, status, role]);
+    const result = await dashboard.owner.request({ instance, op: "home.cards",
+      payload: JSON.stringify({ project: "app", workflowId: "billing" }) });
+    assert.equal(JSON.parse(result.value).running, count);
+  }
+  await check(2, "running", "implementer");
+  runs.reverse();
+  await check(2, "running", "implementer");
+  amendment.status = "cancelled";
+  await check(1, "running", "implementer");
+  runs.push({ ...writer, runId: "impl-tax-1", inputState: "waiting" });
+  await check(1, "running", "implementer");
+  writer.inputState = "queued";
+  await check(0, "queued", "implementer");
+  writer.abortRequested = 1;
+  await check(0, "stopping", "implementer");
+  writer.phase = "settled";
+  await check(0, "running", "implementer");
+});
+
+test("Home and graph withhold Resume during settlement, manual reconciliation and incomplete evidence", async () => {
+  const spec = { id: "tax", title: "Calculate", role: "implementer", kind: "implementation", dependsOn: [] };
+  const workflow = { definition: { title: "Invoices", id: "invoice", tasks: [spec], maxQcRounds: 2 },
+    tasks: { tax: { spec, attempts: 1, qcRounds: 0, status: "running" } }, revision: 2, amendments: [] };
+  const { questions } = await import("../dist/automation/report-projection.js");
+  const auto = { enabled: false, generation: 3, config: { maxAttempts: 3 }, status: "Paused by operator" };
+  const state = { workflow, auto, approvals: [] };
+  const engine = { execute(op) {
+    assert.equal(op, "overview");
+    const posts = questions(state);
+    return { projects: [{ id: "app", tasks: [{ ...state, ...auto, home: { posts } }] }] };
+  } };
+  const dashboard = roamDashboard(engine, "workspace", () => assert.fail("Unexpected dispatch"));
+  const original = command(await dashboard.snapshot(), "resume");
+  async function blocked() {
+    assert.equal((await dashboard.snapshot()).flows[0].canResume, false);
+    assert.ok(questions(state).every(p => p.options.every(o => o.id !== "resume")));
+    assert.equal(await dashboard.command(original), "denied");
+  }
+  auto.settling = true;
+  await blocked();
+  delete auto.settling;
+  auto.status = "Paused safely: Error: Run x requires manual reconciliation";
+  await blocked();
+  auto.status = "Paused after supervisor review of tax. Check elsewhere for manual reconciliation.";
+  assert.equal((await dashboard.snapshot()).flows[0].canResume, true);
+  state.unverified = true;
+  await blocked();
+});

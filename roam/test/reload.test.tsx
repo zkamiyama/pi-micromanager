@@ -294,3 +294,121 @@ it("restores a Home question only to its original recipient and polls once witho
 		await page.close(context);
 	}
 });
+
+it("waits for the initial submission to settle across visits before polling the receipt", async () => {
+	const page = await visit();
+	const gate = Promise.withResolvers<void>();
+	const writes: string[] = [];
+	const reads: string[] = [];
+	const call = (async (op: string, input: { requestId: string }) => {
+		if (op === "goal.context") return { autoStart: true };
+		if (op === "goal.submit") {
+			writes.push(input.requestId);
+			await gate.promise;
+			throw Error("Lost acknowledgement");
+		}
+		assert.equal(op, "goal.status");
+		reads.push(input.requestId);
+		return { phase: "answer", message: "What should I build?" };
+	}) as WorkspaceCall;
+	try {
+		const { screen, user } = page;
+		page.render(<Scene project="" call={call} />);
+		await user.type(await screen.findByRole("textbox"), "A new app");
+		await user.click(await screen.findByRole("button", { name: "Plan and run" }));
+		assert.equal(writes.length, 1);
+		page.render(<Scene key="second" project="" call={call} />);
+		await screen.findByText("Generating Task Graph…");
+		await new Promise((resolve) => setTimeout(resolve, 750));
+		assert.deepEqual(reads, []);
+		assert.ok(screen.getByRole("textbox").hasAttribute("disabled"));
+		gate.resolve();
+		await screen.findByRole("button", { name: "Revise goal" }, { timeout: 4000 });
+		assert.deepEqual(reads, writes);
+		assert.equal(writes.length, 1);
+		assert.deepEqual(page.errors, []);
+	} finally {
+		gate.resolve();
+		await page.close(context);
+	}
+});
+
+for (const variant of ["answer", "cancel", "recheck"]) {
+	it(`restores the review requirement and update opt-out only to the revised goal (${variant})`, async () => {
+		let page = await visit();
+		const requests: { autoStart: boolean; homeUpdates: boolean; text: string; requestId: string }[] = [];
+		let reads = 0;
+		const call = (async (op: string, input: (typeof requests)[number]) => {
+			if (op === "goal.context") return { autoStart: true, autoFollow: true, home: "Luna", planner: "Sol" };
+			if (op === "goal.submit") {
+				requests.push(input);
+				return { phase: "planning" };
+			}
+			assert.equal(op, "goal.status");
+			assert.equal(input.requestId, requests.at(-1)?.requestId);
+			reads++;
+			if (requests.length > 1) return { phase: "complete", results: [] };
+			if (variant === "recheck" && reads === 1) return { phase: "failed" };
+			if (variant !== "cancel") return { phase: "answer", message: "What should I build?" };
+			return {
+				phase: "review",
+				tasks: [
+					{
+						project: "alpha",
+						goal: "Plan",
+						steps: [
+							{
+								title: "Build",
+								requirements: "Report",
+								constraints: "Local",
+								nonGoals: "Deploy",
+								after: [],
+								criteria: ["Offline", "Verified"],
+							},
+						],
+					},
+				],
+				ticket: "only-on-this-page",
+				message: "Ready",
+				updatesHome: "Luna",
+			};
+		}) as WorkspaceCall;
+		const click = async (name: string) =>
+			page.user.click(await page.screen.findByRole("button", { name }, { timeout: 4000 }));
+		const updates = () => page.screen.getByRole("checkbox", { name: /Home updates/ });
+		const compose = () => page.render(<Scene project="" call={call} />);
+		try {
+			compose();
+			await page.user.type(await page.screen.findByRole("textbox"), "Build it");
+			await page.user.click(await page.screen.findByRole("checkbox", { name: /Review Task Graph/ }));
+			if (variant !== "cancel") await page.user.click(updates());
+			await click("Generate Task Graph");
+			if (variant === "recheck") await click("Check again");
+			if (variant === "cancel") {
+				await page.screen.findByRole("button", { name: "Cancel" }, { timeout: 4000 });
+				await page.user.click(updates());
+				await click("Cancel");
+			} else await click("Revise goal");
+			await page.screen.findByDisplayValue("Build it");
+			assert.equal(requests.length, 1);
+			const storage = { ...window.localStorage };
+			await page.close(context);
+			page = await visit(storage);
+			compose();
+			await page.screen.findByDisplayValue("Build it");
+			await page.screen.findByRole("checkbox", { name: /Review Task Graph/, checked: true });
+			await page.screen.findByRole("checkbox", { name: /Home updates/, checked: false });
+			await click("Generate Task Graph");
+			assert.equal(requests.length, 2);
+			assert.notEqual(requests[0].requestId, requests[1].requestId);
+			assert.equal(requests[1].autoStart, false);
+			assert.equal(requests[1].homeUpdates, false);
+			await click("Dismiss previous result");
+			await page.screen.findByRole("checkbox", { name: /Review Task Graph/, checked: false });
+			await page.screen.findByRole("checkbox", { name: /Home updates/, checked: true });
+			assert.deepEqual(page.errors, []);
+		} finally {
+			await page.close(context);
+		}
+	});
+}

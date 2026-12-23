@@ -19,6 +19,7 @@ type GraphStep = { id: string; dependsOn: readonly string[]; active: boolean; fi
 type Position =
 	| { mode: "focus"; id: string; slotHeight: number | undefined; follow?: "card" | "view" }
 	| { mode: "fit" };
+type Gesture = "idle" | "cancelled" | { x: number; y: number; pointer: number };
 
 // Steps are in display order, prerequisites first. A snapshot can skip several
 // completed steps. Prefer the shortest path, then the first card in graph order.
@@ -149,13 +150,15 @@ export function useGraphView(
 		}
 	}, [view, id]);
 	const onKeyDown = (event: KeyboardEvent | globalThis.KeyboardEvent) => {
+		const key = "nativeEvent" in event ? event.nativeEvent : event;
 		if (
 			event.defaultPrevented ||
 			event.altKey ||
 			event.metaKey ||
 			event.ctrlKey ||
 			event.shiftKey ||
-			("nativeEvent" in event ? event.nativeEvent : event).isComposing
+			key.isComposing ||
+			key.keyCode === 229
 		)
 			return;
 		if ((event.target as HTMLElement).closest("input,textarea,select,[contenteditable=true]")) return;
@@ -175,24 +178,24 @@ export function useGraphView(
 		document.addEventListener("keydown", hovered);
 		return () => document.removeEventListener("keydown", hovered);
 	});
-	const start = useRef<{ x: number; y: number; pointer: number } | undefined>(undefined);
-	const suppress = useRef(false);
+	// Mouse capture would turn a release outside the card into a click on it.
+	// Touchscreens already provide implicit capture for a swipe.
+	const gesture = useRef<Gesture>("idle");
 	const onPointerDown = (event: PointerEvent) => {
-		suppress.current = false;
-		start.current = undefined;
-		if (!active.length || !event.isPrimary || event.button !== 0) return;
-		start.current = { x: event.clientX, y: event.clientY, pointer: event.pointerId };
-		(event.target as Element).setPointerCapture?.(event.pointerId);
+		gesture.current =
+			event.isPrimary && event.button === 0
+				? { x: event.clientX, y: event.clientY, pointer: event.pointerId }
+				: "cancelled";
 	};
 	const onPointerUp = (event: PointerEvent) => {
-		const origin = start.current;
-		start.current = undefined;
-		if (!origin || origin.pointer !== event.pointerId) return;
+		const origin = gesture.current;
+		if (typeof origin === "string" || origin.pointer !== event.pointerId) return;
 		const dx = event.clientX - origin.x,
 			dy = event.clientY - origin.y;
-		if (Math.abs(dx) < 44 || Math.abs(dx) < 1.6 * Math.abs(dy)) return;
-		suppress.current = true;
-		move(dx < 0 ? 1 : -1);
+		// Allow small movements on a tap. A drag below the swipe threshold
+		// cancels the tap without navigating to another step.
+		gesture.current = Math.hypot(dx, dy) < 10 ? "idle" : "cancelled";
+		if (Math.abs(dx) >= 44 && Math.abs(dx) >= 1.6 * Math.abs(dy)) move(dx < 0 ? 1 : -1);
 	};
 	const label = ja ? "実行中の工程に移動" : "Focus a running step";
 	const prev = ja ? "前の工程を表示（実行中のみ）" : "Previous running step";
@@ -259,11 +262,11 @@ export function useGraphView(
 			onPointerDown,
 			onPointerUp,
 			onPointerCancel: () => {
-				start.current = undefined;
+				gesture.current = "cancelled";
 			},
 			onClickCapture: (event: React.MouseEvent) => {
-				if (!suppress.current || !event.detail) return;
-				suppress.current = false;
+				if (gesture.current !== "cancelled" || !event.detail) return;
+				gesture.current = "idle";
 				event.preventDefault();
 				event.stopPropagation();
 			},

@@ -3,10 +3,10 @@ import { arr, bool, int, obj, oneOf, type Static, str } from "@earendil-works/pi
 import { CheckRow, plugin, RowList, slotOf, useHost, usePageSlot, useScreenId } from "@earendil-works/pi-roam/v1/web";
 import { type ReactNode, useEffect, useState } from "react";
 import styles from "./app.module.css";
-import { goalPart, retireWords, reviseWords } from "./draft-state.ts";
+import { goalPart, launchState, retireWords, reviseWords, revisionChoices } from "./draft-state.ts";
 import { draftWarning, words as savedWords, unbound, unsaved, useDraftRecord, useWords } from "./drafts.ts";
 import type { Evidence, Recall } from "./knowledge-api.ts";
-import { activity, handoff, inFlight, originKey, scope, state, submitted, transferred } from "./launch.tsx";
+import { activity, handoff, originKey, scope, state, submitted, transferred } from "./launch.tsx";
 
 import { mmPlugin } from "./plugin.ts";
 import type { Origin } from "./return-link.ts";
@@ -67,11 +67,11 @@ function HomeUpdates({
 			checked={checked}
 			disabled={disabled}
 			onChange={onChange}
-			label={ja ? "Studio の Home で進捗を自動報告" : "Home updates in Studio"}
+			label={ja ? "Home の自動報告" : "Automatic Home updates"}
 			description={
 				ja
-					? `Studio を開くと、報告のために依頼の抜粋・目標・添付した記録を ${recipient} に送ることがあります。`
-					: `Opening Studio may send a request excerpt, goal and attached evidence to ${recipient} for updates.`
+					? `報告のために依頼の抜粋・目標・判断履歴・関連する記録・結果を ${recipient} に送ることがあります。Studio の画面を開かなくても完了時に送信されます。`
+					: `The service may send a request excerpt, goal, decisions, evidence and results to ${recipient} for updates, including at completion with the Studio UI closed.`
 			}
 		/>
 	);
@@ -95,15 +95,15 @@ export function Goal({
 	// Both entry points in a conversation edit the same goal. A different
 	// conversation or an independent workspace visit must have its own draft.
 	const origin = originKey(replyTo);
-	const draftKey = goalPart(instance, project, replyTo);
 	const temporary = !replyTo && surface !== "workspace";
+	const draftKey = goalPart(instance, project, replyTo, temporary);
 	const { text, write, handle, failed } = useWords(draftKey, temporary);
 	const [source, sent] = usePageSlot(submitted, instance);
 	const [, setProject] = usePageSlot(scope, instance);
 	const [, restore] = usePageSlot(transferred);
 	const screen = useScreenId();
 	const [offer, consume] = usePageSlot(handoff);
-	const answer = offer?.origin === origin ? offer.text : undefined;
+	const answer = (temporary || replyTo) && offer?.origin === origin ? offer.text : undefined;
 	const [context, route] = useState<GoalContext>();
 	const [manual, setManual] = usePageSlot(manualChoice, draftKey);
 	const [declined, decline] = usePageSlot(declinedUpdates, draftKey);
@@ -113,7 +113,8 @@ export function Goal({
 	const host = useHost();
 	const autoStart = !!context?.autoStart && !manual;
 	const homeUpdates = !inline && context?.autoFollow === true && !declined;
-	const waiting = !!id && inFlight(result);
+	const launch = launchState(result?.phase);
+	const waiting = !!id && launch.pending;
 	const words = text.trim();
 	const issue = ja
 		? "案件の設定やメモを確認できません。再読み込みしてください。"
@@ -160,7 +161,9 @@ export function Goal({
 		if (!retireWords(handle, text)) return;
 		slotOf(host, manualChoice, draftKey).remove();
 		slotOf(host, declinedUpdates, draftKey).remove();
-		sent({ project, text, requestId, draftKey, temporary, ...(replyTo && { replyTo }) });
+		sent({ project, text, requestId, draftKey, temporary, autoStart, homeUpdates, ...(replyTo && { replyTo }) });
+		const progress = slotOf(host, state, instance + requestId);
+		progress.set({ phase: "submitting" });
 		detach();
 		remember(requestId);
 		try {
@@ -180,31 +183,40 @@ export function Goal({
 			await receipt;
 		} catch {
 			// The page hold will look up this ID even if the write acknowledgement was lost.
+		} finally {
+			progress.set({ phase: "planning" });
 		}
 	};
-	const clear = () => remember((current) => (current === id ? "" : current));
-	const revisit = () => {
+	const clear = () => {
+		sent((current) => (current?.requestId === id ? undefined : current));
+		remember((current) => (current === id ? "" : current));
+	};
+	const revisit = (declinedInReview = false) => {
 		if (source?.requestId === id) {
 			const target = slotOf(host, source.temporary ? unbound : savedWords, source.draftKey);
 			const saved = reviseWords(target, id, slotOf(host, activity).read(), source.text);
-			if (saved !== undefined)
+			if (saved !== undefined) {
+				const choices = revisionChoices(source.autoStart, source.homeUpdates, declinedInReview);
+				const manualSaved = !choices.manual || slotOf(host, manualChoice, source.draftKey).set(true);
+				const declineSaved = !choices.declined || slotOf(host, declinedUpdates, source.draftKey).set(true);
 				slotOf(
 					host,
 					unsaved,
 					JSON.stringify([(source.temporary ? unbound : savedWords).name, source.draftKey]),
-				).set(!saved);
+				).set(!saved || !manualSaved || !declineSaved);
+			}
 			if (surface === "workspace") {
 				setProject(source.project);
-				if (source.replyTo) restore({ instance, screen, project: source.project, replyTo: source.replyTo });
+				if (source.replyTo || source.temporary)
+					restore({ instance, screen, project: source.project, replyTo: source.replyTo });
 			}
-			sent((current) => (current?.requestId === id ? undefined : current));
 		}
 		clear();
 	};
 	if (
 		id &&
 		surface !== "workspace" &&
-		(result?.phase === "review" || result?.phase === "answer") &&
+		launch.review &&
 		(source?.requestId !== id || source.draftKey !== draftKey || source.temporary !== temporary)
 	) {
 		return (
@@ -254,7 +266,7 @@ export function Goal({
 						: "No Task Graph generated. No work started."}
 				</Heading>
 				<div className={styles.description}>{result.message}</div>
-				<Button data-mm-goal="revise" onClick={revisit}>
+				<Button data-mm-goal="revise" onClick={() => revisit()}>
 					{ja ? "目標を見直す" : "Revise goal"}
 				</Button>
 			</Stack>
@@ -462,7 +474,7 @@ function Review({
 	result: Extract<Progress, { phase: "review" }>;
 	ja: boolean;
 	start: (steps: PlanStep[][], homeUpdates: boolean) => Promise<void>;
-	cancel: () => void;
+	cancel: (declined: boolean) => void;
 }) {
 	const pending = useDraftRecord(edits, part);
 	const [declined, decline] = usePageSlot(declinedUpdates, part);
@@ -631,7 +643,7 @@ function Review({
 					disabled={busy}
 					onClick={() => {
 						clear();
-						cancel();
+						cancel(declined);
 					}}
 				>
 					{ja ? "キャンセル" : "Cancel"}

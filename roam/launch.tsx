@@ -4,19 +4,29 @@ import { Notice } from "@earendil-works/elanor-react";
 import { nullable, str } from "@earendil-works/pi-roam/v1";
 import { homePath, navigate, plugin, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useState } from "react";
+import { type Launch, launchState } from "./draft-state.ts";
 import styles from "./launch.module.css";
 import { useUiMessages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
 import type { Origin, ReturnLink } from "./return-link.ts";
-import type { Progress, WorkspaceCall } from "./workspace-api.ts";
+import type { WorkspaceCall } from "./workspace-api.ts";
 
 const web = plugin(mmPlugin.name);
-export type Transfer = { instance: string; project: string; replyTo: Origin };
+export type Transfer = { instance: string; project: string; replyTo: Origin | undefined };
 export const transferred = web.pageSlot<(Transfer & { screen: string }) | undefined>("transferred-goal", {
 	initial: undefined,
 });
 export const submitted = web.pageSlot<
-	| { project: string; text: string; requestId: string; draftKey: string; temporary: boolean; replyTo?: Origin }
+	| {
+			project: string;
+			text: string;
+			requestId: string;
+			draftKey: string;
+			temporary: boolean;
+			autoStart: boolean;
+			homeUpdates: boolean;
+			replyTo?: Origin;
+	  }
 	| undefined
 >("submitted", {
 	initial: undefined,
@@ -26,12 +36,7 @@ export const activity = web.pageSlot<string>("launch", {
 	initial: "",
 	stored: { version: 1, schema: str({ max: 36 }) },
 });
-// Studio can still return the old review while goal.start is on its way.
-// Lock all editors first, then poll the receipt once that call settles.
-type Launch = Progress | { phase: "dispatching" } | undefined;
-export const state = web.pageSlot<Launch>("progress", { initial: undefined });
-export const inFlight = (result: Launch) =>
-	!result || result.phase === "planning" || result.phase === "dispatching" || result.phase === "starting";
+export const state = web.pageSlot<Launch | undefined>("progress", { initial: undefined });
 export const view = web.pageSlot<"dag" | "goal" | "models" | "memory" | "overview">("section", { initial: "dag" });
 export const originKey = (o?: Origin) => (o ? JSON.stringify([o.workspace, o.session, o.conversation]) : "");
 export const handoff = web.pageSlot<{ origin: string; text: string } | undefined>("handoff", { initial: undefined });
@@ -61,20 +66,16 @@ export function Tracker({
 	const [seen, hide] = useState(false);
 	const [result, update] = usePageSlot(state, instance + id);
 	const [source, sent] = usePageSlot(submitted, instance);
-
+	const { pending, polling, review, keepSource } = launchState(result?.phase);
 	useEffect(() => {
-		if (!source || source.requestId !== id || !result) return;
-		if (!inFlight(result) && result.phase !== "review" && result.phase !== "answer")
-			sent((value) => (value?.requestId === id ? undefined : value));
-	}, [result, id, source, sent]);
+		if (!keepSource && source?.requestId === id) sent((value) => (value?.requestId === id ? undefined : value));
+	}, [keepSource, id, source, sent]);
 	const [, choose] = usePageSlot(selection, instance);
 	const [, setView] = usePageSlot(view);
 	const [, setProject] = usePageSlot(scope, instance);
 	const [, remember] = usePageSlot(activity);
 	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
-	const pending = inFlight(result);
-	const polling = pending && result?.phase !== "dispatching";
 	useEffect(() => {
 		if (!polling) return;
 		hide(false);
@@ -108,8 +109,10 @@ export function Tracker({
 	}, [id, call, polling, update]);
 	const complete = result?.phase === "complete";
 	const rows = complete ? result.results : [];
-	const review = result?.phase === "review" || result?.phase === "answer";
-	const dismiss = () => remember((current) => (current === id ? "" : current));
+	const dismiss = () => {
+		sent((value) => (value?.requestId === id ? undefined : value));
+		remember((current) => (current === id ? "" : current));
+	};
 	const dismissLabel = ja ? "閉じる" : "Dismiss";
 	if (review && seen) return null;
 	if (complete && rows.length)

@@ -23,7 +23,6 @@ import { useDashboard } from "./hook.ts";
 import styles from "./launch.module.css";
 import {
 	activity,
-	attachment,
 	destination,
 	handoff,
 	openWorkspace,
@@ -281,14 +280,18 @@ export function Foot(props: AnswerFootProps) {
 }
 
 // An intentional move keeps the return address for this visit and draft only.
-export function useWorkspaceOrigin(instance: string, project: string, editing: boolean): Origin | undefined {
+export function useWorkspaceTransfer(instance: string, project: string, editing: boolean): Transfer | undefined {
 	const [source, clear] = usePageSlot(transferred);
+	const [, discard] = usePageSlot(handoff);
 	const screen = useScreenId();
 	const match = editing && source?.screen === screen && source.instance === instance && source.project === project;
 	useLayoutEffect(() => {
-		if (source && !match) clear(undefined);
-	}, [source, match, clear]);
-	return match ? source.replyTo : undefined;
+		if (source && !match) {
+			clear(undefined);
+			discard((offer) => (offer?.origin === originKey(source.replyTo) ? undefined : offer));
+		}
+	}, [source, match, clear, discard]);
+	return match ? source : undefined;
 }
 
 export function LaunchHold() {
@@ -410,15 +413,14 @@ function SheetContents({
 	const { instance, flows } = snapshot;
 	const [refresh, reload] = useState(0);
 	const [replyTo] = usePageSlot(address);
-	const [projectId, setProject] = usePageSlot(scope, instance);
+	const [, setProject] = usePageSlot(scope, instance);
 	const [choice, pick] = useChatProject(instance, replyTo);
-	const [evidence, attach] = usePageSlot(attachment, instance);
 	const [selected] = usePageSlot(selection, instance);
 	const [id] = usePageSlot(activity);
 	const [source] = usePageSlot(submitted, instance);
 	const [, setView] = usePageSlot(view);
 	const current = flows.find((flow) => destination(flow.project, flow.id) === selected);
-	const project = (replyTo ? choice : projectId) ?? current?.project ?? projects[0] ?? "";
+	const project = choice ?? current?.project ?? projects[0] ?? "";
 	const workspace = (
 		<Button
 			data-mm-goal="workspace"
@@ -426,7 +428,7 @@ function SheetContents({
 			onClick={() => {
 				setProject(source?.requestId === id ? source.project : project);
 				setView("goal");
-				transfer(replyTo && !id ? { instance, project, replyTo } : undefined);
+				transfer(!id ? { instance, project, replyTo } : undefined);
 			}}
 		>
 			{ja ? "Micromanager を開く" : "Open Micromanager"}
@@ -444,11 +446,7 @@ function SheetContents({
 							...projects.map((value) => ({ value, label: value })),
 						]}
 						value={project}
-						onPick={(next) => {
-							if (!replyTo && next !== project) attach(undefined);
-							if (replyTo) pick(next);
-							else setProject(next);
-						}}
+						onPick={pick}
 					/>
 				</RowList>
 			)}
@@ -465,8 +463,8 @@ function SheetContents({
 					project={project}
 					ja={ja}
 					call={call}
-					evidence={replyTo ? undefined : evidence}
-					detach={() => !replyTo && attach(undefined)}
+					evidence={undefined}
+					detach={() => {}}
 					onSubmitted={close}
 					replyTo={replyTo}
 					secondary={workspace}

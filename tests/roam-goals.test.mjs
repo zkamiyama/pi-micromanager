@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { ManagedWorktreeProvisioner } from "../dist/automation/worktree-provisioner.js";
 import { workspace } from "../studio/workspace.mjs";
 import { roamDashboard } from "../studio/roam.mjs";
 import { launchProgress } from "../studio/roam-goals.mjs";
@@ -132,7 +133,8 @@ test("Roam dispatches through Home once, recovers a lost receipt after restart a
   ]) assert.equal((await host.rpc(op, payload, instance)).ok, false);
   assert.equal(calls.length, 0);
   const send = () => host.call("goal.submit", input);
-  assert.deepEqual(await Promise.all([send(),send()]), [{ phase: "planning" },{ phase: "planning" }]);
+  const same = Object.fromEntries(Object.entries(input).reverse());
+  assert.deepEqual(await Promise.all([send(),host.call("goal.submit", same)]), [{ phase: "planning" },{ phase: "planning" }]);
   assert.equal((await host.rpc("goal.submit", {...input,text:"different"})).ok, false);
   await host.drain();
   const status = () => host.call("goal.status", { requestId });
@@ -214,6 +216,107 @@ test("Home update consent must remain current through a reviewed launch", async 
   assert.equal((await call("goal.status", { requestId })).phase, "failed");
   assert.equal(calls.length, 1);
   assert.equal((await dashboard.snapshot()).flows.length, 0);
+});
+
+test("Concurrent reviewed goals keep both receipts when the workspace launches one graph at a time", async t => {
+  const { open, calls } = await fixture(t);
+  let host = await open();
+  t.after(() => host.close());
+  const requests = await Promise.all(["Review statements", "Export statements"].map(async text => {
+    const input = { ...await host.goal(text), autoStart: false };
+    await host.call("goal.submit", input);
+    return { requestId: input.requestId };
+  }));
+  await host.drain();
+  const starts = await Promise.all(requests.map(async request => {
+    const review = await host.call("goal.status", request);
+    assert.equal(review.phase, "review");
+    return { ...request, ticket: review.ticket, steps: [review.tasks[0].steps] };
+  }));
+  await Promise.all(starts.map(start => host.call("goal.start", start)));
+  await host.drain();
+  const results = () => Promise.all(requests.map(request => host.call("goal.status", request)));
+  const expected = requests.map(({ requestId }) => ({ phase: "complete", results: [
+    { project: "alpha", workflowId: "wk-b" + requestId + "-0", started: true, existing: false },
+  ] }));
+  assert.deepEqual(await results(), expected);
+  assert.equal(calls.length, 2);
+  await host.close();
+  host = await open();
+  assert.deepEqual(await results(), expected);
+});
+
+test("An interrupted review receipt neither reports a failed start nor sends the launch twice", async t => {
+  const { open, calls } = await fixture(t);
+  const host = await open();
+  t.after(() => host.close());
+  const { call, rpc, goal, drain, engine, dashboard } = host;
+  const save = engine.recordReviewed;
+  for (const persisted of [false, true]) {
+    engine.recordReviewed = (...args) => {
+      if (persisted) save(...args);
+      throw Error("Interrupted while saving launch receipt");
+    };
+    const input = { ...await goal(), autoStart: false };
+    const { requestId } = input;
+    await call("goal.submit", input);
+    await drain();
+    const { ticket } = await call("goal.status", { requestId });
+    const start = { requestId, ticket, steps: [[step]] };
+    await call("goal.start", start);
+    await drain();
+    const receipt = await call("goal.status", { requestId });
+    assert.equal(receipt.phase, persisted ? "complete" : "unknown");
+    assert.equal((await rpc("goal.start", start)).ok, false);
+    assert.deepEqual(await call("goal.status", { requestId }), receipt);
+  }
+  assert.equal(calls.length, 2);
+  assert.equal((await dashboard.snapshot()).flows.length, 2);
+});
+
+test("Roam waits for a direct workspace launch and checks consent before starting the next goal", async t => {
+  const { open, calls } = await fixture(t);
+  const host = await open();
+  t.after(() => host.close());
+  const { call, goal, engine, drain, dashboard } = host;
+  const reviewed = { ...await goal("Review statements"), autoStart: false, homeUpdates: true };
+  const { requestId, version } = reviewed;
+  await call("goal.submit", reviewed);
+  await drain();
+  const { ticket } = await call("goal.status", { requestId });
+
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const proto = ManagedWorktreeProvisioner.prototype;
+  const ensure = proto.ensure;
+  t.mock.method(proto, "ensure", async function (...args) {
+    entered.resolve();
+    await release.promise;
+    return ensure.apply(this, args);
+  });
+  const last = await goal("Validate statements");
+  const task = { project: "alpha", goal: "Export statements", steps: [step] };
+  const first = engine.execute("launch", { batch: "earlier", tasks: [task] });
+  try {
+    await Promise.race([entered.promise, first.then(() => assert.fail("No worktree preparation"))]);
+    await assert.rejects(engine.execute("launch", { batch: "busy", tasks: [task] }), /in progress/);
+    await call("goal.start", { requestId, ticket, steps: [[step]], homeUpdates: true });
+    assert.deepEqual(await call("goal.status", { requestId }), { phase: "starting" });
+    const off = await engine.execute("launch.preferences", { version, autoStart: true, autoFollow: false });
+    const on = await engine.execute("launch.preferences", { ...off, autoFollow: true });
+    assert.deepEqual(await call("goal.status", { requestId }), { phase: "starting" });
+    await call("goal.submit", { ...last, version: on.version });
+  } finally {
+    release.resolve();
+    await first;
+  }
+  await drain();
+  assert.deepEqual(await call("goal.status", { requestId }), { phase: "failed" });
+  assert.equal((await first).results[0].started, true);
+  const receipt = await call("goal.status", { requestId: last.requestId });
+  assert.equal(receipt.results[0].started, true);
+  assert.equal(calls.length, 2);
+  assert.equal((await dashboard.snapshot()).flows.length, 2);
 });
 
 test("Manual Home consent survives in Roam, edits use a single ticket and never bypass Git approval", async t => {
