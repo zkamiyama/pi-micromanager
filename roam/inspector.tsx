@@ -617,7 +617,13 @@ function Controls({
 							hierarchy="tertiary"
 							onClick={() => report(accepted?.amendmentId ? { ...receipt, dismissed: true } : undefined)}
 						>
-							{uncertain ? (ja ? "履歴を確認しました" : "I checked the history") : ja ? "閉じる" : "Dismiss"}
+							{uncertain
+								? ja
+									? "履歴を確認しました"
+									: "I checked the history"
+								: ja
+									? "通知を閉じる"
+									: "Dismiss"}
 						</Button>
 					)}
 				</output>

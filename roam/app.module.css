@@ -80,6 +80,11 @@
 	max-inline-size: 100%;
 	min-inline-size: 0;
 }
+.choiceLabel {
+	display: block;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
 .toolbar {
 	justify-content: space-between;
 }

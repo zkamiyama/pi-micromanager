@@ -155,7 +155,10 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 	execFileSync("git", ["init", "-q", "-b", "main", project]);
 	const git = (...args) => execFileSync("git", ["-C", project, ...args], { encoding: "utf8" });
 	git("-c", "user.name=Demo", "-c", "user.email=demo@example.org", "commit", "--allow-empty", "-qm", "init");
-	page = await openPage({ plugins: [plugin, TEST_MODEL_PROVIDER], as: owner, viewport: DESKTOP }, context);
+	page = await openPage(
+		{ plugins: [plugin, TEST_MODEL_PROVIDER], as: owner, viewport: { ...PHONE, width: 320, height: 720 } },
+		context,
+	);
 	process.env.HOME = page.server.home;
 	await page.server.host.root(async (c) => (await c.get(LocaleChoice, {})).choose("ja", c), context, {
 		principal: page.as,
@@ -237,6 +240,16 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await has("[data-mm-goal=permissions]");
 		assert.match(await b.text("[data-mm-goal=permissions]"), /承認が必要/);
 		await observe("new goal");
+		await b.settled("[data-mm-goal=manual]");
+		for (const setting of ["manual", "updates"]) {
+			const visible = await b.evaluate(`(() => {
+				const field = document.querySelector('[data-mm-goal=${setting}]');
+				const label = document.getElementById(field.getAttribute("aria-labelledby"));
+				return label.clientWidth > 0 && label.scrollWidth <= label.clientWidth + 1 &&
+					label.scrollHeight <= label.clientHeight + 1;
+			})()`);
+			assert.ok(visible, `Clipped ${setting} choice on a narrow phone`);
+		}
 		await click("[data-mm-goal=manual]");
 		await click("[data-mm-goal=send]:enabled");
 		await click("[data-mm-notice=review] button");
@@ -249,6 +262,7 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		workflowId = await b.evaluate("document.querySelector('[data-mm-open]').dataset.mmOpen");
 		await click("[data-mm-open]");
 		await has(node);
+		await b.size(DESKTOP);
 		assert.ok(await b.evaluate("!document.querySelector('[data-mm-notice=review],[data-mm-goal=start]')"));
 		await observe("start");
 		await approve();
@@ -283,6 +297,8 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await has("[data-mm-node=resume-hint][data-can-resume=true]");
 		assert.match(await b.text("[data-mm-node=resume-hint]"), /再開/);
 		assert.doesNotMatch(await b.text(details), /再接続を待って|The full requirements/);
+		await has("[data-mm-node-receipt=accepted][data-action=rework] button");
+		assert.match(await b.text("[data-mm-node-receipt=accepted] button"), /通知を閉じる/);
 		await click("[data-mm-node=close]");
 		await b.wait(`!document.querySelector('${details}')`);
 		await has(`${node}[data-status=ready]`);

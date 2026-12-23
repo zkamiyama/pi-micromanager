@@ -118,7 +118,7 @@ function HomeUpdates({
 			checked={checked}
 			disabled={disabled}
 			onChange={onChange}
-			label={ja ? "Home の自動報告" : "Automatic Home updates"}
+			label={<span className={styles.choiceLabel}>{ja ? "Home の自動報告" : "Automatic Home updates"}</span>}
 			description={
 				ja
 					? `報告のために依頼の抜粋・目標・判断履歴・関連する記録・結果を ${recipient} に送ることがあります。Studio の画面を開かなくても完了時に送信されます。`
@@ -518,7 +518,11 @@ export function Goal({
 							checked={manual}
 							disabled={!!id}
 							onChange={setManual}
-							label={ja ? "実行前にタスクグラフを確認・編集" : "Review Task Graph before running"}
+							label={
+								<span className={styles.choiceLabel}>
+									{ja ? "実行前にタスクグラフを確認・編集" : "Review Task Graph before running"}
+								</span>
+							}
 						/>
 					)}
 					{context.autoFollow && (
