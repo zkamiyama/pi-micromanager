@@ -1,6 +1,7 @@
 // Translate only known Studio prompts. Model replies, evidence, target refs and
 // free-form questions must remain in their original language.
 import type { HomeCard } from "./home-api.ts";
+import type { Step } from "./wire.ts";
 
 const prompts = new Map<string, string>([
 	[
@@ -188,4 +189,24 @@ export function criterion(text: string, ja: boolean) {
 	return ja && text === "The full requirements and constraints hold. No out-of-scope changes or weakened checks."
 		? "すべての要件と制約を満たし、範囲外の変更や検証条件の緩和がない。"
 		: text;
+}
+
+// Localize only the synthesis step created by the workflow. An owner's
+// implementation goal with the same title keeps its original text.
+export function stepName(step: Step, ja: boolean) {
+	return ja &&
+		step.qcEligible === false &&
+		step.id.startsWith("synthesis-") &&
+		step.title === "Synthesize independent diagnoses"
+		? "調査結果をまとめる"
+		: step.title;
+}
+
+export function prerequisiteNames(step: Step, steps: readonly Step[], ja: boolean) {
+	return step.dependsOn
+		.map((id) => {
+			const index = steps.findIndex((s) => s.id === id);
+			return index < 0 ? id : `${String(index + 1).padStart(2, "0")} ${stepName(steps[index], ja)}`;
+		})
+		.join(" · ");
 }

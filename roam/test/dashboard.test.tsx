@@ -91,7 +91,12 @@ it("labels simulation, puts prerequisites first and opens QC details on a phone"
 		Array.from(document.querySelectorAll("[data-mm-step]"), (node) => node.getAttribute("data-mm-step")),
 		["spec", "test"],
 	);
-	await page.user.click(await page.screen.findByRole("button", { name: /Specify reports/ }));
+	const dependent = page.screen.getByRole("button", {
+		name: /Test reports/,
+		description: /Depends on · 02 Specify reports/,
+	});
+	assert.equal(dependent.closest("[data-mm-step]")?.getAttribute("data-mm-step"), "test");
+	await page.user.click(page.screen.getByRole("button", { name: /Specify reports/ }));
 	await page.screen.findByText("qc-1");
 	assert.deepEqual(sent, []);
 });
@@ -336,5 +341,19 @@ it("distinguishes a verified result from an ordinary pause even after every step
 	render(paused);
 	await waitFor(() => assert.match(summary(), /Scheduling paused/));
 	assert.doesNotMatch(summary(), /Completed/);
+	assert.deepEqual(sent, []);
+});
+
+it("keeps the actual scope in approval review without repeating the goal and step", async () => {
+	const step = {
+		...flow.steps[0],
+		description: [flow.title, flow.steps[0].title, "No network calls", "Two approval checks"].join("\n"),
+	};
+	show({ snapshot: { ...snapshot, flows: [{ ...flow, steps: [step, flow.steps[1]] }] } });
+	await page.user.click(await page.screen.findByText("Awaiting approval · 1"));
+	await page.user.click(await page.screen.findByRole("button", { name: "Approve" }));
+	const dialog = await page.screen.findByRole("dialog");
+	for (const phrase of [flow.title, step.title, "No network calls", "Two approval checks"])
+		assert.equal(dialog.textContent?.split(phrase).length, 2, phrase);
 	assert.deepEqual(sent, []);
 });

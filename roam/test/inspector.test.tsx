@@ -712,3 +712,104 @@ it("confirms investigation of an existing failed review without promising anothe
 	dialog.getByText(/Investigate the latest QC result/);
 	assert.equal(requests.length, 0);
 });
+
+it("replaces investigation receipts with the current decision and explains paused rework before and after approval", async () => {
+	page.behavior.setViewport(PHONE);
+	show();
+	await click("Hold after next QC");
+	await page.user.type(await page.screen.findByRole("textbox", { name: "Investigation brief" }), "Check tax");
+	await click("Review investigation");
+	const request = within(await page.screen.findByRole("dialog", { name: "Hold after next QC" }));
+	await page.user.click(request.getByRole("button", { name: "Hold after next QC" }));
+	await page.screen.findByText(/Accepted/);
+	const display = (revision: number, status: string, canResume: boolean, paused = true) => {
+		const step = { ...flow.steps[0], status, qcRounds: 1, attempts: status === "running" ? 2 : 1 };
+		page.render(
+			<Inspector
+				flow={{
+					...flow,
+					revision,
+					scheduling: paused ? "paused" : "running",
+					canResume,
+					canPause: !paused,
+					steps: [step],
+				}}
+				instance="owner"
+				step={step}
+				call={call}
+				close={() => {}}
+			/>,
+		);
+	};
+	const amendment = {
+		id: "check",
+		status: "activated" as const,
+		instruction: "Check tax",
+		rationale: "",
+		summary: "",
+	};
+	info = { ...info, runs: [], actions: [], amendment };
+	display(3, "held", false);
+	await page.screen.findByText("Investigation · Investigating");
+	assert.ok(!page.screen.queryByText(/Hold after next QC · Accepted/));
+	info = { ...info, actions: ["rework"], amendment: { ...amendment, summary: "Missing input" } };
+	display(4, "held", true);
+	await page.screen.findByText("Investigation · Decision needed");
+	assert.ok(!page.screen.queryByText(/Investigating/));
+	await click("Approve rework");
+	const decision = within(await page.screen.findByRole("dialog", { name: "Approve rework" }));
+	decision.getByText(/Close details.*Resume.*Task Graph/);
+	assert.deepEqual(
+		requests.map((r) => r.action),
+		["investigate"],
+	);
+	await page.user.click(decision.getByRole("button", { name: "Approve rework" }));
+	const hint = () => document.querySelector('[data-mm-node="resume-hint"]');
+	await waitFor(() => assert.match(hint()?.textContent ?? "", /Close details.*Resume.*Task Graph/));
+	assert.ok(!page.screen.queryByText(/Decision needed/));
+	assert.ok(!document.querySelector('[data-mm-node="rework"]'));
+	await click("Dismiss");
+	assert.ok(!document.querySelector('[data-mm-node="rework"]'));
+	assert.ok(hint());
+	info = { description: "Ready for rework", criteria: [], qcBudget: 3, activity: [], runs: [], actions: [] };
+	display(5, "ready", false);
+	await page.screen.findByText(/Resume is unavailable/);
+	assert.doesNotMatch(hint()?.textContent ?? "", /select Resume/);
+	display(6, "ready", true);
+	await waitFor(() => assert.match(hint()?.textContent ?? "", /Close details.*Resume.*Task Graph/));
+	display(7, "running", false, false);
+	await waitFor(() => assert.ok(!hint()));
+	assert.ok(!document.querySelector('[data-mm-node-receipt="accepted"]'));
+	assert.deepEqual(
+		requests.map((r) => r.action),
+		["investigate", "rework"],
+	);
+});
+
+it("does not offer a redundant resume when rework is approved with scheduling on", async () => {
+	info = {
+		...info,
+		runs: [],
+		actions: ["rework"],
+		amendment: { id: "a", status: "activated", instruction: "Check tax", rationale: "", summary: "Missing input" },
+	};
+	page.render(
+		<Inspector
+			flow={flow}
+			instance="owner"
+			step={{ ...flow.steps[0], status: "held" }}
+			call={call}
+			close={() => {}}
+		/>,
+	);
+	await click("Approve rework");
+	const decision = within(await page.screen.findByRole("dialog", { name: "Approve rework" }));
+	assert.ok(!decision.queryByText(/Resume/));
+	await page.user.click(decision.getByRole("button", { name: "Approve rework" }));
+	await page.screen.findByText(/Accepted/);
+	assert.ok(!document.querySelector('[data-mm-node="resume-hint"]'));
+	assert.deepEqual(
+		requests.map((r) => r.action),
+		["rework"],
+	);
+});

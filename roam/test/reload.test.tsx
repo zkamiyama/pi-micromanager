@@ -479,3 +479,74 @@ for (const variant of ["answer", "cancel", "discard", "recheck"]) {
 		}
 	});
 }
+
+it("checks the previous receipt on reload and retry, then announces one outcome across projects", async () => {
+	const page = await visit();
+	const requests: [string, string][] = [];
+	const receipt = "earlier-goal";
+	const checking = "Checking the previous request…";
+	const first = Promise.withResolvers<void>();
+	const retry = Promise.withResolvers<void>();
+	const done = Promise.withResolvers<void>();
+	const call = (async (op: string, input: { requestId: string }) => {
+		requests.push([op, input.requestId]);
+		switch (requests.length) {
+			case 1:
+				await first.promise;
+				return { phase: "failed" };
+			case 2:
+				await retry.promise;
+				return { phase: "starting" };
+			default:
+				await done.promise;
+				return {
+					phase: "complete",
+					results: [
+						{ project: "alpha", workflowId: "step-1", started: true, existing: false },
+						{ project: "bravo", workflowId: "step-2", started: false, existing: false },
+					],
+				};
+		}
+	}) as WorkspaceCall;
+	const banner = () => document.querySelector("[data-mm-notice]")?.textContent;
+	const announcements: string[] = [];
+	const live = () =>
+		Array.from(document.querySelectorAll("[role=status][aria-live=polite]"), (el) => el.textContent || "").filter(
+			Boolean,
+		);
+	const observer = new window.MutationObserver((records) => {
+		for (const record of records) {
+			if (record.target instanceof Element && record.target.matches("[role=status][aria-live=polite]"))
+				for (const item of record.addedNodes) if (item.textContent) announcements.push(item.textContent);
+		}
+	});
+	try {
+		observer.observe(document.body, { childList: true, subtree: true });
+		page.render(<Tracker id={receipt} instance="studio" call={call} />);
+		await page.screen.findByText(checking, {}, { timeout: 2000 });
+		assert.equal(banner(), checking);
+		first.resolve();
+		await page.user.click(await page.screen.findByRole("button", { name: "Check again" }, { timeout: 4000 }));
+		assert.equal(banner(), checking);
+		await waitFor(() => assert.ok(live().some((msg) => msg.startsWith("Checking the previous request"))), {
+			timeout: 2000,
+		});
+		retry.resolve();
+		await page.screen.findByText("Starting…", {}, { timeout: 4000 });
+		assert.equal(banner(), "Starting…");
+		done.resolve();
+		await page.screen.findByRole("button", { name: "Open Task Graph" }, { timeout: 4000 });
+		const outcome = /Started · alpha.*Did not start · bravo/;
+		assert.match(banner() ?? "", outcome);
+		await waitFor(() => assert.ok(live().some((msg) => outcome.test(msg))), { timeout: 2000 });
+		assert.equal(announcements.filter((msg) => /alpha|bravo/.test(msg)).length, 1);
+		assert.deepEqual(requests, Array(3).fill(["goal.status", receipt]));
+		assert.deepEqual(page.errors, []);
+	} finally {
+		observer.disconnect();
+		first.resolve();
+		retry.resolve();
+		done.resolve();
+		await page.close(context);
+	}
+});

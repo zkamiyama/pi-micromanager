@@ -1,9 +1,9 @@
 // A page hold follows the opaque receipt across app switches and reloads.
 // Drafts live separately. A receipt never restores input or replays a write.
-import { Notice } from "@earendil-works/elanor-react";
+import { announce, Notice } from "@earendil-works/elanor-react";
 import { bool, nullable, str } from "@earendil-works/pi-roam/v1";
 import { homePath, navigate, plugin, usePageSlot } from "@earendil-works/pi-roam/v1/web";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type Launch, launchState } from "./draft-state.ts";
 import { reviewRetry } from "./drafts.ts";
 import styles from "./launch.module.css";
@@ -100,6 +100,8 @@ export function Tracker({
 					return;
 				}
 				if (next.phase === "planning" || next.phase === "starting") {
+					misses = 0;
+					update((last) => (last?.phase === next.phase ? last : next));
 					timer = setTimeout(poll, 1000);
 					return;
 				}
@@ -120,6 +122,39 @@ export function Tracker({
 	}, [id, call, polling, update, keepRetry]);
 	const complete = result?.phase === "complete";
 	const rows = complete ? result.results : [];
+	const progress = !result
+		? ja
+			? "前回の依頼の状況を確認中…"
+			: "Checking the previous request…"
+		: result.phase === "starting" || result.phase === "dispatching"
+			? ja
+				? "実行を準備中…"
+				: "Starting…"
+			: ja
+				? "タスクグラフを生成中…"
+				: "Generating Task Graph…";
+	const titles = rows.map((r) => {
+		const status = r.started
+			? ja
+				? "実行を開始しました"
+				: "Started"
+			: r.existing
+				? ja
+					? "既存のタスクグラフ"
+					: "Existing Task Graph"
+				: ja
+					? "開始できませんでした"
+					: "Did not start";
+		return `${status} · ${r.project}${rows.length > 1 ? ` · ${r.workflowId.slice(-6)}` : ""}`;
+	});
+	// Live notices announce when an active request ends. They do not read
+	// an informational title on mount. Report the whole batch once so a
+	// warning from another project cannot replace the successful starts.
+	const toast = useRef<HTMLDivElement>(null);
+	const announcement = pending ? progress.replace(/…$/, "") : titles.join(ja ? "。" : ". ");
+	useEffect(() => {
+		if (announcement && toast.current) announce(announcement, toast.current);
+	}, [announcement]);
 	const dismiss = () => {
 		keepRetry(undefined);
 		sent((value) => (value?.requestId === id ? undefined : value));
@@ -129,34 +164,20 @@ export function Tracker({
 	if (review && seen) return null;
 	if (complete && rows.length)
 		return (
-			<div className={styles.toast} lang={t("locale")} data-mm-notice="complete">
-				{rows.map((r) => {
+			<div ref={toast} className={styles.toast} lang={t("locale")} data-mm-notice="complete">
+				{rows.map((r, index) => {
 					const link = links?.find(
 						(l) => l.receipt === id && l.project === r.project && l.workflowId === r.workflowId,
 					);
 					return (
 						<Notice.Root
 							key={JSON.stringify([r.project, r.workflowId])}
-							live
+							live={false}
 							semantic={r.started ? "information" : "warning"}
 							onClose={dismiss}
 						>
 							<Notice.Icon />
-							<Notice.Title>
-								{r.started
-									? ja
-										? "実行を開始しました"
-										: "Started"
-									: r.existing
-										? ja
-											? "既存のタスクグラフ"
-											: "Existing Task Graph"
-										: ja
-											? "開始できませんでした"
-											: "Did not start"}{" "}
-								· {r.project}
-								{rows.length > 1 ? ` · ${r.workflowId.slice(-6)}` : ""}
-							</Notice.Title>
+							<Notice.Title>{titles[index]}</Notice.Title>
 							<Notice.Actions>
 								{link && (
 									<Notice.Action
@@ -199,7 +220,7 @@ export function Tracker({
 			</div>
 		);
 	return (
-		<div className={styles.toast} lang={t("locale")} data-mm-notice={result?.phase ?? "planning"}>
+		<div ref={toast} className={styles.toast} lang={t("locale")} data-mm-notice={result?.phase ?? "checking"}>
 			<Notice.Root
 				active={pending}
 				live
@@ -215,13 +236,7 @@ export function Tracker({
 				)}
 				<Notice.Title>
 					{pending
-						? result?.phase === "starting" || result?.phase === "dispatching"
-							? ja
-								? "実行を準備中…"
-								: "Starting…"
-							: ja
-								? "タスクグラフを生成中…"
-								: "Generating Task Graph…"
+						? progress
 						: result?.phase === "review"
 							? ja
 								? "タスクグラフを確認してください"

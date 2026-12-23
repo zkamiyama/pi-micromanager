@@ -22,7 +22,7 @@ import type { Row } from "./activity.ts";
 import { CardLog } from "./card-log.tsx";
 import { draftWarning, useDraftRecord } from "./drafts.ts";
 import { investigationDraft, runDraft } from "./graph-drafts.ts";
-import { criterion, requirements } from "./home-copy.ts";
+import { criterion, prerequisiteNames, requirements, stepName } from "./home-copy.ts";
 import styles from "./inspector.module.css";
 import { useUiMessages } from "./messages.ts";
 import type { NodeAction, NodeInfo, NodeReceipt, NodeRequest, NodeRun, NodeScope } from "./node-api.ts";
@@ -46,7 +46,14 @@ type Draft = { text: string; target: string; mode: "steer" | "followUp" };
 const attempts = web.pageSlot<(Draft & { requestId: string })[]>("instruction-retries", { initial: [] });
 const draft = web.pageSlot<Draft | undefined>("instruction", { initial: undefined });
 const question = web.pageSlot<string>("investigation", { initial: "" });
-type Result = { sent?: Draft; action: Intent; status: NodeReceipt["status"] | "sending"; requestId: string };
+type Result = {
+	sent?: Draft;
+	action: Intent;
+	status: NodeReceipt["status"] | "sending";
+	requestId: string;
+	acceptedAt?: { revision: number; generation: number; attempts: number; amendmentId?: string };
+	dismissed?: boolean;
+};
 const result = web.pageSlot<Result | undefined>("node-receipt", { initial: undefined });
 
 export function Inspector(props: Props) {
@@ -82,7 +89,7 @@ export function Inspector(props: Props) {
 									<div className={styles.muted}>
 										{flow.project} / {flow.title}
 									</div>
-									<Modal.Title>{step.title}</Modal.Title>
+									<Modal.Title>{stepName(step, t("locale") === "ja")}</Modal.Title>
 									<Modal.Description className={styles.muted}>
 										{step.id} · {t("status", step.status)}
 									</Modal.Description>
@@ -183,6 +190,7 @@ function Details({ step, flow, instance, call, activity }: Props) {
 					<Controls
 						activity={activity}
 						id={key}
+						flow={flow}
 						step={step}
 						info={info}
 						editor={snapshot?.scope.generation === generation ? (snapshot.info ?? snapshot.previous) : undefined}
@@ -216,7 +224,7 @@ function Details({ step, flow, instance, call, activity }: Props) {
 					</div>
 					{step.dependsOn.length > 0 && (
 						<div className={styles.muted}>
-							{t("needs")} · {step.dependsOn.join(", ")}
+							{t("needs")} · {prerequisiteNames(step, flow.steps, ja)}
 						</div>
 					)}
 					{qc && (
@@ -327,6 +335,7 @@ function Event({ entry }: { entry: NodeInfo["activity"][number] }) {
 
 function Controls({
 	activity,
+	flow,
 	step,
 	info,
 	editor,
@@ -336,6 +345,7 @@ function Controls({
 	call,
 	reload,
 }: {
+	flow: Flow;
 	step: Step;
 	info: NodeInfo | undefined;
 	activity: Row[] | undefined;
@@ -376,9 +386,35 @@ function Controls({
 		(!message?.text || message.target === run?.target) &&
 		(editor?.actions.includes("steer") || editor?.actions.includes("followUp"));
 	const canInvestigate = editor?.actions.includes("investigate");
-	const a = info?.amendment;
+	// Receipts describe past commands. Once a decision is recorded, an older
+	// poll must not offer the same amendment again while the graph catches up.
+	const accepted = receipt?.acceptedAt;
+	const a = accepted?.amendmentId && accepted.amendmentId === info?.amendment?.id ? undefined : info?.amendment;
+	const sameScope = accepted?.revision === scope.revision && accepted.generation === scope.generation;
+	const rework =
+		accepted &&
+		receipt.action === "rework" &&
+		accepted.attempts === step.attempts &&
+		accepted.generation === scope.generation &&
+		(sameScope || (step.status === "ready" && !a));
+	const obsolete =
+		accepted &&
+		(receipt.action === "investigate"
+			? !!a || !sameScope
+			: receipt.action === "rework"
+				? !rework
+				: !!accepted.amendmentId && !sameScope);
+	const paused = flow.scheduling === "paused" && !flow.complete;
+	const nextStep = flow.canResume
+		? ja
+			? "詳細を閉じてタスクグラフで「再開」を選んでください。実行可能なほかの工程も再開します。"
+			: "Close details and select Resume on the Task Graph. Other eligible steps can also start."
+		: ja
+			? "現在は再開できません。詳細を閉じてタスクグラフで要対応の項目を確認してください。"
+			: "Resume is unavailable. Close details and check the Task Graph for pending requests.";
 	const mode = message?.mode ?? "steer";
 	const can = (action: Intent) => allowed.includes(action);
+	const decision = can("rework") || can("accept_pass") || can("close_failed");
 	const pending = receipt?.status === "sending";
 	const uncertain = receipt?.status === "unconfirmed";
 	const busy = pending || uncertain || !info;
@@ -435,6 +471,14 @@ function Controls({
 			action,
 			requestId,
 			status,
+			...(status === "accepted" && {
+				acceptedAt: {
+					revision: r.revision,
+					generation: r.generation,
+					attempts: step.attempts,
+					...("amendmentId" in r && { amendmentId: r.amendmentId }),
+				},
+			}),
 			...(status === "accepted" &&
 				(action === "steer" || action === "followUp") && {
 					sent: { mode: action, text: r.text, target: r.target },
@@ -494,6 +538,10 @@ function Controls({
 			return ja
 				? "保留を解除すると後続の処理が進む場合があります。"
 				: "Cancelling a hold can allow dependent work to start.";
+		if (op === "rework" && paused)
+			return ja
+				? "自動実行は一時停止中です。承認だけでは再作業は始まりません。"
+				: "Scheduling is paused. Approving rework will not start another attempt.";
 		if (op === "close_failed")
 			return ja
 				? "調査を終了しても、この工程は未合格のままです。再試行や後続工程の開始は行いません。"
@@ -523,8 +571,8 @@ function Controls({
 	return (
 		<>
 			{(words.failed || brief.failed) && <div role="alert">{draftWarning(ja)}</div>}
-			{receipt && (
-				<output data-mm-node-receipt={receipt.status} className={styles.receipt}>
+			{receipt && !receipt.dismissed && !obsolete && (
+				<output data-mm-node-receipt={receipt.status} data-action={receipt.action} className={styles.receipt}>
 					{labels[receipt.action]} ·{" "}
 					{pending
 						? t("pending")
@@ -542,10 +590,18 @@ function Controls({
 											: "Not sent. Check your text for possible sensitive information."
 										: t("denied")}
 					{!pending && (
-						<Button hierarchy="tertiary" onClick={() => report(undefined)}>
+						<Button
+							hierarchy="tertiary"
+							onClick={() => report(accepted?.amendmentId ? { ...receipt, dismissed: true } : undefined)}
+						>
 							{uncertain ? (ja ? "履歴を確認しました" : "I checked the history") : ja ? "閉じる" : "Dismiss"}
 						</Button>
 					)}
+				</output>
+			)}
+			{paused && (rework || (step.status === "ready" && !a)) && (
+				<output data-mm-node="resume-hint" data-can-resume={flow.canResume}>
+					{t("paused")} · {nextStep}
 				</output>
 			)}
 			{changed && (
@@ -725,9 +781,22 @@ function Controls({
 			)}
 			{a && (
 				<section className={styles.section}>
-					<strong>
-						{ja ? "追加調査" : "Investigation"} · {t("status", a.status)}
+					<strong
+						data-mm-node="investigation-status"
+						data-state={decision ? "decision" : a.summary ? "reported" : a.status}
+					>
+						{ja ? "追加調査" : "Investigation"} ·{" "}
+						{decision
+							? ja
+								? "判断待ち"
+								: "Decision needed"
+							: a.summary
+								? ja
+									? "調査完了"
+									: "Findings ready"
+								: t("status", a.status)}
 					</strong>
+					{paused && <div className={styles.muted}>{t("paused")}</div>}
 					<p className={styles.copy}>{a.instruction}</p>
 					{a.rationale && <p>{a.rationale}</p>}
 					{a.summary && <p>{a.summary}</p>}
@@ -781,6 +850,11 @@ function Controls({
 						<div>
 							{scope.workflowId} · {step.id} · {t("revision", scope.revision)}
 						</div>
+						{review.action === "rework" && paused && (
+							<div data-mm-node="rework-confirm" data-can-resume={flow.canResume}>
+								{nextStep}
+							</div>
+						)}
 						{review.action === "abort" && (
 							<div>
 								{run?.runId} · {run?.model}

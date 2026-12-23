@@ -12,6 +12,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { BACKGROUND_CONTEXT as context, LocaleChoice } from "@earendil-works/pi-roam/v1";
 import { DESKTOP, openPage, owner, PHONE, TEST_MODEL_PROVIDER } from "@earendil-works/pi-roam/v1/testing";
+import { regressionPath } from "../../dist/automation/quality.js";
 import { openStudio } from "../../studio/server.mjs";
 import { codingSession } from "./coding-session.mjs";
 
@@ -27,11 +28,14 @@ const step = {
 };
 const failure = "空の入力が空配列になりません。";
 const success = "タブ区切りと空の入力を確認しました。";
-function responses(first) {
+function responses(first, workflowId) {
 	const models = createModels(),
 		faux = fauxProvider({ tokensPerSecond: 100000 });
 	models.setProvider(faux.provider);
-	let round = 1;
+	let round = 1,
+		writer = 0,
+		reviewer = 0;
+	const actions = [];
 	const respond = async ({ messages }) => {
 		const tools = new Set(
 			messages
@@ -44,15 +48,16 @@ function responses(first) {
 			.flatMap((m) => m.content ?? [])
 			.filter((c) => c.type === "toolCall");
 		const called = (name, path) => calls.some((c) => c.name === name && (!path || c.arguments.path === path));
-		const prompt = messages
-			.filter((m) => m.role === "user")
-			.map((m) => (typeof m.content === "string" ? m.content : m.content.map((x) => x.text ?? "").join(" ")))
-			.join("\n");
-		const file = prompt.match(/Reproduction test: (test\/mm-[a-f0-9]+\.test\.mjs)/)?.[1];
-		const use = (name, args) => fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+		// Rework may reuse the writer's conversation. Only advance the script
+		// for the current attempt. Prior tool calls cannot satisfy its test contract.
+		const file = regressionPath("node", workflowId(), "step-1", round);
+		const use = (name, args) => {
+			actions.push([round, name, args.path]);
+			return fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+		};
 		if (tools.has("mm_git_commit")) {
 			await first.promise;
-			assert.ok(file, "Expected the host's reproduction test");
+			const turn = writer++;
 			const code =
 				round === 1
 					? 'export const read = text => text.split("\\t");'
@@ -68,10 +73,10 @@ function responses(first) {
 				round === 2 ? 'assert.deepEqual(read(""),[]);' : "",
 				"});",
 			].join("\n");
-			if (!called("write", file)) return use("write", { path: file, content: `${testBody}\n` });
-			if (!called("mm_red")) return use("mm_red", {});
-			if (!called("write", source)) return use("write", { path: source, content: `${code}\n` });
-			if (!called("mm_git_commit"))
+			if (turn === 0) return use("write", { path: file, content: `${testBody}\n` });
+			if (turn === 1) return use("mm_red", {});
+			if (turn === 2) return use("write", { path: source, content: `${code}\n` });
+			if (turn === 3)
 				return use("mm_git_commit", { message: round === 1 ? "Parse invoice fields" : "Handle empty invoices" });
 		} else if (tools.has("mm_plan_intervention")) {
 			if (!called("mm_plan_intervention"))
@@ -80,8 +85,9 @@ function responses(first) {
 					agents: [{ id: "audit", title: "空欄を確認", role: "architect", model: "faux/faux-1" }],
 				});
 		} else if (tools.has("mm_qc_report")) {
-			for (const path of [source, file]) if (path && !called("read", path)) return use("read", { path });
-			if (!called("mm_qc_report")) {
+			const turn = reviewer++;
+			if (turn < 2) return use("read", { path: turn === 0 ? source : file });
+			if (turn === 2) {
 				const ok = round === 2;
 				return use("mm_qc_report", {
 					verdict: ok ? "pass" : "fail",
@@ -111,8 +117,10 @@ function responses(first) {
 		models,
 		rework() {
 			round = 2;
+			writer = 0;
+			reviewer = 0;
 		},
-		calls: () => faux.state.callCount,
+		actions,
 	};
 }
 
@@ -122,8 +130,9 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		plugin = join(root, "roam");
 	const before = process.env.HOME,
 		original = ModelRuntime.create;
+	let workflowId;
 	const first = Promise.withResolvers(),
-		script = responses(first);
+		script = responses(first, () => workflowId);
 	let studio,
 		page,
 		plans = 0;
@@ -225,13 +234,19 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await b.settled("[data-mm-goal=text]");
 		await b.type("[data-mm-goal=text]", goal);
 		await has("[data-mm-goal=send]:enabled");
+		await has("[data-mm-goal=permissions]");
+		assert.match(await b.text("[data-mm-goal=permissions]"), /承認が必要/);
 		await observe("new goal");
 		await click("[data-mm-goal=manual]");
 		await click("[data-mm-goal=send]:enabled");
 		await click("[data-mm-notice=review] button");
 		await has("[data-mm-edit=title]");
+		assert.match(await b.text("[data-mm-goal=permissions]"), /承認が必要/);
 		await observe("review");
+		await click("[data-mm-goal=updates]");
 		await click("[data-mm-goal=start]:enabled");
+		await has("[data-mm-open]");
+		workflowId = await b.evaluate("document.querySelector('[data-mm-open]').dataset.mmOpen");
 		await click("[data-mm-open]");
 		await has(node);
 		assert.ok(await b.evaluate("!document.querySelector('[data-mm-notice=review],[data-mm-goal=start]')"));
@@ -250,11 +265,19 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await b.size(PHONE);
 		await b.settled("[data-mm-node=rework]");
 		await has("[data-mm-node=results]");
+		await has("[data-mm-node=investigation-status][data-state=decision]");
+		const originalReview = await b.text("[data-mm-node=results]");
+		assert.ok(originalReview.includes(failure));
+		const failedCommit = await b.text("[data-mm-node=results] > code");
+		assert.match(failedCommit, /^[a-f0-9]{40}$/);
 		await observe("failure");
 		script.rework();
 		await click("[data-mm-node=rework]");
+		await has("[data-mm-node=rework-confirm]");
+		assert.match(await b.text("[data-mm-node=rework-confirm]"), /再開/);
 		await click(confirm);
-		await has("[data-mm-node-receipt=accepted]");
+		await has("[data-mm-node=resume-hint][data-can-resume=true]");
+		assert.match(await b.text("[data-mm-node=resume-hint]"), /再開/);
 		await click("[data-mm-node=close]");
 		await b.wait(`!document.querySelector('${details}')`);
 		await has(`${node}[data-status=ready]`);
@@ -266,6 +289,14 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await has(`${node}[data-status=passed],${node}[data-status=integrated]`, 35000);
 		await click(`${node} button`);
 		await has("[data-mm-node=results]");
+		const fixedCommit = await b.text("[data-mm-node=results] > code");
+		assert.match(fixedCommit, /^[a-f0-9]{40}$/);
+		assert.notEqual(fixedCommit, failedCommit);
+		const findings = await b.text("[data-mm-node=results]");
+		assert.ok(findings.includes(success) && findings.includes(source) && !findings.includes(failure), findings);
+		assert.ok(findings.includes(regressionPath("node", workflowId, "step-1", 2)));
+		assert.ok(!findings.includes(regressionPath("node", workflowId, "step-1", 1)));
+		assert.match(git("show", `${fixedCommit}:${source}`), /text \? text\.split/);
 		await observe("results");
 		await click("[data-mm-node=close]");
 		await observe("graph after QC");
@@ -276,11 +307,12 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await page.open(chat);
 		await click("[data-mm-home=transcript] [data-mm-home=results]");
 		await has("[data-mm-home=verified]");
+		assert.ok((await b.text("[data-mm-home=verified]")).includes(fixedCommit));
 		await observe("report");
 		console.log("FILES", git("log", "--all", "--format=%s", "--name-only"));
 		assert.equal(plans, 1);
 	} catch (e) {
-		t.diagnostic(`Agent calls ${script.calls()}`);
+		t.diagnostic(JSON.stringify(script.actions));
 		await observe("stopped");
 		console.log("History", git("log", "--all", "--format=%s", "--name-only"));
 		throw e;

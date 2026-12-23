@@ -132,7 +132,7 @@ export const messages = mmPlugin.messages({
 		workflow: "ワークフロー",
 		revision: (revision: number) => `改訂 ${revision}`,
 		flowLost: "このワークフローは表示できません。ほかのワークフローを選んでください。",
-		active: "自動実行中",
+		active: "自動実行オン",
 		paused: "自動実行を一時停止中",
 		off: "自動実行オフ",
 		pause: "一時停止",
