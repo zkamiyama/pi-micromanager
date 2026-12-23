@@ -11,6 +11,8 @@ import type {WorkflowStore} from "../core/store.js";
 import {permissionDecision,type PermissionAction} from "../core/permissions.js";
 import type {AutopilotLedger,PublicationConfig} from "./ledger.js";
 import {automationScope} from "./ledger.js";
+import type {AgentRegistry} from "../runtime/registry.js";
+import {precedingFailure,failureReason} from "./approval-rework.js";
 
 export type ApprovalState="pending"|"approved"|"rejected"|"stale";
 export interface ApprovalRequest {
@@ -18,6 +20,7 @@ export interface ApprovalRequest {
   action:PermissionAction;runId:string;headSha:string;
   target:string;state:ApprovalState;createdAt:string;updatedAt:string;
   rejectedAtCurrentRevision?:true;
+  rework?: {attempt:number;reason:string};
 }
 export interface PermissionOutcome {
   decision:"allow"|"ask"|"deny";approval?:ApprovalRequest;
@@ -120,7 +123,7 @@ export class PermissionLedger {
     }
     return counts;
   }
-  list(p:string,o:string,workflowId:string,includePending=false):ApprovalRequest[]{
+  list(p:string,o:string,workflowId:string,includePending=false,reviewAgents?:AgentRegistry):ApprovalRequest[]{
     const workflow=this.workflows.get(p,o,workflowId),{revision}=workflow;
     const rows=this.db.prepare("SELECT "+DECISION_ROWS+" FROM workflow_approvals"+
       " WHERE scope=? AND workflow_id=? ORDER BY created_at DESC,rowid DESC LIMIT 100")
@@ -138,8 +141,12 @@ export class PermissionLedger {
     // Worker progress cannot substitute for an owner-reviewed plan change.
     return rows.map(row=>{
       const {declinedPlan:_,...request}=row;
-      return {...request,state:approvalState(row,revision),
+      const item:ApprovalRequest={...request,state:approvalState(row,revision),
         ...(blocksAttempt(row,workflow)?{rejectedAtCurrentRevision:true as const}:{})};
+      const prior=reviewAgents&&precedingFailure(workflow,item);
+      if(prior&&reviewAgents)item.rework={attempt:prior.attempt+1,
+        reason:failureReason(p,o,item,prior,reviewAgents,this.settings,this.workflows)};
+      return item;
     });
   }
   /** The commit permission is admitted before a fresh implementation attempt,

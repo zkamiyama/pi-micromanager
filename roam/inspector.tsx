@@ -19,6 +19,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Row } from "./activity.ts";
+import { integrationWaits } from "./approval-status.ts";
 import { CardLog } from "./card-log.tsx";
 import { draftWarning, useDraftRecord } from "./drafts.ts";
 import { investigationDraft, runDraft } from "./graph-drafts.ts";
@@ -59,6 +60,7 @@ const result = web.pageSlot<Result | undefined>("node-receipt", { initial: undef
 
 export function Inspector(props: Props) {
 	const { step, flow, close } = props;
+	const sources = integrationWaits(flow.steps, flow.approvals, props.activity).get(step.id);
 	const { t } = useUiMessages();
 	const { open, isOpen, close: dismiss } = useSheet();
 	const popup = useRef<HTMLDivElement>(null);
@@ -92,7 +94,7 @@ export function Inspector(props: Props) {
 									</div>
 									<Modal.Title>{stepName(step, t("locale") === "ja")}</Modal.Title>
 									<Modal.Description className={styles.muted}>
-										{step.id} · {t("status", step.status)}
+										{step.id} · {sources ? t("awaitingIntegration") : t("status", step.status)}
 									</Modal.Description>
 								</div>
 								<Modal.Close
@@ -107,7 +109,11 @@ export function Inspector(props: Props) {
 									<CloseIcon />
 								</Modal.Close>
 							</header>
-							<Details key={JSON.stringify([props.instance, flow.project, flow.id, step.id])} {...props} />
+							<Details
+								key={JSON.stringify([props.instance, flow.project, flow.id, step.id])}
+								{...props}
+								sources={sources}
+							/>
 						</CommandScope>
 					</Modal.Popup>
 				</Modal.Viewport>
@@ -116,7 +122,7 @@ export function Inspector(props: Props) {
 	);
 }
 
-function Details({ step, flow, instance, call, activity }: Props) {
+function Details({ step, flow, instance, call, activity, sources }: Props & { sources: string[] | undefined }) {
 	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const { id: workflowId, project, revision, generation } = flow;
@@ -240,6 +246,12 @@ function Details({ step, flow, instance, call, activity }: Props) {
 							</IconButton>
 						)}
 					</div>
+					{sources && (
+						<div>
+							{t("integrationFrom")} · {prerequisiteNames({ ...step, dependsOn: sources }, flow.steps, ja)}
+							<div>{t("reviewIntegration")}</div>
+						</div>
+					)}
 					{step.dependsOn.length > 0 && (
 						<div className={styles.muted}>
 							{t("needs")} · {prerequisiteNames(step, flow.steps, ja)}

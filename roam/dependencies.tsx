@@ -4,6 +4,7 @@ import { ChevronRightIcon, LockIcon, TaskAltIcon } from "@earendil-works/pi-roam
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Row } from "./activity.ts";
 import styles from "./app.module.css";
+import { integrationWaits, type StepApproval } from "./approval-status.ts";
 import { CardLog } from "./card-log.tsx";
 import { useGraphView } from "./graph-view.tsx";
 import { criterion, prerequisiteNames, requirements, stepName } from "./home-copy.ts";
@@ -102,6 +103,7 @@ function Node({
 	logs,
 	loading,
 	status,
+	sources,
 	focus,
 }: {
 	step: Step;
@@ -111,17 +113,17 @@ function Node({
 	logs: Row[];
 	loading: boolean;
 	status: string;
+	sources: string[] | undefined;
 	focus: string | undefined;
 }) {
 	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const button = useCardHeight(focus, loading);
 	const done = ["passed", "integrated", "done"].includes(status);
-	const label =
-		status === "approval"
-			? ja
-				? "承認待ち"
-				: "Approval needed"
+	const label = sources
+		? t("awaitingIntegration")
+		: status === "approval"
+			? t("approvalNeeded")
 			: status === "checking"
 				? ja
 					? "QC 実行中"
@@ -163,6 +165,11 @@ function Node({
 					</span>
 				</span>
 				<strong>{stepName(step, ja)}</strong>
+				{sources && (
+					<span className={styles.brief}>
+						{t("integrationFrom")} · {prerequisiteNames({ ...step, dependsOn: sources }, steps, ja)}
+					</span>
+				)}
 				{!focused && step.brief && (
 					<span className={styles.brief} title={step.brief}>
 						{step.brief}
@@ -367,7 +374,7 @@ export function Dependencies({
 	steps: readonly Step[];
 	activity?: readonly Row[];
 	loading?: boolean;
-	approvals?: readonly { taskId: string }[];
+	approvals?: readonly StepApproval[];
 	selected?: string | undefined;
 	onOpen: (step: Step) => void;
 }) {
@@ -376,7 +383,8 @@ export function Dependencies({
 	const byStep = Map.groupBy(activity, (r) => r.taskId);
 	const board = useRef<HTMLDivElement>(null);
 	const [layout, draw] = useState<Layout>();
-	const pending = new Set(approvals.map((a) => a.taskId));
+	const waits = integrationWaits(steps, approvals, activity);
+	const pending = new Set([...approvals.map((a) => a.taskId), ...waits.keys()]);
 	const states = new Map(
 		steps.map((step) => [step.id, nodeStatus(step, byStep.get(step.id) ?? [], pending.has(step.id), demo)]),
 	);
@@ -439,6 +447,7 @@ export function Dependencies({
 									logs={byStep.get(step.id) ?? []}
 									loading={loading}
 									status={states.get(step.id) ?? step.status}
+									sources={waits.get(step.id)}
 									focus={view.id}
 									open={() => onOpen(step)}
 								/>

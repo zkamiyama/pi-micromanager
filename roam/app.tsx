@@ -31,6 +31,7 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Activity } from "./activity.ts";
 import styles from "./app.module.css";
+import { integrationTarget } from "./approval-status.ts";
 import { useWorkspaceTransfer } from "./chat-goal.tsx";
 import { DagEditor } from "./dag.tsx";
 import { exampleText } from "./demo-text.ts";
@@ -45,6 +46,7 @@ import { activity, attachment, destination, expectsEvidence, scope, selection, v
 import { useUiMessages } from "./messages.ts";
 import { listState, workSummary } from "./owner-state.ts";
 import { mmPlugin } from "./plugin.ts";
+import { ReworkNote } from "./rework-note.tsx";
 import { Roles } from "./roles.tsx";
 import type { Approval, Command, DashboardProps, Flow, Outcome, Snapshot, Step } from "./wire.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
@@ -261,16 +263,6 @@ function Workspace({ snapshot, ...actions }: Actions & { snapshot: Snapshot }) {
 	);
 }
 
-function integrationTarget(approval: Approval): string[] | undefined {
-	if (approval.action !== "git.integrate") return;
-	try {
-		const parts = JSON.parse(approval.target);
-		if (Array.isArray(parts) && parts.length === 4 && parts.every((x) => typeof x === "string" && x)) return parts;
-	} catch {
-		// The raw subject stays readable, and a decision requires Studio.
-	}
-}
-
 function Subject({ approval, step, goal }: { approval: Approval; step?: Step; goal: string }) {
 	const { t } = useUiMessages();
 	const target = integrationTarget(approval);
@@ -283,6 +275,7 @@ function Subject({ approval, step, goal }: { approval: Approval; step?: Step; go
 			<strong>
 				<bdi>{step?.title ?? approval.taskId}</bdi>
 			</strong>
+			<ReworkNote approval={approval} ja={ja} className={styles.description} />
 			{body && (
 				<div className={styles.description}>
 					{requirements(

@@ -85,10 +85,10 @@ async function projectCard(engine, flow, questions, p, spec) {
     const approval = flow.approvals.find((a) => a.token && questions.get(a.token)?.question === p.id);
     if (approval && spec && spec.description === p.requirements &&
         JSON.stringify(spec.acceptanceCriteria ?? []) === JSON.stringify(p.criteria ?? [])) {
-      const { action, target, runId, headSha } = approval;
+      const { action, target, runId, headSha, rework } = approval;
       if (id(runId) && ((action === "git.commit" && headSha === "pre-commit") ||
           (action === "git.integrate" && commit(headSha)))) {
-        card.approval = { action, target, runId, ...(commit(headSha) && { headSha }) };
+        card.approval = { action, target, runId, ...(commit(headSha) && { headSha }), ...(rework && { rework }) };
         allowed = ["approved", "rejected"];
       }
     }

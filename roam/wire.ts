@@ -33,6 +33,7 @@ const Approval = obj({
 	target: str(),
 	headSha: str(),
 	runId: str(),
+	rework: opt(obj({ attempt: int({ min: 2, max: Number.MAX_SAFE_INTEGER }), reason: str({ max: 750 }) })),
 	token: opt(token),
 });
 export type Approval = Static<typeof Approval>;

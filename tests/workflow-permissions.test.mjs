@@ -22,7 +22,7 @@ const config={workspaces:{code:"worker"},publication:{
   remote:"origin",baseBranch:"main",draft:true},
   models:{implementer:profile,qc:profile,architect:profile,planner:profile},
   test:{execution:"trusted-host",file:"node",args:["--test"],timeoutMs:5000},maxAttempts:2};
-function fixture(permissions){
+function fixture(permissions,verdict="pass"){
   const dir=mkdtempSync(join(tmpdir(),"mm-permissions-"));
   const workflows=new WorkflowStore(join(dir,"workflow.sqlite"));
   const ledger=new AutopilotLedger(join(dir,"ledger.sqlite"));
@@ -31,9 +31,9 @@ function fixture(permissions){
   wf=workflows.act("p","o","feature",wf.revision,"finish",{
     type:"implementation_finished",taskId:"code",headSha:HEAD,criteriaRevision:0,
     testsPassed:true});
-  wf=workflows.act("p","o","feature",wf.revision,"qc",{
+  wf=workflows.act("p","o","feature",wf.revision,"auto:complete:qc-code-1",{
     type:"qc_finalized",taskId:"code",runId:"qc-code-1",headSha:HEAD,
-    criteriaRevision:0,attempt:1,verdict:"pass"});
+    criteriaRevision:0,attempt:1,verdict});
   ledger.save("p","o","feature",config);
   let permissionsDB=new PermissionLedger(join(dir,"permissions.sqlite"),workflows,ledger);
   return {dir,workflows,ledger,
@@ -43,6 +43,46 @@ function fixture(permissions){
     close(){permissionsDB.close();ledger.close();workflows.close();
       rmSync(dir,{recursive:true,force:true});}};
 }
+test("A pending rework request uses only its own sealed, applied and publicly readable QC failure",t=>{
+  const x=fixture({actions:{"git.commit":"ask"}},"fail");
+  t.after(()=>x.close());
+  const {ledger,permission}=x;
+  const scope=["p","o","feature"];
+  const runId="qc-code-1";
+  const binding={projectId:"p",orchestraWorkspaceId:"o",workflowId:"feature",taskId:"code",
+    phase:"sealed",seat:"qc",runId,requestId:"auto:qc",sessionId:"session-1",evidenceRef:"ref"};
+  const agents={getRun(...args){assert.deepEqual(args,[...scope,runId]);return binding;}};
+  const action={type:"qc_finalized",taskId:"code",runId,verdict:"fail",attempt:1,headSha:HEAD,criteriaRevision:0};
+  const evidence={kind:"qc",runId,sessionId:"session-1",ref:"ref",text:"private host diagnostics"};
+  const report={kind:"qc",verdict:"fail",runId,summary:"Empty input produced one record."};
+  ledger.preparedTransition=()=>({kind:"qc",action,details:"private host diagnostics"});
+  ledger.evidence=()=>evidence;
+  ledger.report=()=>report;
+  const request=permission.ensureCommit(...scope,"code",2,"worker").approval;
+  const read=()=>x.permission.list(...scope,true,agents).find(a=>a.id===request.id).rework;
+  assert.deepEqual(read(),{attempt:2,reason:report.summary});
+  x.reopen();
+  assert.deepEqual(read(),{attempt:2,reason:report.summary});
+  for(const [item,key,value] of [
+    [binding,"taskId","other"],[binding,"phase","running"],[binding,"seat","planner"],
+    [binding,"abortRequested",true],[evidence,"ref","different"],[evidence,"sessionId","old"],
+    [evidence,"text","other"],[action,"headSha","b".repeat(40)],[action,"attempt",2],
+    [action,"criteriaRevision",1],[report,"runId","other"],[report,"verdict","pass"],
+    [report,"summary","Words ".repeat(150)+"token=hidden"],[report,"summary","[withheld]"],
+  ]){
+    const old=item[key];item[key]=value;
+    assert.deepEqual(read(),{attempt:2,reason:""},key);
+    item[key]=old;
+  }
+  report.summary="Words ".repeat(150);
+  assert.equal(read().reason.length,750);
+  assert.ok(read().reason.endsWith("…"));
+  ledger.report=()=>{throw Error("private host diagnostics");};
+  assert.deepEqual(read(),{attempt:2,reason:""});
+  x.permission.decide("p","o",request.id,"approved","feature");
+  assert.equal(read(),undefined);
+});
+
 test("Default Workflow is YOLO for PR merge; production deployment still asks",()=>{
   validateDefinition(workflow);
   assert.equal(permissionDecision(undefined,"git.commit"),"allow");

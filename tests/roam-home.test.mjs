@@ -200,6 +200,35 @@ test("Clarifications follow a parked question, reject changed inputs and never e
   assert.deepEqual(blocked.cards[0].options, []);
 });
 
+test("Rework in Home and the DAG refers to the same pending attempt and invalidates stale decisions", async () => {
+  const { state, task, read, send, decisions, dashboard } = await scenario();
+  task.status = "ready";
+  task.qcRounds = 1;
+  task.lastQc = { runId: "qc-step-1", attempt: 1, verdict: "fail", criteriaRevision: 0, headSha: "a".repeat(40) };
+  const rework = { attempt: 2, reason: "Empty input produced one record." };
+  const approval = { workflowId: scope.workflowId, taskId: "step", target: "checkout", id: "ask", state: "pending",
+    action: "git.commit", headSha: "pre-commit", runId: "impl-step-2", rework };
+  state.approvals = [approval];
+  const first = await read();
+  assert.deepEqual(first.cards[0].approval.rework, rework);
+  const { instance, flows: [flow] } = await dashboard.snapshot();
+  assert.deepEqual(flow.approvals[0].rework, rework);
+  const command = { ...scope, instance, action: "approve", generation: flow.generation,
+    revision: flow.revision, token: flow.approvals[0].token };
+  assert.ok(command.token);
+  state.posts = questions(state);
+  approval.rework = { attempt: 2, reason: "" };
+  assert.equal((await dashboard.snapshot()).flows[0].approvals[0].token, undefined);
+  assert.deepEqual((await read()).cards[0].options, []);
+  delete state.posts;
+  assert.equal(await dashboard.command(command), "stale");
+  assert.deepEqual(await send(reply(first, "approved")), { status: "stale" });
+  assert.equal(decisions.length, 0);
+  const refreshed = await read();
+  assert.deepEqual(refreshed.cards[0].approval.rework, approval.rework);
+  assert.deepEqual(await send(reply(refreshed, "approved")), { status: "accepted" });
+});
+
 test("Integration requires a readable local target and the original review", async () => {
   const { state, task, read, send, decisions } = await scenario();
   const target = JSON.stringify(["next", "workspace", "a".repeat(40), "mm/1234567890abcdef/wk-review-0/next"]);

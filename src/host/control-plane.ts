@@ -990,7 +990,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             else await reports.settled(w);
             const workflow=store.get(p,o,w),cfg=ledger.get(p,o,w);
             return j({workflow,delivered:reports.acknowledged(w),auto:cfg?supervisor.status(cfg,workflow):undefined,
-              approvals:permissions.list(p,o,w,true)});
+              approvals:permissions.list(p,o,w,true,agents)});
           }
           case "auto.plan.info":
           case "auto.plan.preview":
@@ -1184,7 +1184,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
           }
           case "auto.permissions":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
-            const approvals=permissions.list(p,o,workflowId,true);
+            const approvals=permissions.list(p,o,workflowId,true,agents);
             const declined=declinedStep(ledger.get(p,o,workflowId)??undefined,approvals);
             return j({approvals,...(declined?{declinedStep:declined}:{}),
               publication:publisher.list(p,o,workflowId),

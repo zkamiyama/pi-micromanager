@@ -295,3 +295,33 @@ it("opens verified local results in the original conversation without requiring 
 		await page.close(context);
 	}
 });
+
+it("shows the previous QC finding and next implementation attempt in Home and its confirmation", async () => {
+	const { page, props, card, frame, state, feed, operations } = await setup();
+	const reason = "Empty input should yield an empty array.";
+	const approval = { ...card.approval, runId: "impl-test-3", rework: { attempt: 3, reason } };
+	try {
+		frame.cards = [{ ...card, approval }];
+		feed.set(state("rework"));
+		page.render(<ChatEntry {...props} />);
+		const { screen, user } = page;
+		const button = await screen.findByRole("button", { name: "Allow this change" });
+		assert.ok(screen.queryByText(/Rework · Implementation attempt 3/));
+		assert.ok(screen.queryByText(reason));
+		await user.click(button);
+		const dialog = within(await screen.findByRole("dialog"));
+		assert.ok(dialog.getByText(/Rework · Implementation attempt 3/));
+		assert.ok(dialog.getByText(reason));
+		assert.ok(dialog.getByText(/impl-test-3/));
+		frame.cards = [{ ...card, approval: { ...approval, rework: { attempt: 3, reason: "[withheld]" } } }];
+		feed.set(state("withheld"));
+		await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
+		await screen.findByText(/QC details are unavailable/);
+		assert.equal(screen.queryByText(reason), null);
+		assert.equal(screen.queryByText(/withheld/), null);
+		assert.deepEqual([...new Set(operations)], ["home.cards"]);
+		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(context);
+	}
+});
