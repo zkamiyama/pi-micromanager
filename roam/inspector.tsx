@@ -327,6 +327,9 @@ function Controls({
 	const [choice, pick] = useState<string>();
 	const current = message?.target || choice;
 	const run = current ? active.find((r) => r.target === current) : active.length === 1 ? active[0] : undefined;
+	const changed = info && current && !run && step.status !== "queued" && step.status !== "waiting";
+	const writable = editor?.actions.includes("steer") || editor?.actions.includes("followUp");
+	const canInvestigate = editor?.actions.includes("investigate");
 	const a = info?.amendment;
 	const mode = message?.mode ?? "steer";
 	const can = (action: Intent) => allowed.includes(action);
@@ -491,7 +494,7 @@ function Controls({
 					)}
 				</output>
 			)}
-			{info && current && !run && step.status !== "queued" && step.status !== "waiting" && (
+			{changed && (
 				<div role="alert">
 					{ja
 						? "実行が切り替わりました。この下書きは元の実行にのみ送信できます。"
@@ -536,7 +539,7 @@ function Controls({
 							sent={receipt?.sent}
 						/>
 					)}
-					{(editor.actions.includes("steer") || editor.actions.includes("followUp")) && (
+					{writable && (
 						<div className={styles.composer}>
 							<TextArea
 								data-mm-node="message"
@@ -607,7 +610,21 @@ function Controls({
 						: "Answer in the original conversation or Studio Home."}
 				</div>
 			)}
-			{editor?.actions.includes("investigate") && (
+			{/* A step may stop accepting input while the owner looks at another node.
+			    Keep the draft readable without reviving a target or a retry. */}
+			{info && !changed && (!run || !writable) && words.value && (
+				<details open>
+					<summary>{ja ? "指示の下書き（読み取り専用）" : "Instruction draft (read only)"}</summary>
+					<div className={styles.copy}>{words.value.text}</div>
+				</details>
+			)}
+			{info && !canInvestigate && brief.value && (
+				<details open>
+					<summary>{ja ? "追加調査の下書き（読み取り専用）" : "Investigation draft (read only)"}</summary>
+					<div className={styles.copy}>{brief.value}</div>
+				</details>
+			)}
+			{canInvestigate && (
 				<div className={styles.section}>
 					<Button
 						hierarchy="tertiary"

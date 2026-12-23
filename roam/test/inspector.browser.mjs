@@ -470,6 +470,33 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		await click('[data-mm-step="step-1"] button');
 		await has(`${dialog} [data-mm-node=message]`);
 		await b.type("[data-mm-node=message]", instruction);
+		// Plain arrow keys belong to the instruction field. Visiting another step
+		// must neither transfer the draft nor send it to the live worker.
+		for (const [key, offset] of [
+			["ArrowLeft", 1],
+			["ArrowRight", 0],
+		]) {
+			for (const type of ["keyDown", "keyUp"]) {
+				await b.call("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: offset ? 37 : 39 });
+			}
+			assert.ok(await b.evaluate('document.activeElement.matches("[data-mm-node=message]")'));
+			assert.equal(await b.evaluate("document.activeElement.selectionStart"), instruction.length - offset);
+			assert.equal(await b.evaluate('document.querySelector("[data-mm-graph]").dataset.mmGraph'), "fit");
+		}
+		await click("[data-mm-node=close]");
+		await closed();
+		await click('[data-mm-step="step-2"] button');
+		await has(`${dialog} [data-mm-node=details]`);
+		assert.equal(
+			await b.evaluate(`document.querySelector('${dialog}').textContent.includes(${JSON.stringify(instruction)})`),
+			false,
+		);
+		await click("[data-mm-node=close]");
+		await closed();
+		await click('[data-mm-step="step-1"] button');
+		await has(`${dialog} [data-mm-node=message]`);
+		assert.equal(await b.evaluate('document.querySelector("[data-mm-node=message]").value'), instruction);
+		assert.equal(transcript, "");
 		await has("[data-mm-node=details] [data-mm-stream]");
 		await capture("roam-dark-inspector");
 		await fullScreen();

@@ -21,6 +21,15 @@ type Position =
 	| { mode: "fit" };
 type Gesture = "idle" | "cancelled" | { x: number; y: number; pointer: number };
 
+function inEditor(target: EventTarget | null) {
+	return (
+		target instanceof Element &&
+		!!target.closest(
+			'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="searchbox"], [role="combobox"]',
+		)
+	);
+}
+
 // Steps are in display order, prerequisites first. A snapshot can skip several
 // completed steps. Prefer the shortest path, then the first card in graph order.
 function followStep(id: string, steps: GraphStep[]) {
@@ -112,7 +121,7 @@ export function useGraphView(
 			mode: "focus",
 			id: nextId,
 			slotHeight: slot.height,
-			follow: graph.current?.contains(document.activeElement) ? "card" : "view",
+			follow: graph.current?.contains(document.activeElement) && !inEditor(document.activeElement) ? "card" : "view",
 		});
 	}, [id, nextId, layout]);
 	useLayoutEffect(() => {
@@ -161,7 +170,8 @@ export function useGraphView(
 			key.keyCode === 229
 		)
 			return;
-		if ((event.target as HTMLElement).closest("input,textarea,select,[contenteditable=true]")) return;
+		// A forwarded shortcut can target the graph while the caret is still in an editor.
+		if (inEditor(event.target) || inEditor(document.activeElement)) return;
 		if (event.key === "Escape" && id) fit();
 		else if (active.length && (event.key === "ArrowLeft" || event.key === "ArrowRight"))
 			move(event.key === "ArrowRight" ? 1 : -1);

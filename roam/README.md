@@ -68,7 +68,7 @@ On a narrow screen, **Overview**, **New goal** and **Memory & search** appear as
 
 ## Follow running steps
 
-On the graph, swipe left or press **→** to focus the next running step. Swipe right or press **←** to go back. You can also use the chevrons beside **Fit graph**. For keyboard navigation, Tab into the graph or point at it with no text field selected.
+On the graph, swipe left or press **→** to focus the next running step. Swipe right or press **←** to go back. You can also use the chevrons beside **Fit graph**. For keyboard navigation, Tab into the graph or point at it with no text field selected. While you edit text, the arrow keys move the caret, even when the pointer is over the graph.
 
 The graph centers the card and enlarges it while keeping its proportions and the original text size. Live activity appears above the step description. Scroll inside the card to read longer output.
 
@@ -118,6 +118,8 @@ Stop Studio with Ctrl+C and start it with `npm run studio -- /absolute/path/to/w
 Reopen the same conversation and project in the same browser. The inline DAG composer and **New goal** sheet share that conversation’s text. A goal opened directly in Micromanager has its own draft. To move a chat draft into the workspace, use **Open Micromanager** from the sheet.
 
 Roam also keeps unsent Home replies and questions, edits to a proposed plan or future graph, instructions, investigation requests and note edits. Reopen the matching item to continue. Review the current recipients, evidence and run before you send. You may need to reattach evidence. Approvals and confirmation dialogs never reopen from a draft.
+
+You can visit another step and come back. Each step keeps its own instruction, delivery timing and investigation brief. Switching steps sends nothing. If the step stops accepting input, you can still read and copy your saved draft once Roam verifies the step. A replacement worker never receives the previous worker’s draft automatically.
 
 - **When you send**, Roam removes those words from device storage before contacting Studio. If the result is unclear, check the original request. Reloading cannot retry it. If no plan was made, **Revise goal** can reuse the submitted wording and keep manual review or an opt-out from Home updates while the original page remains open. When the host rejects a new instruction or investigation because the step changed before dispatch, Roam restores the draft. An instruction stays bound to its original run.
 - **Where drafts live**. Roam uses the signed-in person’s browser storage on this device. Use a private browser profile and keep secrets out of drafts. Replacing the Studio process changes the draft scope. Another device cannot retrieve the text.
