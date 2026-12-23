@@ -89,3 +89,4 @@ await import("./roam-transitions.mjs");
 await import("./core-diagnosis.mjs");
 await import("./roam-continuity.mjs");
 await import("./roam-results.mjs");
+await import("./roam-approvals.mjs");

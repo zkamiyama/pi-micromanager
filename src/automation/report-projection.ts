@@ -19,7 +19,7 @@ interface Details {
   blockedCount?:number;
   approval?: Pick<
     ApprovalRequest,
-    "id" | "action" | "runId" | "target" | "headSha"
+    "id" | "action" | "runId" | "target" | "headSha" | "rework"
   >;
   requirements?: string;
   approach?: string;
@@ -170,6 +170,7 @@ export function questions(state: ReportSnapshot): Question[] {
           runId: a.runId,
           target: a.target,
           headSha: a.headSha,
+          ...(commit && a.rework && { rework: { attempt: a.rework.attempt, reason: a.rework.reason } }),
         },
         // Match the task admission limits. Never shorten the end of the
         // requirements (typically constraints and exclusions) before consent.

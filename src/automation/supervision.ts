@@ -294,7 +294,7 @@ export class Supervision {
     const { store, ledger, permissions, agents, durable, supervisor } = this.d;
     const workflow = store.get(p, o, w),
       record = ledger.get(p, o, w);
-    const approvals = permissions.list(p, o, w, true);
+    const approvals = permissions.list(p, o, w, true, agents);
     if (!record) return { workflow, approvals };
     const auto = supervisor.status(record, workflow);
     const diagnoses = [];

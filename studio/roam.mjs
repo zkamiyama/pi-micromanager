@@ -5,6 +5,7 @@ import { verifiedCompletion } from "./roam-home.mjs";
 import { activityReader, matchesAttempt } from "./roam-activity.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { schedulingState } from "../dist/automation/report-projection.js";
+import { precedingFailure } from "../dist/automation/approval-rework.js";
 import { publicText } from "../dist/automation/public-evidence.js";
 import { contestFor } from "../dist/core/future-plan.js";
 import { managedBranch } from "../dist/core/identifiers.js";
@@ -118,6 +119,11 @@ function projectFlow(instance, project, data, workspace, questions) {
     const { id, taskId, action, headSha, runId } = a;
     const target = destination(a);
     const item = { id, taskId, action, headSha, runId, target };
+    const prior = precedingFailure(workflow, a);
+    if (prior && a.rework?.attempt === prior.attempt + 1) {
+      const reason = publicText(a.rework.reason, 750);
+      item.rework = { attempt: a.rework.attempt, reason: reason.includes(withheld) ? "" : reason };
+    }
     const subject = subjects.get(taskId);
     const post = subject && posts.find((p) => p.kind === "permission" &&
       p.title === subject.title && p.approach === subject.approach &&
@@ -126,6 +132,7 @@ function projectFlow(instance, project, data, workspace, questions) {
       p.revision === revision && p.generation === generation && p.taskId === taskId &&
       p.approval?.id === id && p.approval.action === action && p.approval.target === target &&
       p.approval.runId === runId && p.approval.headSha === headSha &&
+      p.approval.rework?.attempt === item.rework?.attempt && p.approval.rework?.reason === item.rework?.reason &&
       ["approved", "rejected"].every((choice) => p.options.some((o) => o.id === choice)));
     // Keep publication and partial reviews in Studio. The opaque reference
     // identifies the original Home question, even across a pause and resume.

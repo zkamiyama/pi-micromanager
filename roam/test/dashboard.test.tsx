@@ -357,3 +357,29 @@ it("keeps the actual scope in approval review without repeating the goal and ste
 		assert.equal(dialog.textContent?.split(phrase).length, 2, phrase);
 	assert.deepEqual(sent, []);
 });
+
+it("shows why a new local commit needs approval and withdraws the old review on replacement", async () => {
+	const reason = "The sum loses one yen for a large order.";
+	const approval = {
+		...flow.approvals[0],
+		runId: "impl-test-2",
+		rework: { attempt: 2, reason },
+	};
+	const render = (item: typeof approval) =>
+		show({ snapshot: { ...snapshot, flows: [{ ...flow, approvals: [item] }] } });
+	render(approval);
+	await page.user.click(await page.screen.findByText("Awaiting approval · 1"));
+	assert.ok(page.screen.queryByText(/Rework · Implementation attempt 2/));
+	assert.ok(page.screen.queryByText(reason));
+	await page.user.click(page.screen.getByRole("button", { name: "Approve" }));
+	const dialog = within(await page.screen.findByRole("dialog"));
+	assert.ok(dialog.getByText(/Rework · Implementation attempt 2/));
+	assert.ok(dialog.getByText(reason));
+	assert.ok(dialog.getByText("worktree-1"));
+	assert.ok(dialog.getByText("Run node --test"));
+	render({ ...approval, token: "replacement", rework: { attempt: 2, reason: "" } });
+	await waitFor(() => assert.ok(!page.screen.queryByRole("dialog")));
+	assert.equal(page.screen.queryByText(reason), null);
+	assert.ok(page.screen.queryByText(/QC details are unavailable/));
+	assert.deepEqual(sent, []);
+});

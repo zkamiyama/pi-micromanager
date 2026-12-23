@@ -96,6 +96,44 @@ async function reloadInspector(person = "anna") {
 	page = await openInspectorPage(storage, person);
 }
 afterEach(async () => await page.close(context));
+it("keeps the pending source visible in details until the integration request clears", async () => {
+	const source = { ...flow.steps[0], status: "passed" };
+	const step = {
+		...source,
+		id: "total",
+		title: "Compute total",
+		status: "ready",
+		attempts: 0,
+		dependsOn: [source.id],
+	};
+	const approval = {
+		id: "join",
+		action: "git.integrate",
+		taskId: source.id,
+		target: JSON.stringify([step.id, "workspace", "baseline", "branch"]),
+		headSha: "commit",
+		runId: "qc-1",
+	};
+	const render = (approvals: Flow["approvals"]) =>
+		page.render(
+			<Inspector
+				flow={{ ...flow, steps: [source, step], approvals }}
+				instance="owner"
+				step={step}
+				call={undefined}
+				close={() => {}}
+			/>,
+		);
+	render([approval]);
+	const details = within(await page.screen.findByRole("dialog", { name: "Compute total" }));
+	assert.ok(details.getByText("total · Awaiting integration approval"));
+	assert.ok(details.getByText(/open Awaiting approval on the Task Graph/));
+	assert.ok(details.getByText(/Integration source · 01 Read invoice/));
+	render([]);
+	await details.findByText("total · Ready");
+	assert.equal(details.queryByText(/Integration source · 01 Read invoice/), null);
+});
+
 it("dismisses nested confirmation first and returns to the node on Escape, Back or close", async () => {
 	function Node() {
 		const [open, setOpen] = useState(false);

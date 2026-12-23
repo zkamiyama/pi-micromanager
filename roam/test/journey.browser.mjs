@@ -221,12 +221,20 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 	const confirm = "[data-things-confirm-go]",
 		node = "[data-mm-step=step-1]",
 		details = "[data-mm-node=inspector]";
-	const approve = async () => {
+	const approve = async (rework = false) => {
 		await has("[data-mm-action=approve]:enabled");
 		if (!(await b.evaluate("document.querySelector('[data-mm-action=requests]').parentElement.open")))
 			await click("[data-mm-action=requests]");
+		if (rework) {
+			await has("[data-mm-rework='2']");
+			assert.ok((await b.text("[data-mm-rework='2']")).includes(failure));
+		} else assert.ok(!(await b.evaluate("!!document.querySelector('[data-mm-rework]')")));
 		await click("[data-mm-action=approve]");
 		await has(confirm);
+		const dialog = await b.evaluate(
+			"document.querySelector('[data-things-confirm-go]').closest('[role=dialog],[role=alertdialog]').innerText",
+		);
+		assert.equal(dialog.includes(failure), rework);
 		await observe("approval");
 		await click(confirm);
 	};
@@ -305,8 +313,7 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await observe("rework");
 		await click("[data-mm-action=resume]:enabled");
 		await click(confirm);
-		await has("[data-mm-action=approve]:enabled,[data-mm-step=step-1][data-status=running]");
-		if (await b.evaluate("!!document.querySelector('[data-mm-action=approve]:enabled')")) await approve();
+		await approve(true);
 		await has(`${node}[data-status=passed],${node}[data-status=integrated]`, 35000);
 		await click(`${node} button`);
 		await has("[data-mm-node=results]");

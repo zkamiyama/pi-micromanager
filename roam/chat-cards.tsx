@@ -25,6 +25,7 @@ import { activity, destination, openCard, openWorkspace, scope, selection, view 
 import { useUiMessages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
 import type { ReturnLink } from "./return-link.ts";
+import { ReworkNote } from "./rework-note.tsx";
 import type { DashboardProps, Flow } from "./wire.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
 
@@ -488,6 +489,7 @@ function Facts({ card: c, ja, title }: { card: HomeCard; ja: boolean; title: str
 					</div>
 				</div>
 			)}
+			{c.approval && <ReworkNote approval={c.approval} ja={ja} className={styles.target} />}
 			{c.approval && (
 				<div className={styles.target}>
 					<code>

@@ -3,6 +3,7 @@ import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { waitFor } from "@testing-library/dom";
+import { integrationWaits } from "../approval-status.ts";
 import { Dependencies } from "../dependencies.tsx";
 import { prerequisiteNames, stepName } from "../home-copy.ts";
 import web from "../web.tsx";
@@ -47,6 +48,72 @@ it("keeps idle cards operable and distinguishes attention and active QC from idl
 		await page.user.click(button);
 	}
 	assert.deepEqual(opened, ["finished", "later"]);
+});
+
+it("identifies the unstarted integration destination and only the prerequisites awaiting approval", async (t) => {
+	const page = await pageStandIns(
+		{
+			builtIns: ["things", "transcript", "mentions", "preferences"],
+			facets: [{ name: "micromanager.studio", facet: web }],
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	const source = (id: string) => ({
+		...step(id),
+		status: "passed",
+		qc: { verdict: "pass", runId: `qc-${id}`, headSha: `commit-${id}` },
+	});
+	const integration = (id: string) => ({
+		taskId: id,
+		action: "git.integrate",
+		runId: `qc-${id}`,
+		headSha: `commit-${id}`,
+		target: JSON.stringify(["total", "workspace", "baseline", "branch"]),
+	});
+	const join = step("total", "orders", "prices");
+	const steps = [{ ...source("orders"), status: "integrated" }, source("prices"), join, step("summary", "prices")];
+	const orders = integration("orders");
+	const prices = integration("prices");
+	const render = (...approvals: (typeof prices)[]) =>
+		page.render(<Dependencies steps={steps} approvals={approvals} onOpen={() => {}} />);
+	const card = (id: string) => document.querySelector<HTMLElement>(`[data-mm-step="${id}"]`);
+	render(prices);
+	await page.screen.findByText("total");
+	assert.equal(card("total")?.dataset.status, "ready");
+	assert.equal(card("total")?.dataset.state, "approval");
+	assert.match(card("total")?.querySelector("button")?.textContent ?? "", /Awaiting integration approval.*02 prices/);
+	assert.equal(card("summary")?.dataset.state, "ready");
+	assert.equal(card("prices")?.dataset.state, "approval");
+
+	render(orders, prices);
+	await waitFor(() =>
+		assert.match(card("total")?.querySelector("button")?.textContent ?? "", /01 orders · 02 prices/),
+	);
+	render({ ...prices, target: "[withheld]" }, { ...orders, runId: "older" }, { ...prices, action: "git.commit" });
+	await waitFor(() => assert.equal(card("total")?.dataset.state, "ready"));
+	assert.doesNotMatch(card("total")?.textContent ?? "", /Awaiting integration approval/);
+});
+
+it("never overrides the destination's own decision, intervention or newer activity with a pending integration", () => {
+	const source = { ...step("source"), status: "passed" };
+	const target = step("target", "source");
+	const review = {
+		taskId: source.id,
+		action: "git.integrate",
+		target: JSON.stringify([target.id, "workspace", "baseline", "branch"]),
+	};
+	const steps = [source, target];
+	const waits = (update: Partial<typeof target> & { active?: number }) =>
+		integrationWaits([source, { ...target, ...update }], [review]);
+	assert.deepEqual(waits({ status: "blocked" }).get(target.id), [source.id]);
+	for (const status of ["waiting", "queued", "stopping", "held", "needs_human", "running", "passed"])
+		assert.equal(waits({ status }).size, 0);
+	assert.equal(waits({ active: 1 }).size, 0);
+	assert.equal(waits({ attempts: 1 }).size, 0);
+	assert.equal(waits({ dependsOn: ["other"] }).size, 0);
+	assert.equal(integrationWaits(steps, [review], [{ taskId: target.id, live: true }]).size, 0);
+	assert.equal(integrationWaits(steps, [review, { taskId: target.id, action: "git.commit" }]).size, 0);
 });
 
 it("routes edges around wrapped parallel cards on both sides of a level", async (t) => {

@@ -1,6 +1,7 @@
 // The post ID is the exact Home decision. The key groups successive versions
 // of one question for display and drafts, never for accepting a reply.
 import type { DagScope } from "./dag-api.ts";
+import type { Approval } from "./wire.ts";
 
 export type HomeScope = Pick<DagScope, "project" | "workflowId">;
 export interface HomeCard {
@@ -16,7 +17,7 @@ export interface HomeCard {
 	options: { id: string; label: string }[];
 	requirements?: string;
 	criteria?: string[];
-	approval?: { action: string; target: string; runId: string; headSha?: string };
+	approval?: Pick<Approval, "action" | "target" | "runId" | "rework"> & { headSha?: string };
 	report?: string;
 	summary?: string;
 	blockedCount?: number;
