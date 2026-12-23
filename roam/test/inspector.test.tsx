@@ -561,7 +561,9 @@ it("keeps typing through a failed refresh while suspending dispatch until the ru
 	show(3);
 	await page.screen.findByText("Checking step…");
 	outage.reject(Error("offline"));
-	await page.screen.findByText(/Cannot verify the current step/);
+	await page.screen.findByText(/Checking the step again/);
+	assert.ok(!page.screen.queryByRole("alert"));
+	await page.screen.findByText(/Cannot verify the current step.*retry automatically/, {}, { timeout: 5500 });
 	assert.ok(document.activeElement === input);
 	assert.ok(question.isConnected);
 	assert.equal(question.value, "Check tax");
@@ -763,9 +765,17 @@ it("replaces investigation receipts with the current decision and explains pause
 		requests.map((r) => r.action),
 		["investigate"],
 	);
+	const behind = Promise.withResolvers<NodeInfo>();
+	refresh = behind.promise;
 	await page.user.click(decision.getByRole("button", { name: "Approve rework" }));
 	const hint = () => document.querySelector('[data-mm-node="resume-hint"]');
 	await waitFor(() => assert.match(hint()?.textContent ?? "", /Close details.*Resume.*Task Graph/));
+	behind.reject(Error("Task or schedule changed"));
+	await page.screen.findByText(/Checking the step again/);
+	assert.ok(!page.screen.queryByRole("alert"));
+	assert.ok(!page.screen.queryByText(/Reconnecting/));
+	assert.ok(hint());
+	refresh = undefined;
 	assert.ok(!page.screen.queryByText(/Decision needed/));
 	assert.ok(!document.querySelector('[data-mm-node="rework"]'));
 	await click("Dismiss");
@@ -783,6 +793,34 @@ it("replaces investigation receipts with the current decision and explains pause
 	assert.deepEqual(
 		requests.map((r) => r.action),
 		["investigate", "rework"],
+	);
+});
+
+it("withdraws a rework confirmation when scheduling pauses and requires a new decision", async () => {
+	info = {
+		...info,
+		runs: [],
+		actions: ["rework"],
+		amendment: { id: "a", status: "activated", instruction: "Check tax", rationale: "", summary: "Missing input" },
+	};
+	const step = { ...flow.steps[0], status: "held" };
+	const display = (f: Flow) =>
+		page.render(<Inspector flow={f} instance="owner" step={step} call={call} close={() => {}} />);
+	display(flow);
+	await click("Approve rework");
+	await page.screen.findByRole("dialog", { name: "Approve rework" });
+	display({ ...flow, generation: 5, scheduling: "paused", canPause: false, canResume: true });
+	await page.screen.findByText(/Nothing was sent.*choose the action again/);
+	assert.ok(!page.screen.queryByRole("dialog", { name: "Approve rework" }));
+	assert.equal(requests.length, 0);
+	await click("Approve rework");
+	const decision = within(await page.screen.findByRole("dialog", { name: "Approve rework" }));
+	decision.getByText(/Close details.*Resume/);
+	await page.user.click(decision.getByRole("button", { name: "Approve rework" }));
+	await page.screen.findByText(/Accepted/);
+	assert.deepEqual(
+		requests.map((r) => [r.action, r.generation]),
+		[["rework", 5]],
 	);
 });
 

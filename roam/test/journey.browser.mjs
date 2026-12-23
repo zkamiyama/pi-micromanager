@@ -263,6 +263,10 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		first.resolve();
 		await has("[data-mm-node=rework]:enabled", 50000);
 		await b.size(PHONE);
+		// The decision may appear before scheduling has stopped. Review the
+		// paused generation, never silently re-submit an obsolete decision.
+		await has("[data-mm-action=resume]:enabled");
+		await has("[data-mm-node=rework]:enabled");
 		await b.settled("[data-mm-node=rework]");
 		await has("[data-mm-node=results]");
 		await has("[data-mm-node=investigation-status][data-state=decision]");
@@ -278,6 +282,7 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await click(confirm);
 		await has("[data-mm-node=resume-hint][data-can-resume=true]");
 		assert.match(await b.text("[data-mm-node=resume-hint]"), /再開/);
+		assert.doesNotMatch(await b.text(details), /再接続を待って|The full requirements/);
 		await click("[data-mm-node=close]");
 		await b.wait(`!document.querySelector('${details}')`);
 		await has(`${node}[data-status=ready]`);
@@ -293,6 +298,9 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		assert.match(fixedCommit, /^[a-f0-9]{40}$/);
 		assert.notEqual(fixedCommit, failedCommit);
 		const findings = await b.text("[data-mm-node=results]");
+		const scope = await b.text("[data-mm-node=details] details");
+		assert.equal(scope.split(goal).length - 1, 1, scope);
+		assert.match(scope, /外部通信は不要/);
 		assert.ok(findings.includes(success) && findings.includes(source) && !findings.includes(failure), findings);
 		assert.ok(findings.includes(regressionPath("node", workflowId, "step-1", 2)));
 		assert.ok(!findings.includes(regressionPath("node", workflowId, "step-1", 1)));

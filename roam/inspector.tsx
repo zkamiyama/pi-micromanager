@@ -52,6 +52,7 @@ type Result = {
 	status: NodeReceipt["status"] | "sending";
 	requestId: string;
 	acceptedAt?: { revision: number; generation: number; attempts: number; amendmentId?: string };
+	reviewClosed?: true;
 	dismissed?: boolean;
 };
 const result = web.pageSlot<Result | undefined>("node-receipt", { initial: undefined });
@@ -131,6 +132,7 @@ function Details({ step, flow, instance, call, activity }: Props) {
 		scope: NodeScope;
 		activityKey: typeof activityKey;
 		info?: NodeInfo;
+		repeatedFailure?: boolean;
 		previous?: NodeInfo | undefined;
 	}>();
 	const [tick, reload] = useState(0);
@@ -162,6 +164,7 @@ function Details({ step, flow, instance, call, activity }: Props) {
 					update((last) => ({
 						scope,
 						activityKey,
+						repeatedFailure: last?.scope === scope && last?.activityKey === activityKey && !last.info,
 						previous: last?.scope.generation === scope.generation ? (last.info ?? last.previous) : undefined,
 					}));
 			}
@@ -173,16 +176,31 @@ function Details({ step, flow, instance, call, activity }: Props) {
 			clearTimeout(timer);
 		};
 	}, [scope, activityKey, call, tick]);
+	// The first read after a decision can race the new graph revision. A
+	// rejected read revokes controls but cannot diagnose a lost connection.
 	const failed = call && scope && current && !info;
+	const raw = info ? info.description : step.description;
+	// The header clips long goals. Keep the complete goal in the body unless
+	// the generated requirement repeats it verbatim.
+	const prefix = `${flow.title}\n${step.title}\n`;
+	const body = raw?.startsWith(`${prefix}${flow.title}\nConstraints: `) ? raw.slice(prefix.length) : raw;
+	const description = info
+		? body
+		: body
+				?.split("\n")
+				.map((line) => criterion(line, ja))
+				.join("\n");
 	return (
 		<div className={styles.body} data-mm-node="details">
 			<div className={styles.controls}>
-				{failed ? (
+				{failed && snapshot?.repeatedFailure ? (
 					<div role="alert">
 						{ja
-							? "最新の状態を確認できません。再接続を待っています。"
-							: "Cannot verify the current step. Reconnecting…"}
+							? "工程の最新情報を取得できません。自動で再試行します。"
+							: "Cannot verify the current step. We’ll retry automatically."}
 					</div>
+				) : failed ? (
+					<output>{ja ? "工程の最新情報を再確認中…" : "Checking the step again…"}</output>
 				) : call && scope && !info ? (
 					<output>{ja ? "工程を確認中…" : "Checking step…"}</output>
 				) : null}
@@ -244,10 +262,10 @@ function Details({ step, flow, instance, call, activity }: Props) {
 							<code>{qc.headSha}</code>
 						</section>
 					)}
-					{(info?.description || step.description || !!info?.criteria.length) && (
+					{(description || !!info?.criteria.length) && (
 						<details open>
 							<summary>{ja ? "要件と合格条件" : "Requirements and checks"}</summary>
-							<div className={styles.copy}>{requirements(info ? info.description : step.description, ja)}</div>
+							<div className={styles.copy}>{requirements(description, ja)}</div>
 							{!!info?.criteria.length && (
 								<ul>
 									{info.criteria.map((c, i) => (
@@ -558,9 +576,12 @@ function Controls({
 	useEffect(() => {
 		if (stale && !lock.current) {
 			ask(undefined);
-			report({ action: review.action, requestId: review.requestId, status: "stale" });
+			report({ action: review.action, requestId: review.requestId, status: "stale", reviewClosed: true });
 		}
 	}, [review, stale, report]);
+	const reviewClosed = ja
+		? "確認中に状態が変わったため、送信していません。この工程の最新情報を確認してから、必要な操作を選び直してください。"
+		: "The state changed during review. Nothing was sent. Check the current step and choose the action again if needed.";
 	const update = (text: string, timing: Draft["mode"] = mode) => {
 		if (!run?.target) return;
 		const next = { target: run.target, text, mode: timing };
@@ -581,7 +602,9 @@ function Controls({
 								? "受付済み"
 								: "Accepted"
 							: receipt.status === "stale"
-								? t("stale")
+								? receipt.reviewClosed
+									? reviewClosed
+									: t("stale")
 								: uncertain
 									? t("unknown")
 									: receipt.status === "withheld"
