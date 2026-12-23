@@ -93,6 +93,8 @@ await run(async ({ p, errors, newPage }) => {
     .locator("#scheduleStatus")
     .filter({ hasText: "Scheduling paused · 1 running" })
     .waitFor();
+  // An overview poll can still be in route.fetch when the fixture closes Chromium.
+  await p.unrouteAll({ behavior: "wait" });
   assert.deepEqual(errors, []);
 });
 

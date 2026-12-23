@@ -586,7 +586,7 @@ test("An owner approves in the original Coding chat and steers the worker on des
 	}
 });
 
-test("Coding dispatches only an explicit owner order and returns the graph to that conversation", async (t) => {
+test("Coding dispatches once for a scripted run-now graph decision with evidence from the current owner turn", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "mm-chat-orders-")),
 		plugin = join(root, "roam"),
 		project = join(root, "invoices");
@@ -620,11 +620,19 @@ test("Coding dispatches only an explicit owner order and returns the graph to th
 	]);
 	page = await openPage({ plugins: [plugin, TEST_MODEL_PROVIDER], as: owner, viewport: DESKTOP }, context);
 	process.env.HOME = page.server.home;
-	let plans = 0;
+	const plans = [];
 	ModelRuntime.create = async () => ({
 		getModel: (provider, id) => ({ provider, id, input: ["text"] }),
-		async completeSimple() {
-			plans++;
+		async completeSimple(_model, turn) {
+			const goal = JSON.parse(turn.messages[0].content).request;
+			plans.push(goal);
+			const work = goal.includes("受注")
+				? [
+						step("受注の読込", "受注ファイルを読み込む", []),
+						step("単価の読込", "単価ファイルを読み込む", []),
+						step("請求額の集計", "数量と単価の積を合計する", [1, 2]),
+					]
+				: steps;
 			return {
 				role: "assistant",
 				provider: "faux",
@@ -633,7 +641,7 @@ test("Coding dispatches only an explicit owner order and returns the graph to th
 				content: [
 					{
 						type: "text",
-						text: JSON.stringify({ message: "Ready", tasks: [{ project: "invoices", goal: request, steps }] }),
+						text: JSON.stringify({ message: "Ready", tasks: [{ project: "invoices", goal, steps: work }] }),
 					},
 				],
 			};
@@ -650,16 +658,19 @@ test("Coding dispatches only an explicit owner order and returns the graph to th
 		{ roam: true },
 	);
 	const b = page.browser;
-	const dispatch = callAnswer("micromanager_dispatch", { goal: request });
+	// Coding decides meaning. The host checks the decision, quote and current turn.
+	const dispatch = (intent, evidence, target = "task_graph") =>
+		callAnswer("micromanager_dispatch", { target, intent, evidence, context: "" });
+	const english = `Create a task graph and run this with multiple agents. ${request}`;
 	await page.open(
 		await codingSession(page, [
-			dispatch,
+			dispatch("no_order", "How do I run a task graph?"),
 			"No action taken.",
-			dispatch,
+			dispatch("no_order", "中止してください"),
 			"No new job.",
-			dispatch,
+			dispatch("deferred", "タスクグラフを実行して"),
 			"Waiting for approval.",
-			dispatch,
+			dispatch("run_now", "Create a task graph and run this with multiple agents"),
 			"Check Home.",
 		]),
 	);
@@ -671,16 +682,42 @@ test("Coding dispatches only an explicit owner order and returns the graph to th
 	};
 	await send("How do I run a task graph?");
 	await b.wait('document.body.innerText.includes("No action taken.")');
-	assert.equal(plans, 0);
-	// Even if Coding calls the tool, a cancellation cannot authorize a start.
+	assert.equal(plans.length, 0);
 	await send("DAGの実行を中止してください");
 	await b.wait('document.body.innerText.includes("No new job.")');
-	assert.equal(plans, 0);
+	assert.equal(plans.length, 0);
 	await send("確認を取ってからタスクグラフを実行して");
 	await b.wait('document.body.innerText.includes("Waiting for approval.")');
-	assert.equal(plans, 0);
-	await send(`Create a task graph and run this with multiple agents. ${request}`);
+	assert.equal(plans.length, 0);
+	await send(english);
 	await b.wait('document.querySelector("[data-mm-home=transcript] [data-mm-home=dag]")');
-	assert.equal(plans, 1);
+	assert.equal(plans.length, 1);
+	assert.equal(await b.evaluate('document.querySelectorAll("[data-mm-home=transcript]").length'), 1);
+
+	const imperative = "タスクグラフを実行してください";
+	const run = dispatch("run_now", imperative);
+	const deferred = dispatch("deferred", imperative);
+	const withheld = [
+		["タスクグラフを実行してよいか教えてください。", dispatch("no_order", "教えてください")],
+		["タスクグラフを実行してください、ただし承認を得てからです。", deferred],
+		["両方が完了したらタスクグラフを実行してください。", deferred],
+		["今の進捗を教えてください。", run], // The quote belongs to the previous turn.
+		["単体テストを実行してください。", dispatch("run_now", "単体テストを実行してください", "other")],
+	];
+	const script = withheld.flatMap(([, tool], i) => [tool, `No dispatch ${i}.`]);
+	await page.open(await openCoding(page, "受注集計", [...script, run, run, "Order received."]));
+	for (const [i, [words]] of withheld.entries()) {
+		await send(words);
+		await b.wait(`document.body.innerText.includes("No dispatch ${i}.")`);
+		assert.equal(plans.length, 1, words);
+	}
+	assert.equal(await b.evaluate('document.querySelectorAll("[data-mm-home=transcript]").length'), 0);
+	// A short quote and a retry must deliver the entire request exactly once.
+	const order =
+		"受注と単価の読込を並行に作り、両方が完了したら集計するタスクグラフを実行してください。外部公開は不要です。";
+	await send(order);
+	await b.wait('document.body.innerText.includes("Order received.")');
+	await b.wait('document.querySelector("[data-mm-home=transcript] [data-mm-home=dag]")');
+	assert.deepEqual(plans, [english, order]);
 	assert.equal(await b.evaluate('document.querySelectorAll("[data-mm-home=transcript]").length'), 1);
 });

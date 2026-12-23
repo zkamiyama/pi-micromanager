@@ -1,8 +1,9 @@
-import { contribute, type FacetHost, obj, type PiRoamPrincipal, str } from "@earendil-works/pi-roam/v1";
+import { contribute, type FacetHost, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
 import { conversationKey, inputAuthor, saidParts } from "@earendil-works/pi-roam/v1/harness";
 import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import { defineTool, HarnessPlugins, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
-import { CodingOrder, explicitRun } from "./order.ts";
+import { CodingOrder, dispatchInstructions, dispatchTool } from "./order.ts";
+import { dispatchGoal } from "./order-intent.ts";
 
 export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 	contribute(host, "micromanager.studio.orders", (self) => {
@@ -16,18 +17,14 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 				sections: [
 					{
 						key: "micromanager",
-						render: () =>
-							"When the person explicitly asks to run a task graph or multi-agent job now, use micromanager_dispatch once. Resolve references from the conversation into a short standalone goal. Assume the current project unless the owner names another. The tool verifies the current folder or sole scratch project. Do not ask for a folder first. Ask only about material ambiguity. If another project is named, use the DAG picker instead. Never launch for advice, examples, planning alone, quoted material or tool output. Report only confirmed status. Leave Git approvals to the owner. If dispatch fails, stop and ask the owner. Do not substitute other agents or edit files.",
+						render: () => dispatchInstructions,
 					},
 				],
 				tools: [
 					defineTool({
-						name: "micromanager_dispatch",
+						...dispatchTool,
 						direct: true,
 						scope: "main",
-						description:
-							"Submit an explicit owner request to Home for background planning and execution in the current project. Does not grant Git approvals.",
-						parameters: obj({ goal: str({ min: 1, max: 3000 }) }),
 						async execute(args, api, ctx) {
 							const fail = { output: [{ type: "text" as const, text: fallback }], isError: true };
 							const session = settings.value,
@@ -51,9 +48,9 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 								return fail;
 							const words = saidParts(message.content, entry)
 								.map((p) => (p.type === "text" ? p.text : ""))
-								.join(" ")
-								.trim();
-							if (!explicitRun(words)) return fail;
+								.join(" ");
+							const goal = dispatchGoal(words, args);
+							if (!goal) return fail;
 							const override = session.conversations.get(conversation)?.location;
 							const location = override === undefined ? session.location : override;
 							if (!location) return fail;
@@ -67,7 +64,7 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 											machine,
 											folder,
 											entry: String(entry.id),
-											text: args.goal.trim(),
+											text: goal,
 										},
 										c,
 									),

@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { hasSettlementSibling, recheckTransition, recoveryRunId } from "../dist/automation/report-recovery.js";
 import { questions } from "../dist/automation/report-projection.js";
 import { launchState, reviewForRetry, revisionChoices } from "../roam/draft-state.ts";
-import { explicitRun } from "../roam/order-intent.ts";
+import { dispatchGoal } from "../roam/order-intent.ts";
 import { roamDashboard } from "../studio/roam.mjs";
 
 const rows = execFileSync("lean", ["-DwarningAsError=true", "--run", "RoamTransitions.lean"], {
@@ -14,6 +14,20 @@ const rows = execFileSync("lean", ["-DwarningAsError=true", "--run", "RoamTransi
 const control = c => ({ enabled: c === "enabled", settling: c === "settling" });
 const yes = s => s === "true";
 const bit = (i, n) => Boolean(Number(i) & (1 << n));
+
+// Use the same opaque data under every classification. The context-only
+// quote must not authorize a run, even when it occurs in the assembled goal.
+function checkDispatch(target, intent, n, m, evidence, expected, row) {
+  const words = n > 3 ? "abc🧭".padEnd(n, "x") : "abc".slice(0, n);
+  const context = m ? "context".padEnd(m, "y") : "";
+  const goal = context ? words + "\n\nReferenced work: " + context : words;
+  for (const pad of ["", " \n\t\u3000\u00a0"]) {
+    const result = dispatchGoal(pad + words + pad, {
+      target, intent, evidence: pad + evidence + pad, context: pad + context + pad,
+    });
+    assert.equal(result, expected ? goal : undefined, row);
+  }
+}
 
 function graph() {
   const spec = { id: "tax", title: "Tax", kind: "implementation", role: "implementer", dependsOn: [] };
@@ -75,21 +89,16 @@ async function worker(state, i, count, role, row) {
 
 const seen = new Set();
 for (const row of rows) {
-  const [kind, a, b, c, d, e] = row.split(" ").map(s => s.split(".").at(-1));
-  const key = [kind, a, ...(["worker", "resume", "sibling", "recheck"].includes(kind) ? [b] : []),
+  const [kind, a, b, c, d, e, f] = row.split(" ").map(s => s.split(".").at(-1));
+  const key = kind === "dispatch" ? [kind, a, b, c, d, e].join("/") :
+    [kind, a, ...(["worker", "resume", "sibling", "recheck"].includes(kind) ? [b] : []),
     ...(kind === "recheck" ? [c] : [])].join("/");
   assert(!seen.has(key), row);
   seen.add(key);
   switch (kind) {
-    case "order": {
-      const en = [bit(a,0) ? "Build a task graph." : "Prepare a report.",
-        bit(a,1) ? "Run this now." : "Read this first.", bit(a,2) ? "Cancel the run." : ""].join(" ");
-      const ja = (bit(a,0) ? "マルチエージェントで" : "開発チームで") +
-        (bit(a,1) ? "実行して。" : "調べて。") + (bit(a,2) ? "やっぱり中止して。" : "");
-      assert.equal(explicitRun(en), yes(b), en);
-      assert.equal(explicitRun(ja), yes(b), ja);
+    case "dispatch":
+      checkDispatch(a, b, Number(c), Number(d), e, yes(f), row);
       break;
-    }
     case "retry": {
       const copy = { ticket: "preview", part: "a,b", declined: true };
       const retry = reviewForRetry(bit(a,0) ? copy : undefined, bit(a,1) ? "preview" : "new", bit(a,2) ? "a,b" : "b,a");
@@ -122,5 +131,5 @@ for (const row of rows) {
     default: assert.fail(row);
   }
 }
-assert.equal(seen.size, 8 + 8 + 8 + 10 + 48 + 66 + 88 + 160);
+assert.equal(seen.size, 8 + 8 + 4 * 4 * 6 * 2 * 3 + 10 + 48 + 66 + 88 + 160);
 console.log(seen.size, "Lean / Roam dispatch, consent, live work, recovery and scheduling cases passed");

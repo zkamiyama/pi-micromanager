@@ -42,6 +42,12 @@ Keep this process running. All the following workspace operations work in Roam w
 4. **Automatic Home updates** inherits your Studio preference. Clear it before submitting or starting a reviewed plan to opt out. The service can send the displayed model your request excerpt, goal, decisions, evidence and results for a completion report even when the Studio web UI is closed. Reading the live graph in Roam does not request explanations.
 5. Continue using Roam while the indicator shows progress. Select **Open Task Graph** on the in-app notification to follow a started workflow. Each destination has its own link. If Planner returns no tasks, no work starts. If the original draft is still available, choose **Revise goal** to clarify it. After a reload, **Back to goal editor** returns to the current draft.
 
+### How Coding starts work
+
+Coding decides whether you want to run the graph now. For example, asking it to combine two results after both steps finish can start a graph immediately. Asking it to wait for your approval before starting should leave the graph unstarted.
+
+For an automatic start, the plugin checks that Coding quoted words from your latest message. Home receives that message's text, plus any context Coding supplies to resolve references. If the combined goal exceeds 3,000 UTF-16 units, use **New goal** to shorten it. The model can misinterpret a request even with an exact quote. Disable automatic starts if you want to review every graph. Git approvals stay separate.
+
 ## Check the result
 
 When the workflow is complete, choose **View results** in the original chat for the verified local commits. You can do this even with automatic Home updates turned off. To see files, open the Task Graph and select the step. Its latest QC shows the review summary, commit and changed file names. A missing file list means the list could not be loaded. A passing QC count alone does not establish completion.
@@ -134,6 +140,10 @@ You can visit another step and come back. Each step keeps its own instruction, d
 Use Node.js 26.15.1 or later for plugin development. From this directory run `npm ci --ignore-scripts`, `npm run check`, `npm test` and `npm run test:page`. Run `CHROMIUM_BIN=/absolute/path/to/chromium npm run test:browser` on Linux after building Studio. The tests start isolated Pis and Studio in temporary homes. They use local Git projects and scripted model responses, with real permissions, storage, scheduling and browser interaction. Use **Apply** on Roam's Plugins page after editing a linked folder.
 
 To exercise live interventions, install bubblewrap on Linux with working user namespaces. Run `node --test tests/roam-interventions.required.mjs` from the Studio root and `CHROMIUM_BIN=/absolute/path/to/chromium npm run test:interventions` from this directory.
+
+### Optional live check of Coding decisions
+
+From this directory, `node --import @earendil-works/pi-roam/v1/testing/register test/order.eval.mjs PROVIDER MODEL` runs 98 synthetic English and Japanese cases against the selected model using your Pi account. Calls may incur charges. It uses the plugin instructions and tool schema in isolation. It never executes a tool. The regular test suite runs offline with scripted decisions.
 
 ### Document screenshots and recordings
 

@@ -10,7 +10,7 @@ The inventory builds on [owner actions](0043-roam-owner-continuity.md), [storage
 | --- | --- | --- |
 | Reconnect or change user | Disconnected → admitted. Display controls only for a live owner. A new instance invalidates earlier drafts and confirmations. | hook, server, reload |
 | Find a workflow | Loading → partial, empty or listed. A missing selection requires another choice. A partial list cannot prove that work is finished. | dashboard, inbox-view |
-| Ask Coding for help | An explicit, current order may request execution. A conditional start, cancellation, code sample or test command about the graph editor cannot authorize dispatch in the covered examples. A rejected match leaves the DAG picker available. | order, inspector.browser |
+| Ask Coding for help | Coding distinguishes conditions on starting work from dependencies within it. The plugin accepts only a current, quoted `task_graph` / `run_now` decision. The DAG picker remains available. | order, order.eval, inspector.browser |
 | Move a draft from chat | The selected project and original conversation identify the text. An unbound answer has a temporary editor. A transfer cannot borrow a workspace attachment or its permission. | chat, reload |
 | Check notes while composing | A failed preview stays recoverable if whitespace changes but the normalized query does not. After Reload only a new preview can enable submission. | goal |
 | Attach search results | No selection → checking → matching or mismatched. Leaving the workspace editor revokes sharing. After loss, the editor requires a new attachment or an explicit choice to continue without one. Only the reminder persists. | dashboard, chat, knowledge, RoamContinuity |

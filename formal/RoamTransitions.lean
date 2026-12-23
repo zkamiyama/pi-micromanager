@@ -4,9 +4,54 @@ import Std
    fallible step. A positive classification is never an approval. -/
 namespace RoamTransitions
 
-def order (graph imperative withdrawn : Bool) := graph && imperative && !withdrawn
+-- Only the classifier supplies the target and intent. The gate checks
+-- that the quote comes from the current message, never resolved context.
+inductive Target where
+  | task_graph | other
+  deriving Repr, DecidableEq
 
-theorem cancellation (g i : Bool) : order g i true = false := by simp [order]
+inductive Intent where
+  | run_now | deferred | no_order
+  deriving Repr, DecidableEq
+
+def verbatim (quote : List Char) : List Char → Bool
+  | [] => false
+  | c :: cs => quote.isPrefixOf (c :: cs) || verbatim quote cs
+
+theorem exact_quote (quote words : List Char) (h : verbatim quote words = true) :
+    List.IsInfix quote words := by
+  induction words with
+  | nil => contradiction
+  | cons c cs ih =>
+    simp only [verbatim, Bool.or_eq_true, List.isPrefixOf_iff_prefix] at h
+    rcases h with first | rest
+    · exact first.isInfix
+    · obtain ⟨left, right, eq⟩ := ih rest
+      exact ⟨c :: left, right, by simp [eq]⟩
+
+-- Inputs below have already been trimmed by JavaScript. The adapter tests
+-- padding separately, since Lean and JavaScript use different whitespace sets.
+-- Measure the final goal in UTF-16 code units.
+def units (s : String) := s.foldl (fun n c => n + if c.toNat > 0xffff then 2 else 1) 0
+
+def goal (words context : String) :=
+  if context.isEmpty then words else words ++ "\n\nReferenced work: " ++ context
+
+def dispatch (target : Target) (intent : Intent) (words evidence context : String) :=
+  target == .task_graph && intent == .run_now &&
+  !words.isEmpty && !evidence.isEmpty &&
+  verbatim evidence.toList words.toList && units (goal words context) ≤ 3000
+
+theorem dispatch_requires_order (t : Target) (i : Intent) (w e c : String)
+    (h : dispatch t i w e c = true) :
+    t = .task_graph ∧ i = .run_now ∧ w.isEmpty = false ∧ e.isEmpty = false ∧
+    List.IsInfix e.toList w.toList ∧ units (goal w c) ≤ 3000 := by
+  simp [dispatch] at h
+  obtain ⟨⟨⟨⟨⟨ht, hi⟩, hw⟩, he⟩, hq⟩, hn⟩ := h
+  exact ⟨ht, hi, hw, he, exact_quote _ _ hq, hn⟩
+
+theorem original_goal (w c : String) (h : c.isEmpty = true) :
+    goal w c = w := by simp [goal, h]
 
 inductive Launch where
   | restored | submitting | planning | dispatching | starting | review | answer
@@ -105,9 +150,19 @@ def main : IO Unit := do
     let a := i.testBit 0
     let b := i.testBit 1
     let c := i.testBit 2
-    IO.println s!"order {i} {order a b c}"
     IO.println s!"retry {i} {reopen a b c}"
     IO.println s!"choices {i} {(restrict a b c).1} {(restrict a b c).2}"
+  -- Use opaque strings. These are structured decisions, not language examples.
+  for n in [0, 3, 3000, 3001] do
+    let words := if n == 0 then "" else if n == 3 then "abc" else
+      "abc🧭" ++ String.mk (List.replicate (n - 5) 'x')
+    for m in [0, 7, 2978, 2979] do
+      let context := if m == 0 then "" else "context" ++ String.mk (List.replicate (m - 7) 'y')
+      for evidence in ["", "b", "abc", "B", "ac", "context"] do
+        for target in [Target.task_graph, .other] do
+          for intent in [Intent.run_now, .deferred, .no_order] do
+            let accept := dispatch target intent words evidence context
+            IO.println s!"dispatch {repr target} {repr intent} {n} {m} {evidence} {accept}"
   for p in [Launch.restored, .submitting, .planning, .dispatching, .starting, .review,
             .answer, .unknown, .failed, .complete] do
     IO.println s!"launch {repr p} {ownsWrite p || poll p} {poll p} {revision p} {p != .complete}"
