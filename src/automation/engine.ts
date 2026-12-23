@@ -15,7 +15,7 @@ import { StaleControlError, AutopilotLedger, type AutopilotConfig, type ModelPro
 
 import {digest,makeContract,protocol,type Contract} from "./quality.js";
 import { cascadeContract, checkedCounsel, counselRequest, markFailure, writerAdvice, type CounselRequest, type CounselResult } from "./counsel.js";
-import {acknowledgeQc,assertDurableReview,assertRecoveryJob,assertReviewIdentity,isDurableReview,missingQc,recoveryJob,recoveryRunId} from "./report-recovery.js";
+import {acknowledgeQc,assertDurableReview,assertRecoveryJob,assertReviewIdentity,hasSettlementSibling,isDurableReview,missingQc,recheckTransition,recoveryJob,recoveryRunId} from "./report-recovery.js";
 import type {Anomaly} from "./recovery-plan.js";
 import { finalMergeShas } from "./final-sources.js";
 export type JobKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning";
@@ -349,9 +349,8 @@ export class AutopilotEngine {
       // Close admission first. A different, already paid run may still have
       // a valid result to record in the next settlement-only generation.
       const drain=admitted.enabled&&error instanceof MissingCompletion&&
-        this.agents.listWorkflow(admitted.projectId,admitted.orchestraWorkspaceId,admitted.workflowId,"all")
-          .some(b=>b.runId!==error.runId&&b.requestId.startsWith("auto:")&&
-            (b.phase==="running"||b.phase==="settled"));
+        hasSettlementSibling(this.agents.listWorkflow(admitted.projectId,admitted.orchestraWorkspaceId,
+          admitted.workflowId,"all"),error.runId);
       this.ledger.setProgress(admitted,
         false,"Paused safely: "+String(error).slice(0,900),drain);
     }finally{this.busy.delete(key);}
@@ -512,8 +511,11 @@ export class AutopilotEngine {
       // A parked question cannot finish without a new admission. Do not
       // keep polling it after the last independently running session ends.
       if(known.some(b=>b.phase==="running"&&b.requestId.startsWith("auto:")&&!parked.has(b.runId)))return;
-      if(faults.length)throw faults[0];
-      this.ledger.setProgress(record,false,record.status);
+      // Preserve the original reason and any supervisor guidance when a
+      // missing result is observed again at the end of the drain.
+      const status=record.status;
+      const details=faults.map(f=>f.message).filter(message=>!status.includes(message));
+      this.ledger.setProgress(record,false,[status,...details].join(" ").slice(0,1000));
       return;
     }
     // Finish work before competing for another session. A full host can
@@ -885,7 +887,10 @@ export class AutopilotEngine {
     }
   }
   private async settle(record:AutopilotRecord,current:WorkflowInstance,known:AgentBinding[],parked:Set<string>,faults?:MissingCompletion[]):Promise<boolean>{
-    // Finalize only *settled* Sessions with independently captured evidence.
+    // A fresh review must wait for settled siblings, regardless of registry
+    // order. Their evidence may close admission, or release a paid lease
+    // while the host has no capacity to start another reviewer.
+    let pending:{source:AgentBinding;job:LaunchJob}|undefined;
     for(const binding of known.filter(b=>b.phase==="settled"&&b.requestId.startsWith("auto:"))){
       const task=current.tasks[binding.taskId];
       if(!task)continue;
@@ -895,12 +900,27 @@ export class AutopilotEngine {
       try{
         if(kind==="qc"&&task.status==="awaiting_qc"&&record.config.recovery&&
           (!this.ledger.report(binding)||this.ledger.evidence(binding)?.kind===missingQc)){
-          if(wasInterrupted(binding))
+          const retryId=recoveryRunId(binding.runId);
+          const retry=known.find(b=>b.runId===retryId);
+          const transition=recheckTransition(record,wasInterrupted(binding),retry?.phase);
+          if(transition==="ignore")continue;
+          if(transition==="interrupted")
             throw new MissingCompletion(binding.runId,"Run "+binding.runId+" was interrupted, not completed");
-          if(!record.enabled&&!known.some(b=>b.runId===recoveryRunId(binding.runId)))
+          if(transition==="missing")
             throw new MissingCompletion(binding.runId,"QC report missing for "+binding.taskId+". Review before resuming read-only QC.");
-          if(await this.reinspect(record,current,task,binding,known,parked))return true;
-          continue;
+          if(!this.port.assertCompleted||!this.port.checkSnapshot)
+            throw Error("QC reinspection needs Durable completion and Git proof");
+          this.port.assertCompleted(binding);
+          const job=recoveryJob(this.ledger,current,binding);
+          if(transition==="defer"){
+            pending??={source:binding,job};
+            continue;
+          }
+          if(transition==="wait")continue;
+          if(transition!=="verify"||!retry)
+            throw Error("QC reinspection needs Run reconciliation ("+retry?.phase+")");
+          await this.finishRecheck(record,current,task,binding,job,retry);
+          return true;
         }
         if(kind==="implementation"&&task.status==="running"||
           kind==="qc"&&task.status==="awaiting_qc"||
@@ -915,44 +935,32 @@ export class AutopilotEngine {
         faults.push(error);
       }
     }
-    return false;
-  }
-  /** A completed Durable input is final. Only the independent, read-only QC
-   * can be repeated, once, for this exact pending implementation. */
-  private async reinspect(record:AutopilotRecord,current:WorkflowInstance,task:TaskState,
-    source:AgentBinding,known:AgentBinding[],parked:Set<string>):Promise<boolean>{
-    if(!this.port.assertCompleted||!this.port.checkSnapshot)
-      throw Error("QC reinspection needs Durable completion and Git proof");
-    this.port.assertCompleted(source);
-    const job=recoveryJob(this.ledger,current,source);
-    const retry=known.find(b=>b.runId===job.runId);
-    if(!retry){
-      if(workflowCapacity(current,known,record.config.maxConcurrentRuns,parked).full||
-        reviewerSlots(current,known)>=current.definition.maxParallelByRole.reviewer)return false;
-      await this.port.checkSnapshot(source,job.headSha!);
-      if(this.stopping)return true;
-      this.ledger.assertCurrent(record);
-      if(this.workflow.get(record.projectId,record.orchestraWorkspaceId,record.workflowId).revision!==current.revision)
-        return true;
-      this.ledger.sealEvidence(source,missingQc,"No structured verdict. Fresh read-only QC "+job.runId+" at "+job.headSha);
-      assertRecoveryJob(this.ledger,current,source,job);
-      const launched=await this.launch({...job,controlGeneration:record.generation});
-      if(launched)this.ledger.setProgress(record,true,"Rechecking "+task.spec.id+" after missing QC report");
+    if(!pending||workflowCapacity(current,known,record.config.maxConcurrentRuns,parked).full||
+      reviewerSlots(current,known)>=current.definition.maxParallelByRole.reviewer)return false;
+    const {source,job}=pending;
+    await this.port.checkSnapshot!(source,job.headSha!);
+    if(this.stopping)return true;
+    this.ledger.assertCurrent(record);
+    if(this.workflow.get(record.projectId,record.orchestraWorkspaceId,record.workflowId).revision!==current.revision)
       return true;
-    }
-    if(retry.phase==="running")return false;
-    if(retry.phase!=="settled")throw Error("QC reinspection needs Run reconciliation ("+retry.phase+")");
+    this.ledger.sealEvidence(source,missingQc,"No structured verdict. Fresh read-only QC "+job.runId+" at "+job.headSha);
+    assertRecoveryJob(this.ledger,current,source,job);
+    const launched=await this.launch({...job,controlGeneration:record.generation});
+    if(launched)this.ledger.setProgress(record,true,"Rechecking "+source.taskId+" after missing QC report");
+    return true;
+  }
+  private async finishRecheck(record:AutopilotRecord,current:WorkflowInstance,task:TaskState,
+    source:AgentBinding,job:LaunchJob,retry:AgentBinding):Promise<void>{
     assertDurableReview(retry);
     assertReviewIdentity(retry,job);
     assertRecoveryJob(this.ledger,current,source,this.ledger.launchFor(retry));
-    this.port.assertCompleted(retry);
+    this.port.assertCompleted!(retry);
     if(!this.ledger.report(retry)){
       this.ledger.assertCurrent(record,record.enabled);
       if(record.enabled)await this.port.exhaustedReport?.(record,current,task.spec.id,retry.runId);
       throw new MissingCompletion(retry.runId,"QC report still missing after read-only reinspection of "+task.spec.id+"; human review required");
     }
     await this.finalize(record,current,task,retry,"qc");
-    return true;
   }
   /** Release the original lease only against the replacement's committed QC. */
   private sealReportSource(retry:AgentBinding):boolean{

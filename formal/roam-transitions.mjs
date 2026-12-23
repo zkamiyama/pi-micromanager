@@ -1,0 +1,126 @@
+// Compare Lean's observable decisions with the real plugin helpers, the
+// scheduler and the host read models. No provider or HTTP calls are needed.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { hasSettlementSibling, recheckTransition, recoveryRunId } from "../dist/automation/report-recovery.js";
+import { questions } from "../dist/automation/report-projection.js";
+import { launchState, reviewForRetry, revisionChoices } from "../roam/draft-state.ts";
+import { explicitRun } from "../roam/order-intent.ts";
+import { roamDashboard } from "../studio/roam.mjs";
+
+const rows = execFileSync("lean", ["-DwarningAsError=true", "--run", "RoamTransitions.lean"], {
+  cwd: new URL(".", import.meta.url), encoding: "utf8",
+}).trim().split("\n");
+const control = c => ({ enabled: c === "enabled", settling: c === "settling" });
+const yes = s => s === "true";
+const bit = (i, n) => Boolean(Number(i) & (1 << n));
+
+function graph() {
+  const spec = { id: "tax", title: "Tax", kind: "implementation", role: "implementer", dependsOn: [] };
+  const task = { spec, attempts: 2, qcRounds: 1, status: "running" };
+  return { definition: { id: "bill", title: "Bill", tasks: [spec], maxQcRounds: 4 },
+    tasks: { tax: task }, revision: 3, amendments: [] };
+}
+function dashboard(data) {
+  return roamDashboard({
+    execute(op) {
+      assert.equal(op, "overview");
+      return { projects: [{ id: "app", tasks: [data] }] };
+    },
+    activityHost: () => ({
+      request(op) {
+        if (op === "agents.list") return data.runs;
+        if (op === "auto.report.state") return { workflow: data.workflow, auto: data };
+        assert.equal(op, "agents.history");
+        return [];
+      },
+    }),
+    activityHome: () => data.home,
+  }, "workspace", () => assert.fail("Read scheduled work"));
+}
+async function checkResume(state, i, expected, row) {
+  const workflow = graph();
+  const status = (bit(i, 1) ? "Paused for supervisor review of tax. " : "") +
+    (bit(i, 0) ? "Run x requires manual reconciliation" : "Paused by operator");
+  const auto = { ...control(state), config: { maxAttempts: 4 }, status };
+  const posts = questions({ auto, workflow, approvals: [] });
+  if (!bit(i, 2) && !bit(i, 3))
+    assert.equal(posts.some(p => p.options.some(o => o.id === "resume")), expected, row);
+  if (bit(i, 2)) posts.push({ kind: "review" });
+  if (bit(i, 3)) posts.push({ kind: "complete" });
+  const host = dashboard({ ...auto, generation: 1, workflow, approvals: [], home: { posts } });
+  assert.equal((await host.snapshot()).flows[0].canResume, expected, row);
+}
+async function worker(state, i, count, role, row) {
+  const workflow = graph();
+  const qc = bit(i, 3);
+  if (qc) Object.assign(workflow.tasks.tax, { status: "awaiting_qc", pendingWork: { attempt: 2 } });
+  workflow.amendments.push({ id: "case", targetTaskId: "tax", status: bit(i, 1) ? "planning" : "cancelled" });
+  const base = { workflowId: "bill", taskId: "tax", requestId: "auto:work", phase: "running" };
+  const primary = { ...base, sessionId: "work", seat: qc ? "qc" : "implementer",
+    runId: (qc ? "qc-tax-" : "impl-tax-") + (bit(i, 0) ? "2" : "1") };
+  if (state === "ended") primary.phase = "settled";
+  if (state === "waiting" || state === "queued") primary.inputState = state;
+  if (state === "stopping") primary.abortRequested = 1;
+  const runs = [primary, { ...base, seat: "planner", runId: "plan-case", sessionId: "plan",
+    phase: bit(i, 2) ? "running" : "settled" }];
+  if (bit(i, 4)) runs.reverse();
+  const host = dashboard({ workflow, generation: 1, enabled: false, approvals: [], runs, home: { posts: [] } });
+  const { instance, flows: [flow] } = await host.snapshot();
+  const [step] = flow.steps;
+  assert.deepEqual([step.active, step.role], [count, role], row);
+  const batch = await host.activity()({ instance, project: "app", workflowId: "bill", revision: 3, generation: 1 });
+  assert.equal(batch.rows.filter(r => r.live).length, count, row);
+}
+
+const seen = new Set();
+for (const row of rows) {
+  const [kind, a, b, c, d, e] = row.split(" ").map(s => s.split(".").at(-1));
+  const key = [kind, a, ...(["worker", "resume", "sibling", "recheck"].includes(kind) ? [b] : []),
+    ...(kind === "recheck" ? [c] : [])].join("/");
+  assert(!seen.has(key), row);
+  seen.add(key);
+  switch (kind) {
+    case "order": {
+      const en = [bit(a,0) ? "Build a task graph." : "Prepare a report.",
+        bit(a,1) ? "Run this now." : "Read this first.", bit(a,2) ? "Cancel the run." : ""].join(" ");
+      const ja = (bit(a,0) ? "マルチエージェントで" : "開発チームで") +
+        (bit(a,1) ? "実行して。" : "調べて。") + (bit(a,2) ? "やっぱり中止して。" : "");
+      assert.equal(explicitRun(en), yes(b), en);
+      assert.equal(explicitRun(ja), yes(b), ja);
+      break;
+    }
+    case "retry": {
+      const copy = { ticket: "preview", part: "a,b", declined: true };
+      const retry = reviewForRetry(bit(a,0) ? copy : undefined, bit(a,1) ? "preview" : "new", bit(a,2) ? "a,b" : "b,a");
+      assert.equal(retry, yes(b) ? copy : undefined, row);
+      break;
+    }
+    case "choices":
+      assert.deepEqual(revisionChoices(bit(a,0), bit(a,1), bit(a,2)), { manual: yes(b), declined: yes(c) }, row);
+      break;
+    case "launch":
+      assert.deepEqual(launchState(a === "restored" ? undefined : a),
+        { pending: yes(b), polling: yes(c), review: yes(d), keepSource: yes(e) }, row);
+      break;
+    case "resume":
+      await checkResume(a, b, yes(c), row);
+      break;
+    case "recheck":
+      assert.equal(recheckTransition(control(a), yes(b), c === "absent" ? undefined : c), d, row);
+      break;
+    case "sibling": {
+      const failed = recoveryRunId("qc-tax-2");
+      const runId = bit(b,0) ? (bit(b,2) ? "qc-other-1" : "impl-other-1") : bit(b,2) ? failed : "qc-tax-2";
+      const other = { runId, requestId: bit(b,1) ? "auto:run" : "manual", phase: a };
+      assert.equal(hasSettlementSibling(a === "absent" ? [] : [other], failed), a !== "absent" && yes(c), row);
+      break;
+    }
+    case "worker":
+      await worker(a, b, Number(c), d, row);
+      break;
+    default: assert.fail(row);
+  }
+}
+assert.equal(seen.size, 8 + 8 + 8 + 10 + 48 + 66 + 88 + 160);
+console.log(seen.size, "Lean / Roam dispatch, consent, live work, recovery and scheduling cases passed");

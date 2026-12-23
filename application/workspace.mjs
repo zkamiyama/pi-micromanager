@@ -466,7 +466,30 @@ export function createWorkspaceService({
               (x) => x.provider === m.provider && x.model === m.model,
             ),
     });
+    // Several Roam conversations can finish planning together. Let each
+    // admitted request reach the single launch slot exactly once. The next
+    // request checks its own authorization even if the previous one failed.
+    let closing = false;
+    let launchTail;
+    function queueLaunch(start) {
+      check(!closing, "Workspace is closing");
+      const result = launchTail ? launchTail.then(start) : start();
+      const release = () => {
+        if (launchTail === settled) launchTail = undefined;
+      };
+      const settled = result.then(release, release);
+      launchTail = settled;
+      return result;
+    }
+    // Direct Studio commands retain their immediate busy response. A Roam
+    // goal already admitted by Home waits for that same slot to be free.
+    function launchIfIdle(start) {
+      check(!launchTail, "A launch is in progress");
+      return queueLaunch(start);
+    }
     const close = async () => {
+      closing = true;
+      await launchTail;
       encoder.close();
       await home.drain();
       auth.close();
@@ -577,6 +600,7 @@ export function createWorkspaceService({
             version: auto?.config?.quality?.version,
             tdd: auto?.config?.quality?.tdd,
             enabled: auto?.enabled,
+            ...(auto?.settling && { settling: true }),
             ...(preparing && !auto?.enabled ? { starting: true } : {}),
             generation: auto?.generation,
             status: auto?.status,
@@ -864,7 +888,7 @@ export function createWorkspaceService({
           ...t,
           reviewedProfile: projectProfile(config, t.project).quality.version,
         }));
-        const launch = await execute("launch", {
+        const start = () => execute("launch", {
           batch,
           tasks,
           sourceProject: i.current || "",
@@ -872,6 +896,11 @@ export function createWorkspaceService({
           origin: plan.origin,
           follow: i.follow === true,
         });
+        const launch = newGoal ? await queueLaunch(async () => {
+          await verifyNotes();
+          checkConsent();
+          return start();
+        }) : await launchIfIdle(start);
         return { ...plan, batch, launch };
       }
       const retry = op === "launch.retry";
@@ -1044,6 +1073,8 @@ export function createWorkspaceService({
         return matches.length === 1 ? matches[0][0] : null;
       },
       execute: async (op, input) => {
+        if (op === "launch" || op === "launch.retry")
+          return launchIfIdle(() => execute(op, input));
         if (op === "plan.receipt") return batches.receipt(input.requestId);
         if (op === "plan" && (input.autoStart === true || input.requestId !== undefined ||
             input.draftVersion !== undefined)) {
@@ -1071,6 +1102,15 @@ export function createWorkspaceService({
       node: nodeOperations(hosts, home, isStarting, notify),
       activityHost: (project) => hosts.get(project),
       activityHome: (project, state) => home.present(project, state),
+      launchReviewed(input, review) {
+        return queueLaunch(() => {
+          const policy = drafts.preferences();
+          check(review.routing === routing(review.current) && review.version === policy.version &&
+            (!input.follow || (policy.autoFollow && review.homeUpdates)),
+            "The reviewed settings changed. Review the plan again.");
+          return execute("launch", input);
+        });
+      },
       recordReviewed: batches.recordReviewed,
       projectMedia: (project, path) => readProjectMedia(hosts.has(project) && roots.get(project), path),
       diagnosticProjects: () => [...hosts.keys()],

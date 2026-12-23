@@ -128,7 +128,7 @@ function formatModel(m) {
 
 function projectRun(run, taskId, binding, target) {
   const { id: runId, phase, seat, action, evidence, report } = run;
-  const result = { runId, seat, phase: binding?.phase ?? phase,
+  const result = { runId, seat, phase,
     model: formatModel(binding?.model ? binding : run.model), ...(target && { target }) };
   if (phase !== "sealed" || !evidence || evidence.runId !== runId || action?.taskId !== taskId)
     return result;
@@ -155,7 +155,18 @@ async function inspect(h, i, task, state, bindings, allowed) {
     throw Error("The task changed");
   const keys = new Map(Array.from(targets, ([key, b]) => [b.runId, key]));
   const byId = new Map(bindings.map((r) => [r.runId, r]));
-  const runs = detail.runs.slice(0, 24).map((r) => projectRun(r, i.taskId, byId.get(r.id), keys.get(r.id)));
+  // The detail read is newer than the initial target check. A run that
+  // settled between reads belongs in history without any live controls.
+  const current = (r) => r.phase === "running" && keys.has(r.id) && byId.get(r.id)?.seat === r.seat;
+  const recent = detail.runs.slice(0, 24);
+  for (const r of detail.runs.slice(24)) {
+    if (!current(r)) continue;
+    const index = recent.findLastIndex((item) => !current(item));
+    if (index < 0) break;
+    recent.splice(index, 1);
+    recent.push(r);
+  }
+  const runs = recent.map((r) => projectRun(r, i.taskId, byId.get(r.id), current(r) && keys.get(r.id)));
   const qc = runs.find((r) => r.verdict && r.headSha);
   if (qc) {
     try {
@@ -181,7 +192,8 @@ async function inspect(h, i, task, state, bindings, allowed) {
     description: publicText(spec.description ?? "", 4000),
     criteria: (spec.acceptanceCriteria ?? []).map((s) => publicText(s, 500)),
     qcBudget: task.qcBudget ?? state.workflow.definition.maxQcRounds,
-    actions, runs, activity,
+    actions: runs.some((r) => r.target) ? actions : actions.filter((a) => !live.includes(a)),
+    runs, activity,
     ...(amendment && { amendment: { id: amendment.id, status: amendment.status,
       instruction: publicText(amendment.instruction ?? "", 4000),
       rationale: publicText(amendment.planRationale ?? "", 4000),

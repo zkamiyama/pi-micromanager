@@ -10,6 +10,8 @@ import {WorkflowStore} from "../dist/core/store.js";
 import {AgentRegistry} from "../dist/runtime/registry.js";
 import {AutopilotLedger} from "../dist/automation/ledger.js";
 import {AutopilotEngine} from "../dist/automation/engine.js";
+import {RecoverySupervisor} from "../dist/automation/recovery-supervisor.js";
+import {MissingCompletion} from "../dist/runtime/completion.js";
 import {createHostExecutor} from "../dist/automation/host-port.js";
 import {digest} from "../dist/automation/quality.js";
 import {acknowledgeQc,recoveryRunId,recoveryHandoffs} from "../dist/automation/report-recovery.js";
@@ -106,6 +108,8 @@ test("A proven missing QC report gets one independent review, preserving the aut
   x.settle(review);
   x.admit=false;await x.tick();
   assert.equal(x.run(repeat),undefined);
+  assert.deepEqual(recoveryHandoffs(x.ledger,x.registry.listWorkflow(...scope)).map(e=>e.event),
+    ["qc_ack"],"Capacity waiting is not a second QC intervention");
   await x.restart();
   x.admit=true;await x.tick();
   assert.equal(x.run(repeat)?.phase,"running",x.state().status);
@@ -227,6 +231,10 @@ test("The host timeline distinguishes accepted review from a replacement verdict
   assert.deepEqual(history().map(e=>[e.event,e.runId]),[["qc_ack",review]]);
   x.settle(review);await x.tick();
   assert.deepEqual(history().map(e=>e.event).sort(),["qc_ack","qc_ack","recheck"]);
+  for(const patch of [{taskId:"other"},{workspaceId:"other"},{sessionId:"other"},{requestId:"manual"}]){
+    const rows=x.registry.listWorkflow(...scope).map(b=>b.runId===repeat?{...b,...patch}:b);
+    assert.equal(recoveryHandoffs(x.ledger,rows).some(e=>e.event==="recheck"),false);
+  }
   x.settle(repeat,"fail");await x.tick();
   const event=history().find(e=>e.event==="recovered");
   assert.equal(event.runId,repeat);
@@ -276,13 +284,8 @@ test("A valid Durable identity from a different Run cannot acknowledge a lost re
   assert.equal(x.ledger.qualityReceipt(x.run(review),"qc-ack"),undefined);
 });
 
-test("Stopping a replacement reviewer still records the independently running writer's result", async t=>{
-  const x=await setup(t);
-  x.settle(review);
-  await x.tick();
-  assert.equal(x.run(repeat).phase,"running");
-  // Add a second admitted branch after the recheck, so this fixture keeps
-  // the original workflow's missing-report sequence unchanged.
+// Inject a concurrent, separately leased writer after the original QC was admitted.
+function admitSibling(x){
   const taskId="sibling",runId="impl-sibling-1";
   const previous=x.state();
   x.ledger.save(...scope,{...previous.config,maxConcurrentRuns:2,
@@ -296,6 +299,107 @@ test("Stopping a replacement reviewer still records the independently running wr
     runId,seat:"implementer",requestId:"auto:sibling"};
   x.registry.reserve(worker);
   x.registry.update(x.registry.assign(worker,"durable:"+digest(JSON.stringify([...scope,runId]))),"running");
+  return runId;
+}
+
+for(const result of ["verified","interrupted"]){
+  for(const reviewFirst of [true,false]){
+    test("Finish an already settled "+result+" writer before a new recheck, review first="+reviewFirst,async t=>{
+      const x=await setup(t);
+      const sibling=admitSibling(x);
+      if(result==="interrupted")x.registry.requestAbort(x.run(sibling));
+      x.settle(sibling);
+      x.settle(review);
+      await x.restart();
+      // The scheduler must not depend on timestamp or SQLite tie order.
+      const list=x.registry.listWorkflow.bind(x.registry);
+      x.registry.listWorkflow=(...args)=>list(...args).sort((a,b)=>
+        (Number(b.runId===review)-Number(a.runId===review))*(reviewFirst?1:-1));
+      x.admit=result==="interrupted";
+      await x.tick();
+      assert.equal(x.run(repeat),undefined,"A replacement is a new admission");
+      assert.equal(x.ledger.evidence(x.run(review)),undefined);
+      assert.equal(x.wf().tasks.api.qcRounds,0);
+      if(result==="interrupted"){
+        assert.equal(x.state().enabled,false);
+        assert.match(x.state().status,/interrupted/);
+        for(let i=0;i<3;i++)await x.tick();
+        assert.equal(x.run(repeat),undefined);
+        assert.equal(x.run(sibling).phase,"settled");
+        assert.equal(x.wf().tasks.sibling.status,"running");
+      }else{
+        assert.equal(x.run(sibling).phase,"sealed",x.state().status);
+        assert.equal(x.wf().tasks.sibling.status,"awaiting_qc");
+        await x.tick();
+        assert.equal(x.run(repeat),undefined);
+        assert.match(x.state().status,/Waiting for host-wide/);
+        x.admit=true;
+        await x.tick();
+        assert.equal(x.run(repeat).phase,"running",x.state().status);
+        assert.equal(x.launches.filter(l=>l.id===repeat).length,1);
+      }
+    });
+  }
+}
+
+for(const failure of ["missing-qc","missing-proof"]){
+  test("A supervisor pause after "+failure+" still collects the other branch after restart",async t=>{
+    const x=await setup(t);
+    x.settle(review);
+    await x.tick();
+    const worker=admitSibling(x);
+    const supervisor=new RecoverySupervisor({
+      store:x.store,agents:x.registry,ledger:x.ledger,
+      permissions:{hasPending:()=>false},signal:new AbortController().signal,
+      async request(req){
+        req.assertAdmitted();
+        x.escalations.push(req.incidentId);
+        return JSON.stringify({action:"pause",advice:"Inspect the missing result"});
+      },
+    });
+    x.port.anomaly=supervisor.anomaly.bind(supervisor);
+    x.port.exhaustedReport=(r,g,id,runId)=>supervisor.anomaly(r,g,"missing-qc",id,runId);
+    const failed=failure==="missing-qc"?repeat:worker;
+    const other=failed===worker?repeat:worker;
+    if(failure==="missing-proof"){
+      x.port.assertCompleted=b=>{
+        if(b.runId===worker)throw new MissingCompletion(worker,"Unconfirmed completion");
+      };
+    }
+    x.settle(failed);
+    await x.tick();
+    await supervisor.close();
+    assert.equal(x.state().enabled,false);
+    assert.match(x.state().status,/Inspect the missing result/);
+    assert.equal(x.state().settling,true,x.state().status);
+    const stopped=x.state().generation;
+    await x.restart();
+    if(failure==="missing-proof"){
+      x.port.assertCompleted=b=>{
+        if(b.runId===worker)throw new MissingCompletion(worker,"Unconfirmed completion");
+      };
+    }
+    x.settle(other,other===repeat?"pass":undefined);
+    for(let n=0;n<4;n++)await x.tick();
+    assert.equal(x.run(other).phase,"sealed",x.state().status);
+    assert.equal(x.run(failed).phase,"settled");
+    assert.equal(x.wf().tasks.api.status,other===repeat?"passed":"awaiting_qc");
+    assert.equal(x.wf().tasks.sibling.status,other===worker?"awaiting_qc":"running");
+    assert.equal(x.state().enabled,false);
+    assert.equal(x.state().generation,stopped);
+    assert.equal(x.state().settling,undefined);
+    assert.match(x.state().status,/Inspect the missing result/);
+    assert.equal(x.escalations.length,1);
+    assert.equal(x.launches.length,3);
+  });
+}
+
+test("Stopping a replacement reviewer still records the independently running writer's result", async t=>{
+  const x=await setup(t);
+  x.settle(review);
+  await x.tick();
+  assert.equal(x.run(repeat).phase,"running");
+  const runId=admitSibling(x);
   x.registry.requestAbort(x.run(repeat));
   x.settle(repeat,"pass");
   await x.tick();

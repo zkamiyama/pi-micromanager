@@ -238,3 +238,37 @@ test("A replacement QC accepts owner controls for its own attempt but cannot rec
   assert.equal((await node("node.info", at)).runs[0].target, undefined);
   assert.equal(sent.length, 3);
 });
+
+test("Inspector retains current controls beyond the history limit and withdraws them if the run just ended", async () => {
+  const scope = { project: "app", workflowId: "billing", taskId: "tax", revision: 5, generation: 2 };
+  const spec = { id: "tax", title: "Calculate tax", kind: "implementation", role: "implementer" };
+  const workflow = { definition: { id: "billing", title: "Bill", maxQcRounds: 4 }, revision: 5, amendments: [],
+    tasks: { tax: { spec, status: "running", attempts: 2 } } };
+  const writer = { ...scope, phase: "running", requestId: "auto:worker", runId: "impl-tax-2",
+    seat: "implementer", sessionId: "current" };
+  const current = { id: writer.runId, phase: "running", seat: "implementer" };
+  const settled = Array.from({ length: 30 }, (_, i) => ({ id: "plan-old-" + i, phase: "sealed", seat: "planner" }));
+  const host = {
+    async request(op) {
+      if (op === "agents.list") return [writer];
+      if (op === "auto.report.state") return { workflow, auto: { generation: 2 }, approvals: [] };
+      if (op === "agents.history") return [];
+      assert.fail(op);
+    },
+    async inspect() { return { spec, generation: 2, runs: [...settled, current] }; },
+  };
+  const node = nodeOperations(new Map([["app", host]]), { present: () => ({ posts: [] }) }, () => false, () => {});
+  const info = await node("node.info", scope);
+  assert.equal(info.runs.length, 24);
+  assert.ok(info.runs.find(r => r.runId === writer.runId)?.target);
+  assert.ok(info.actions.includes("abort"));
+  // The second registry read is newer than the first.
+  current.phase = "settled";
+  const latest = await node("node.info", scope);
+  assert.equal(latest.runs.some(r => r.target), false);
+  assert.equal(latest.actions.includes("abort"), false);
+  settled.length = 0;
+  const history = await node("node.info", scope);
+  assert.equal(history.runs[0].phase, "settled");
+  assert.equal(history.runs[0].target, undefined);
+});

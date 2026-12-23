@@ -135,7 +135,7 @@ it("restores only the owner's exact unsent draft after a cold page load and reti
 it("keeps only the changed review fields for one receipt and erases them before the run", async () => {
 	let page = await visit();
 	let phase = "review";
-	const starts: string[] = [];
+	const starts: { title: string; updates: boolean }[] = [];
 	const receipt = "review-id";
 	const ticket = "never-store-this-ticket";
 	const step = {
@@ -146,18 +146,25 @@ it("keeps only the changed review fields for one receipt and erases them before 
 		after: [],
 		criteria: ["test", "review"],
 	};
-	const call = (async (op: string, input: { steps: { title: string }[][] }) => {
+	const call = (async (op: string, input: { steps: { title: string }[][]; homeUpdates: boolean }) => {
 		if (op === "goal.context") return {};
 		if (op === "goal.start") {
 			assert.ok(!JSON.stringify(window.localStorage).includes("Edited title"));
-			starts.push(input.steps[0][0].title);
+			starts.push({ title: input.steps[0][0].title, updates: input.homeUpdates });
+			if (starts.length === 1) throw new Error("Disconnected before the host received the launch");
 			phase = "complete";
 			return { phase: "starting" };
 		}
 		assert.equal(op, "goal.status");
 		return phase === "complete"
 			? { phase, results: [{ project: "alpha", workflowId: "workflow", started: true, existing: false }] }
-			: { phase, ticket, tasks: [{ project: "alpha", goal: "Plan", steps: [step] }], message: "Ready" };
+			: {
+					phase,
+					ticket,
+					updatesHome: "Luna",
+					tasks: [{ project: "alpha", goal: "Plan", steps: [step] }],
+					message: "Ready",
+				};
 	}) as WorkspaceCall;
 	function Start() {
 		const [, launch] = usePageSlot(activity);
@@ -185,9 +192,25 @@ it("keeps only the changed review fields for one receipt and erases them before 
 		page.render(<Scene call={call} />);
 		await page.screen.findByDisplayValue("Edited title", {}, { timeout: 4000 });
 		assert.deepEqual(starts, []);
+		await page.user.click(page.screen.getByRole("checkbox", { name: /Home updates/ }));
+		await page.user.click(page.screen.getByRole("button", { name: "Run Task Graph" }));
+		await page.screen.findByRole("button", { name: "Run Task Graph" }, { timeout: 4000 });
+		const expected = { title: "Edited title", updates: false };
+		assert.deepEqual(starts, [expected]);
+		assert.equal(
+			(page.screen.getByRole("textbox", { name: "Step title" }) as HTMLInputElement).value,
+			expected.title,
+		);
+		page.screen.getByRole("checkbox", { name: /Home updates/, checked: false });
+		page.screen.getByText(/still waiting for review/);
+		assert.ok(!JSON.stringify(window.localStorage).includes("Edited title"));
+		assert.ok(!JSON.stringify(window.localStorage).includes(ticket));
+		fireEvent.change(page.screen.getByRole("textbox", { name: "Step title" }), { target: { value: "Final title" } });
+		page.screen.getByRole("checkbox", { name: /Home updates/, checked: false });
 		await page.user.click(page.screen.getByRole("button", { name: "Run Task Graph" }));
 		await page.screen.findByRole("button", { name: "Open Task Graph" }, { timeout: 4000 });
-		assert.deepEqual(starts, ["Edited title"]);
+		assert.deepEqual(starts, [expected, { ...expected, title: "Final title" }]);
+		assert.ok(!JSON.stringify(window.localStorage).includes("Final title"));
 		assert.ok(!JSON.stringify(window.localStorage).includes("Edited title"));
 	} finally {
 		await page.close(context);
@@ -294,3 +317,121 @@ it("restores a Home question only to its original recipient and polls once witho
 		await page.close(context);
 	}
 });
+
+it("waits for the initial submission to settle across visits before polling the receipt", async () => {
+	const page = await visit();
+	const gate = Promise.withResolvers<void>();
+	const writes: string[] = [];
+	const reads: string[] = [];
+	const call = (async (op: string, input: { requestId: string }) => {
+		if (op === "goal.context") return { autoStart: true };
+		if (op === "goal.submit") {
+			writes.push(input.requestId);
+			await gate.promise;
+			throw Error("Lost acknowledgement");
+		}
+		assert.equal(op, "goal.status");
+		reads.push(input.requestId);
+		return { phase: "answer", message: "What should I build?" };
+	}) as WorkspaceCall;
+	try {
+		const { screen, user } = page;
+		page.render(<Scene project="" call={call} />);
+		await user.type(await screen.findByRole("textbox"), "A new app");
+		await user.click(await screen.findByRole("button", { name: "Plan and run" }));
+		assert.equal(writes.length, 1);
+		page.render(<Scene key="second" project="" call={call} />);
+		await screen.findByText("Generating Task Graph…");
+		await new Promise((resolve) => setTimeout(resolve, 750));
+		assert.deepEqual(reads, []);
+		assert.ok(screen.getByRole("textbox").hasAttribute("disabled"));
+		gate.resolve();
+		await screen.findByRole("button", { name: "Revise goal" }, { timeout: 4000 });
+		assert.deepEqual(reads, writes);
+		assert.equal(writes.length, 1);
+		assert.deepEqual(page.errors, []);
+	} finally {
+		gate.resolve();
+		await page.close(context);
+	}
+});
+
+for (const variant of ["answer", "cancel", "recheck"]) {
+	it(`restores the review requirement and update opt-out only to the revised goal (${variant})`, async () => {
+		let page = await visit();
+		const requests: { autoStart: boolean; homeUpdates: boolean; text: string; requestId: string }[] = [];
+		let reads = 0;
+		const call = (async (op: string, input: (typeof requests)[number]) => {
+			if (op === "goal.context") return { autoStart: true, autoFollow: true, home: "Luna", planner: "Sol" };
+			if (op === "goal.submit") {
+				requests.push(input);
+				return { phase: "planning" };
+			}
+			assert.equal(op, "goal.status");
+			assert.equal(input.requestId, requests.at(-1)?.requestId);
+			reads++;
+			if (requests.length > 1) return { phase: "complete", results: [] };
+			if (variant === "recheck" && reads === 1) return { phase: "failed" };
+			if (variant !== "cancel") return { phase: "answer", message: "What should I build?" };
+			return {
+				phase: "review",
+				tasks: [
+					{
+						project: "alpha",
+						goal: "Plan",
+						steps: [
+							{
+								title: "Build",
+								requirements: "Report",
+								constraints: "Local",
+								nonGoals: "Deploy",
+								after: [],
+								criteria: ["Offline", "Verified"],
+							},
+						],
+					},
+				],
+				ticket: "only-on-this-page",
+				message: "Ready",
+				updatesHome: "Luna",
+			};
+		}) as WorkspaceCall;
+		const click = async (name: string) =>
+			page.user.click(await page.screen.findByRole("button", { name }, { timeout: 4000 }));
+		const updates = () => page.screen.getByRole("checkbox", { name: /Home updates/ });
+		const compose = () => page.render(<Scene project="" call={call} />);
+		try {
+			compose();
+			await page.user.type(await page.screen.findByRole("textbox"), "Build it");
+			await page.user.click(await page.screen.findByRole("checkbox", { name: /Review Task Graph/ }));
+			if (variant !== "cancel") await page.user.click(updates());
+			await click("Generate Task Graph");
+			if (variant === "recheck") await click("Check again");
+			if (variant === "cancel") {
+				await page.screen.findByRole("button", { name: "Cancel" }, { timeout: 4000 });
+				await page.user.click(updates());
+				await click("Cancel");
+			} else await click("Revise goal");
+			await page.screen.findByDisplayValue("Build it");
+			assert.equal(requests.length, 1);
+			const storage = { ...window.localStorage };
+			await page.close(context);
+			page = await visit(storage);
+			compose();
+			await page.screen.findByDisplayValue("Build it");
+			await page.screen.findByRole("checkbox", { name: /Review Task Graph/, checked: true });
+			await page.screen.findByRole("checkbox", { name: /Home updates/, checked: false });
+			await click("Generate Task Graph");
+			assert.equal(requests.length, 2);
+			assert.notEqual(requests[0].requestId, requests[1].requestId);
+			assert.equal(requests[1].autoStart, false);
+			assert.equal(requests[1].homeUpdates, false);
+			await click("Dismiss previous result");
+			await page.screen.findByRole("checkbox", { name: /Review Task Graph/, checked: false });
+			await page.screen.findByRole("checkbox", { name: /Home updates/, checked: true });
+			assert.deepEqual(page.errors, []);
+		} finally {
+			await page.close(context);
+		}
+	});
+}

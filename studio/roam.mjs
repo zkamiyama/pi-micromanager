@@ -1,8 +1,9 @@
 // Owner dashboard for one running Studio. Reuse the Studio read models and
 // commands. No raw control-plane request or stored history crosses this boundary.
 import { ownerOperations } from "./roam-workspace.mjs";
-import { activityReader } from "./roam-activity.mjs";
+import { activityReader, matchesAttempt } from "./roam-activity.mjs";
 import { createHash, randomUUID } from "node:crypto";
+import { schedulingState } from "../dist/automation/report-projection.js";
 import { publicText } from "../dist/automation/public-evidence.js";
 import { contestFor } from "../dist/core/future-plan.js";
 import { managedBranch } from "../dist/core/identifiers.js";
@@ -53,7 +54,12 @@ function destination(a) {
 function projectFlow(instance, project, data, workspace, questions) {
   const { workflow, generation, enabled, starting, declinedStep, publication } = data;
   const { definition, revision } = workflow;
-  const { archived, pausedTasks, active } = workflowActivity(data);
+  // The registry is read before the graph. Do not let an older automatic
+  // attempt (even a parked one) take over the new card. Manual runs have
+  // independent names and are still counted in standalone mode.
+  const runs = (data.runs ?? []).filter((r) =>
+    !r.requestId?.startsWith("auto:") || matchesAttempt(workflow, r));
+  const { archived, pausedTasks, active } = workflowActivity({ ...data, runs });
   const { qc } = overviewRows([{ id: project, tasks: [data] }], { project });
   const current = new Map(qc.map((q) => [q.taskId, q.verdict]));
   const live = Map.groupBy(active, (r) => r.taskId);
@@ -65,8 +71,8 @@ function projectFlow(instance, project, data, workspace, questions) {
     generation: configured ? generation : null,
     scheduling: configured ? (enabled ? "running" : "paused") : "off",
     canPause: controls && enabled,
-    canResume: controls && !enabled && !publication &&
-      !posts.some((p) => p.kind === "complete"),
+    canResume: controls && !publication && schedulingState(data).canResume &&
+      !posts.some((p) => p.kind === "complete" || p.kind === "review"),
     steps: [],
     approvals: [],
   };
@@ -93,8 +99,10 @@ function projectFlow(instance, project, data, workspace, questions) {
     // Studio plans prefix each step with the shared goal and the title.
     // Keep the full decision text above and pick a distinct requirement for the card.
     const brief = lines[1] === spec.title && lines[2] ? lines[2] : spec.acceptanceCriteria?.[0] || lines[0];
+    // Updating a planner log must not switch the primary worker label.
+    const primary = runs.find((r) => r.seat !== "planner") ?? runs[0];
     flow.steps.push({
-      id, title, role: runs[0]?.seat ?? spec.role, active: runs.length,
+      id, title, role: primary?.seat ?? spec.role, active: runs.length,
       ...(brief && subjects.has(id) && brief !== title && { brief: publicText(brief, 240) }),
       ...(current.has(id) ? { qcBudget: task.qcBudget ?? definition.maxQcRounds } : { qcEligible: false }),
       status: pausedTasks.get(id) ?? task.status,
@@ -144,7 +152,7 @@ async function standalone(engine) {
     const { approvals, declinedStep } = await engine.request("auto.permissions", scope);
     tasks.push({
       workflow, approvals, declinedStep,
-      enabled: auto?.enabled, generation: auto?.generation,
+      enabled: auto?.enabled, generation: auto?.generation, settling: auto?.settling, status: auto?.status,
       publication: !!(auto?.config.publication || auto?.config.finalization?.autoMerge),
       runs: runs.filter((r) => r.workflowId === scope.workflowId),
     });

@@ -65,6 +65,51 @@ const expectState = (id: string, state: string) =>
 	waitFor(() => assert.equal(element(`[data-mm-step="${id}"]`).dataset.state, state));
 const control = (name: string) => element(`[data-mm-focus="${name}"]`);
 
+it("cancels a drag or an interrupted swipe without opening details, then accepts a tap or Enter", async () => {
+	show([build, step("docs", "running", 1)]);
+	await expectFocus();
+	const button = element('[data-mm-step="build"] button');
+	const press = { isPrimary: true, button: 0, pointerId: 7, clientX: 100, clientY: 100 };
+	for (const [dx, dy] of [
+		[22, 0],
+		[0, 170],
+		[80, 90],
+	]) {
+		fireEvent.pointerDown(button, press);
+		fireEvent.pointerUp(button, { ...press, clientX: press.clientX + dx, clientY: press.clientY + dy });
+		fireEvent.click(button, { detail: 1 });
+		assert.deepEqual(opened, []);
+		await expectFocus();
+	}
+	fireEvent.pointerDown(button, press);
+	fireEvent.pointerCancel(button, press);
+	fireEvent.pointerUp(button, { ...press, clientX: 15 });
+	fireEvent.click(button, { detail: 1 });
+	await expectFocus();
+	assert.deepEqual(opened, []);
+	fireEvent.pointerDown(button, press);
+	fireEvent.pointerUp(button, { ...press, clientX: 15 });
+	fireEvent.click(button, { detail: 1 });
+	await expectFocus("build");
+	assert.deepEqual(opened, []);
+	fireEvent.pointerDown(button, press);
+	fireEvent.pointerUp(button, { ...press, clientX: 102 });
+	fireEvent.click(button, { detail: 1 });
+	await page.user.keyboard("{Enter}");
+	assert.deepEqual(opened, ["build", "build"]);
+});
+
+it("does not move the graph during IME key processing", async () => {
+	show([build]);
+	await expectFocus();
+	graph().focus();
+	for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+		assert.equal(fireEvent.keyDown(graph(), { key: "ArrowRight", ...composing }), true);
+		await expectFocus();
+	}
+	assert.deepEqual(opened, []);
+});
+
 it("cycles through live steps in graph order, including active QC, without opening the inspector", async () => {
 	// Check appears first in the snapshot but follows finished in the graph.
 	show([check, ...inactive, build]);

@@ -1,4 +1,4 @@
-import { str } from "@earendil-works/pi-roam/v1";
+import { arr, int, obj, oneOf, type Static, str } from "@earendil-works/pi-roam/v1";
 import {
 	type PageSlot,
 	plugin,
@@ -18,6 +18,25 @@ export const words = web.pageSlot<string>("unsent", {
 // An answer footer without an unambiguous composer has no durable address.
 export const unbound = web.pageSlot<string>("unbound-goal", { initial: "" });
 export const unsaved = web.pageSlot<boolean>("draft-storage-error", { initial: false });
+
+// The host owns the reviewed plan and one-use ticket. The device stores
+// only changed fields for that receipt, never the ticket or model response.
+const fieldPatch = obj({
+	task: int({ min: 0 }),
+	step: int({ min: 0 }),
+	name: oneOf("title", "requirements", "constraints", "nonGoals", "links", "lines"),
+	value: str(),
+});
+export const edits = web.pageSlot<Static<typeof fieldPatch>[]>("review-fields", {
+	initial: [],
+	stored: { version: 1, evict: "last", schema: arr(fieldPatch) },
+});
+
+// Only the open page can recover an unconsumed review after a disconnect.
+// The ticket and the retry copy never go into browser storage.
+export const reviewRetry = web.pageSlot<
+	{ ticket: string; part: string; patches: Static<typeof fieldPatch>[]; declined: boolean } | undefined
+>("review-retry", { initial: undefined });
 
 export function useDraftRecord<T extends StoredSlotValue>(slot: PageSlot<T>, key: string) {
 	const [value] = usePageSlot(slot, key);

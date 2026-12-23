@@ -4,7 +4,7 @@ import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { pageStandIns, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
-import { CommandScope } from "@earendil-works/pi-roam/v1/web";
+import { CommandScope, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { useRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import type { ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor } from "@testing-library/dom";
@@ -12,7 +12,10 @@ import { Dashboard as Desk } from "../app.tsx";
 import { ReturnBar } from "../chat-cards.tsx";
 import { ComposerGoal, Foot, NewGoal, originOf } from "../chat-goal.tsx";
 import { Dashboard, type Feed } from "../contract.ts";
+import { goalPart } from "../draft-state.ts";
+import { words } from "../drafts.ts";
 import { useDashboard } from "../hook.ts";
+import { attachment } from "../launch.tsx";
 import web from "../web.tsx";
 import type { GoalInput } from "../workspace-api.ts";
 
@@ -116,7 +119,7 @@ it("opens a goal over chat, keeps the draft on Back, and sends the chosen answer
 		await user.click(await screen.findByRole("button", { name: "New goal" }));
 		await user.type(await screen.findByRole("textbox"), "Fix increment");
 		await screen.findByText(/Luna for updates/);
-		await user.click(screen.getByText("Home updates in Studio"));
+		await user.click(screen.getByText("Automatic Home updates"));
 		assert.equal(page.history.url, chat);
 		page.back();
 		await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
@@ -240,6 +243,59 @@ it("retains the origin when transferring to the workspace and drops it after lea
 		assert.equal(((await screen.findByRole("textbox")) as HTMLTextAreaElement).value, "");
 		assert.ok(!screen.queryByText("Pending import"));
 		assert.ok(!screen.queryByText(follow));
+		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(context);
+	}
+});
+
+it("keeps an unbound answer separate from the workspace draft, evidence and permissions on transfer", async () => {
+	const requests: GoalInput[] = [];
+	const page = await chatPage(requests);
+	function Scene() {
+		const route = useRoute();
+		const dashboard = useDashboard();
+		const [, attach] = usePageSlot(attachment, "desk");
+		const [, write] = usePageSlot(words, goalPart("desk", "app"));
+		return route.kind === "home" && route.app ? (
+			<Desk {...dashboard} />
+		) : (
+			<>
+				<button
+					type="button"
+					onClick={() => {
+						write("Direct workspace draft");
+						attach({ project: "app", query: "Private search", count: 1, evidenceDigest: "digest", routing: "r" });
+					}}
+				>
+					Prepare workspace
+				</button>
+				<Answer text="Quoted answer" />
+			</>
+		);
+	}
+	try {
+		const { screen, user } = page;
+		page.render(<Scene />);
+		await user.click(await screen.findByRole("button", { name: "Prepare workspace" }));
+		await user.click(await screen.findByRole("button", { name: "Use answer as goal" }));
+		await user.click(await screen.findByRole("button", { name: "Use as goal" }));
+		await user.click(await screen.findByText("Review Task Graph before running"));
+		await user.click(await screen.findByText("Automatic Home updates"));
+		assert.doesNotMatch(document.body.textContent, /Private search|Direct workspace draft/);
+		await user.click(screen.getByRole("button", { name: "Open Micromanager" }));
+		await screen.findByRole("tab", { name: "Overview" });
+		await screen.findByDisplayValue("Quoted answer");
+		await screen.findByRole("checkbox", { name: /Review Task Graph/, checked: true }, { timeout: 3000 });
+		await screen.findByRole("checkbox", { name: /Home updates/, checked: false }, { timeout: 3000 });
+		assert.ok(!screen.queryByText(follow));
+		assert.doesNotMatch(document.body.textContent, /Private search/);
+		await user.click(screen.getByRole("tab", { name: "Overview" }));
+		await user.click(screen.getByRole("tab", { name: "New goal" }));
+		await screen.findByDisplayValue("Direct workspace draft");
+		await screen.findByRole("checkbox", { name: /Review Task Graph/, checked: false }, { timeout: 3000 });
+		await screen.findByRole("checkbox", { name: /Home updates/, checked: true }, { timeout: 3000 });
+		assert.deepEqual(requests, []);
 		assert.deepEqual(page.errors, []);
 	} finally {
 		await page.close(context);

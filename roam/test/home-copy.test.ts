@@ -50,6 +50,26 @@ it("explains when an approval will leave scheduling paused", () => {
 	assert.match(wording(approval, true, true).advice, /後続の作業/);
 });
 
+it("explains a declined attempt in Japanese for both current and earlier Home reports", () => {
+	for (const name of ["DAG", "Task Graph"]) {
+		const question = `Attempt declined. Scheduling is paused for this ${name}.`;
+		const declined = { ...card, kind: "recovery" as const, question };
+		assert.equal(wording(declined, false, false).question, question);
+		assert.match(wording(declined, true, false).question, /拒否.*一時停止/);
+	}
+});
+
+it("distinguishes a pause in progress from an invitation to resume", () => {
+	const settling = {
+		...card,
+		question: "Scheduling is paused while active runs finish.",
+		advice: "No new steps will start. Check the results before resuming.",
+	};
+	const japanese = wording(settling, true, false);
+	assert.match(japanese.question, /終わるまで/);
+	assert.match(japanese.advice, /始まりません/);
+});
+
 it("rephrases recorded system advice without changing model-authored replies", () => {
 	const advice = "Starting can incur charges for all eligible steps. Other stopped steps stay paused.";
 	const saved = { ...card, kind: "paused" as const, advice };

@@ -40,6 +40,7 @@ let page: PageStandIns;
 let info: NodeInfo;
 let requests: NodeRequest[];
 let lost: boolean;
+let stale: boolean;
 let atDispatch: string;
 let refresh: Promise<NodeInfo> | undefined;
 const call = (async (op: string, i: NodeRequest) => {
@@ -48,7 +49,7 @@ const call = (async (op: string, i: NodeRequest) => {
 	requests.push(i);
 	atDispatch = JSON.stringify(window.localStorage);
 	if (lost) throw Error("Disconnected");
-	return { requestId: i.requestId, status: "accepted" };
+	return { requestId: i.requestId, status: stale ? "stale" : "accepted" };
 }) as WorkspaceCall;
 function show(revision = 2, project = flow.project) {
 	page.render(
@@ -74,6 +75,7 @@ beforeEach(async () => {
 	};
 	requests = [];
 	lost = false;
+	stale = false;
 	refresh = undefined;
 	page = await openInspectorPage();
 });
@@ -413,5 +415,70 @@ it("does not retarget a restored instruction to another worker and honors discar
 	await reloadInspector();
 	show();
 	assert.equal((await page.screen.findByRole<HTMLTextAreaElement>("textbox")).value, "");
+	assert.equal(requests.length, 1);
+});
+
+it("restores an instruction rejected before dispatch without moving it to the replacement worker", async () => {
+	show();
+	stale = true;
+	await page.user.type(await page.screen.findByRole("textbox"), "Preserve the yen sign");
+	await click("Next turn");
+	await click("Send instruction");
+	await page.screen.findByText(/workflow changed/);
+	assert.doesNotMatch(atDispatch, /Preserve the yen sign/);
+	await reloadInspector();
+	info = { ...info, runs: [{ ...run, runId: "impl-2", target: "token2" }] };
+	show(3);
+	await page.screen.findByText("Preserve the yen sign");
+	assert.equal(page.screen.queryByRole("textbox"), null);
+	assert.equal(requests.length, 1);
+	await reloadInspector();
+	info = { ...info, runs: [run] };
+	show(3);
+	await page.screen.findByDisplayValue("Preserve the yen sign");
+	stale = false;
+	await click("Send instruction");
+	await page.screen.findByText(/Accepted/);
+	assert.equal(requests.at(-1)?.action, "followUp");
+	await reloadInspector();
+	show(3);
+	await page.screen.findByRole("textbox");
+	assert.equal(page.screen.queryByDisplayValue("Preserve the yen sign"), null);
+	assert.equal(requests.length, 2);
+});
+
+it("does not persist a stale retry whose earlier acknowledgement was lost", async () => {
+	show();
+	lost = true;
+	await page.user.type(await page.screen.findByRole("textbox"), "Check the date");
+	await click("Send instruction");
+	await click("I checked the history");
+	lost = false;
+	stale = true;
+	await click("Send instruction");
+	await page.screen.findByText(/workflow changed/);
+	assert.equal(requests[0].requestId, requests[1].requestId);
+	await reloadInspector();
+	show(3);
+	await page.screen.findByRole("textbox");
+	assert.equal(page.screen.queryByDisplayValue("Check the date"), null);
+});
+
+it("retains an investigation refused at a stale revision without re-opening the confirmation", async () => {
+	show();
+	stale = true;
+	await click("Hold after next QC");
+	await page.user.type(
+		await page.screen.findByRole("textbox", { name: "Investigation brief" }),
+		"Inspect the decimals",
+	);
+	await click("Review investigation");
+	const dialog = within(await page.screen.findByRole("dialog", { name: "Hold after next QC" }));
+	await page.user.click(dialog.getByRole("button", { name: "Hold after next QC" }));
+	await page.screen.findByText(/workflow changed/);
+	await reloadInspector();
+	show(3);
+	await page.screen.findByDisplayValue("Inspect the decimals");
+	assert.equal(page.screen.queryByRole("dialog", { name: "Hold after next QC" }), null);
 	assert.equal(requests.length, 1);
 });

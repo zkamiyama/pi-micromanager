@@ -362,6 +362,10 @@ function Controls({
 			// Losing an acknowledgement cannot establish either success or failure.
 		}
 		if (action === "steer" || action === "followUp") {
+			// A stale reply proves that this dispatch never reached the worker.
+			// A retry cannot establish what happened to the original request.
+			if (status === "stale" && !previous.some((x) => x.requestId === requestId) && !words.handle.read())
+				words.save({ target: r.target, mode: action, text: r.text });
 			if (status === "unconfirmed")
 				keep((old) =>
 					old.some((x) => x.requestId === requestId)
@@ -372,6 +376,8 @@ function Controls({
 				keep((old) => old.filter((x) => x.requestId !== requestId));
 				write((old) => (old?.target === r.target && old.text === r.text && old.mode === action ? undefined : old));
 			}
+		} else if (action === "investigate" && status === "stale" && brief.value === r.text && !brief.handle.read()) {
+			brief.save(r.text);
 		} else if (action === "investigate" && status === "accepted") {
 			edit((old) => (old === r.text ? "" : old));
 			expand(false);

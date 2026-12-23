@@ -3,15 +3,40 @@ import {isDeepStrictEqual} from "node:util";
 import {internalRunId} from "../core/identifiers.js";
 import type {WorkflowStore} from "../core/store.js";
 import type {WorkflowInstance} from "../core/workflow.js";
-import type {AgentBinding,AgentRegistry} from "../runtime/registry.js";
+import type {AgentBinding,AgentRegistry,BindingPhase} from "../runtime/registry.js";
 import {MissingCompletion,wasInterrupted} from "../runtime/completion.js";
 import type {LaunchJob} from "./engine.js";
-import type {AutopilotLedger} from "./ledger.js";
+import type {AutopilotLedger,AutopilotRecord} from "./ledger.js";
 import {digest} from "./quality.js";
 
 // Separate from impl-, qc-, task- and plan-, including for maximal-length Task IDs.
 export const recoveryRunId=(original:string)=>"recheck-"+digest(original).slice(0,48);
 export const missingQc="missing-qc";
+
+/** A new reviewer consumes a session. An existing reviewer can finish
+ * during an automatic stop, but an explicit pause fences both actions. */
+export function recheckTransition(
+  control: Pick<AutopilotRecord, "enabled" | "settling">,
+  interrupted: boolean,
+  phase: BindingPhase | undefined,
+) {
+  if (!control.enabled && !control.settling) return "ignore";
+  if (interrupted) return "interrupted";
+  if (!phase) return control.enabled ? "defer" : "missing";
+  if (phase === "running") return "wait";
+  if (phase === "settled") return "verify";
+  return "reconcile";
+}
+
+/** The original and replacement read leases represent one outstanding
+ * verdict. Neither can settle independently when the replacement fails. */
+export function hasSettlementSibling(known: readonly AgentBinding[], failedRunId: string): boolean {
+  return known.some(b => b.runId !== failedRunId && b.requestId.startsWith("auto:") &&
+    (b.phase === "running" || b.phase === "settled") &&
+    !(failedRunId.startsWith("recheck-") && b.runId.startsWith("qc-") &&
+      recoveryRunId(b.runId) === failedRunId));
+}
+
 export function isDurableReview(binding:AgentBinding):boolean{
   const {projectId,orchestraWorkspaceId,workflowId,runId}=binding;
   return binding.sessionId==="durable:"+digest(JSON.stringify([projectId,orchestraWorkspaceId,workflowId,runId]));
@@ -113,6 +138,10 @@ type HandoffEvent={at:number;taskId:string;runId:string;role:"host";event:"qc_ac
 /** The projection intentionally excludes prompts, reports and test output. */
 export function recoveryHandoffs(ledger:AutopilotLedger,known:readonly AgentBinding[],limit=100):HandoffEvent[]{
   const rows:HandoffEvent[]=[];
+  // Recording a missing report precedes host capacity admission. Count a
+  // recheck only after the matching replacement has accepted this snapshot.
+  const missing=new Map<string,AgentBinding>();
+  const accepted=new Map<string,number>();
   for(const b of known){
     if(b.seat!=="qc"||!b.sessionId||!b.requestId.startsWith("auto:"))continue;
     const ack=ledger.qualityReceipt(b,ackStage);
@@ -122,17 +151,25 @@ export function recoveryHandoffs(ledger:AutopilotLedger,known:readonly AgentBind
     if(!data||typeof data!=="object")continue;
     const {at,sessionId,headSha,attempt}=data;
     if(sessionId!==b.sessionId||!Number.isSafeInteger(at)||!Number.isSafeInteger(attempt)||typeof headSha!=="string"||!/^[a-f0-9]{40,64}$/.test(headSha))continue;
+    const handoff=(runId:string)=>JSON.stringify([b.projectId,b.orchestraWorkspaceId,b.workflowId,
+      b.workspaceId,b.taskId,attempt,headSha,data.criteriaRevision,runId]);
+    if(b.runId.startsWith("recheck-")&&isDurableReview(b))accepted.set(handoff(b.runId),at);
     const base={taskId:b.taskId,runId:b.runId,role:"host" as const};
     rows.push({...base,at,event:"qc_ack",summary:"QC accepted attempt "+attempt+" at "+headSha.slice(0,12)});
     const evidence=ledger.evidence(b);
     if(evidence?.sessionId!==sessionId)continue;
-    if(evidence.kind===missingQc)
-      rows.push({...base,at:Date.parse(evidence.createdAt),event:"recheck",summary:"No verdict. Requested one read-only recheck."});
+    if(evidence.kind===missingQc&&isDurableReview(b))
+      missing.set(handoff(recoveryRunId(b.runId)),b);
     if(b.phase==="sealed"&&b.runId.startsWith("recheck-")&&evidence.kind==="qc"&&evidence.ref===b.evidenceRef){
       const action=ledger.preparedTransition(b)?.action;
       if(action?.type==="qc_finalized"&&action.runId===b.runId&&action.headSha===headSha)
         rows.push({...base,at:Date.parse(evidence.createdAt),event:"recovered",summary:"Read-only recheck returned "+action.verdict});
     }
+  }
+  for(const [key,b] of missing){
+    const at=accepted.get(key);
+    if(at!==undefined)rows.push({taskId:b.taskId,runId:b.runId,role:"host",at,event:"recheck",
+      summary:"No verdict. A new reviewer accepted one read-only recheck."});
   }
   return rows.sort((a,b)=>b.at-a.at).slice(0,limit);
 }
