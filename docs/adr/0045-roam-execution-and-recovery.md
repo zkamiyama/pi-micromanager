@@ -6,7 +6,7 @@ This extends [the Pi Roam workflow inventory](0043-roam-owner-continuity.md) and
 
 | Owner's task | State and required transition | Implementation and regression test |
 | --- | --- | --- |
-| Ask Coding to run a graph | A direct request needs both a graph and an execution cue. Ignore quoted examples. A question, withdrawal or deferred request cannot start work. An uncertain match leaves the manual goal form available. | `order-intent.ts`, `order.test.ts`, `inspector.browser.mjs` |
+| Ask Coding to run a graph | Coding must identify an immediate graph order and quote the request in the current owner's message. A deferred decision, a different target or a missing quote leaves the manual goal form available. | `order-intent.ts`, `order.test.ts`, `inspector.browser.mjs` |
 | Use an answer with no unique conversation | Keep it separate from the workspace's project choice, attachments, manual review and reporting preferences. Moving a draft is explicit. Leaving the destination ends the transfer. | `chat-goal.tsx`, `chat.test.tsx` |
 | Send a goal and return during planning | A local submit or start owns the request until the write settles. Only then can the tracker poll. A reload reads the stored ID. An unknown outcome allows another lookup without replaying the write. | `launch.tsx`, `draft-state.ts`, `reload.test.tsx` |
 | Revise a goal or cancel a plan | Keep the manual review requirement and any opt-out from automatic Home reports when restoring the original words. Leave newer text alone. Approval tickets never return from local storage. | `goal.tsx`, `reload.test.tsx` |
@@ -25,7 +25,7 @@ The original inventory still covers connection and owner changes, project select
 
 ## Verification boundary
 
-[RoamTransitions.lean](../../formal/RoamTransitions.lean) models launch ownership, retry identity, revision choices, cancellation, eligibility for a new review, independent settlement, resume and live worker counts. [Its adapter](../../formal/roam-transitions.mjs) compares 396 rows against production functions, including both registry orders, English and Japanese examples, and the dashboard and activity feed. Run `npm run check` and `npm run test:lean` with the pinned Lean toolchain and the [Roam checks](../../roam/README.md#development).
+[RoamTransitions.lean](../../formal/RoamTransitions.lean) models structured dispatch decisions, launch ownership, retry identity, revision choices, eligibility for a new review, independent settlement, resume and live worker counts. [Its adapter](../../formal/roam-transitions.mjs) compares 964 rows against production functions, including both registry orders, dispatch boundaries, the dashboard and the activity feed. Run `npm run check` and `npm run test:lean` with the pinned Lean toolchain and the [Roam checks](../../roam/README.md#development).
 
 The theorems are about the model. The finite comparisons and integration tests check the mapping to code. They do not prove natural-language intent, every possible asynchronous interleaving, browser behavior on every device, or third-party model behavior. The browser suites use scripted model replies.
 
