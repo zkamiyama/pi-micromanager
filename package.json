@@ -1,6 +1,6 @@
 {
   "name": "pi-micromanager",
-  "version": "1.4.10",
+  "version": "1.4.11",
   "description": "A human-steerable control plane for Pi agent swarms",
   "private": true,
   "type": "module",
