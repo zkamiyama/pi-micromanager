@@ -111,6 +111,22 @@ export class AgentRegistry {
       "CREATE TABLE IF NOT EXISTS activity_retention_commits(plan_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,",
       "orchestra_workspace_id TEXT NOT NULL,fingerprint TEXT NOT NULL,deleted_rows INTEGER NOT NULL);",
     ].join(" "));
+    // Receipts survive rolling transcript retention. No text or arguments.
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS run_notices(seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        project TEXT,workspace TEXT,workflow TEXT,task TEXT,run TEXT,seat TEXT,at INTEGER);
+      CREATE TABLE IF NOT EXISTS spoken_errors(seq INTEGER PRIMARY KEY);
+      CREATE INDEX IF NOT EXISTS run_notice_scope ON run_notices(project,workspace,workflow,seq);
+      CREATE TRIGGER IF NOT EXISTS notice_error AFTER INSERT ON execution_activity WHEN NEW.kind='error'
+      BEGIN INSERT INTO run_notices(project,workspace,workflow,task,run,seat,at)
+        SELECT project_id,orchestra_workspace_id,workflow_id,task_id,run_id,seat,NEW.at
+        FROM execution_runs WHERE session_id=NEW.session_id AND project_id=NEW.project_id
+          AND orchestra_workspace_id=NEW.orchestra_workspace_id; END;
+      CREATE TRIGGER IF NOT EXISTS notice_failure AFTER UPDATE OF phase ON execution_runs
+      WHEN NEW.phase='failed' AND OLD.phase!='failed' AND NEW.abort_requested=0 AND NEW.latest_kind IS NOT 'error'
+      BEGIN INSERT INTO run_notices(project,workspace,workflow,task,run,seat,at)
+        VALUES(NEW.project_id,NEW.orchestra_workspace_id,NEW.workflow_id,NEW.task_id,NEW.run_id,NEW.seat,
+        CAST(unixepoch('subsec')*1000 AS INTEGER)); END;`);
     // SQLite stores created by pre-abort-intent versions remain readable.
     const columns=this.db.prepare("PRAGMA table_info(execution_runs)").all() as {name:string}[];
     if(!columns.some(row=>row.name==="abort_requested"))
@@ -411,6 +427,22 @@ export class AgentRegistry {
       .run(evidenceRef,new Date().toISOString(),projectId,orchestraWorkspaceId,sessionId);
     if(changed.changes!==1) throw new Error("Only settled runs with captured evidence may be sealed");
     return this.get(projectId,orchestraWorkspaceId,sessionId);
+  }
+  // A receipt and its source share a database. Only one owner device
+  // can cross the playback boundary, even after a process restart.
+  claimError(p:string,o:string,w:string,seq:number):boolean {
+    return this.db.prepare(`INSERT OR IGNORE INTO spoken_errors(seq)
+      SELECT seq FROM run_notices WHERE project=? AND workspace=? AND workflow=? AND seq=?`)
+      .run(p,o,w,seq).changes===1;
+  }
+  unspokenErrors(p:string,o:string,w:string){
+    return this.db.prepare(`SELECT seq,task AS taskId,run AS runId,seat,at FROM run_notices n
+      WHERE project=? AND workspace=? AND workflow=?
+      AND NOT EXISTS(SELECT 1 FROM spoken_errors s WHERE s.seq=n.seq)
+      ORDER BY seq LIMIT 64`).all(p,o,w);
+  }
+  notices(p:string,o:string,w:string,after:number){
+    return this.db.prepare("SELECT seq,task AS taskId,run AS runId,seat,at FROM run_notices WHERE project=? AND workspace=? AND workflow=? AND seq>? ORDER BY seq LIMIT 64").all(p,o,w,after);
   }
   activities(projectId:string,orchestraWorkspaceId:string,sessionId:string):SavedActivity[] {
     this.get(projectId,orchestraWorkspaceId,sessionId);

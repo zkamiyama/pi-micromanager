@@ -25,6 +25,7 @@ import {
 	RowList,
 	useHeld,
 	useNarrowViewport,
+	useAction as useNoticeAction,
 	usePageSlot,
 	usePopup,
 } from "@earendil-works/pi-roam/v1/web";
@@ -44,10 +45,12 @@ import { Knowledge } from "./knowledge.tsx";
 import type { Evidence } from "./knowledge-api.ts";
 import { activity, attachment, destination, expectsEvidence, scope, selection, view } from "./launch.tsx";
 import { useUiMessages } from "./messages.ts";
+import { Narrator } from "./narrator.tsx";
 import { listState, workSummary } from "./owner-state.ts";
 import { mmPlugin } from "./plugin.ts";
 import { ReworkNote } from "./rework-note.tsx";
 import { Roles } from "./roles.tsx";
+import { spatialEnabled } from "./voice-config.ts";
 import type { Approval, Command, DashboardProps, Flow, Outcome, Snapshot, Step } from "./wire.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
 
@@ -223,7 +226,7 @@ function Workspace({ snapshot, ...actions }: Actions & { snapshot: Snapshot }) {
 			</Stack>
 		);
 	return (
-		<div className={styles.canvas}>
+		<div className={styles.canvas} data-mm-audio-root="">
 			<Workflow
 				key={key}
 				flow={flow}
@@ -352,7 +355,10 @@ function Workflow({
 		watch ? { instance, project, workflowId, revision, generation: generation ?? -1 } : undefined,
 		activityRead,
 	);
-	const currentRows = watch && activityHold.kind === "ready" ? activityHold.held.data.latest?.rows : undefined;
+	const batch = watch && activityHold.kind === "ready" ? activityHold.held.data.latest : undefined;
+	const holder = activityHold.kind === "ready" ? activityHold.held : undefined;
+	const { overlap: readPage } = useNoticeAction(holder);
+	const currentRows = batch?.rows;
 
 	const closeInspector = () => select(undefined);
 	useEffect(() => {
@@ -460,6 +466,25 @@ function Workflow({
 							>
 								{ja ? "タスクグラフを編集" : "Edit Task Graph"}
 							</Button>
+						)}
+						{spatialEnabled && available && !editing && (
+							<Narrator
+								key={JSON.stringify([instance, project, workflowId])}
+								rows={batch?.speech ?? currentRows}
+								noticeScope={JSON.stringify([instance, project, workflowId])}
+								pull={
+									holder
+										? async (query) => {
+												const result = await readPage((ctx) => holder.plain.notices(query, ctx));
+												if (result.kind !== "done") throw Error("Disconnected");
+												return result.value;
+											}
+										: undefined
+								}
+								approvals={approvals}
+								steps={steps}
+								ja={ja}
+							/>
 						)}
 						<div ref={attachControls} className={styles.graphControls} />
 					</Stack>

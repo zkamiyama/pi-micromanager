@@ -235,6 +235,24 @@ export function roamDashboard(engine, mode, notify) {
     return "ok";
   }
   const owner = workspace ? ownerOperations(engine, instance, notify, projectFlow) : undefined;
-  return { snapshot: async () => (await read()).snapshot, command, owner,
-    activity: () => activityReader(engine, mode, instance) };
+  async function notices(query) {
+    const {project,workflowId,instance:expected,errors,requests,check}=query;
+    if (expected!==instance || !text(project,512) || !text(workflowId,512) ||
+        !version(errors)||!version(requests)||typeof check!=="string"||check.length>512) throw Error("Invalid notice scope");
+    const h=workspace ? engine.activityHost(project) :
+      mode==="standalone" && project===publicText(engine.label) ? engine : undefined;
+    if(!h) throw Error("Unknown notice scope");
+    if(check.startsWith("s:")){
+      const flow=(await read()).snapshot.flows.find(f=>f.project===project && f.id===workflowId);
+      const valid=flow?.steps.some(s=>
+        (["held","failed","waiting","needs_human"].includes(s.status) &&
+          check==="s:"+JSON.stringify([s.id,s.status,s.attempts])) ||
+        (s.qc && ["fail","inconclusive"].includes(s.qc.verdict) &&
+          check==="s:"+JSON.stringify([s.id,s.qc.runId,s.qc.verdict])));
+      if(!valid)return {pending:false,errors:[],approvals:[]};
+    }
+    return h.request("auto.permissions",{workflowId,notices:{errors,requests,check}});
+  }
+  return { notices, snapshot: async () => (await read()).snapshot, command, owner,
+    activity: (speech = false) => activityReader(engine, mode, instance, speech) };
 }

@@ -1,0 +1,11 @@
+{
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"chibi-runtime": "0.4.0",
+		"esbuild": "0.28.2"
+	},
+	"devDependencies": {
+		"playwright": "1.66.1"
+	}
+}

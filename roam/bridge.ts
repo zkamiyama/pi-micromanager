@@ -1,3 +1,4 @@
+import { spatialEnabled } from "./voice-config.ts";
 // Unix HTTP stays on the server. Neither the socket path nor an HTTP route comes from a tab.
 
 import { Buffer } from "node:buffer";
@@ -6,7 +7,7 @@ import { lstat } from "node:fs/promises";
 import { type IncomingMessage, request } from "node:http";
 import { join } from "node:path";
 import { checkValue, obj, type Schema } from "@earendil-works/pi-roam/v1";
-import { Batch, Scope } from "./activity.ts";
+import { Batch, NoticePage, Scope } from "./activity.ts";
 import { Command, Outcome, Snapshot } from "./wire.ts";
 import { Work, WorkReply } from "./workspace-api.ts";
 
@@ -58,7 +59,7 @@ export async function watchActivity(home: string, scope: Scope, signal: AbortSig
 		signal,
 		method: "POST",
 		path: "/v1/activity",
-		headers: { "content-type": "application/json" },
+		headers: { ...(spatialEnabled && { "x-mm-speech": "1" }), "content-type": "application/json" },
 	});
 	req.on("error", () => {}); // The signal can abort after the response has already started.
 	req.setTimeout(8000, () => req.destroy(Error("Activity timeout")));
@@ -95,7 +96,7 @@ async function exchange<T>(
 	schema: Schema<T>,
 	body?: string,
 	abort?: AbortSignal,
-	workspace = false,
+	workspace: boolean | "notices" = false,
 ): Promise<T> {
 	const socketPath = await socketFor(home);
 	const timeout = AbortSignal.timeout(body === undefined ? 5000 : 15000);
@@ -111,7 +112,7 @@ async function exchange<T>(
 					? { method: "GET", path: "/v1/snapshot" }
 					: {
 							method: "POST",
-							path: workspace ? "/v1/workspace" : "/v1/command",
+							path: workspace === "notices" ? "/v2/notices" : workspace ? "/v1/workspace" : "/v1/command",
 							headers: { "content-type": "application/json" },
 						}),
 			},
@@ -152,4 +153,8 @@ export async function work(home: string, command: Work, signal?: AbortSignal): P
 	} catch {
 		return { ok: false, error: "Connection lost. Verify the outcome before trying again." };
 	}
+}
+
+export function pullNotices(home: string, query: unknown, signal?: AbortSignal) {
+	return exchange(home, NoticePage, JSON.stringify(query), signal, "notices");
 }
