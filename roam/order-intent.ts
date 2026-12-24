@@ -1,5 +1,5 @@
 import type { Static } from "@earendil-works/pi-roam/v1";
-import type { dispatchTool, linkTool } from "./order.ts";
+import type { dispatchTool, repositoryTool } from "./order.ts";
 
 // Coding owns language interpretation. An exact excerpt ties its decision to
 // this owner turn, but cannot establish the meaning of the quoted words.
@@ -39,16 +39,16 @@ export function orderScope(words: string, prior: string[], args: Static<typeof d
 	return { ...(project ? { project } : {}), ...(args.mode ? { mode: args.mode } : {}) };
 }
 
-export function linkOrder(words: string, args: Static<typeof linkTool.parameters>) {
+export function repositoryOrder(words: string, args: Static<typeof repositoryTool.parameters>) {
 	const { source, evidence } = args,
 		project = args.project.toLowerCase();
-	if (args.intent !== "link_now" || words.trim() !== evidence.trim()) return;
+	if (args.intent !== "set_now" || words.trim() !== evidence.trim()) return;
 	const i = words.indexOf(source),
 		j = i + source.length;
 	if (i < 0 || words.lastIndexOf(source) !== i) return;
 	const before = words.slice(0, i),
 		after = words.slice(j);
-	if (!namedProject(project, before + " " + after)) return;
+	if (!namedProject(project, `${before} ${after}`)) return;
 	const pairs = ["「」", "『』", "【】", "“”", "''", '""', "``"];
 	if (
 		!pairs.some((p) => before.at(-1) === p[0] && after[0] === p[1]) &&

@@ -1,10 +1,12 @@
+import { managedBranch } from "../dist/core/identifiers.js";
 import { attemptSettings } from "./node-attempt.mjs";
 import { searchProject } from "./evidence.mjs";
 import { qualityHistory } from "./quality-history.mjs";
 import { executionUsage } from "./usage-summary.mjs";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { permitWrite } from "../application/repository.mjs";
+import { realpathSync, readdirSync, readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, resolve, basename } from "node:path";
 import { openControlPlane } from "../dist/host/secure-control.js";
@@ -62,7 +64,7 @@ function execute({
   });
 }
 export async function localHost(
-  { project, state, studioPlans, reporting, pool, ...settings },
+  { project, state, repository, studioPlans, reporting, pool, ...settings },
   notify,
   record,
 ) {
@@ -89,6 +91,27 @@ export async function localHost(
     const start = Date.now();
     const category = basename(input.file) === "git" ? "git" : "process";
     try {
+      if (repository && category === "git" && input.args?.[0] === "-C") {
+        const [, path, cmd, action] = input.args;
+        if (path.startsWith(prefix)) verifyTree(path);
+        else {
+          repository.check(path);
+          if (cmd === "worktree" && action === "add") {
+            const dest = input.args.at(-2);
+            if (
+              !dest.startsWith(prefix) ||
+              repository.target(dest.slice(prefix.length).split("/")[0])
+                .root !== path
+            )
+              throw Error("Mismatched worktree destination");
+          }
+          if (path !== root)
+            input = {
+              ...input,
+              args: ["-c", "safe.directory=" + path, ...input.args],
+            };
+        }
+      }
       const result = await execute(input);
       if (result.exitCode || Date.now() - start > 1000)
         record?.("process.exit", {
@@ -126,6 +149,42 @@ export async function localHost(
     },
     execFile: observed,
   };
+  const prefix =
+    join(
+      dataDirectory,
+      "managed-worktrees",
+      digest(automationScope(id, "main")),
+    ) + "/";
+  const key = (path) => managedWorkspaceId(id, path);
+  function verifyTree(path) {
+    const [flow, task, extra] = path.slice(prefix.length).split("/");
+    if (!flow || !task || extra || realpathSync(path) !== path)
+      throw Error("Invalid managed path");
+    const dest = repository.target(flow);
+    const pointer = readFileSync(join(path, ".git"), "utf8").trimEnd();
+    const meta = pointer.slice(8),
+      parent = join(dest.root, ".git", "worktrees");
+    if (
+      !pointer.startsWith("gitdir: ") ||
+      meta !== join(parent, basename(meta)) ||
+      realpathSync(meta) !== meta ||
+      readFileSync(join(meta, "commondir"), "utf8").trim() !== "../.." ||
+      readFileSync(join(meta, "gitdir"), "utf8").trimEnd() !==
+        join(path, ".git")
+    )
+      throw Error("Wrong worktree registration");
+    const branch =
+      "ref: refs/heads/" + managedBranch(basename(prefix), flow, task);
+    if (
+      !permitWrite(
+        join(dest.root, ".git"),
+        resolve(meta, "../.."),
+        realpathSync(join(path, ".git")) === join(path, ".git"),
+        readFileSync(join(meta, "HEAD"), "utf8").trimEnd() === branch,
+      )
+    )
+      throw Error("Wrong workflow branch");
+  }
   const safe = { ...host, execFile: guardedHostExecution(observed, policy) };
   if (
     realpathSync(
@@ -141,18 +200,26 @@ export async function localHost(
     name: basename(root),
   };
   const ctxProject = { id, path: root, name: basename(root) };
-  const prefix =
-    join(
-      dataDirectory,
-      "managed-worktrees",
-      digest(automationScope(id, main.id)),
-    ) + "/";
-  const key = (path) => managedWorkspaceId(id, path);
   async function lookup({ projectId, workspaceId }) {
     if (projectId !== id) throw Error("Wrong project");
     if (workspaceId === main.id)
       return { project: ctxProject, workspace: main };
-    const data = await gitValue(safe, root, [
+    let registry = root;
+    if (repository && existsSync(prefix)) {
+      const paths = readdirSync(prefix, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .flatMap((d) => {
+          const dir = join(prefix, d.name);
+          return readdirSync(dir).map((t) => join(dir, t));
+        })
+        .filter((p) => key(p) === workspaceId);
+      if (paths.length !== 1) throw Error("Unknown managed worktree");
+      verifyTree(paths[0]);
+      registry = repository.target(
+        paths[0].slice(prefix.length).split("/")[0],
+      ).root;
+    }
+    const data = await gitValue(safe, registry, [
       "worktree",
       "list",
       "--porcelain",
@@ -187,6 +254,9 @@ export async function localHost(
   assertWorkspaceBoundary(policy, root, root, dataDirectory, packageRoot);
   const runtime = await openControlPlane(host, {
     workspaces: { resolve: lookup },
+    ...(repository && {
+      repositoryFor: (workflowId) => repository.target(workflowId).root,
+    }),
     studioPlans,
     pool,
     reporting: reporting && {
@@ -198,8 +268,11 @@ export async function localHost(
   try {
     const ctx = { project: ctxProject, workspace: main, signal };
     const unsubscribe = runtime.watchActivity({ ...ctx, send: notify });
-    const request = (operation, input) =>
-      runtime.request({ ...ctx, operation, input });
+    const request = (operation, input) => {
+      if (repository && operation === "create")
+        repository.target(input.id, true);
+      return runtime.request({ ...ctx, operation, input });
+    };
     return {
       label: basename(root),
       models: policy.models,
@@ -219,10 +292,23 @@ export async function localHost(
       usage(workflowId) {
         return executionUsage(dataDirectory, id, main.id, workflowId);
       },
-      attempt(input,task,catalog,distinct) {
-        const ledger = new AutopilotLedger(join(dataDirectory, "autopilot.sqlite"));
-        try { return attemptSettings(ledger,id,main.id,input,task,catalog,distinct); }
-        finally { ledger.close(); }
+      attempt(input, task, catalog, distinct) {
+        const ledger = new AutopilotLedger(
+          join(dataDirectory, "autopilot.sqlite"),
+        );
+        try {
+          return attemptSettings(
+            ledger,
+            id,
+            main.id,
+            input,
+            task,
+            catalog,
+            distinct,
+          );
+        } finally {
+          ledger.close();
+        }
       },
       async inspect(workflowId, taskId, { taskReports = false } = {}) {
         const workflow = await request("get", workflowId);
@@ -282,9 +368,16 @@ export async function localHost(
                         ledger.qualityReceipt(b, "verification") ?? "null",
                       )
                     : null,
-                report: report?.kind === "qc" || (taskReports && report?.kind === "task" &&
-                  b.phase === "sealed" && b.evidenceRef && evidence?.ref === b.evidenceRef &&
-                  prepared?.details === evidence.text) ? report : undefined,
+                report:
+                  report?.kind === "qc" ||
+                  (taskReports &&
+                    report?.kind === "task" &&
+                    b.phase === "sealed" &&
+                    b.evidenceRef &&
+                    evidence?.ref === b.evidenceRef &&
+                    prepared?.details === evidence.text)
+                    ? report
+                    : undefined,
                 evidence:
                   evidence?.ref === b.evidenceRef ? evidence : undefined,
                 action: prepared?.action,
@@ -348,7 +441,14 @@ export async function localHost(
         // Roam needs paths from this exact sealed QC commit, never raw patches.
         if (namesOnly) {
           const files = await git(safe, ws.path, [
-            "show", "--no-ext-diff", "--no-textconv", "--format=", "--name-only", "-z", sha, "--",
+            "show",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--format=",
+            "--name-only",
+            "-z",
+            sha,
+            "--",
           ]);
           if (files.exitCode !== 0) throw Error("QC files unavailable");
           return files.stdout.split("\0").filter(Boolean);

@@ -830,16 +830,22 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 	const source = join(root, "source repo");
 	execFileSync("git", ["clone", "-q", project, source]);
 	const evidence = `Demo に「${source}」を紐付けて`;
-	const link = callAnswer("micromanager_link_repository", { intent: "link_now", source, project: "demo", evidence });
+	const link = callAnswer("micromanager_set_repository", { intent: "set_now", source, project: "demo", evidence });
 	await page.open(await codingSession(page, [link, "Wrong turn rejected.", link, "Binding checked."]));
 	await send("リンクしないで");
 	await b.wait('document.body.innerText.includes("Wrong turn rejected.")');
-	const rev = (dir, ref) =>
-		execFileSync("git", ["-C", dir, "rev-parse", "--verify", ref], { encoding: "utf8", stdio: "pipe" }).trim();
-	const ref = "refs/micromanager/source",
-		managed = join(root, "managed", "demo");
-	assert.throws(() => rev(managed, ref));
+	const readRepository = async () =>
+		JSON.parse(
+			(
+				await work(page.server.home, {
+					instance: state.instance,
+					op: "repository.get",
+					payload: JSON.stringify({ project: "demo" }),
+				})
+			).value,
+		);
+	assert.equal((await readRepository()).default, true);
 	await send(evidence);
 	await b.wait('document.body.innerText.includes("Binding checked.")');
-	assert.equal(rev(managed, ref), rev(source, "HEAD"));
+	assert.equal((await readRepository()).source, source);
 });

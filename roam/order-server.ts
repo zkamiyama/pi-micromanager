@@ -18,28 +18,35 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 			const runtime = self.registry(ServerRuntime),
 				machines = self.registry(MachineConnections);
 			return {
-				link: async ({ person, project, source }, ctx) => {
+				setRepository: async ({ person, project, source }, ctx) => {
 					const stop =
-						"Link unconfirmed. Check the exact local Git path and empty managed project. Do not retry automatically.";
+						"Setting unconfirmed. Check the exact local Git path and project. Do not retry automatically.";
 					if (principal.kind !== "worker") return stop;
 					const owner = await ctx.get(OwnerAccess, { callerKey: callerKeyOf({ kind: "person", person }) });
 					if (!owner.owner.value) return stop;
 					const home = runtime.value.home,
 						current = await snapshot(home, ctx.abortSignal);
 					if (!current || current.mode !== "workspace" || current.truncated) return stop;
+					const prior = await work(
+						home,
+						{ instance: current.instance, op: "repository.get", payload: JSON.stringify({ project }) },
+						ctx.abortSignal,
+					);
+					if (!prior.ok) return stop;
+					const version = JSON.parse(prior.value).version;
 					const result = await work(
 						home,
-						{ instance: current.instance, op: "goal.link", payload: JSON.stringify({ project, source }) },
+						{
+							instance: current.instance,
+							op: "repository.set",
+							payload: JSON.stringify({ project, source, version }),
+						},
 						ctx.abortSignal,
 					);
 					if (!result.ok) return stop;
-					const linked = JSON.parse(result.value);
-					return linked.project === project
-						? "Linked " +
-								project +
-								" at " +
-								linked.sha +
-								". Changes stay in the managed project. No push or launch."
+					const saved = JSON.parse(result.value);
+					return saved.project === project
+						? JSON.stringify({ project, repository: saved.source, appliesTo: "new DAGs only" })
 						: stop;
 				},
 				status: (query, ctx) => codingStatus(runtime.value.home, principal, query, ctx),

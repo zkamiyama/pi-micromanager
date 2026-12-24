@@ -2,8 +2,8 @@ import { contribute, type FacetHost, type PiRoamPrincipal } from "@earendil-work
 import { conversationKey, inputAuthor, saidParts } from "@earendil-works/pi-roam/v1/harness";
 import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import { defineTool, HarnessPlugins, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
-import { CodingOrder, dispatchInstructions, dispatchTool, linkTool, statusTool } from "./order.ts";
-import { dispatchGoal, linkOrder, orderScope } from "./order-intent.ts";
+import { CodingOrder, dispatchInstructions, dispatchTool, repositoryTool, statusTool } from "./order.ts";
+import { dispatchGoal, orderScope, repositoryOrder } from "./order-intent.ts";
 
 export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 	contribute(host, "micromanager.studio.orders", (self) => {
@@ -22,14 +22,17 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 				],
 				tools: [
 					defineTool({
-						...linkTool,
+						...repositoryTool,
 						direct: true,
 						scope: "main",
 						async execute(args, api, ctx) {
 							const fail = {
 								isError: true,
 								output: [
-									{ type: "text" as const, text: "Unable to verify this link request. No changes made." },
+									{
+										type: "text" as const,
+										text: "Unable to verify this repository request. No changes made.",
+									},
 								],
 							};
 							const session = settings.value,
@@ -54,10 +57,11 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 							const words = saidParts(message.content, entry)
 								.map((p) => (p.type === "text" ? p.text : ""))
 								.join(" ");
-							const order = linkOrder(words, args);
+							const order = repositoryOrder(words, args);
 							if (!order) return fail;
 							const text = await runtime.value.host.root(
-								async (c) => (await c.get(CodingOrder, {})).link({ person: author.person, ...order }, c),
+								async (c) =>
+									(await c.get(CodingOrder, {})).setRepository({ person: author.person, ...order }, c),
 								ctx,
 							);
 							return { output: [{ type: "text" as const, text }] };

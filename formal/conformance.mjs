@@ -101,12 +101,18 @@ await import("./destination.mjs");
 await import("./role-effort.mjs");
 await import("./next-attempt.mjs");
 await import("./rebuild.mjs");
-const { admitLink } = await import("../application/repository-binding.mjs");
-const gates = execFileSync("lean", ["-DwarningAsError=true", "--run", "RepositoryBinding.lean"], {
-  cwd: new URL(".", import.meta.url), encoding: "utf8",
+const {selectDestination,permitWrite}=await import("../application/repository.mjs");
+const rowsRepo=execFileSync("lean",["-DwarningAsError=true","--run","Repository.lean"],{
+  cwd:new URL(".",import.meta.url), encoding:"utf8",
 }).trim().split("\n");
-assert.equal(new Set(gates).size, 32);
-for (const line of gates) {
-  const [a,b,c,d,e,result] = line.split(" ").map(x => x === "true");
-  assert.equal(admitLink(a,b,c,d,e), result);
+assert.equal(new Set(rowsRepo).size,28);
+for(const row of rowsRepo){
+  const [kind,p,r,a,b,c]=row.split(" ");
+  if(kind==="select"){
+    const select=()=>selectDestination(Number(p)||undefined,Number(r),a==="true");
+    if(b==="0")assert.throws(select);else assert.equal(select(),Number(b));
+  }else{
+    assert.equal(kind,"permit");
+    assert.equal(permitWrite(p,r,a==="true",b==="true"),c==="true");
+  }
 }

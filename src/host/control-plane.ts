@@ -96,6 +96,7 @@ function plannedRunId(task:TaskState,seat:Seat):string {
 }
 type Fanout={scope:string;send:(payload:JsonValue)=>void;close:()=>void};
 export interface ControlOptions {
+  repositoryFor?:(workflowId:string)=>string;
   workspaces:WorkspaceResolver;
   studioPlans?:boolean;
   pool?:import("../automation/parallel-capacity.js").ParallelCapacity;
@@ -142,6 +143,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   const provisioner=new ManagedWorktreeProvisioner({
     path:join(host.dataDirectory,"worktree-provisions.sqlite"),
     dataDirectory:host.dataDirectory,host,workflows:store,ledger,
+    ...(options.repositoryFor?{repositoryFor:options.repositoryFor}:{}),
   });
   const integration=new IntegrationVerifier({
     path:join(host.dataDirectory,"integration.sqlite"),
@@ -657,6 +659,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   }
   async function startConfiguredOnce(p:string,o:string,
     workflowId:string,projectRoot:string):Promise<AutopilotRecord>{
+            if(options.repositoryFor)projectRoot=options.repositoryFor(workflowId);
             const workflow=store.get(p,o,workflowId);
             const configured=ledger.get(p,o,workflowId);
             if(!configured)throw new WorkflowError("not_configured","Configure Autopilot first");

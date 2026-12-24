@@ -1,4 +1,6 @@
 // Real workspace, Git, sandbox and Pi Durable. Only the model responses are scripted.
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -31,6 +33,19 @@ for (const action of ["steer", "followUp"]) test("Durable worker receives " + ac
     assert.equal(await x.dashboard.command({ instance, ...scope, action: "approve", token: f.approvals[0].token,
       revision: f.revision, generation: f.generation }), "ok");
     await wait(() => faux.state.callCount === 1);
+    if (action === "steer") {
+      const project = scope.project;
+      const before = await x.call("repository.get", { project });
+      const source = join(x.state, "..", "..", "future");
+      execFileSync("git", ["clone", "-q", before.source, source]);
+      const git = (path) => execFileSync("git", ["-C",path,"worktree","list"], {encoding:"utf8"});
+      const active = git(before.source);
+      assert.match(active, /wk-review-0/);
+      const saved = await x.call("repository.set", {project,source,version:before.version});
+      assert.equal(saved.source,source);
+      assert.equal(git(before.source),active);
+      assert.doesNotMatch(git(source), /wk-review-0/);
+    }
     const at = await x.target();
     const info = await x.info(at);
     assert.deepEqual(info.actions, ["steer", "followUp", "abort", "investigate"]);
