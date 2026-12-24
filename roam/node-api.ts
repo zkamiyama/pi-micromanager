@@ -21,7 +21,27 @@ export interface NodeRun {
 	verdict?: string;
 	checks?: { verdict: string; file: string; line: number; evidence: string }[];
 }
+export type AttemptPick = { index: number; effort: string };
+export type AttemptChange = {
+	version: number;
+	catalog: string;
+	auto: boolean;
+	implementer: AttemptPick | null;
+	qc: AttemptPick | null;
+};
+type Profile = { provider: string; model: string; effort?: string };
+type SeatPolicy = { base: Profile; effective: Profile; pending: AttemptPick | null };
+export type AttemptSettings = {
+	version: number;
+	auto: boolean;
+	canAuto: boolean;
+	failures: number;
+	implementer: SeatPolicy;
+	qc: SeatPolicy;
+};
 export interface NodeInfo {
+	canTune?: boolean;
+	rebuild?: { direction: string; investigations: string[]; profile: string };
 	description: string;
 	criteria: string[];
 	qcBudget: number;
@@ -51,6 +71,8 @@ export interface NodeApi {
 		{ items: Chain[]; more: boolean },
 	];
 	"node.errors": [NodeScope & { before: number }, Incident[]];
+	"node.rebuild": [NodeScope & { approve: boolean }, { approved: boolean }];
+	"node.attempt": [NodeScope & { change: AttemptChange | null }, AttemptSettings];
 	"node.info": [NodeScope, NodeInfo];
 	"node.act": [NodeRequest, NodeReceipt];
 }

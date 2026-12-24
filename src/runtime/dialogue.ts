@@ -209,8 +209,8 @@ export function* compatibleAttempts(
           old.kind === job.kind &&
           (["provider", "model", "effort"] as const).every(
             (k) =>
-              old.model[k] === job.model[k] &&
-              (b[k] ?? undefined) === job.model[k],
+              (old.model[k] === job.model[k] || (k === "effort" && job.seat === "implementer")) &&
+              (b[k] ?? undefined) === old.model[k],
           ),
       )
     )

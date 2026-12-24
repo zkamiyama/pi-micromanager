@@ -1,3 +1,4 @@
+import {useCliModels,modelOptions} from "../dist/runtime/pi-cli-models.js";
 import { folderTarget, sameDestination } from "./destination.mjs";
 import { advisorTurn, recentHomeTurns } from "../dist/runtime/advisor-session.js";
 import { withModelBudget } from "../dist/security/model-boundary.js";
@@ -152,9 +153,7 @@ export function createWorkspaceService({
     const { provider, model, effort } = frozen ?? profile.models.planner;
     const runtime = await ModelRuntime.create({
       authPath: config.modelAuthFile,
-      modelsPath: null,
-      allowModelNetwork: false,
-      refreshOnCreate: false,
+      ...modelOptions(config.modelAuthFile),
     });
     const selected = runtime.getModel(provider, model);
     check(selected, "Planner model unavailable");
@@ -371,6 +370,7 @@ export function createWorkspaceService({
       config,
       state,
       (id) => roots.has(id) || Object.hasOwn(config.profiles ?? {}, id),
+      useCliModels(config.modelAuthFile) ? () => ModelRuntime.create(modelOptions(config.modelAuthFile)) : undefined,
     );
     const modes = localMode(state, roots, choices.config);
     config = modes.apply(choices.config);
@@ -1110,7 +1110,10 @@ export function createWorkspaceService({
         notify();
         return result;
       },
-      node: nodeOperations(hosts, home, isStarting, notify),
+      node: nodeOperations(hosts, home, isStarting, notify, async project => {
+        await choices.loadLevels();
+        return choices.list(project);
+      }),
       activityHost: (project) => hosts.get(project),
       activityHome: (project, state) => home.present(project, state),
       launchReviewed(input, review) {

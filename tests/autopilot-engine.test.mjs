@@ -292,7 +292,7 @@ test("Unconfigured Sol plan models fail closed without creating diagnosis Tasks"
   }finally{x.close();}
 });
 
-test("A failed QC becomes bounded evidence in a fresh implementation attempt",async()=>{
+test("A failed QC becomes bounded evidence without resetting the writer",async()=>{
   const x=setup();
   try{
     await x.tick();await x.tick();
@@ -304,7 +304,7 @@ test("A failed QC becomes bounded evidence in a fresh implementation attempt",as
     assert.equal(x.wf().tasks.api.status,"ready");
     await x.tick();await x.tick();
     const rerun=x.launches.find(j=>j.runId==="impl-api-2");
-    assert.ok(rerun,"New Pi session starts with next attempt identity");
+    assert.ok(rerun,"New Run starts with next attempt identity");
     assert.match(rerun.prompt,/Contract header missing in response/);
     assert.match(rerun.prompt,/every subcase/);
     assert.equal(rerun.dialogue.attempt,2);
@@ -317,7 +317,7 @@ test("A failed QC becomes bounded evidence in a fresh implementation attempt",as
       summary:"Contract header missing in response",at:Date.now()});
     await x.tick();await x.tick();await x.tick();
     assert.equal(x.launches.at(-1).runId,"impl-api-3");
-    assert.equal(x.launches.at(-1).dialogue.reset,true);
+    assert.equal(x.launches.at(-1).dialogue.reset,undefined);
     x.settled("impl-api-3");await x.tick();await x.tick();
     assert.equal(x.launches.at(-1).runId,"qc-api-3");
     assert.equal(x.launches.at(-1).dialogue.reset,true);

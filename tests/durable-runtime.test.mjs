@@ -680,7 +680,7 @@ test("Native QC reopens the Pi root with tool history but independent evidence",
  }finally{await x.close();}
 });
 
-test("Implementation history is isolated by launch scope and model profile",async()=>{
+test("Implementation history follows effort changes but is isolated by launch scope and model",async()=>{
  const x=fixture("implementation");
  try{
    const scope="f".repeat(64);
@@ -697,7 +697,10 @@ test("Implementation history is isolated by launch scope and model profile",asyn
    x.agents.seal("p","o",original.sessionId,receipt.ref);
    const next={...job,runId:"impl-alpha-2",requestId:"auto:impl-alpha-2",dialogue:{native:true,attempt:2,scope}};
    const {restoreDialogue}=await import("../dist/runtime/dialogue.js");
-   for(const changed of [{workspaceId:"other"},{model:{...job.model,effort:"high"}},
+   let recalled=false;
+   await restoreDialogue({...next,model:{...job.model,effort:"high"}},x.agents,x.ledger,()=>{recalled=true;return "";},100000);
+   assert.equal(recalled,true);
+   for(const changed of [{workspaceId:"other"},{model:{...job.model,provider:"other"}},
      {model:{...job.model,model:"other"}},{dialogue:{attempt:2,scope:"other"}},
      {dialogue:{attempt:2,scope,reset:true}},{taskId:"beta"},{seat:"qc"},{workflowId:"other"}]){
      let read=false;

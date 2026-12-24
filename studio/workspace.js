@@ -5169,7 +5169,6 @@ $("revisions").onclick = () => {
       const message = {
         qc: ui("Choose different models for Implementer and QC.", "実装と QC には別のモデルを選んでください。"),
         unassigned: ui("Select an Architect model for this project or turn off the DAG Supervisor.", "この案件の設計モデルを指定するか、DAG 監督をオフにしてください。"),
-        architect: ui("Choose an Architect different from QC or turn off the DAG Supervisor.", "設計と QC には別のモデルを選ぶか、DAG 監督をオフにしてください。"),
         supervisor: ui("Cascade requires a DAG Supervisor.", "この設定では DAG 監督が必要です。"),
       }[conflict.issue];
       hint.textContent = (conflict.project ? conflict.project + " · " : "") + message;
@@ -5177,8 +5176,8 @@ $("revisions").onclick = () => {
     }
     if (picked.supervisor === null) {
       hint.textContent = ui(
-        "Automatic advice is off. Choose an Architect stronger than QC and a DAG Supervisor to enable it. You can use the same model for both.",
-        "自動相談はオフです。有効にするには QC より強い設計モデルと DAG 監督を選びます。両者は同じモデルでも構いません。",
+        "Automatic advice is off. Choose an Architect and a DAG Supervisor to enable it. You can use the same model for both.",
+        "自動相談はオフです。有効にするには 設計モデルと DAG 監督を選びます。両者は同じモデルでも構いません。",
       );
       return;
     }
@@ -5197,7 +5196,7 @@ $("revisions").onclick = () => {
     }
     hint.textContent = ui(
       recoveryLimit(limit, data.supervisorAfter) +
-        " Choose a stronger Architect than QC for advice after " + failures(data.architectAfter) +
+        " Choose an Architect for advice after " + failures(data.architectAfter) +
         ". The DAG Supervisor reviews the workflow after " + failures(data.supervisorAfter) +
         " or a stalled handoff.",
       "確定した失敗が " + data.architectAfter + " 回続くと設計役に相談します。失敗が " +
@@ -5272,7 +5271,7 @@ $("revisions").onclick = () => {
         if (role === "supervisor") suggest = false;
         if (role === "architect" && suggest) {
           $("pi-supervisor").value =
-            select.value === $("pi-qc").value ? "off" : select.value;
+            select.value;
           roleState("supervisor");
         }
         notice(

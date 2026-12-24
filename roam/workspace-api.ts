@@ -83,6 +83,8 @@ export const Work = obj({
 		"dag.info",
 		"dag.preview",
 		"dag.apply",
+		"node.rebuild",
+		"node.attempt",
 		"node.info",
 		"node.errors",
 		"node.timeline",

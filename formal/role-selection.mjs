@@ -77,7 +77,7 @@ try {
     const save = () => host.save({ project, roles, revision: before.revision });
     if (expected === "true") assert.deepEqual(save().roles, roles, row);
     else {
-      assert.throws(save, /quality profile|Architect different/, row);
+      assert.throws(save, /quality profile|Select an Architect/, row);
       assert.deepEqual(host.list(project), before, row);
     }
   }

@@ -312,6 +312,12 @@ export function questions(state: ReportSnapshot): Question[] {
     const options = [];
     const rounds = t.qcBudget ?? g.definition.maxQcRounds;
     if(t.cascade && t.status==="needs_human" && t.attempts>=t.cascade.limit){
+      if(g.rebuild?.taskId===id&&g.rebuild.phase==="pending"){
+        include("intervention",id,"Supervisor proposed a change of approach.",
+          "In Task Graph, open "+id+" to review the strategy, investigations and writer profile. Approve or decline before resuming.",
+          [],{status:"Rebuild decision required",rounds});
+        continue;
+      }
       const available=state.canExtend&&!auto.enabled;
       const {remaining,canRetry}=budget(id);
       if(available&&canRetry){

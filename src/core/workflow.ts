@@ -52,6 +52,7 @@ export interface TaskState {
   qcBudget?:number;
   cascade?: Cascade;
   lastQc?: QCRecord;
+  qcFailureStreak?: number;
   pendingWork?: { headSha: string; criteriaRevision: number; attempt: number };
   parentTaskId?: string;
   /** Counts only eligible explicit model QC failures for one fixed policy. */
@@ -83,7 +84,13 @@ export interface WorkflowEvent {
   message: string;
   at: string;
 }
+export interface RebuildPlan {
+  direction:string;
+  model:DiagnosticModel;
+  agents:DiagnosticAgent[];
+}
 export interface WorkflowInstance {
+  rebuild?:{taskId:string;runId:string;phase:"planning"|"pending"|"applied"|"declined";plan?:RebuildPlan};
   definition: WorkflowDefinition;
   revision: number;
   tasks: Record<string, TaskState>;
@@ -96,6 +103,9 @@ export interface WorkflowInstance {
   updatedAt: string;
 }
 export type WorkflowAction =
+  | {type:"claim_rebuild";taskId:string}
+  | {type:"stage_rebuild";taskId:string;plan:RebuildPlan}
+  | {type:"decide_rebuild";taskId:string;approve:boolean}
   | PlanAction
   | { type: "start"; taskId: string; cascade?:Cascade }
   | {type:"resolve_cascade"; taskId:string; decision:"continue"|"reset-qc"|"reset-all"|"rethink"}
@@ -327,6 +337,8 @@ function normalPostQcStatus(instance: WorkflowInstance, task: TaskState, amendme
 export function applyAction(current: WorkflowInstance, action: WorkflowAction, at: string, maxAttempts?: number): WorkflowInstance {
   const instance = structuredClone(current);
   let message = "";
+  if(instance.rebuild?.phase==="pending"&&action.type!=="decide_rebuild")
+    throw new WorkflowError("pending_rebuild","Approve or decline the Supervisor proposal first");
   switch (action.type) {
     case "cancel_comparison":
     case "adopt_future":
@@ -467,6 +479,8 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       const barrier = instance.amendments.find(a => a.targetTaskId === t.spec.id && (a.status === "planning" || a.status === "armed"));
       if (barrier) invariant(barrier.afterQcRunId === "next" || barrier.afterQcRunId === action.runId, "qc_mismatch", "Barrier targets a different QC run; no auto-transition permitted");
       t.qcRounds += 1;
+      if(action.verdict==="fail") t.qcFailureStreak=(t.qcFailureStreak??(t.lastQc?.verdict==="fail"?1:0))+1;
+      else delete t.qcFailureStreak;
       t.lastQc = { runId: action.runId, verdict: action.verdict, headSha: action.headSha, criteriaRevision: action.criteriaRevision, attempt: action.attempt };
       delete t.pendingWork;
       if (barrier) {
@@ -608,6 +622,47 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
       final.status="integrated";
       message="GitHub confirmed merged "+action.prUrl+" at final QC Git SHA "+
         action.headSha.slice(0,12)+"; all Task integration gates completed";
+      break;
+    }
+    case "claim_rebuild":
+    case "stage_rebuild":
+    case "decide_rebuild": {
+      const t=interventionTarget(instance,action.taskId), c=t.cascade, b=instance.rebuild;
+      invariant(!t.spec.systemPurpose&&!contestFor(instance,t.spec.id)&&c&&t.status==="needs_human"&&
+        t.attempts===c.limit&&t.attempts<c.ceiling&&t.lastQc?.attempt===t.attempts&&t.lastQc.verdict==="fail"&&
+        t.qcRounds<(t.qcBudget??instance.definition.maxQcRounds),"invalid_cascade","No reserved rework round");
+      checkAttemptBudget(instance,t,maxAttempts);
+      const id="supervisor-rebuild";
+      noOtherPendingIntervention(instance,t.spec.id);
+      checkDiagnosisReservation(instance,id);
+      invariant(instance.amendments.every(a=>a.id!==id),"duplicate_amendment","Rebuild already used");
+      if(action.type==="claim_rebuild"){
+        invariant(!b,"invalid_transition","Rebuild already claimed");
+        instance.rebuild={taskId:t.spec.id,runId:t.lastQc.runId,phase:"planning"};
+        message="Supervisor reviewing exhausted QC for "+t.spec.id;
+        break;
+      }
+      invariant(b&&b.taskId===t.spec.id&&b.runId===t.lastQc.runId,"qc_mismatch","Rebuild target changed");
+      if(action.type==="stage_rebuild"){
+        invariant(b.phase==="planning"&&action.plan.agents.length<=2&&action.plan.direction.trim().length>0&&action.plan.direction.length<=1200,
+          "invalid_plan","Expected a bounded Supervisor proposal");
+        checkInvestigators(instance,id,action.plan.agents);
+        b.plan=structuredClone(action.plan);
+        b.phase="pending";
+        message="Supervisor proposed a new approach for "+t.spec.id;
+        break;
+      }
+      invariant(b.phase==="pending"&&b.plan&&typeof action.approve==="boolean","invalid_transition","No pending proposal");
+      b.phase=action.approve?"applied":"declined";
+      if(action.approve){
+        const a:Amendment={id,targetTaskId:t.spec.id,afterQcRunId:b.runId,status:"activated",
+          agents:b.plan.agents,instruction:b.plan.direction,planRationale:b.plan.direction};
+        instance.amendments.push(a);
+        t.status="held";
+        c.permit=t.attempts+1;
+        installDiagnosis(instance,a);
+      }
+      message="Supervisor rebuild "+b.phase+" for "+t.spec.id;
       break;
     }
     case "resolve_cascade": {

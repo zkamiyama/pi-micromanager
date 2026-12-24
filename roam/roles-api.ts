@@ -13,7 +13,7 @@ export type RoleSettings = {
 	projectRoles: Role[];
 };
 
-export type Conflict = { project: string; issue: "qc" | "unassigned" | "architect" | "supervisor" };
+export type Conflict = { project: string; issue: "qc" | "unassigned" | "supervisor" };
 type Target = { efforts?: Efforts; project: string; revision: string };
 
 export interface RolesApi {

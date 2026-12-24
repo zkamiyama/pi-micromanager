@@ -200,7 +200,8 @@ try {
         await p.selectOption("#pi-architect", "1");
         assert.equal(await p.inputValue("#pi-supervisor"), "1");
         await p.selectOption("#pi-architect", "0");
-        assert.equal(await p.inputValue("#pi-supervisor"), "off");
+        assert.equal(await p.inputValue("#pi-supervisor"), "0");
+        await p.selectOption("#pi-supervisor", "off");
       }
       await p.selectOption("#pi-qc", index);
       await p.click("#piSave");
@@ -215,7 +216,7 @@ try {
     await p.locator("#pi-supervisor").waitFor();
     assert.equal(await p.inputValue("#pi-supervisor"), "off");
     await p.selectOption("#pi-supervisor", "1");
-    assert.ok(await p.isDisabled("#piSave"));
+    assert.equal(await p.isDisabled("#piSave"),false);
     await p.selectOption("#pi-supervisor", "off");
     await p.selectOption("#pi-architect", "1");
     await p.selectOption("#pi-supervisor", "2");
@@ -423,7 +424,7 @@ try {
     assert.equal(await p.inputValue("#piScope"), "alpha");
     assert.equal(await p.inputValue("#pi-supervisor"), "2");
     await p.selectOption("#pi-qc", "1");
-    assert.ok(await p.isDisabled("#piSave"));
+    assert.equal(await p.isDisabled("#piSave"),false);
     await p.selectOption("#pi-architect", "2");
     await p.click("#piState-qc");
     assert.equal(await p.inputValue("#piProvider"), "opencode-go");

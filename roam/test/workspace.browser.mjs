@@ -360,10 +360,19 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	assert.equal(calls.length, 3);
 	await page.open("/?app=pi.coding.app");
 	await click("[data-mm-chat=goal]");
-	await browser.settled(sheetProject);
-	await click(sheetProject);
-	await browser.settled('[data-pick-option="+"]');
-	await click('[data-pick-option="+"]');
+	// settled() checks descendants. An animated sheet or menu ancestor can
+	// still move the target between measuring its centre and mouse release.
+	const clickStationary = async (selector) => {
+		await browser.settled(selector);
+		await wait(`(() => {
+			const target = document.querySelector(${JSON.stringify(selector)});
+			return target && !document.getAnimations().some(a => a.effect?.target?.contains(target));
+		})()`);
+		await click(selector);
+	};
+	await has("[data-mm-goal=manual]");
+	await clickStationary(sheetProject);
+	await clickStationary('[data-pick-option="+"]');
 	await has("[data-mm-create=name]");
 	await browser.settled("[data-mm-create=name]");
 	await type("[data-mm-create=name]", "sample");
