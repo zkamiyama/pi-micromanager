@@ -1,4 +1,4 @@
-import { identity, linkRepository } from "./repository-binding.mjs";
+import { repositorySettings } from "./repository.mjs";
 import {useCliModels,modelOptions} from "../dist/runtime/pi-cli-models.js";
 import { folderTarget, sameDestination } from "./destination.mjs";
 import { advisorTurn, recentHomeTurns } from "../dist/runtime/advisor-session.js";
@@ -377,12 +377,12 @@ export function createWorkspaceService({
     config = modes.apply(choices.config);
     const auth = createPiAuth(config, paths);
     const pool = new ParallelCapacity(limits.maxConcurrentRuns);
-    const identities = new Map();
+    const repositories = repositorySettings({state,appRoot,base,roots});
     async function mount(id) {
-      if (owned.includes(id)) identities.set(id, identity(roots.get(id)));
+      const repository = repositories.mount(id);
       const host = await localHost(
         {
-          project: roots.get(id),
+          project: roots.get(id), repository,
           studioPlans: true,
           pool,
           reporting: home.receiver(id),
@@ -426,6 +426,7 @@ export function createWorkspaceService({
     const routing = (project, profile = projectProfile(config, project)) => {
       const session = homePlanner(project).homeSession;
       return digest(JSON.stringify([
+        hosts.has(project) ? repositories.read(project).version : null,
         homeModel(config, project) ?? null,
         useAgy && !custom ? { agy: digest(config.agyPlanner) } : profile.models.planner,
         ...(session ? [session] : []),
@@ -1082,30 +1083,17 @@ export function createWorkspaceService({
       return data ?? {};
     }
     return {
-      linkProject({project, source}) {
+      repository(project) { return repositories.read(project); },
+      setRepository(input) {
         return launchIfIdle(async () => {
-          check(owned.includes(project), "Managed project required");
-          const {tasks} = (await snapshot({})).projects.find(p => p.id === project);
-          let waiting = null;
-          if (tasks.length) {
-            const [data] = tasks, [run] = data.runs;
-            const posts = data.home.posts;
-            check(tasks.length === 1 && !data.starting && !data.settling && !data.home.reconciling &&
-              data.runs.length === 1 && run.phase === "running" && run.inputState === "waiting" &&
-              run.seat === "implementer" && !run.abortRequested && posts.length === 1 &&
-              posts[0].kind === "clarification" && posts[0].runId === run.runId &&
-              Object.entries(data.workflow.tasks).every(([id,t]) =>
-                t.qcRounds === 0 && t.attempts === (id === run.taskId ? 1 : 0)), "Project in use");
-            waiting = {id:data.workflow.definition.id, tasks:Object.keys(data.workflow.tasks)};
-          }
-          const result = linkRepository({project, source, base, roots, identities, state, appRoot, waiting});
+          const result = repositories.set(input);
           notify();
           return result;
         });
       },
       projectAt(folder) {
         if (typeof folder !== "string" || !isAbsolute(folder)) return null;
-        try { return realpathSync(folder) === folder ? folderTarget(folder, roots) : null; }
+        try { return realpathSync(folder) === folder ? folderTarget(folder, repositories.folders()) : null; }
         catch { return null; }
       },
       createProject(id) {

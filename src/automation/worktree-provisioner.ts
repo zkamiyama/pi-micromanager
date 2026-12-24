@@ -9,7 +9,7 @@ import type {WorkflowStore} from "../core/store.js";
 import type {AutopilotLedger} from "./ledger.js";
 import {managedBranch} from "../core/identifiers.js";
 import {automationScope} from "./ledger.js";
-import {git,requireCleanGit,type GitHost} from "./git.js";
+import {git,gitHead,inspectedGitRoot,requireCleanGit,type GitHost} from "./git.js";
 
 import {productionPolicy} from "../security/policy.js";
 import {assertStorageAdmission} from "../security/storage-admission.js";
@@ -22,6 +22,7 @@ export interface WorktreePlan {
 }
 interface PlanRow extends WorktreePlan {scope:string}
 interface ProvisionOptions {
+  repositoryFor?:(workflowId:string)=>string;
   path:string;dataDirectory:string;host:GitHost;
   workflows:WorkflowStore;ledger:AutopilotLedger;
 }
@@ -117,11 +118,18 @@ export class ManagedWorktreeProvisioner {
     }
     return workflow;
   }
+  private async baseHead(workflowId:string,root:string){
+    if(!this.options.repositoryFor)return requireCleanGit(this.options.host,root);
+    if(this.options.repositoryFor(workflowId)!==root)throw Error("Wrong workflow repository");
+    await inspectedGitRoot(this.options.host,root);
+    return gitHead(this.options.host,root);
+  }
   async preview(projectId:string,orchestraWorkspaceId:string,
     workflowId:string,taskId:string,repoRoot:string):Promise<WorktreePlan>{
     const workflow=this.validateTask(projectId,orchestraWorkspaceId,workflowId,taskId);
     if(!repoRoot||!isAbsolute(repoRoot))throw new Error("Expected host-resolved absolute project path");
-    const cleanSha=await requireCleanGit(this.options.host,repoRoot);
+    repoRoot=this.options.repositoryFor?.(workflowId)??repoRoot;
+    const cleanSha=await this.baseHead(workflowId,repoRoot);
     const scope=automationScope(projectId,orchestraWorkspaceId);
     const target=managedPath(this.options.dataDirectory,scope,workflowId,taskId);
     noSymlinkParents(target.location,target.root);
@@ -192,6 +200,7 @@ export class ManagedWorktreeProvisioner {
     const row=this.load(id);
     if(row.scope!==automationScope(projectId,orchestraWorkspaceId))
       throw new Error("Worktree plan belongs to another Orchestra");
+    currentProjectRoot=this.options.repositoryFor?.(row.workflowId)??currentProjectRoot;
     if(currentProjectRoot&&resolve(currentProjectRoot)!==resolve(row.repoRoot))
       throw new Error("Registered project path changed since Worktree preview");
     if(row.stage!=="prepared")return this.inspect(projectId,orchestraWorkspaceId,id);
@@ -203,7 +212,7 @@ export class ManagedWorktreeProvisioner {
     if(target.location!==row.path||target.branch!==row.branch)
       throw new Error("Provisioning target path/branch tampered");
     noSymlinkParents(target.location,target.root);
-    const head=await requireCleanGit(this.options.host,row.repoRoot);
+    const head=await this.baseHead(row.workflowId,row.repoRoot);
     if(head!==row.baseSha)throw new Error("Project HEAD changed since Worktree preview");
     if(existsSync(row.path))throw new Error("Target Worktree path already exists");
     const ref=await git(this.options.host,row.repoRoot,
@@ -218,6 +227,8 @@ export class ManagedWorktreeProvisioner {
       " WHERE id=? AND stage='prepared'").run(id);
     if(reserved.changes!==1)throw new Error("Concurrent provisioning reservation; inspect state");
     mkdirSync(dirname(row.path),{recursive:true,mode:0o700});
+    if(this.options.repositoryFor&&this.options.repositoryFor(row.workflowId)!==row.repoRoot)
+      throw Error("Changed workflow repository");
     const result=await git(this.options.host,row.repoRoot,
       ["worktree","add","--no-track","-b",row.branch,row.path,row.baseSha],60000);
     if(result.exitCode!==0)

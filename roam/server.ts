@@ -120,7 +120,8 @@ export default defineFacet((host, facet) => {
 						lifetime && ctx.abortSignal
 							? AbortSignal.any([lifetime, ctx.abortSignal])
 							: (lifetime ?? ctx.abortSignal);
-					if (command.op === "goal.link") return { ok: false as const, error: "Coding only." };
+					if ((command.op === "repository.set" || command.op === "repository.get") && principal.kind !== "person")
+						return { ok: false as const, error: "Owner only." };
 					if (command.op === "goal.destination") {
 						const lookup = await ctx.get(LocationLookup, {});
 						let folder = "";

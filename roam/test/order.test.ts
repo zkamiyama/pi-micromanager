@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { checkValue } from "@earendil-works/pi-roam/v1";
 import { dispatchTool } from "../order.ts";
-import { dispatchGoal, linkOrder, orderScope } from "../order-intent.ts";
+import { dispatchGoal, orderScope, repositoryOrder } from "../order-intent.ts";
 
 const order = {
 	target: "task_graph",
@@ -90,10 +90,10 @@ it("binds the destination to owner text and local YOLO to the newest order", () 
 it("binds only an explicit project and literal complete path in this owner turn", () => {
 	const source = String.raw`F:\_dev\Example_Render_Main`;
 	const evidence = `Example3Dを「${source}」に紐付けて`;
-	const args = { intent: "link_now" as const, project: "example3d", source, evidence };
-	assert.deepEqual(linkOrder(evidence, args), { project: "example3d", source });
-	assert.equal(linkOrder(evidence, { ...args, project: "example" }), undefined);
-	assert.equal(linkOrder(evidence, { ...args, source: source.slice(0, -5) }), undefined);
-	assert.equal(linkOrder(evidence, { ...args, intent: "other" }), undefined);
-	assert.equal(linkOrder("別の依頼", args), undefined);
+	const args = { intent: "set_now" as const, project: "example3d", source, evidence };
+	assert.deepEqual(repositoryOrder(evidence, args), { project: "example3d", source });
+	assert.equal(repositoryOrder(evidence, { ...args, project: "example" }), undefined);
+	assert.equal(repositoryOrder(evidence, { ...args, source: source.slice(0, -5) }), undefined);
+	assert.equal(repositoryOrder(evidence, { ...args, intent: "other" }), undefined);
+	assert.equal(repositoryOrder("別の依頼", args), undefined);
 });

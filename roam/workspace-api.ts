@@ -46,7 +46,10 @@ export interface GoalInput {
 	evidenceDigest?: string;
 }
 export type LocalMode = { project: string; enabled: boolean; version: string };
+export type Repository = { project: string; source: string; default: boolean; version: string };
 interface GoalsApi {
+	"repository.get": [{ project: string }, Repository];
+	"repository.set": [{ project: string; source: string | null; version: string }, Repository];
 	"goal.create": [{ project: string }, { project: string }];
 	"goal.destination": [Origin, { project: string | null }];
 	"goal.yolo": [LocalMode, LocalMode];
@@ -65,7 +68,8 @@ export const Work = obj({
 	op: oneOf(
 		"goal.context",
 		"goal.match",
-		"goal.link",
+		"repository.get",
+		"repository.set",
 		"goal.create",
 		"goal.destination",
 		"goal.yolo",

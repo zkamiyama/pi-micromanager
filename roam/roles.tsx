@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useState } from "react";
 import { mmPlugin } from "./plugin.ts";
+import { RepositoryEditor } from "./repository.tsx";
 import styles from "./roles.module.css";
 import { type Conflict, type Efforts, type Role, type RoleSettings, roleNames, type Selection } from "./roles-api.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
@@ -229,6 +230,7 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 		: text("Changes affect all projects that inherit these roles.", "この設定を引き継ぐすべての案件に反映されます。");
 	return (
 		<Stack gap="small" align="stretch" data-mm-roles="ready">
+			{project && <RepositoryEditor key={project} project={project} call={call} ja={ja} />}
 			<div>
 				<RowHeading>{text("Models by role", "役割別モデル")}</RowHeading>
 				<RowList>
