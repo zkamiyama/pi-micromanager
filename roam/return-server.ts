@@ -31,7 +31,7 @@ import type { Progress, Work } from "./workspace-api.ts";
 
 const Receipt = str({ pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", max: 36 });
 const Target = obj({ receipt: Receipt, person: PersonId, origin: Origin });
-const Routes = mmPlugin.local("return-routes", {
+export const Routes = mmPlugin.local("return-routes", {
 	version: 1,
 	params: {},
 	members: {
@@ -131,7 +131,7 @@ function delivery(runtime: ServerRuntime) {
 	};
 }
 
-function visibleReceipts(snapshot: Snapshot) {
+export function visibleReceipts(snapshot: Snapshot) {
 	const visible = new Map<string, Flow[]>();
 	for (const flow of snapshot.flows) {
 		const receipt = /^wk-b([a-f0-9-]{36})-[0-5]$/.exec(flow.id)?.[1];

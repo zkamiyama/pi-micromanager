@@ -6,6 +6,7 @@ import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { OwnerAccess, ServerRuntime, Things } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections, reachMachine, scratchRootOf } from "@earendil-works/pi-roam/v1/server/environments";
 import { snapshot, work } from "./bridge.ts";
+import { codingStatus } from "./coding-status.ts";
 import { CodingOrder } from "./order.ts";
 import { routeGoal } from "./return-server.ts";
 import type { GoalContext, Work } from "./workspace-api.ts";
@@ -17,6 +18,7 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 			const runtime = self.registry(ServerRuntime),
 				machines = self.registry(MachineConnections);
 			return {
+				status: (query, ctx) => codingStatus(runtime.value.home, principal, query, ctx),
 				submit: async ({ person, entry, machine, folder, conversation, text, project: named, mode }, ctx) => {
 					const stop = "No launch. Unable to verify the owner or workspace. Do not resubmit.";
 					if (principal.kind !== "worker" || !text.trim()) return stop;

@@ -776,7 +776,16 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 		mode: "yolo",
 		modeEvidence: "YOLOで",
 	});
-	await page.open(await codingSession(page, ["Understood.", direct, direct, "Named order received."]));
+	await page.open(
+		await codingSession(page, [
+			"Understood.",
+			direct,
+			direct,
+			"Named order received.",
+			callAnswer("micromanager_status", { evidence: "進捗を確認" }),
+			"Checked progress.",
+		]),
+	);
 	await send("Invoicesで請求書パーサのテストをしたい。");
 	await b.wait('document.body.innerText.includes("Understood.")');
 	const follow = "プロジェクト作った。YOLOでディスパッチしてみて。";
@@ -784,4 +793,31 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 	await b.wait('document.body.innerText.includes("Named order received.")');
 	assert.deepEqual(plans, [english, order, `${follow}\n\nReferenced work: Check the invoice parser.`]);
 	await b.wait('document.querySelector("[data-mm-home=transcript] [data-mm-home=dag]")');
+
+	await send("進捗を確認して");
+	await b.wait('document.body.innerText.includes("Checked progress.")');
+	assert.equal(plans.length, 3);
+	const { codingStatus } = await import("../coding-status.ts");
+	const { snapshot } = await import("../bridge.ts");
+	const state = await snapshot(page.server.home);
+	const flow = state.flows.at(-1);
+	const session = "test-session";
+	const principal = { kind: "worker", session };
+	const query = { person: page.as.person, conversation: "here", workflow: flow.id, task: "step-1" };
+	let authorized = true;
+	const ctx = {
+		get: async () => ({
+			owner: { value: authorized },
+			lookup: async () => ({ origin: { session, workspace: session, conversation: "here" } }),
+		}),
+	};
+	const read = (q) => codingStatus(page.server.home, principal, { ...query, ...q }, ctx);
+	const result = JSON.parse(await read({}));
+	assert.equal(result.graphs.length, 1);
+	assert.equal(result.graphs[0].workflowId, flow.id);
+	assert.equal(result.graphs[0].detail.task, "step-1");
+	assert.equal(result.graphs[0].steps.length, 1);
+	assert.match(await read({ conversation: "elsewhere" }), /No verified/);
+	authorized = false;
+	assert.match(await read({}), /No verified/);
 });
