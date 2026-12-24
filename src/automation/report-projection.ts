@@ -15,6 +15,7 @@ type Comparison = Extract<
 >["comparisons"][number];
 
 interface Details {
+  reviewId?:string | undefined;
   inputId?:string;
   blockedCount?:number;
   approval?: Pick<
@@ -327,7 +328,7 @@ export function questions(state: ReportSnapshot): Question[] {
           "Pause scheduling and wait for all runs to settle before choosing.") : canRetry ?
           "A retry requires a separate Start. Leave paused to defer a decision." :
           "No retry is available. Keep paused and plan a different approach."),
-        options,{...(last?{report:{role:"Latest cascade advice",summary:publicText(last.summary,750),runId:last.runId}}:{}),
+        options,{...(last&&"reviewId" in last?{reviewId:last.reviewId}:{}),...(last?{report:{role:"Latest cascade advice",summary:publicText(last.summary,750),runId:last.runId}}:{}),
         requirements:publicText(t.spec.description??""),criteria:t.spec.acceptanceCriteria?.map(x=>publicText(x))??[],
         status:t.cascade.rethink?"Paused for replanning":"Owner decision required",rounds});
       continue;
@@ -434,6 +435,7 @@ export function questions(state: ReportSnapshot): Question[] {
       canResume ? [resume] : [],
       {
         status: publicText(auto.status, 500),
+        ...(last&&!human&&"reviewId" in last?{reviewId:last.reviewId}:{}),
         report:
           last && !human
             ? {

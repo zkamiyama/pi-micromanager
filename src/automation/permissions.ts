@@ -135,6 +135,16 @@ export class PermissionLedger {
     }
     return counts;
   }
+  timeline(p:string,o:string,w:string){
+    const g=this.workflows.get(p,o,w);
+    return this.db.prepare("SELECT "+ROWS+" FROM workflow_approvals WHERE scope=? AND workflow_id=?")
+      .all(automationScope(p,o),w).map(row=>{
+        const a=row as unknown as ApprovalRow;
+        const state=approvalState(a,g.revision);
+        return {id:a.id,taskId:a.taskId,runId:a.runId,at:Date.parse(a.createdAt),action:a.action,
+          current:state==="pending",...(state==="approved"||state==="rejected"?{answered:Date.parse(a.updatedAt),label:state}:{})};
+      });
+  }
   requestPosition(p:string,o:string,w:string):number {
     return Number(this.db.prepare("SELECT max(seq) AS pos FROM permission_notices WHERE scope=? AND workflow=?").get(automationScope(p,o),w)?.pos??0);
   }

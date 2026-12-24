@@ -46,7 +46,19 @@ export interface Incident {
 	tool?: string;
 }
 export interface NodeApi {
+	"node.timeline": [
+		{ project: string; workflowId: string; before: string; run: string },
+		{ items: Chain[]; more: boolean },
+	];
 	"node.errors": [NodeScope & { before: number }, Incident[]];
 	"node.info": [NodeScope, NodeInfo];
 	"node.act": [NodeRequest, NodeReceipt];
+}
+export interface Chain {
+	id: string;
+	task: string;
+	run: string;
+	ref: string;
+	at: number;
+	steps: { at: number; event: string; detail: string; parent?: number }[];
 }

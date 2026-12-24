@@ -1,0 +1,21 @@
+.history {
+	min-inline-size: 0;
+	overflow-wrap: anywhere;
+}
+.chain {
+	border-block-start: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+	padding-block-start: 0.9rem;
+}
+.chain ol {
+	padding-inline-start: 1.6rem;
+	margin-block: 0.55rem;
+}
+.chain li {
+	padding-block: 0.25rem;
+}
+.chain time {
+	display: block;
+	font-size: 0.8rem;
+	opacity: 0.75;
+	font-variant-numeric: tabular-nums;
+}

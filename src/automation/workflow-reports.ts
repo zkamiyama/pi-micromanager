@@ -96,6 +96,26 @@ export class WorkflowReports {
         scope TEXT NOT NULL,workflow_id TEXT NOT NULL,id TEXT NOT NULL,at INTEGER NOT NULL,
         label TEXT NOT NULL,subject TEXT NOT NULL,approval_id TEXT,resumed INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(scope,workflow_id));
+      CREATE TABLE IF NOT EXISTS incident_posts(
+        scope TEXT,workflow TEXT,id TEXT,at INTEGER,kind TEXT,taskId TEXT,runId TEXT,reviewId TEXT,approvalId TEXT,
+        PRIMARY KEY(scope,workflow,id));
+      CREATE TABLE IF NOT EXISTS incident_starts(
+        scope TEXT,workflow TEXT,generation INTEGER,at INTEGER,reply TEXT,PRIMARY KEY(scope,workflow,generation));
+      CREATE TRIGGER IF NOT EXISTS log_incident_start AFTER UPDATE ON autopilots
+        WHEN OLD.enabled=0 AND NEW.enabled=1 BEGIN
+        INSERT OR IGNORE INTO incident_starts VALUES(NEW.scope,NEW.workflow_id,NEW.generation,
+          CAST(unixepoch('subsec')*1000 AS INTEGER),
+          (SELECT id FROM report_intents WHERE scope=NEW.scope AND workflow_id=NEW.workflow_id AND label='resume'));
+      END;
+      CREATE TRIGGER IF NOT EXISTS log_incident_post AFTER UPDATE OF payload ON report_routes
+      BEGIN
+        INSERT OR IGNORE INTO incident_posts
+        SELECT NEW.scope,NEW.workflow_id,value->>'id',CAST(unixepoch('subsec')*1000 AS INTEGER),
+          value->>'kind',value->>'taskId',coalesce(json_extract(value,'$.approval.runId'),
+          json_extract(value,'$.report.runId'),value->>'runId'),value->>'reviewId',json_extract(value,'$.approval.id')
+        FROM json_each(NEW.payload,'$.posts') WHERE value->>'kind' IN
+          ('intervention','recovery','clarification','permission','review','compare','paused');
+      END;
       CREATE TRIGGER IF NOT EXISTS confirm_report_resume AFTER UPDATE ON autopilots
         WHEN OLD.enabled=0 AND NEW.enabled=1 BEGIN
         UPDATE report_intents SET resumed=1 WHERE scope=NEW.scope AND workflow_id=NEW.workflow_id AND label='resume';
@@ -193,6 +213,20 @@ export class WorkflowReports {
       )
       .all(this.scope, w);
     return (rows as unknown as Receipt[]).reverse();
+  }
+  timeline(w:string){
+    const rows=this.db.prepare(`SELECT p.id,p.at,p.kind,p.taskId,p.runId,p.reviewId,p.approvalId,a.at AS answered,a.label,
+      EXISTS(SELECT 1 FROM report_routes r,json_each(r.payload,'$.posts') j WHERE r.scope=p.scope
+        AND r.workflow_id=p.workflow AND r.dirty=0 AND j.value->>'id'=p.id) AS current
+      FROM incident_posts p LEFT JOIN report_answers a ON a.scope=p.scope AND a.workflow_id=p.workflow AND a.id=p.id
+      WHERE p.scope=? AND p.workflow=?
+      UNION ALL SELECT a.id,a.at,'legacy',NULL,NULL,NULL,NULL,a.at,a.label,0 FROM report_answers a
+      WHERE a.scope=? AND a.workflow_id=? AND NOT EXISTS
+        (SELECT 1 FROM incident_posts p WHERE p.scope=a.scope AND p.workflow=a.workflow_id AND p.id=a.id)`)
+      .all(this.scope,w,this.scope,w);
+    const starts=this.db.prepare("SELECT generation,at,reply FROM incident_starts WHERE scope=? AND workflow=?")
+      .all(this.scope,w);
+    return {rows,starts};
   }
   feedback(w: string) {
     return this.history(w).map((r) => r.subject);

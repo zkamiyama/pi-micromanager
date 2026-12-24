@@ -110,3 +110,30 @@ test("incident pages survive activity retention and isolate step, workspace and 
    assert.deepEqual(fresh.incidents(...args,100),[]);
  fresh.close();
 });
+
+test("only successful repeats of the failed operation in that run can recover a notice",t=>{
+ const dir=mkdtempSync(join(tmpdir(),"mm-retries-"));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const path=join(dir,"r.sqlite");
+ const registry=new AgentRegistry(path);
+ const db=new DatabaseSync(path);
+ for(const run of ["r","other"])db.prepare("INSERT INTO execution_runs(project_id,orchestra_workspace_id,workspace_id,workflow_id,task_id,run_id,seat,request_id,session_id,phase,created_at,updated_at) VALUES('p','o','ws','w','task',?,'qc',?,?,'running','now','now')").run(run,run,run);
+ db.close();
+ function record(runId,kind,operation,at){
+  registry.record({projectId:"p",orchestraWorkspaceId:"o",workflowId:"w",taskId:"task",seat:"qc",runId,sessionId:runId},
+    {kind,at,sequence:at,text:"private",...(kind==="error"?{incident:"tool",tool:"read"}:{})},operation);
+ }
+ record("r","error","one",1);
+ record("r","error","two",2);
+ record("other","tool_finished","one",3);
+ record("r","tool_finished","other",4);
+ const read=r=>r.timeline("p","o","w").map(x=>x.recovered);
+ assert.deepEqual(read(registry),[null,null]);
+ record("r","tool_finished","one",5);
+ record("r","tool_finished","one",6);
+ registry.close();
+ const restarted=new AgentRegistry(path);
+ assert.deepEqual(read(restarted),[5,null]);
+ assert.deepEqual(restarted.timeline("p","elsewhere","w"),[]);
+ restarted.close();
+});

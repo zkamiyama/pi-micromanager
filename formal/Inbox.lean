@@ -4,19 +4,17 @@ namespace Inbox
 -- One owner, binding and stable request. Polling only applies a complete
 -- current Home snapshot. An unverified or partial snapshot is a no-op.
 inductive Event where
-  | markRead | ownerAccepted | resolve | reconnect | restart
+  | ownerAccepted | resolve | reconnect | restart
   | error | retry | silence | incomplete | stale
   deriving DecidableEq
 
 structure State where
   active : Bool
-  seen : Bool
   answered : Bool
   deriving DecidableEq
 
 def step (s : State) : Event → State
-  | .markRead => {s with seen := true}
-  | .ownerAccepted => {s with seen := true, answered := true}
+  | .ownerAccepted => {s with answered := true}
   | .resolve => {s with active := false}
   | _ => s
 
@@ -24,10 +22,6 @@ def run (s : State) (xs : List Event) := xs.foldl step s
 
 def disposition (s : State) : String :=
   if s.active then "keep" else if s.answered then "answer" else "withdraw"
-
-theorem readOnly (s : State) :
-    disposition (step s .markRead) = disposition s ∧ (step s .markRead).seen = true := by
-  simp [step,disposition]
 
 theorem invariant (s : State) (xs : List Event) :
     (run s xs).active = true ↔ s.active = true ∧ Event.resolve ∉ xs := by
@@ -71,6 +65,5 @@ end Inbox
 def main : IO Unit := do
   for kind in ["permission","clarification","intervention","review","compare","recovery","error","stall","paused","complete","unknown"] do
     for active in [false,true] do
-      for read in [false,true] do
-        for answered in [false,true] do
-          IO.println s!"{kind} {Inbox.needsAction kind} {active} {read} {answered} {Inbox.disposition ⟨active,read,answered⟩}"
+      for answered in [false,true] do
+        IO.println s!"{kind} {Inbox.needsAction kind} {active} {answered} {Inbox.disposition ⟨active,answered⟩}"

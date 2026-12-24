@@ -6,7 +6,7 @@ import { Activity, type Batch } from "./activity.ts";
 import { pullNotices, send, snapshot, watchActivity, work } from "./bridge.ts";
 import { Dashboard, type Feed } from "./contract.ts";
 import type { HomeCards } from "./home-api.ts";
-import { Receipts, serveInbox } from "./inbox-server.ts";
+import { serveInbox, syncInbox } from "./inbox-server.ts";
 import { serveOrders } from "./order-server.ts";
 import { mmPlugin } from "./plugin.ts";
 import { returnIndex, routeGoal, serveRoutes } from "./return-server.ts";
@@ -26,7 +26,7 @@ export default defineFacet((host, facet) => {
 		);
 	serveRoutes(host);
 	serveOrders(host);
-	serveInbox(facet, host);
+	serveInbox(facet);
 	host.serve(
 		Activity,
 		(params, _principal, _admitted, self) => {
@@ -109,35 +109,6 @@ export default defineFacet((host, facet) => {
 						lifetime && ctx.abortSignal
 							? AbortSignal.any([lifetime, ctx.abortSignal])
 							: (lifetime ?? ctx.abortSignal);
-					if (principal.kind === "person" && (command.op === "home.seen" || command.op === "home.notice")) {
-						try {
-							const { binding, decision } = JSON.parse(command.payload);
-							const link = current.links?.find((l) => l.binding === binding);
-							if (!link || typeof decision !== "string" || decision.length !== 64) throw Error();
-							const target = { person: principal.person, binding, decision };
-							const receipts = await ctx.get(Receipts, {});
-							if (command.op === "home.seen") {
-								const frame = await work(
-									home,
-									{
-										instance: command.instance,
-										op: "home.cards",
-										payload: JSON.stringify({ project: link.project, workflowId: link.workflowId }),
-									},
-									signal,
-								);
-								if (!frame.ok || !(JSON.parse(frame.value) as HomeCards).cards.some((c) => c.key === decision))
-									throw Error();
-								return {
-									ok: true as const,
-									value: JSON.stringify(await receipts.mark({ ...target, answered: false }, ctx)),
-								};
-							}
-							return { ok: true as const, value: JSON.stringify(await receipts.read(target, ctx)) };
-						} catch {
-							return { ok: false as const, error: "Request unavailable." };
-						}
-					}
 					if (principal.kind === "person" && command.op === "home.reply") {
 						if (writing) return { ok: false as const, error: "Another decision is being saved." };
 						writing = true;
@@ -167,10 +138,7 @@ export default defineFacet((host, facet) => {
 							const reply = await work(home, command, signal);
 							if (target && reply.ok && JSON.parse(reply.value).status === "accepted") {
 								try {
-									await (await ctx.get(Receipts, {})).mark(
-										{ ...target, person: principal.person, answered: true },
-										ctx,
-									);
+									await syncInbox(ctx, principal.person, target.binding, [], target.decision);
 								} catch {
 									/* Never retry an accepted decision. */
 								}
