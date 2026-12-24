@@ -400,6 +400,17 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		await click("[data-things-confirm-go]");
 		await b.wait(`!document.querySelector("${approval}")`);
 		await reminder(page, false);
+		await page.server.host.root(
+			async (ctx) => {
+				const closed = await (await ctx.get(RequestInbox, {})).page({ closed: true, limit: 100 }, ctx);
+				assert.ok(
+					closed.rows.find((row) => row.request === notice)?.youAnswered,
+					"Verified owner decision answers its reminder",
+				);
+			},
+			context,
+			{ principal: page.as },
+		);
 		await click(`${homeCard} [data-mm-home=dag]`);
 		await has('[data-mm-step="step-4"]');
 		await has('[data-mm-step="step-1"][data-status=running]');
@@ -447,6 +458,11 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		assert.equal(await direction(), "row");
 		await click('[data-mm-step="step-1"] button');
 		await has(`${dialog} [data-mm-node=message]`);
+		await click("[data-mm-incidents] summary");
+		await b.wait(
+			'document.querySelector("[data-mm-incidents]")?.open && !document.querySelector("[data-mm-incidents] output") && !!document.querySelector("[data-mm-incidents] div")',
+		);
+		await click("[data-mm-incidents] summary");
 		await b.type("[data-mm-node=message]", instruction);
 		// Plain arrow keys belong to the instruction field. Visiting another step
 		// must neither transfer the draft nor send it to the live worker.

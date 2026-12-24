@@ -1184,6 +1184,11 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
           }
           case "auto.permissions":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
+            if(input.incidents){
+              const {taskId,before}=object(input.incidents);
+              if(typeof before!=="number"||!Number.isSafeInteger(before)||before<1)throw Error("Invalid history position");
+              return j(agents.incidents(p,o,workflowId,id(taskId),before));
+            }
             if(input.notices){
               const {errors,requests,check}=object(input.notices);
               if(typeof errors!=="number"||typeof requests!=="number"||![errors,requests].every(n=>Number.isSafeInteger(n)&&n>=0)||typeof check!=="string")throw Error("Invalid notice position");

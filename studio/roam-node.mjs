@@ -24,6 +24,7 @@ const text = (s, n) => typeof s === "string" && s.length <= n && !!s.trim();
 function valid(op, i) {
   if (!id(i.project) || !id(i.workflowId) || !id(i.taskId) || !number(i.revision) || !number(i.generation))
     return false;
+  if(op==="node.errors")return shape(i,[...scopeKeys,"before"])&&number(i.before)&&i.before>0;
   if (op === "node.info") return shape(i, scopeKeys);
   if (op !== "node.act" || typeof i.requestId !== "string" ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(i.requestId)) return false;
@@ -254,6 +255,14 @@ export function nodeOperations(hosts, home, isStarting, notify) {
         isStarting(project, workflowId) || !Object.hasOwn(g.tasks, taskId)) {
       if (op === "node.act") return { requestId, status: "stale" };
       throw Error("Task or schedule changed");
+    }
+    if(op==="node.errors"){
+      const rows=await h.request("auto.permissions",{workflowId,incidents:{taskId,before:i.before}});
+      return rows.map(({seq,runId,seat,at,incident,tool})=>({
+        seq,runId:publicText(runId,128),seat:publicText(seat,64),at,
+        kind:incident==="stall"||incident==="reminder"?incident:"error",
+        ...(incident==="tool"&&tool?{tool:publicText(tool,100)}:{})
+      }));
     }
     const task = g.tasks[taskId];
     const allowed = await capabilities(h, i, state, home.present(project, state), bindings, task);

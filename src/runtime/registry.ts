@@ -115,6 +115,8 @@ export class AgentRegistry {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS run_notices(seq INTEGER PRIMARY KEY AUTOINCREMENT,
         project TEXT,workspace TEXT,workflow TEXT,task TEXT,run TEXT,seat TEXT,at INTEGER);
+      CREATE INDEX IF NOT EXISTS incident_page ON run_notices(project,workspace,workflow,task,seq);
+      CREATE TABLE IF NOT EXISTS incident_kind(seq INTEGER PRIMARY KEY,incident TEXT,tool TEXT);
       CREATE TABLE IF NOT EXISTS notice_origin(singleton INTEGER PRIMARY KEY CHECK(singleton=1),origin TEXT NOT NULL);
       INSERT OR IGNORE INTO notice_origin VALUES(1,lower(hex(randomblob(16))));
       CREATE INDEX IF NOT EXISTS run_notice_scope ON run_notices(project,workspace,workflow,seq);
@@ -331,9 +333,18 @@ export class AgentRegistry {
       " WHERE session_id=?")
       .run(event.kind,event.text,event.kind,event.kind,new Date().toISOString(),binding.sessionId);
     if(event.kind==="message_delta")return;
+    const tagged=event.kind==="error" && !!event.incident;
+    if(tagged)this.db.exec("SAVEPOINT incident");
+    try {
     this.db.prepare("INSERT INTO execution_activity(project_id,orchestra_workspace_id,session_id,kind,text,at)"+
       " VALUES(?,?,?,?,?,?)")
       .run(binding.projectId,binding.orchestraWorkspaceId,binding.sessionId,event.kind,event.text,event.at);
+    if(tagged){
+      this.db.prepare("INSERT INTO incident_kind SELECT seq,?,? FROM run_notices WHERE project=? AND workspace=? AND workflow=? ORDER BY seq DESC LIMIT 1")
+        .run(event.incident!,event.tool??"",binding.projectId,binding.orchestraWorkspaceId,binding.workflowId);
+      this.db.exec("RELEASE incident");
+    }
+    }catch(error){if(tagged)this.db.exec("ROLLBACK TO incident; RELEASE incident");throw error;}
     this.db.prepare("DELETE FROM execution_activity WHERE project_id=? AND orchestra_workspace_id=? AND session_id=?"+
       " AND id NOT IN (SELECT id FROM execution_activity"+
       " WHERE project_id=? AND orchestra_workspace_id=? AND session_id=? ORDER BY id DESC LIMIT 60)")
@@ -428,6 +439,11 @@ export class AgentRegistry {
       .run(evidenceRef,new Date().toISOString(),projectId,orchestraWorkspaceId,sessionId);
     if(changed.changes!==1) throw new Error("Only settled runs with captured evidence may be sealed");
     return this.get(projectId,orchestraWorkspaceId,sessionId);
+  }
+  incidents(p:string,o:string,w:string,task:string,before:number){
+    return this.db.prepare(`SELECT n.seq,n.run AS runId,n.seat,n.at,k.incident,k.tool FROM run_notices n
+      LEFT JOIN incident_kind k ON k.seq=n.seq WHERE n.project=? AND n.workspace=? AND n.workflow=? AND n.task=?
+      AND n.seq<? ORDER BY n.seq DESC LIMIT 32`).all(p,o,w,task,before);
   }
   errorPosition(p:string,o:string,w:string):number {
     return Number(this.db.prepare("SELECT max(seq) AS pos FROM run_notices WHERE project=? AND workspace=? AND workflow=?").get(p,o,w)?.pos??0);

@@ -246,7 +246,8 @@ export function Goal({
 		remember(requestId);
 		try {
 			const receipt = call("goal.submit", {
-				...(replyTo && { replyTo }),
+				// A workspace launch has an Inbox owner but no Coding conversation.
+				...(!temporary && { replyTo: replyTo ?? { workspace: "pi", session: "", conversation: "" } }),
 				requestId,
 				project,
 				text: words,

@@ -109,7 +109,7 @@ export function durableActivity(event:AgentEvent,text:string,sequence:number):{e
   if(event.type==="tool_execution_start")return {event:{kind:"tool_started",at,sequence,text:event.toolName.slice(0,100)},text};
   if(event.type==="tool_execution_end"){
     const failed=event.entry?.model?.[0]?.role==="toolResult"&&event.entry.model[0].isError;
-    return {event:{kind:failed?"error":"tool_finished",at,sequence,text:event.toolName.slice(0,100)+(failed?" failed":" finished")},text};
+    return {event:{kind:failed?"error":"tool_finished",...(failed?{incident:"tool" as const,tool:event.toolName.slice(0,100)}:{}),at,sequence,text:event.toolName.slice(0,100)+(failed?" failed":" finished")},text};
   }
   if(event.type==="task_failed")return {event:{kind:"error",at,sequence,text:"Durable task failed: "+event.kind.slice(0,100)},text};
   return;
@@ -626,7 +626,7 @@ export class DurableRunHost {
         result==="silent"?"No response after queued reminders. Supervisor review needed.":
         "Unconfirmed reminder delivery. Reconciliation required before any further input.";
     }
-    this.options.activity(current,{kind:"error",at:Date.now(),sequence:++live.seq,text});
+    this.options.activity(current,{kind:"error",incident:result==="queued"?"reminder":"stall",at:Date.now(),sequence:++live.seq,text});
   }
   private supervise(live:Active):Promise<void>{
     if(live.completion)return live.completion;
