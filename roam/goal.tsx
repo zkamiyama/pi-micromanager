@@ -216,6 +216,7 @@ export function Goal({
 	const evidenceStatus = evidenceState(expectsEvidence, evidence, project, context?.routing);
 	const attached = evidenceStatus === "attached";
 	const ready =
+		(!!project || (surface === "workspace" && !replyTo)) &&
 		!!context &&
 		!!words &&
 		words.length <= 3000 &&
@@ -251,6 +252,7 @@ export function Goal({
 				requestId,
 				project,
 				text: words,
+				...(!project && { allProjects: true as const }),
 				autoStart,
 				homeUpdates,
 				routing: context.routing,

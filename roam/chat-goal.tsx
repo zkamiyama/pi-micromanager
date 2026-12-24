@@ -1,6 +1,6 @@
 // One page-level sheet outlives the chat button that opened it. Roam can recycle
 // a transcript row or move a control into its phone overflow menu at any time.
-import { Button, IconButton, Stack, Tooltip } from "@earendil-works/elanor-react";
+import { Button, IconButton, Input, Stack, Tooltip } from "@earendil-works/elanor-react";
 import { nullable, str } from "@earendil-works/pi-roam/v1";
 import {
 	CallSplitIcon,
@@ -23,12 +23,10 @@ import { useDashboard } from "./hook.ts";
 import styles from "./launch.module.css";
 import {
 	activity,
-	destination,
 	handoff,
 	openWorkspace,
 	originKey,
 	scope,
-	selection,
 	submitted,
 	Tracker,
 	type Transfer,
@@ -41,7 +39,7 @@ import type { Origin } from "./return-link.ts";
 import type { Snapshot } from "./wire.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
 
-const projectChoice = plugin(mmPlugin.name).pageSlot<string | null>("chat-project", {
+const projectChoice = plugin(mmPlugin.name).pageSlot<string | null>("chat-destination", {
 	initial: null,
 	stored: { version: 1, schema: nullable(str({ max: 128 })) },
 });
@@ -92,7 +90,7 @@ export function LocalToggle({ project, changed }: { project?: string; changed?: 
 	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const modes = snapshot?.localModes;
-	const current = project ? modes?.find((m) => m.project === project) : modes?.length === 1 ? modes[0] : undefined;
+	const current = modes?.find((m) => m.project === project);
 	const [ack, confirm] = useState<{ before: string; enabled: boolean; version: string }>();
 	const mode =
 		current && ack && ack.before === current.version
@@ -143,18 +141,15 @@ function InlineOrder({ origin }: { origin: Origin }) {
 	const [id] = usePageSlot(activity);
 	if (!active)
 		return (
-			<>
-				<Button
-					density="compact"
-					hierarchy="tertiary"
-					data-mm-chat="dag"
-					disabled={!!id}
-					onClick={() => setActive(true)}
-				>
-					DAG
-				</Button>
-				<LocalToggle />
-			</>
+			<Button
+				density="compact"
+				hierarchy="tertiary"
+				data-mm-chat="dag"
+				disabled={!!id}
+				onClick={() => setActive(true)}
+			>
+				DAG
+			</Button>
 		);
 	return (
 		<div className={styles.order} data-mm-order="composer">
@@ -170,8 +165,8 @@ function OrderFields({ origin, ja, close }: { origin: Origin; ja: boolean; close
 	const projects = snapshot?.projects ?? [];
 	const [choice, pick] = useChatProject(snapshot?.instance ?? "", origin);
 	const [refresh, reload] = useState(0);
-	const project = choice ?? (projects.length === 1 ? projects[0] : "");
-	if (!snapshot || !call || snapshot.mode !== "workspace" || !projects.length)
+	const project = useTarget(choice, origin, call, projects);
+	if (!snapshot || !call || snapshot.mode !== "workspace")
 		return (
 			<output>
 				{status === "loading"
@@ -183,15 +178,15 @@ function OrderFields({ origin, ja, close }: { origin: Origin; ja: boolean; close
 		);
 	return (
 		<>
-			<RowList>
-				<PickRow
-					data={{ "data-mm-order": "project" }}
-					label={ja ? "発注先" : "DAG project"}
-					options={projects.map((value) => ({ value, label: value }))}
-					value={project ?? ""}
-					onPick={pick}
-				/>
-			</RowList>
+			<Target
+				key={JSON.stringify([snapshot.instance, origin])}
+				inline
+				call={call}
+				ja={ja}
+				project={project}
+				pick={pick}
+				projects={projects}
+			/>
 			{project && projects.includes(project) && (
 				<LocalToggle project={project} changed={() => reload((n) => n + 1)} />
 			)}
@@ -411,17 +406,16 @@ function SheetContents({
 	close: () => void;
 	transfer: (source?: Transfer) => void;
 }) {
-	const { instance, flows } = snapshot;
+	const { instance } = snapshot;
 	const [refresh, reload] = useState(0);
 	const [replyTo] = usePageSlot(address);
 	const [, setProject] = usePageSlot(scope, instance);
 	const [choice, pick] = useChatProject(instance, replyTo);
-	const [selected] = usePageSlot(selection, instance);
+
 	const [id] = usePageSlot(activity);
 	const [source] = usePageSlot(submitted, instance);
 	const [, setView] = usePageSlot(view);
-	const current = flows.find((flow) => destination(flow.project, flow.id) === selected);
-	const project = choice ?? current?.project ?? projects[0] ?? "";
+	const project = useTarget(choice, replyTo, call, projects);
 	const workspace = (
 		<Button
 			data-mm-goal="workspace"
@@ -438,24 +432,20 @@ function SheetContents({
 	return (
 		<Stack data-mm-goal="sheet" lang={ja ? "ja" : "en"} align="stretch" gap="medium" className={styles.content}>
 			{!id && (
-				<RowList>
-					<PickRow
-						data={{ "data-mm-goal": "project" }}
-						label={ja ? "プロジェクト" : "Project"}
-						options={[
-							{ value: "", label: ja ? "全案件" : "All projects" },
-							...projects.map((value) => ({ value, label: value })),
-						]}
-						value={project}
-						onPick={pick}
-					/>
-				</RowList>
+				<Target
+					key={JSON.stringify([instance, replyTo])}
+					call={call}
+					ja={ja}
+					project={project}
+					pick={pick}
+					projects={projects}
+				/>
 			)}
 			{!id && project && projects.includes(project) && (
 				<LocalToggle project={project} changed={() => reload((n) => n + 1)} />
 			)}
-			{!id && project && !projects.includes(project) ? (
-				<output>{ja ? "対象プロジェクトを選び直してください。" : "Choose another project."}</output>
+			{!id && !projects.includes(project) ? (
+				<output>{ja ? "発注先を選択してください。" : "Choose a project."}</output>
 			) : (
 				<Goal
 					localModes={snapshot.localModes}
@@ -473,5 +463,121 @@ function SheetContents({
 				/>
 			)}
 		</Stack>
+	);
+}
+
+function useTarget(
+	choice: string | null,
+	origin: Origin | undefined,
+	call: WorkspaceCall | undefined,
+	projects: string[],
+) {
+	const [match, set] = useState<{ key: string; project: string | null }>();
+	const key = JSON.stringify([origin, projects]);
+	useEffect(() => {
+		let live = true;
+		if (choice === null && origin?.session && call)
+			void call("goal.destination", origin).then(
+				(result) => {
+					if (live) set({ key, project: result.project });
+				},
+				() => {},
+			);
+		return () => {
+			live = false;
+		};
+	}, [choice, origin, call, key]);
+	return choice ?? (match?.key === key ? match.project : null) ?? "";
+}
+function Target({
+	call,
+	projects,
+	ja,
+	project,
+	pick,
+	inline,
+}: {
+	call: WorkspaceCall;
+	projects: string[];
+	ja: boolean;
+	project: string;
+	pick: (id: string) => void;
+	inline?: boolean;
+}) {
+	const [allowed, allow] = useState(false),
+		[name, edit] = useState(""),
+		[busy, saving] = useState(false),
+		[failed, fail] = useState(false);
+	useEffect(() => {
+		let live = true;
+		void call("goal.context", { project: "" }).then(
+			(c) => {
+				if (live) allow(c.canCreate);
+			},
+			() => {},
+		);
+		return () => {
+			live = false;
+		};
+	}, [call]);
+	const valid =
+		/^[a-z][a-z0-9-]{0,38}$/.test(name) && !["constructor", "prototype", "new", ...projects].includes(name);
+	const create = async () => {
+		if (!valid || busy) return;
+		saving(true);
+		fail(false);
+		try {
+			const result = await call("goal.create", { project: name });
+			if (result.project !== name) throw Error();
+			pick(name);
+		} catch {
+			fail(true);
+		} finally {
+			saving(false);
+		}
+	};
+	return (
+		<>
+			<RowList>
+				<PickRow
+					data={inline ? { "data-mm-order": "project" } : { "data-mm-goal": "project" }}
+					label={inline ? (ja ? "発注先" : "DAG project") : ja ? "プロジェクト" : "Project"}
+					options={[
+						{ value: "", label: ja ? "未選択" : "Choose a project" },
+						...projects.map((value) => ({ value, label: value })),
+						...(allowed ? [{ value: "+", label: ja ? "新規作成…" : "New project…" }] : []),
+					]}
+					value={project}
+					onPick={busy ? undefined : pick}
+				/>
+			</RowList>
+			{project === "+" && allowed && (
+				<Stack gap="small">
+					<Input
+						data-mm-create="name"
+						aria-label={ja ? "プロジェクト名" : "Project ID"}
+						placeholder="my-project"
+						value={name}
+						disabled={busy}
+						onChange={(e) => edit(e.target.value)}
+					/>
+					<span>
+						{ja
+							? "英小文字で始まる英小文字・数字・ハイフン、39文字以内。空のGitリポジトリを作成します。"
+							: "Start with a lowercase letter. Use lowercase letters, digits and hyphens, up to 39 characters. Creates an empty Git repository."}
+					</span>
+					<Button data-mm-create="submit" disabled={busy || !valid} onClick={create}>
+						{ja ? "作成して選択" : "Create and select"}
+					</Button>
+					{failed && (
+						<output>
+							{ja
+								? "作成できませんでした。発注先一覧を確認してください。"
+								: "Creation unconfirmed. Check the project list."}
+						</output>
+					)}
+				</Stack>
+			)}
+		</>
 	);
 }

@@ -293,6 +293,12 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		);
 		await capture("roam-chat");
 		await click(goal);
+		await has("[data-mm-goal=project]");
+		assert.equal(await b.evaluate('!!document.querySelector("[data-mm-goal=send],[data-mm-yolo]")'), false);
+		await click("[data-mm-goal=project]");
+		await click('[data-pick-option="invoices"]');
+		await b.wait('!document.querySelector("[data-pick-option]")');
+
 		await has("[data-mm-goal=sheet] [data-mm-goal=text]");
 		await b.settled("[data-mm-goal=text]");
 		await b.type("[data-mm-goal=text]", request);
@@ -715,6 +721,21 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 	await b.wait('document.body.innerText.includes("Waiting for approval.")');
 	assert.equal(plans.length, 0);
 	await send(english);
+	await b.wait('document.body.innerText.includes("Check Home.")');
+	assert.deepEqual(plans, []);
+	assert.equal(await b.evaluate('document.querySelectorAll("[data-mm-home=transcript]").length'), 0);
+	await page.open(
+		await openCoding(
+			page,
+			"Scoped invoices",
+			[dispatch("run_now", "Create a task graph and run this with multiple agents"), "Scoped order received."],
+			project,
+		),
+	);
+	await b.click("[data-mm-chat=dag]");
+	await b.wait('document.querySelector("[data-mm-order=project]")?.textContent.includes("invoices")');
+	await b.click("[data-mm-order=back]");
+	await send(english);
 	await b.wait('document.querySelector("[data-mm-home=transcript] [data-mm-home=dag]")');
 	assert.equal(plans.length, 1);
 	assert.equal(await b.evaluate('document.querySelectorAll("[data-mm-home=transcript]").length'), 1);
@@ -730,7 +751,7 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 		["単体テストを実行してください。", dispatch("run_now", "単体テストを実行してください", "other")],
 	];
 	const script = withheld.flatMap(([, tool], i) => [tool, `No dispatch ${i}.`]);
-	await page.open(await openCoding(page, "受注集計", [...script, run, run, "Order received."]));
+	await page.open(await openCoding(page, "受注集計", [...script, run, run, "Order received."], project));
 	for (const [i, [words]] of withheld.entries()) {
 		await send(words);
 		await b.wait(`document.body.innerText.includes("No dispatch ${i}.")`);

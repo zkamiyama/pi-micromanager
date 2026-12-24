@@ -52,7 +52,8 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 						const local = await reachMachine(things, machines.value, session, machine, ctx);
 						if (!local) return stop;
 						const scratch = join(scratchRootOf(local), session);
-						const { project } = await request("goal.match", { folder: folder === scratch ? "" : folder });
+						if (!folder || folder === scratch || folder.startsWith(`${scratch}/`)) return stop;
+						const { project } = await request("goal.match", { folder });
 						if (!project || !current.projects?.includes(project)) return stop;
 						const context: GoalContext = await request("goal.context", { project });
 						if (!context.autoStart) return stop;

@@ -16,12 +16,16 @@ it("pins an immutable source across retries, ignores unbound goals and strips th
 	await store.setOwner({ person: other.person, owner: true }, context);
 	const session = ids.session("chat");
 	const from = { workspace: session, session, conversation: ids.conversation("1") };
-	const goal = { text: "Build a report", requestId: randomUUID() };
-	const reserve = (replyTo?: unknown, principal = me, requestId = goal.requestId) =>
+	const goal = { project: "app", text: "Build a report", requestId: randomUUID() };
+	const reserve = (replyTo?: unknown, principal = me, requestId = goal.requestId, project = goal.project) =>
 		app.host.root(
 			(ctx) =>
 				routeGoal(
-					{ op: "goal.submit", instance: "host", payload: JSON.stringify({ ...goal, requestId, replyTo }) },
+					{
+						op: "goal.submit",
+						instance: "host",
+						payload: JSON.stringify({ ...goal, project, requestId, replyTo }),
+					},
 					principal.person,
 					ctx,
 				),
@@ -31,6 +35,7 @@ it("pins an immutable source across retries, ignores unbound goals and strips th
 	assert.deepEqual(JSON.parse((await reserve()).payload), goal);
 	await assert.rejects(reserve({ ...from, workspace: "other" }), /Invalid origin/);
 	await assert.rejects(reserve({ ...from, conversation: "" }), /Invalid origin/);
+	await assert.rejects(reserve(from, me, randomUUID(), ""), /Choose a project/);
 	const first = await reserve(from);
 	assert.deepEqual(JSON.parse(first.payload), goal);
 	assert.deepEqual(await reserve(from), first);
