@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -32,6 +33,7 @@ function responses(first, workflowId) {
 	const models = createModels(),
 		faux = fauxProvider({ tokensPerSecond: 100000 });
 	models.setProvider(faux.provider);
+	models.getModel("faux", "faux-1").reasoning = true;
 	let round = 1,
 		writer = 0,
 		reviewer = 0;
@@ -303,6 +305,17 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		const failedCommit = await b.text("[data-mm-node=results] > code");
 		assert.match(failedCommit, /^[a-f0-9]{40}$/);
 		await observe("failure");
+		await click("[data-mm-attempt=open]");
+		await click("[data-mm-next-effort=implementer]");
+		await click("[data-pick-option=high]");
+		await click("[data-mm-attempt=auto]");
+		await click("[data-mm-attempt=save]");
+		await has("[data-mm-attempt=open]");
+		await click("[data-mm-attempt=open]");
+		await has('[data-mm-attempt=auto][aria-pressed="true"]');
+		assert.match(await b.text("[data-mm-next-effort=implementer]"), /high/);
+		await click("[data-mm-attempt=save]");
+		await has("[data-mm-attempt=open]");
 		script.rework();
 		await click("[data-mm-node=rework]");
 		await has("[data-mm-node=rework-confirm]");
@@ -335,6 +348,31 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		assert.ok(!findings.includes(regressionPath("node", workflowId, "step-1", 1)));
 		assert.match(git("show", `${fixedCommit}:${source}`), /text \? text\.split/);
 		await observe("results");
+		const db = new DatabaseSync(join(root, "state", "host-invoices", "autopilot.sqlite"), { readOnly: true });
+		try {
+			const jobs = db
+				.prepare("SELECT job_json FROM autopilot_launches ORDER BY rowid")
+				.all()
+				.map((x) => JSON.parse(x.job_json))
+				.filter((j) => j.taskId === "step-1");
+			const session = (j) =>
+				db.prepare("SELECT receipt FROM quality_receipts WHERE stage='pi-root' AND run_id=?").get(j.runId)?.receipt;
+			assert.ok(session(jobs[1]));
+			assert.equal(session(jobs[1]), session(jobs[3]));
+			assert.notEqual(session(jobs[1]), session(jobs[2]));
+			assert.deepEqual(
+				jobs.map((j) => [j.seat, j.model.effort]),
+				[
+					["planner", undefined],
+					["implementer", undefined],
+					["qc", undefined],
+					["implementer", "high"],
+					["qc", undefined],
+				],
+			);
+		} finally {
+			db.close();
+		}
 		await click("[data-mm-node=close]");
 		await observe("graph after QC");
 		await has("[data-mm-action=approve]:enabled,[data-mm-overlay] [data-state=completed]", 24000);

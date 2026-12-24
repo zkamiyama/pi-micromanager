@@ -501,6 +501,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
     },
     ...(options.pool?{acquire:()=>options.pool!.acquire()}:{}),
     reviewing:record=>supervisor.busy(record)||!!plans?.consulting(record),
+    rebuild:(r,g,id)=>supervisor.rebuild(r,g,id),
     consult:(record,workflow,c)=>supervisor.consult(record,workflow,c),
     counselResult:(record,workflow,c)=>supervisor.result(record,workflow,c),
     exhaustedReport:(r,g,taskId,runId)=>supervisor.anomaly(r,g,"missing-qc",taskId,runId),
@@ -1011,13 +1012,13 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             if(input.expectedGeneration!==undefined&&input.expectedGeneration!==ledger.get(p,o,workflowId)?.generation)
               throw Error("Scheduling changed. Review the latest Home question.");
             const action=object(input.action) as unknown as WorkflowAction;
-            if(["revise_future","compare_future","adopt_future","cancel_comparison"].includes(action.type))
+            if(["claim_rebuild","stage_rebuild","revise_future","compare_future","adopt_future","cancel_comparison"].includes(action.type))
               throw Error("Use the reviewed Studio plan operation");
             const schedule=ledger.get(p,o,workflowId);
             const running=schedule?.enabled===true;
             const automatedRuns=agents.hasAutomatedRun(p,o,workflowId);
             if((running||automatedRuns)&&
-              !["request_intervention","cancel_amendment","resume_after_diagnosis","extend_qc_budget","resolve_cascade"].includes(action.type))
+              !["request_intervention","cancel_amendment","resume_after_diagnosis","extend_qc_budget","resolve_cascade","decide_rebuild"].includes(action.type))
               throw new WorkflowError("autopilot_owns_transition",
                 "Autopilot owns real Task/QC transitions; simulation commands cannot overwrite its history");
             if ((action.type === "request_intervention" || action.type === "arm_diagnosis") &&
@@ -1027,7 +1028,10 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
                 ? action.agents.length + 1 : 5;
               assertFinalizationCapacity(store.get(p,o,workflowId), incoming);
             }
-            if((action.type==="extend_qc_budget"||action.type==="resolve_cascade")&&(running||agents.hasUnsealedAutomatedRun(p,o,workflowId)))
+            if(action.type==="decide_rebuild"&&(!schedule||input.expectedGeneration!==schedule.generation||
+              (action.approve&&ledger.attemptPolicy(p,o,workflowId,action.taskId).implementer)))
+              throw Error("Refresh the task and clear any pending writer override before approving a rebuild");
+            if((action.type==="decide_rebuild"||action.type==="extend_qc_budget"||action.type==="resolve_cascade")&&(running||agents.hasUnsealedAutomatedRun(p,o,workflowId)))
               throw new Error("Pause and reconcile unsealed Runs before extending a QC budget");
             if(!Number.isSafeInteger(input.expectedRevision))throw new WorkflowError("invalid_revision","Expected revision required");
             const next=store.act(p,o,workflowId,input.expectedRevision as number,

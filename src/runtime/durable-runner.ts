@@ -1,3 +1,4 @@
+import {modelOptions} from "./pi-cli-models.js";
 import {MissingCompletion} from "./completion.js";
 import {failureRoute} from "../core/clarification.js";
 import {validatedInput,type Question} from "../security/clarification.js";
@@ -115,7 +116,7 @@ export function durableActivity(event:AgentEvent,text:string,sequence:number):{e
   return;
 }
 export async function createDurableModels(authPath?:string):Promise<Models>{
-  return ModelRuntime.create({allowModelNetwork:false,refreshOnCreate:false,...(authPath?{authPath,modelsPath:null}:{})});
+  return ModelRuntime.create(modelOptions(authPath));
 }
 import {assertStorageAdmission} from "../security/storage-admission.js";
 export class DurableRunHost {
@@ -510,7 +511,7 @@ export class DurableRunHost {
         if(shared&&binding.phase==="reserved"){
           const snapshot=await harness.inspect(BACKGROUND_CONTEXT);
           if(snapshot.tasks.length||snapshot.submissions.length)throw Error("Prior Pi work still pending");
-          await root.configure(agent,BACKGROUND_CONTEXT);
+          await root.configure({...agent,thinkingLevel:agent.thinkingLevel??"off"},BACKGROUND_CONTEXT);
         }
         const stream=await watchEvents(harness,root.id,BACKGROUND_CONTEXT);
         const live:Active={idle,liveness,kind,workflowBudget,harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,

@@ -1,3 +1,4 @@
+import { nextAttempt, type AttemptPolicy } from "./attempt.js";
 import {RecoveryLog} from "./recovery-log.js";
 /** Durable opt-in autonomous execution settings and evidence. No credentials are stored. */
 import {parseQuality,type Quality} from "./quality.js";
@@ -178,8 +179,6 @@ export function parseAutopilotConfig(value:unknown):AutopilotConfig{
       ...(p.effort===undefined?{}:{effort:str(p.effort,32)})};
     if(supervisor.provider==="agy"||models.architect.provider==="agy")
       throw Error("Recovery advisors require Pi models");
-    if(models.architect.provider===models.qc.provider&&models.architect.model===models.qc.model)
-      throw Error("Select an Architect model distinct from QC for recovery");
     const a=settings.architectAfter??3,b=settings.supervisorAfter??5;
     if(typeof a!=="number"||typeof b!=="number"||!Number.isSafeInteger(a)||!Number.isSafeInteger(b)||
       a<1||b<=a||b>9)throw Error("Recovery thresholds must be increasing integers from 1 to 9");
@@ -226,6 +225,9 @@ export class AutopilotLedger {
     mkdirSync(dirname(path),{recursive:true,mode:0o700});
     this.db=new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+      CREATE TABLE IF NOT EXISTS node_attempts(
+        scope TEXT NOT NULL,workflow_id TEXT NOT NULL,task_id TEXT NOT NULL,policy TEXT NOT NULL,
+        PRIMARY KEY(scope,workflow_id,task_id));
       CREATE TABLE IF NOT EXISTS autopilots(
         scope TEXT NOT NULL,workflow_id TEXT NOT NULL,config_json TEXT NOT NULL,
         enabled INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL,
@@ -406,6 +408,41 @@ export class AutopilotLedger {
       this.db.exec("ROLLBACK");
       throw error;
     }
+  }
+  attemptPolicy(project:string, workspace:string, workflow:string, task:string):AttemptPolicy {
+    const row=this.db.prepare("SELECT policy FROM node_attempts WHERE scope=? AND workflow_id=? AND task_id=?")
+      .get(automationScope(project,workspace),workflow,task) as {policy:string}|undefined;
+    return row?JSON.parse(row.policy):{version:0,implementer:null,qc:null,auto:null};
+  }
+  private writeAttempt(project:string, workspace:string, workflow:string, task:string, policy:AttemptPolicy){
+    this.db.prepare("INSERT OR REPLACE INTO node_attempts VALUES(?,?,?,?)")
+      .run(automationScope(project,workspace),workflow,task,JSON.stringify(policy));
+  }
+  saveAttempt(project:string,workspace:string,workflow:string,task:string,generation:number,policy:AttemptPolicy){
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      if(this.get(project,workspace,workflow)?.generation!==generation ||
+         this.attemptPolicy(project,workspace,workflow,task).version!==policy.version)
+        throw new StaleControlError();
+      this.writeAttempt(project,workspace,workflow,task,{...policy,version:policy.version+1});
+      this.db.exec("COMMIT");
+    }catch(error){this.db.exec("ROLLBACK");throw error;}
+  }
+  // Freeze the selected profile and consume its one-shot override together.
+  reserveAttempt(job:LaunchJob, failures:number):LaunchJob {
+    const {projectId:p,orchestraWorkspaceId:o,workflowId:w,taskId:t,seat}=job;
+    if(seat!=="implementer"&&seat!=="qc")throw Error("Unexpected attempt seat");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const prior=this.findLaunch(job);
+      const policy=this.attemptPolicy(p,o,w,t);
+      const {model,after}=nextAttempt(policy,seat,job.model,failures);
+      const frozen={...job,model:prior?.model??model};
+      this.recordLaunch(frozen);
+      if(!prior)this.writeAttempt(p,o,w,t,after);
+      this.db.exec("COMMIT");
+      return frozen;
+    }catch(error){this.db.exec("ROLLBACK");throw error;}
   }
   recordLaunch(job:LaunchJob):void {
     const {controlGeneration:_,...frozen}=job;

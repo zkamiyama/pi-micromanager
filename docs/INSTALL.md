@@ -71,7 +71,7 @@ bwrap --ro-bind / / --unshare-user -- /bin/true
 Use the Pi CLI installed by `npm ci`. If you need to sign in, run `./node_modules/.bin/pi`, enter `/login`, select your provider and exit Pi. Check the provider and model you intend to use. The example below uses the IDs in [workspace.json](../examples/workspace.json). Availability depends on your account.
 
 ```sh
-./node_modules/.bin/pi auth check --provider openai --model gpt-6-luna
+./node_modules/.bin/pi auth check --provider openai --model gpt-6.3-astra
 ```
 
 ### Create a practice project
@@ -202,7 +202,15 @@ An answer can resume work after the scheduler checks the current run and capacit
 
 New Studio assignments with recovery enabled use the configured Supervisor as one independent auditor by default. The default six-attempt limit stays in place. At the usual thresholds the Architect advises after three failures, the auditor reviews after four and Home asks after five. Shorter budgets that cannot accommodate the audit keep ordinary recovery. Set `"cascade": false` to disable the cascade.
 
-For new Studio assignments, merge this example into workspace defaults. Replace all indices with entries from your own Pi model list. Choose an Architect distinct from QC and enable the Supervisor. Model selection stays explicit.
+The example uses GPT-6.3 Astra with low effort for implementation, medium for QC, high for planning and architecture, and xhigh for supervision. Choose a model and effort your provider supports. Set `MM_PI_CLI_MODELS=1` on the host only if you trust the local Pi CLI model configuration and need its custom providers.
+
+In Task Graph, open an implementation step to change the next writer or QC run. A manual selection takes priority for one run. Automatic effort increases are optional per step. Changing only writer effort keeps the verified Pi conversation. The next prompt includes QC feedback.
+
+After the audit limit, a failed QC with a spare attempt and QC round can trigger one Supervisor proposal per workflow. Review the plan in Task Graph. Clear a pending writer override before approving. Approval adds one or two read-only investigations and a synthesis. Resume the workflow to retry with the proposed strategy and profile. Declining keeps the workflow paused. Neither choice resets the budgets.
+
+Automatic application is off by default. Set `MM_AUTO_REBUILD=1` on the trusted host to allow this bounded change without approval when no writer override is pending. A failed or interrupted proposal consumes the reservation. Review the stopped workflow manually.
+
+For new Studio assignments, merge this example into workspace defaults. Replace all indices with entries from your own Pi model list. Enable the Supervisor. QC and Architect can use the same model in separate sessions. Model selection stays explicit.
 
 ```json
 {

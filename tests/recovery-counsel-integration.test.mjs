@@ -49,6 +49,7 @@ function fixture(t,{thresholds=early,permission="allow",quality,compare=false,pa
     });
     engine = new AutopilotEngine(store,agents,ledger,{
       consult:supervisor.consult.bind(supervisor),
+      rebuild:supervisor.rebuild.bind(supervisor),
       anomaly:supervisor.anomaly.bind(supervisor),
       counselResult:supervisor.result.bind(supervisor),
       authorizeImplementation:(r,_g,id,n)=>permissions.ensureCommit(...ids,id,n,r.config.workspaces[id]).decision,
@@ -580,4 +581,59 @@ test("Explicit Pause still fences automatic settlement",async t=>{
   x.resume();
   await x.tick();
   assert.equal(x.graph().tasks.ui.status,"awaiting_qc");
+});
+
+for(const decision of ["accept","decline","automatic"])test("QC cascade rebuild is finite and replay-safe: "+decision,async t=>{
+  const saved=process.env.MM_AUTO_REBUILD;
+  t.after(()=>{if(saved===undefined)delete process.env.MM_AUTO_REBUILD;else process.env.MM_AUTO_REBUILD=saved;});
+  delete process.env.MM_AUTO_REBUILD;
+  if(decision==="automatic")process.env.MM_AUTO_REBUILD="1";
+  const x=fixture(t,{thresholds:{cascade:[model("auditor")]}});
+  x.pass=true;
+  x.respond=req=>req.incidentId.startsWith("rebuild-")?
+    JSON.stringify({direction:"Change the parser strategy",profile:1,investigations:["Review grammar"]}):
+    JSON.stringify({action:"advise",advice:"Inspect the boundary"});
+  async function reject(){
+    await x.tick();await x.tick();
+    assert.equal(x.jobs.at(-1)?.kind,"implementation",x.status().status);
+    await x.settle();
+    await x.tick();
+    await x.settle("fail");
+  }
+  for(let n=0;n<5;n++)await reject();
+  await x.tick();
+  const act=approve=>x.act("owner-review-"+approve,{type:"decide_rebuild",taskId:"api",approve});
+  if(decision!=="automatic"){
+    assert.equal(x.graph().rebuild?.phase,"pending",x.status().status);
+    assert.equal(x.graph().definition.tasks.length,1);
+    assert.equal(x.status().enabled,false);
+    await x.restart();
+    assert.throws(()=>x.decide("continue"));
+    act(decision==="accept");
+    assert.throws(()=>act(decision!=="accept"));
+    x.resume();
+    if(decision==="decline"){
+      await x.tick();
+      assert.equal(x.task().status,"needs_human");
+      assert.equal(x.graph().definition.tasks.length,1);
+      return;
+    }
+  }
+  assert.equal(x.graph().rebuild?.phase,"applied",x.status().status);
+  assert.equal(x.task().status,"held");
+  await x.finishInvestigation("diagnosis","Grammar defect");
+  await x.finishInvestigation("synthesis","Repair escaping");
+  await x.tick();
+  await reject();
+  const job=x.jobs.at(-2);
+  assert.equal(job.model.model,"senior");
+  assert.match(job.prompt,/Change the parser strategy/);
+  assert.match(job.prompt,/Repair escaping/);
+  assert.match(job.prompt,/Boundary checked/);
+  await x.restart();
+  await x.tick();
+  assert.equal(x.task().attempts,6);
+  assert.equal(x.task().status,"needs_human");
+  assert.equal(x.status().enabled,false);
+  assert.equal(x.calls.filter(c=>c.incidentId.startsWith("rebuild-")).length,1);
 });

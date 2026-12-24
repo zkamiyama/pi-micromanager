@@ -16,14 +16,15 @@ const models = [
 ];
 const explicit = { architect: { model: 1, effort: "high" } };
 
-test("Advice requires an owner-selected Architect distinct from QC and keeps explicit budgets", () => {
+test("Advice requires an owner-selected Architect with isolated context and keeps explicit budgets", () => {
   const profile = (roles, attempts) =>
     projectProfile({ models, defaults: { roles, attempts } }, "");
   const baseline = profile({});
   assert.equal(baseline.maxAttempts, 3);
   assert.equal(baseline.recovery, undefined);
   assert.equal(profile({ qc: { model: 1 } }).recovery, undefined);
-  assert.equal(profile({ architect: { model: 0 } }).recovery, undefined);
+  assert.ok(profile({ architect: { model: 0 } }).recovery);
+  assert.ok(profile({architect:{model:0},supervisor:{model:0}}).recovery);
   const advised = profile(explicit);
   assert.deepEqual(advised.recovery.supervisor, {
     ...models[1],
@@ -136,7 +137,8 @@ test("Review recovery before launch, freeze roles and budgets, reject stale prev
       roles: { ...roles, ...changes },
     });
   };
-  await assert.rejects(save({ supervisor: 1 }), /Architect/);
+  await save({ supervisor: 1 });
+  assert.ok((await w.execute("overview")).defaultProfile.recovery);
   await save({ architect: 1, supervisor: 1 });
   const old = (await w.execute("overview")).defaultProfile;
   await save({ supervisor: 2 });

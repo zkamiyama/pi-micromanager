@@ -27,6 +27,8 @@ function valid(op, i) {
   if (!id(i.project) || !id(i.workflowId) || !id(i.taskId) || !number(i.revision) || !number(i.generation))
     return false;
   if(op==="node.errors")return shape(i,[...scopeKeys,"before"])&&number(i.before)&&i.before>0;
+  if(op==="node.rebuild")return shape(i,[...scopeKeys,"approve"])&&typeof i.approve==="boolean";
+  if (op === "node.attempt") return shape(i,[...scopeKeys,"change"]);
   if (op === "node.info") return shape(i, scopeKeys);
   if (op !== "node.act" || typeof i.requestId !== "string" ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(i.requestId)) return false;
@@ -151,6 +153,8 @@ function projectRun(run, taskId, binding, target) {
 }
 
 async function inspect(h, i, task, state, bindings, allowed) {
+  const b=state.workflow.rebuild;
+  const plan=b?.phase==="pending"&&b.taskId===task.spec.id?b.plan:null;
   const { actions, targets, amendment, summary } = allowed;
   const { spec } = task;
   const detail = await h.inspect(i.workflowId, i.taskId, { taskReports: true });
@@ -205,8 +209,12 @@ async function inspect(h, i, task, state, bindings, allowed) {
   const activity = history.sort((a, b) => a.id - b.id).slice(-40)
     .map(({ kind, text, runId }) => ({ kind, text, runId }));
   return {
+    ...(plan?{rebuild:{direction:publicText(plan.direction,1200),
+      investigations:plan.agents.map(a=>publicText(a.title,200)),
+      profile:publicText([plan.model.provider,plan.model.model,plan.model.effort].filter(Boolean).join(" / "),200)}}:{}),
     description: publicText(spec.description ?? "", 4000),
     criteria: (spec.acceptanceCriteria ?? []).map((s) => publicText(s, 500)),
+    ...(spec.kind==="implementation"&&!spec.systemPurpose&&!["passed","cancelled","closed"].includes(task.status)&&h.attempt?{canTune:true}:{}),
     qcBudget: task.qcBudget ?? state.workflow.definition.maxQcRounds,
     actions: runs.some((r) => r.target) ? actions : actions.filter((a) => !live.includes(a)),
     runs, activity,
@@ -240,7 +248,7 @@ async function perform(h, home, i, bindings, { actions, targets, amendment, post
   return result?.revision === revision + 1 ? "accepted" : "unconfirmed";
 }
 
-export function nodeOperations(hosts, home, isStarting, notify) {
+export function nodeOperations(hosts, home, isStarting, notify, catalogFor) {
   return async (op, i) => {
     if (!valid(op, i)) throw Error("Invalid node request");
     const { project, workflowId, taskId, requestId } = i;
@@ -253,6 +261,7 @@ export function nodeOperations(hosts, home, isStarting, notify) {
       const data=await h.request("auto.permissions",{workflowId,timeline:true});
       return incidentPage(data,i.before,i.run);
     }
+    const catalog = op === "node.attempt" ? await catalogFor(project) : null;
     const bindings = (await h.request("agents.list", { view: "studio" }))
       .filter((b) => b.workflowId === workflowId && b.taskId === taskId);
     const state = await h.request("auto.report.state", { workflowId });
@@ -271,6 +280,22 @@ export function nodeOperations(hosts, home, isStarting, notify) {
       }));
     }
     const task = g.tasks[taskId];
+    if(op==="node.rebuild"){
+      if(auto.enabled||auto.settling||g.rebuild?.phase!=="pending"||g.rebuild.taskId!==taskId)
+        throw Error("Reopen this task after the workflow pauses");
+      const updated=await h.request("act",{workflowId,expectedRevision:i.revision,expectedGeneration:i.generation,
+        commandId:"roam-rebuild-"+i.revision+"-"+i.approve,action:{type:"decide_rebuild",taskId,approve:i.approve}});
+      if(updated.revision!==i.revision+1)throw Error("Review the latest workflow");
+      notify();
+      return {approved:i.approve};
+    }
+    if(op==="node.attempt"){
+      if(!task || task.spec.kind!=="implementation" || task.spec.systemPurpose ||
+          ["passed","cancelled","closed"].includes(task.status))throw Error("Task unavailable");
+      const result=h.attempt(i,task,catalog,catalog.policies[0].distinctQc);
+      if(i.change!==null)notify();
+      return result;
+    }
     const allowed = await capabilities(h, i, state, home.present(project, state), bindings, task);
     if (op === "node.info") return inspect(h, i, task, state, bindings, allowed);
     const status = await perform(h, home, i, bindings, allowed);

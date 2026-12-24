@@ -29,10 +29,6 @@ const labels = {
 };
 const issues = {
 	qc: ["Choose different models for Implementer and QC.", "実装と QC には別のモデルを選んでください。"],
-	architect: [
-		"Use different models for Architect and QC, or turn off task supervision.",
-		"設計と QC に異なるモデルを指定するか、タスクの監督をオフにしてください。",
-	],
 	unassigned: [
 		"Set an Architect for this project or turn off supervision.",
 		"この案件の設計モデルを指定するか、タスクの監督をオフにしてください。",

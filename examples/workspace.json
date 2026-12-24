@@ -7,10 +7,12 @@
     "tdd": "node",
     "test": {"file": "node", "args": ["--test"], "timeoutMs": 60000},
     "roles": {
-      "planner": {"model": 0, "effort": "low"},
-      "implementer": {"model": 0, "effort": "medium"},
-      "qc": {"model": 0, "effort": "high"}
+      "planner": {"model": 0, "effort": "high"},
+      "implementer": {"model": 0, "effort": "low"},
+      "qc": {"model": 0, "effort": "medium"},
+      "architect": {"model": 0, "effort": "high"},
+      "supervisor": {"model": 0, "effort": "xhigh"}
     }
   },
-  "models": [{ "provider": "openai", "model": "gpt-6-luna" }]
+  "models": [{ "provider": "openai", "model": "gpt-6.3-astra" }]
 }

@@ -7,17 +7,10 @@ function ok(v) {
 // Never infer model capability or enable paid advice merely because QC changed.
 // A deliberately selected Architect can double as Supervisor on new workflows.
 export function supervisorChoice(config, choices) {
-  const architect = config.models[choices.architect?.model],
-    qc = config.models[choices.qc?.model ?? 0],
-    eligible =
-      architect &&
-      qc &&
-      (architect.provider !== qc.provider || architect.model !== qc.model);
+  const architect = config.models[choices.architect?.model];
   if (choices.supervisor === null) return null;
-  if (choices.supervisor === undefined)
-    return eligible ? choices.architect : null;
-  if (!eligible)
-    throw Error("Choose an Architect different from QC to enable recovery.");
+  if (choices.supervisor === undefined) return architect ? choices.architect : null;
+  if (!architect) throw Error("Select an Architect to enable recovery.");
   ok(Number.isInteger(choices.supervisor?.model));
   return choices.supervisor;
 }

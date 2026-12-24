@@ -1,7 +1,7 @@
 import Std
 
 /- A model identifies a provider and model pair. Menu position, label and
-   effort do not establish independence. A workspace edit also affects the
+   effort do not change an optional provider separation policy. A workspace edit also affects the
    projects that inherit only some of its roles. -/
 namespace RoleSelection
 
@@ -18,7 +18,7 @@ structure Policy where
 def valid (p : Policy) (r : Roles) : Bool :=
   (!p.separate || r.worker != r.reviewer) &&
   (!p.cascade || r.supervised) &&
-  (!r.supervised || (r.architect.isSome && r.architect != some r.reviewer))
+  (!r.supervised || r.architect.isSome)
 
 theorem separate_review (r : Roles) (cascade : Bool)
     (h : valid ⟨true, cascade⟩ r = true) : r.worker ≠ r.reviewer := by
@@ -27,7 +27,7 @@ theorem separate_review (r : Roles) (cascade : Bool)
 
 theorem cascade_admission (r : Roles) (separate : Bool)
     (h : valid ⟨separate, true⟩ r = true) :
-    r.supervised = true ∧ r.architect.isSome = true ∧ r.architect ≠ some r.reviewer := by
+    r.supervised = true ∧ r.architect.isSome = true := by
   simp [valid] at h
   exact ⟨h.1.2, by simpa [h.1.2] using h.2⟩
 

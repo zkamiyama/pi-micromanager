@@ -1,5 +1,6 @@
 // The inspector only reads the selected task. A re-render, a change of worker
 // or a reconnect never transfers an instruction to a different session.
+
 import { Button, IconButton, Modal, SegmentedControl, Stack, TextArea } from "@earendil-works/elanor-react";
 import {
 	ArrowUpwardIcon,
@@ -20,6 +21,7 @@ import {
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Row } from "./activity.ts";
 import { integrationWaits } from "./approval-status.ts";
+import { Attempt, Proposal } from "./attempt.tsx";
 import { CardLog } from "./card-log.tsx";
 import { draftWarning, useDraftRecord } from "./drafts.ts";
 import { investigationDraft, runDraft } from "./graph-drafts.ts";
@@ -246,6 +248,10 @@ function Details({ step, flow, instance, call, activity, sources }: Props & { so
 							</IconButton>
 						)}
 					</div>
+					{call && scope && info?.rebuild && (
+						<Proposal key={key} scope={scope} call={call} ja={ja} {...info.rebuild} />
+					)}
+					{call && scope && <Attempt key={key} scope={scope} call={call} ja={ja} enabled={!!info?.canTune} />}
 					{sources && (
 						<div>
 							{t("integrationFrom")} · {prerequisiteNames({ ...step, dependsOn: sources }, flow.steps, ja)}

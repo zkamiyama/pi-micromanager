@@ -14,7 +14,7 @@ import { AgentRegistry, type AgentBinding, type Seat } from "../runtime/registry
 import { StaleControlError, AutopilotLedger, type AutopilotConfig, type ModelProfile, type AutopilotRecord } from "./ledger.js";
 
 import {digest,makeContract,protocol,type Contract} from "./quality.js";
-import { cascadeContract, checkedCounsel, counselRequest, markFailure, writerAdvice, type CounselRequest, type CounselResult } from "./counsel.js";
+import { failureHistory, cascadeContract, checkedCounsel, counselRequest, markFailure, writerAdvice, type CounselRequest, type CounselResult } from "./counsel.js";
 import {acknowledgeQc,assertDurableReview,assertRecoveryJob,assertReviewIdentity,hasSettlementSibling,isDurableReview,missingQc,recheckTransition,recoveryJob,recoveryRunId} from "./report-recovery.js";
 import type {Anomaly} from "./recovery-plan.js";
 import { finalMergeShas } from "./final-sources.js";
@@ -74,6 +74,7 @@ export interface ExecutorPort {
     Promise<"acted"|"waiting"|"denied"|"none">;
   /** Read-only advice for a single proved rework boundary. The host owns the
    * durable claim and must persist a result before admission can continue. */
+  rebuild?(r:AutopilotRecord,g:WorkflowInstance,id:string):Promise<import("../core/workflow.js").RebuildPlan>;
   consult?(record:AutopilotRecord,workflow:WorkflowInstance,request:CounselRequest):Promise<CounselResult>;
   counselResult?(record:AutopilotRecord,workflow:WorkflowInstance,request:CounselRequest):CounselResult|undefined;
   /** Authorize a modifying Pi attempt before opening its Session. */
@@ -368,7 +369,7 @@ export class AutopilotEngine {
     this.workflow.act(record.projectId,record.orchestraWorkspaceId,record.workflowId,
       current.revision,"auto:complete:"+binding.runId,action);
   }
-  private async launch(job:LaunchJob):Promise<AgentBinding|undefined>{
+  private async launch(job:LaunchJob, failures?:number):Promise<AgentBinding|undefined>{
     const available=!this.port.canLaunch||this.port.canLaunch(job);
     const release=available?this.port.acquire?.():undefined;
     if(!available||(this.port.acquire&&!release)){
@@ -379,7 +380,8 @@ export class AutopilotEngine {
     }
     let binding:AgentBinding;
     try{
-      this.ledger.recordLaunch(job);
+      if(failures===undefined)this.ledger.recordLaunch(job);
+      else job=this.ledger.reserveAttempt(job,failures);
       binding=await this.port.launch(job);
     }finally{release?.();}
     if(job.kind==="qc"&&!this.stopping&&this.ledger.get(job.projectId,job.orchestraWorkspaceId,job.workflowId)?.config.recovery){
@@ -525,6 +527,10 @@ export class AutopilotEngine {
     if(this.stopping)return;
     this.ledger.assertCurrent(record);
     if(this.workflow.get(p,o,workflowId).revision!==current.revision)return;
+    if(current.rebuild?.phase==="pending"){
+      this.pauseForReview(record,"Review the Supervisor proposal in Task Graph: "+current.rebuild.taskId);
+      return;
+    }
     if(pendingPlanner&&plannerSlots(current,known)<current.definition.maxParallelByRole.planner&&
       !workflowCapacity(current,known,record.config.maxConcurrentRuns,parked).full){
       const amendment=pendingPlanner;
@@ -696,9 +702,11 @@ export class AutopilotEngine {
       const feedback=launchFeedback(known,this.ledger);
       const sources=task.spec.dependsOn.map(d=>feedback.summary(current.tasks[d.taskId]!))
         .filter((s):s is string=>!!s);
+      const rebuild=current.rebuild;
+      const strategy=next.kind==="implementation"&&rebuild?.phase==="applied"&&rebuild.taskId===next.taskId&&
+        task.attempts===task.cascade?.permit&&task.lastQc?.runId===rebuild.runId?rebuild.plan:undefined;
       if(next.kind==="implementation"&&task.attempts>1){
-        // Fresh Pi context for every rework, but preserve bounded QC/evidence
-        // feedback as explicit input rather than repeating the original prompt.
+        // Include the latest QC even when Pi resumes an existing session.
         const synthesis=feedback.reworkSynthesis(current,task);
         // Read the exact receipt again after the durable start. Never repeat a
         // paid consultation while reconstructing a launch after a restart.
@@ -707,9 +715,10 @@ export class AutopilotEngine {
         const dependencies=sources.splice(0);
         // A long dependency summary must leave room for the current failure.
         // Fill the four slots with advice, synthesis and newest evidence first.
+        if(strategy)sources.push("Supervisor strategy (subject to original contract): "+strategy.direction);
         if(advice)sources.push(advice);
         if(synthesis)sources.push(synthesis);
-        const slots=4-Number(!!synthesis)-Number(!!advice);
+        const slots=4-sources.length;
         for(const {binding:b,evidence} of feedback.previous(task,slots)){
           const report=this.ledger.report(b);
           const failed=report?.kind==="qc"?report.checks?.filter(x=>x.verdict!=="pass").map(x=>"#"+x.id+" "+x.file+":"+x.line+" "+x.evidence).join(" | "):undefined;
@@ -753,7 +762,7 @@ export class AutopilotEngine {
             record.config.quality,record.config.test,requiredAncestors])),
           ...((task.cascade ? task.cascade.permit===task.attempts&&
             (task.cascade.reset==="reset-all"||task.cascade.reset==="reset-qc"&&next.kind==="qc")
-            :feedback.repeatedFailure(task))?{reset:true}:{})
+            :next.kind==="qc"&&feedback.repeatedFailure(task))?{reset:true}:{})
         }:undefined;
       await this.launch({projectId:p,orchestraWorkspaceId:o,workflowId,
         ...(dialogue?{dialogue,inputs:task.spec.dependsOn.flatMap(d=>{
@@ -766,7 +775,7 @@ export class AutopilotEngine {
         ...(allowedMergeShas.length?{allowedMergeShas}:{}),
         // A Task's implementer override must never replace its independent QC profile.
         ...(automatic?{diagnosticBudget:automatic.budget}:{}),
-        model:automatic?automatic.model:task.spec.model&&next.kind!=="qc"?(()=>{
+        model:strategy?strategy.model:automatic?automatic.model:task.spec.model&&next.kind!=="qc"?(()=>{
           const raw=task.spec.model!;
           const cut=raw.indexOf("/");
           return cut>0?{...record.config.models[next.seat],provider:raw.slice(0,cut),
@@ -783,7 +792,8 @@ export class AutopilotEngine {
         ...(next.kind==="qc"&&task.pendingWork?{headSha:task.pendingWork.headSha}:{}),
         ...(next.kind==="diagnosis"&&task.parentTaskId&&
           current.tasks[task.parentTaskId]?.lastQc?
-          {headSha:current.tasks[task.parentTaskId]!.lastQc!.headSha}:{})});
+          {headSha:current.tasks[task.parentTaskId]!.lastQc!.headSha}:{})},
+        dialogue ? strategy ? 0 : (task.qcFailureStreak??(task.lastQc?.verdict==="fail"?1:0)) : undefined);
       return;
     }
     // New Workflows can publish a QC-passed Git commit and Draft PR
@@ -823,6 +833,11 @@ export class AutopilotEngine {
     }
     const waitingHuman=current.amendments.find(a=>a.status==="activated"&&a.synthesisTaskId&&
       current.tasks[a.synthesisTaskId]?.status==="done");
+    if(waitingHuman&&waitingHuman.id==="supervisor-rebuild"&&current.rebuild?.phase==="applied"&&
+        current.rebuild.runId===waitingHuman.afterQcRunId&&current.rebuild.taskId===waitingHuman.targetTaskId){
+      this.act(record,current,{type:"resume_after_diagnosis",amendmentId:waitingHuman.id,decision:"rework"},"auto:rebuild:resume");
+      return;
+    }
     if(waitingHuman){
       this.pauseForReview(record,
         "Awaiting human resume decision on "+waitingHuman.targetTaskId);
@@ -836,6 +851,22 @@ export class AutopilotEngine {
     const exhaustedQc=Object.values(current.tasks).find(t=>t.status==="needs_human"&&!contestFor(current,t.spec.id));
     if(exhaustedQc){
       if(exhaustedQc.cascade&&exhaustedQc.attempts>=exhaustedQc.cascade.limit){
+        const t=exhaustedQc,taskId=t.spec.id;
+        if(!current.rebuild&&this.port.rebuild&&record.config.runtime==="durable"&&record.config.recovery&&
+           !t.spec.systemPurpose&&t.lastQc?.attempt===t.attempts&&t.lastQc.verdict==="fail"&&
+           t.attempts===t.cascade!.limit&&t.attempts<t.cascade!.ceiling&&t.attempts<record.config.maxAttempts&&
+           t.qcRounds<(t.qcBudget??current.definition.maxQcRounds)&&
+           failureHistory(record,t,known,this.ledger,this.workflow).length===t.cascade!.limit){
+          if(this.needsSettlement(record))return;
+          const claimed=this.act(record,current,{type:"claim_rebuild",taskId},"auto:rebuild:claim");
+          const plan=await this.port.rebuild(record,claimed,taskId);
+          if(this.stopping)return;
+          const staged=this.act(record,claimed,{type:"stage_rebuild",taskId,plan},"auto:rebuild:stage");
+          if(process.env.MM_AUTO_REBUILD==="1"&&!this.ledger.attemptPolicy(p,o,workflowId,taskId).implementer)
+            this.act(record,staged,{type:"decide_rebuild",taskId,approve:true},"auto:rebuild:apply");
+          else this.pauseForReview(record,"Review the Supervisor proposal in Task Graph: "+taskId);
+          return;
+        }
         this.ledger.setProgress(record,false,"Cascade exhausted for "+exhaustedQc.spec.id+". Owner review required.",true);
         return;
       }

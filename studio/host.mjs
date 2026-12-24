@@ -1,3 +1,4 @@
+import { attemptSettings } from "./node-attempt.mjs";
 import { searchProject } from "./evidence.mjs";
 import { qualityHistory } from "./quality-history.mjs";
 import { executionUsage } from "./usage-summary.mjs";
@@ -217,6 +218,11 @@ export async function localHost(
       },
       usage(workflowId) {
         return executionUsage(dataDirectory, id, main.id, workflowId);
+      },
+      attempt(input,task,catalog,distinct) {
+        const ledger = new AutopilotLedger(join(dataDirectory, "autopilot.sqlite"));
+        try { return attemptSettings(ledger,id,main.id,input,task,catalog,distinct); }
+        finally { ledger.close(); }
       },
       async inspect(workflowId, taskId, { taskReports = false } = {}) {
         const workflow = await request("get", workflowId);

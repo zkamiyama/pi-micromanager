@@ -16,7 +16,7 @@ test("Recovery only uses reviewed sandboxed role profiles and preserves smaller 
     {...recovery,architectAfter:2.2},{...recovery,supervisorAfter:10},{...recovery,execute:true},
     {supervisor:{provider:"agy",model:"default"}},{supervisor:{...base.models.qc,token:"hidden"}}])
     assert.throws(()=>parse(settings));
-  assert.throws(()=>parse(recovery,{models:{...base.models,architect:base.models.qc}}),/distinct/);
+  assert.doesNotThrow(()=>parse(recovery,{models:{...base.models,architect:base.models.qc}}));
   assert.throws(()=>parse(recovery,{runtime:"pi-web"}),/Durable/);
   assert.throws(()=>parse(recovery,{test:{...base.test,execution:"trusted-host"}}),/sandbox/);
   const config=parse({supervisor:{provider:"unknown",model:"unsanctioned"}});
