@@ -29,6 +29,7 @@ const labels: Record<string, [string, string]> = {
 	decision: ["Response accepted", "対処を受付"],
 	resume: ["Owner resumed after review", "レビュー後に再開"],
 	started: ["Scheduling resumed", "スケジュール再開"],
+	enabled: ["Scheduling enabled", "スケジュール有効化"],
 	current: ["Current", "現在の用件"],
 	approved: ["Approved", "承認"],
 	rejected: ["Rejected", "却下"],

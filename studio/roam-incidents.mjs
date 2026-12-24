@@ -21,7 +21,7 @@ export function incidentPage({errors,reviews,owner,approvals=[]}, before="", run
     const item=group(cause??"error:"+e.seq,e);
     const root=add(item,e.at,e.incident||"error",[e.seat,e.tool].filter(Boolean).join(" · "));
     if(cause)parents.set(cause,root);
-    if(e.recovered!=null)add(item,e.recovered,"recovered",e.tool,root);
+    if(e.incident==="tool"&&e.recovered!=null)add(item,e.recovered,"recovered",e.tool,root);
   }
   for(const r of reviews){
     const id=r.token.split(":")[0];
@@ -48,7 +48,7 @@ export function incidentPage({errors,reviews,owner,approvals=[]}, before="", run
   }
   for(const s of owner?.starts??[]){
     const link=answers.get(s.reply);
-    add(link?.item??group("start:"+s.generation,{}),s.at,"started","g"+s.generation,link?.decision);
+    add(link?.item??group("start:"+s.generation,{}),s.at,link?"started":"enabled","g"+s.generation,link?.decision);
   }
   const sorted=[...groups.values()].filter(x=>!run||x.ref===run)
     .sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id));

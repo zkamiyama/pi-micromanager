@@ -24,7 +24,7 @@ function fixture(kind="qc"){
  models.setProvider(faux.provider);
  const events=[],reports=[],wakes=[],transitions=[];
  const options={dataDirectory:data,agents,ledger,models,
-   activity(binding,event){events.push({binding,event});agents.record(binding,event);},
+   activity(binding,event,operation){events.push({binding,event});agents.record(binding,event,operation);},
    changed(binding){transitions.push(binding);},
    report(binding,report){reports.push(report);ledger.recordReport(binding,report);},
    wake(binding){wakes.push(binding);}};
@@ -853,4 +853,27 @@ test("A run with a durable stop request admits no late Now or Next message",asyn
     assert.equal(x.faux.state.callCount,1);
     assert.throws(()=>x.durable.assertProvedCompleted(x.current()));
   }finally{release();await x.close();}
+});
+
+test("Pi Durable correlates the same failed read across real tool tasks, ignoring a different successful read",async()=>{
+ const x=fixture();
+ try{
+   const read=(id,path)=>fauxAssistantMessage([fauxToolCall("read",{path},{id})],{stopReason:"toolUse"});
+   const history=()=>x.agents.timeline("p","o","workflow");
+   x.faux.setResponses([
+     read("missing","later.md"),read("different","README.md"),
+     ()=>{
+       writeFileSync(join(x.project,"later.md"),"ready");
+       return read("retry","later.md");
+     },
+     fauxAssistantMessage("Done"),
+   ]);
+   await x.durable.launch(x.launch);
+   await x.waitFor(()=>x.current()?.phase==="settled");
+   const finishes=x.events.map(x=>x.event).filter(e=>e.kind==="tool_finished");
+   assert.equal(finishes.length,2);
+   assert.equal(history().length,1);
+   assert.equal(history()[0].recovered,finishes[1].at);
+   assert.doesNotMatch(JSON.stringify(history()),/later.md/);
+ }finally{await x.close();}
 });

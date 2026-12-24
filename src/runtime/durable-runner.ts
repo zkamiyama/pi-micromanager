@@ -527,14 +527,14 @@ export class DurableRunHost {
             const b=this.current(binding);
             if(b?.sessionId!==sid||b.phase==="sealed"||b.phase==="failed")continue;
             let operation:string|undefined;
-            if(event.type==="tool_execution_start"&&!event.parentToolCallId&&!event.taskId){
-              calls.set(event.toolCallId,createHash("sha256").update(JSON.stringify([b.runId,event.toolName,event.args])).digest("hex"));
+            if(event.type==="tool_execution_start"&&!event.parentToolCallId&&event.taskId){
+              calls.set(JSON.stringify([event.taskId,event.toolCallId]),createHash("sha256").update(JSON.stringify([b.runId,event.toolName,event.args])).digest("hex"));
             }
             if(event.type==="tool_execution_end"){
               const result=event.entry?.model?.[0];
               if(result?.role==="toolResult"&&result.toolCallId===event.toolCallId&&result.toolName===event.toolName&&typeof result.isError==="boolean")
-                operation=calls.get(event.toolCallId);
-              calls.delete(event.toolCallId);
+                operation=calls.get(JSON.stringify([event.taskId,event.toolCallId]));
+              calls.delete(JSON.stringify([event.taskId,event.toolCallId]));
             }
             this.options.activity(b,v.event,operation);
           }
