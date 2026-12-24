@@ -206,7 +206,7 @@ test("An owner approves in the original Coding chat and steers the worker on des
 	let consultations = 0;
 	let plans = 0;
 	ModelRuntime.create = async () =>
-		plans && consultations
+		plans
 			? models
 			: {
 					getModel: (provider, id) => ({ provider, id, input: ["text"] }),
@@ -284,7 +284,15 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		assert.equal(overflow, false, name);
 	};
 	try {
-		await page.open(await codingSession(page));
+		const pending = copy("A local commit needs approval.", "ローカルコミットの承認が必要です。");
+		const rejected = callAnswer("micromanager_dispatch", {
+			intent: "run_now",
+			target: "task_graph",
+			project: "invoices",
+			context: "",
+			evidence: "git.commit",
+		});
+		await page.open(await codingSession(page, [rejected, pending, explanation]));
 		const goal = "[data-coding-session] [data-mm-chat=goal]";
 		await b.settled(goal);
 		assert.equal(
@@ -360,46 +368,28 @@ test("An owner approves in the original Coding chat and steers the worker on des
 			await b.colorScheme("light");
 		}
 		assert.equal(consultations, 0);
-		await click(`${homeCard} [data-mm-home=discuss]`);
-		await has("[data-mm-home=prompt]");
-		await b.evaluate('document.querySelector("[data-mm-home=prompt]").scrollIntoView({block:"center"})');
-		await b.settled("[data-mm-home=prompt]");
-		await b.type("[data-mm-home=prompt]", question);
-		assert.equal(await b.evaluate('document.querySelector("[data-mm-home=prompt]").value'), question);
-		// Restoring an unsent Home question must not start a consultation or authorize the worker.
+		assert.equal(await b.evaluate('!!document.querySelector("[data-mm-home=discuss]")'), false);
+		const waitForText = async (text) => b.wait(`document.body.innerText.includes(${JSON.stringify(text)})`);
+		await waitForText(pending);
 		await b.reload();
 		await has(approval);
-		const discuss = `${homeCard} [data-mm-home=discuss]`;
-		await has(discuss);
-		if ((await b.evaluate(`document.querySelector("${discuss}").getAttribute("aria-expanded")`)) === "false")
-			await click(discuss);
-		await has("[data-mm-home=prompt]");
+		await waitForText(pending);
+		const composer = "[data-composer-field] [contenteditable=true]";
+		await b.settled(composer);
+		await b.type(composer, question);
+		await b.click("[data-composer-send]");
+		await waitForText(explanation);
+		assert.equal(await b.evaluate(`document.body.innerText.split(${JSON.stringify(pending)}).length`), 2);
+		assert.equal(plans, 1);
 		assert.equal(consultations, 0);
-		assert.equal(await reminder(page, true), notice);
-		assert.equal(await b.evaluate('document.querySelector("[data-mm-home=prompt]").value'), question);
-		// After reload the transcript scrolls to its previous position. The owner
-		// can send only once the button is visible in the restored card.
-		const ask = `${homeCard} [data-mm-home=ask]`;
-		await b.evaluate(`document.querySelector("${ask}").scrollIntoView({block:"center",behavior:"instant"})`);
-		await b.settled(ask);
-		await click(ask);
-		const untilAdvice = Date.now() + 15000;
-		while (!(await b.evaluate('!!document.querySelector("[data-mm-home=advice]")'))) {
-			if (Date.now() >= untilAdvice) assert.fail(`Missing Home advice after ${consultations} consultations`);
-			await delay(100);
-		}
-		assert.ok((await b.text(homeCard)).includes(explanation));
-		assert.equal(consultations, 1);
 		assert.equal(await reminder(page, true), notice);
 		await b.colorScheme("dark");
 		await capture("roam-home-discussion");
 		await captureSize(b, PHONE);
-		await has("[data-mm-home=advice]");
-		await b.evaluate('document.querySelector("[data-mm-home=advice]").scrollIntoView({block:"center"})');
+		await has(approval);
 		await capture("roam-home-phone");
 		await captureSize(b, DESKTOP);
 		await b.colorScheme("light");
-		await click(`${homeCard} [data-mm-home=discuss]`);
 		await b.evaluate('document.querySelector("[data-mm-reply=approved]").scrollIntoView({block:"center"})');
 		await b.settled(approval);
 		await click(approval);
@@ -607,7 +597,7 @@ test("An owner approves in the original Coding chat and steers the worker on des
 			await capture("roam-overview-phone");
 		}
 		assert.equal(plans, 1);
-		assert.equal(consultations, 1);
+		assert.equal(consultations, 0);
 		await b.leave();
 		assert.deepEqual([b.errors, page.server.errors, page.server.pageErrors], [[], [], []]);
 	} catch (e) {
