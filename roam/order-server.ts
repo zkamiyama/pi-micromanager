@@ -18,6 +18,30 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 			const runtime = self.registry(ServerRuntime),
 				machines = self.registry(MachineConnections);
 			return {
+				link: async ({ person, project, source }, ctx) => {
+					const stop =
+						"Link unconfirmed. Check the exact local Git path and empty managed project. Do not retry automatically.";
+					if (principal.kind !== "worker") return stop;
+					const owner = await ctx.get(OwnerAccess, { callerKey: callerKeyOf({ kind: "person", person }) });
+					if (!owner.owner.value) return stop;
+					const home = runtime.value.home,
+						current = await snapshot(home, ctx.abortSignal);
+					if (!current || current.mode !== "workspace" || current.truncated) return stop;
+					const result = await work(
+						home,
+						{ instance: current.instance, op: "goal.link", payload: JSON.stringify({ project, source }) },
+						ctx.abortSignal,
+					);
+					if (!result.ok) return stop;
+					const linked = JSON.parse(result.value);
+					return linked.project === project
+						? "Linked " +
+								project +
+								" at " +
+								linked.sha +
+								". Changes stay in the managed project. No push or launch."
+						: stop;
+				},
 				status: (query, ctx) => codingStatus(runtime.value.home, principal, query, ctx),
 				submit: async ({ person, entry, machine, folder, conversation, text, project: named, mode }, ctx) => {
 					const stop = "No launch. Unable to verify the owner or workspace. Do not resubmit.";

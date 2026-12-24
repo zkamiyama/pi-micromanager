@@ -2,8 +2,8 @@ import { contribute, type FacetHost, type PiRoamPrincipal } from "@earendil-work
 import { conversationKey, inputAuthor, saidParts } from "@earendil-works/pi-roam/v1/harness";
 import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import { defineTool, HarnessPlugins, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
-import { CodingOrder, dispatchInstructions, dispatchTool, statusTool } from "./order.ts";
-import { dispatchGoal, orderScope } from "./order-intent.ts";
+import { CodingOrder, dispatchInstructions, dispatchTool, linkTool, statusTool } from "./order.ts";
+import { dispatchGoal, linkOrder, orderScope } from "./order-intent.ts";
 
 export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 	contribute(host, "micromanager.studio.orders", (self) => {
@@ -21,6 +21,48 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 					},
 				],
 				tools: [
+					defineTool({
+						...linkTool,
+						direct: true,
+						scope: "main",
+						async execute(args, api, ctx) {
+							const fail = {
+								isError: true,
+								output: [
+									{ type: "text" as const, text: "Unable to verify this link request. No changes made." },
+								],
+							};
+							const session = settings.value,
+								open = harness.value,
+								conversation = conversationKey(api.conversationId);
+							if (!session?.known || session.ended || session.main !== conversation || !open || open.closing)
+								return fail;
+							const target = await open.durable.conversation(api.conversationId, ctx);
+							if (!target) return fail;
+							const entries = await target.entries({}, 32, undefined, ctx);
+							const entry = entries.items.find((e) => inputAuthor(e) || e.model?.some((m) => m.role === "user"));
+							const author = inputAuthor(entry),
+								message = entry?.model?.find((m) => m.role === "user");
+							if (
+								!entry ||
+								entry.conversationId !== api.conversationId ||
+								author?.kind !== "person" ||
+								!message ||
+								typeof message.content === "string"
+							)
+								return fail;
+							const words = saidParts(message.content, entry)
+								.map((p) => (p.type === "text" ? p.text : ""))
+								.join(" ");
+							const order = linkOrder(words, args);
+							if (!order) return fail;
+							const text = await runtime.value.host.root(
+								async (c) => (await c.get(CodingOrder, {})).link({ person: author.person, ...order }, c),
+								ctx,
+							);
+							return { output: [{ type: "text" as const, text }] };
+						},
+					}),
 					defineTool({
 						...statusTool,
 						direct: true,

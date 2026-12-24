@@ -65,6 +65,7 @@ export const Work = obj({
 	op: oneOf(
 		"goal.context",
 		"goal.match",
+		"goal.link",
 		"goal.create",
 		"goal.destination",
 		"goal.yolo",

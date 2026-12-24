@@ -24,6 +24,10 @@ export function ownerOperations(engine, instance, notify, projectFlow) {
       let result;
       switch (op) {
         case "goal.yolo": result = engine.setLocalMode(input); break;
+        case "goal.link":
+          if (Object.keys(input).length !== 2 || typeof input.project !== "string" ||
+              typeof input.source !== "string") return denied;
+          result = await engine.linkProject(input); break;
         case "goal.create":
           if (Object.keys(input).length !== 1 || typeof input.project !== "string") return denied;
           result = await engine.createProject(input.project); break;

@@ -62,7 +62,9 @@ async function projectCard(engine, flow, questions, p, spec) {
   const { project, revision, generation } = flow;
   const { kind, taskId } = p;
   const step = flow.steps.find((s) => s.id === taskId);
-  let readable = !flow.title.includes("[withheld]") && !step?.description?.includes("[withheld]");
+  // A bounded text reply addresses the displayed question, never a permission.
+  let readable = kind === "clarification" ||
+    (!flow.title.includes("[withheld]") && !step?.description?.includes("[withheld]"));
   const show = (value, size) => {
     const result = publicText(value, size);
     if (result !== value || result.includes("[withheld]")) readable = false;
