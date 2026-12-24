@@ -17,8 +17,8 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 			const runtime = self.registry(ServerRuntime),
 				machines = self.registry(MachineConnections);
 			return {
-				submit: async ({ person, entry, machine, folder, conversation, text }, ctx) => {
-					const stop = "No automatic launch. Use DAG in this chat to review the project and settings.";
+				submit: async ({ person, entry, machine, folder, conversation, text, project: named, mode }, ctx) => {
+					const stop = "No launch. Unable to verify the owner or workspace. Do not resubmit.";
 					if (principal.kind !== "worker" || !text.trim()) return stop;
 					const owner = await ctx.get(OwnerAccess, { callerKey: callerKeyOf({ kind: "person", person }) });
 					if (!owner.owner.value) return stop;
@@ -43,23 +43,27 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 						hash.slice(20, 32),
 					].join("-");
 					try {
-						const things = await ctx.get(Things, {});
-						const info = await things.answerOf(
-							{ workspace: session, thing: machine, callerKey: callerKeyOf({ kind: "person", person }) },
-							ctx,
-						);
-						if (info?.kind !== ThisDevice.name || !info.ticks.includes("use")) return stop;
-						const local = await reachMachine(things, machines.value, session, machine, ctx);
-						if (!local) return stop;
-						const scratch = join(scratchRootOf(local), session);
-						if (!folder || folder === scratch || folder.startsWith(`${scratch}/`)) return stop;
-						const { project } = await request("goal.match", { folder });
-						if (!project || !current.projects?.includes(project)) return stop;
+						let project = named;
+						const ask =
+							"No launch. Ask in this chat which registered project to use. No settings screen required.";
+						if (!project) {
+							if (!machine || !folder) return ask;
+							const things = await ctx.get(Things, {});
+							const info = await things.answerOf(
+								{ workspace: session, thing: machine, callerKey: callerKeyOf({ kind: "person", person }) },
+								ctx,
+							);
+							if (info?.kind !== ThisDevice.name || !info.ticks.includes("use")) return ask;
+							const local = await reachMachine(things, machines.value, session, machine, ctx);
+							if (!local) return ask;
+							const scratch = join(scratchRootOf(local), session);
+							if (folder === scratch || folder.startsWith(`${scratch}/`)) return ask;
+							project = (await request("goal.match", { folder })).project;
+						}
+						if (!project || !current.projects?.includes(project)) return ask;
 						const context: GoalContext = await request("goal.context", { project });
-						if (!context.autoStart) return stop;
-						const { revision } = await request("knowledge.list", { project });
-						const recall = await request("knowledge.preview", { project, revision, text });
-						if (recall.hints.length) return stop;
+						if (!context.autoStart)
+							return "No launch. Automatic start is disabled by the owner. Review the plan in DAG.";
 						const command = await routeGoal(
 							{
 								instance,
@@ -72,7 +76,7 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 									homeUpdates: context.autoFollow === true,
 									routing: context.routing,
 									version: context.version,
-									memoryDigest: recall.memoryDigest,
+									codingMode: mode ?? "default",
 									replyTo: { workspace: session, session, conversation },
 								}),
 							},
@@ -89,7 +93,7 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 								progress = await request("goal.status", { requestId });
 							}
 							if (progress.phase === "complete" && progress.results.some((r: { started: boolean }) => r.started))
-								return `Home started work in ${project}. Progress is in this conversation. The host enforces project permissions.`;
+								return `Home started work in ${project} (local YOLO: ${(mode ? mode === "yolo" : current.localModes?.find((m) => m.project === project)?.enabled) ? "on" : "off"}). Progress is in this conversation. The host enforces project permissions.`;
 							if (progress.phase === "planning" || progress.phase === "starting")
 								return "Home is still planning. Do not submit again.";
 							if (progress.phase === "answer") return "No work started. Ask the owner to clarify the goal.";

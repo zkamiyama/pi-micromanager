@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { checkValue } from "@earendil-works/pi-roam/v1";
 import { dispatchTool } from "../order.ts";
-import { dispatchGoal } from "../order-intent.ts";
+import { dispatchGoal, orderScope } from "../order-intent.ts";
 
 const order = {
 	target: "task_graph",
@@ -65,4 +65,24 @@ it("never truncates a request to make room for context", () => {
 	assert.equal(dispatchGoal(words, order), words);
 	assert.equal(dispatchGoal(`${words}x`, order), undefined);
 	assert.equal(dispatchGoal(words, { ...order, context: "More" }), undefined);
+});
+
+it("binds the destination to owner text and local YOLO to the newest order", () => {
+	const words = "プロジェクト作った。YOLOでディスパッチしてみて。";
+	const before = ["ReaMierのAVX2と融合を比較したい"];
+	const args = {
+		...order,
+		evidence: "ディスパッチしてみて",
+		project: "reamier",
+		mode: "yolo",
+		modeEvidence: "YOLOで",
+		context: "Compare AVX2 and fusion",
+	} as const;
+	assert.deepEqual(orderScope(words, before, args), { project: "reamier", mode: "yolo" });
+	assert.equal(orderScope(words, [], args), undefined);
+	assert.equal(orderScope(words, ["reamier-fork"], args), undefined);
+	assert.equal(orderScope(words, before, { ...args, project: "sound" }), undefined);
+	assert.equal(orderScope("ディスパッチしてみて", [...before, words], args), undefined);
+	assert.equal(orderScope(words, before, { ...args, modeEvidence: "ディスパッチ" }), undefined);
+	assert.deepEqual(orderScope(`ReaMierで${words}`, [], args), { project: "reamier", mode: "yolo" });
 });

@@ -13,3 +13,28 @@ export function dispatchGoal(words: string, decision: Static<typeof dispatchTool
 	const goal = context ? `${request}\n\nReferenced work: ${context}` : request;
 	return goal.length <= 3000 ? goal : undefined;
 }
+
+// Verify identifiers, not linguistic intent. A project slug must be a complete
+// identifier in an owner turn, never a prefix of another slug or model output.
+export function namedProject(id: string, words: string) {
+	const part = (c: string | undefined) => !!c && "abcdefghijklmnopqrstuvwxyz0123456789_-".includes(c);
+	const text = words.toLowerCase();
+	if (!id || ![...id].every(part)) return false;
+	for (let i = text.indexOf(id); i >= 0; i = text.indexOf(id, i + 1))
+		if (!part(text[i - 1]) && !part(text[i + id.length])) return true;
+	return false;
+}
+
+export function orderScope(words: string, prior: string[], args: Static<typeof dispatchTool.parameters>) {
+	const project = args.project?.trim().toLowerCase();
+	if (
+		args.project !== undefined &&
+		(!project ||
+			!(namedProject(project, words) || (args.context.trim() && prior.some((t) => namedProject(project, t)))))
+	)
+		return;
+	const quote = args.modeEvidence?.trim();
+	if (args.mode && (!quote || !words.includes(quote))) return;
+	if (args.mode === "yolo" && !namedProject("yolo", quote!)) return;
+	return { ...(project ? { project } : {}), ...(args.mode ? { mode: args.mode } : {}) };
+}
