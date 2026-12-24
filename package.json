@@ -40,6 +40,8 @@
     "test:lean": "node formal/conformance.mjs",
     "test:ux": "node formal/user-intent.mjs && node formal/user-media.mjs && node formal/owner-launch.mjs && node formal/owner-chat.mjs && node formal/review-continuity.mjs && node formal/launch-receipts.mjs && node formal/standalone-continuity.mjs && node formal/standalone-restart.mjs && node formal/draft-visit.mjs && node formal/owner-evidence.mjs",
     "test:quality": "node tests/quality-sandbox.mjs",
+    "roam:setup": "bash scripts/setup-roam.sh",
+    "roam": "node studio/roam-only.mjs",
     "studio": "node studio/server.mjs",
     "studio:roam": "node studio/server.mjs --roam",
     "build:studio": "tsc -p studio && vite build studio --outDir ../dist/studio --emptyOutDir",

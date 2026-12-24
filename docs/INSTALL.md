@@ -1,6 +1,6 @@
 # Install pi-micromanager
 
-Start with [Pi Roam](../roam/README.md#install). The plugin connects to a local Studio service running under the same Linux account. The legacy Studio web UI is optional. Keep any PI WEB state directory separate.
+Start with [Pi Roam](../roam/README.md#install). The plugin connects to the local engine through a private Unix socket. [Choose Roam only, Studio only or both](../roam/README.md#3-choose-a-launcher). Keep any PI WEB state directory separate.
 
 For a real project, follow **Start a live workspace** below to configure a repository and models, then [start the Roam bridge](QUICKSTART.md#connect-once). The ZIP also includes an offline simulation.
 
@@ -54,7 +54,7 @@ Stop the server with **Ctrl+C** before continuing.
 
 For an upgrade, stop the old server and back up the entire private state directory. Use the same project paths and state directory when you restart. The host imports existing Home routes and up to six recent decisions for each workflow. It rebuilds current questions from its ledgers. Keep the backup if you need to revert.
 
-You can close the browser while the server runs. Reopen the private URL to see current questions and local results in Home. Closing the server stops local scheduling. The server checks saved state on restart. See [report delivery](adr/0023-workflow-reports.md) for the recovery rules.
+You can close the browser while the server runs. Reopen Micromanager in Roam or the private Studio URL to see current questions and local results in Home. Closing the server stops local scheduling. The server checks saved state on restart. See [report delivery](adr/0023-workflow-reports.md) for the recovery rules.
 
 Live planning sends your request, recent chat context, project IDs and task summaries to the selected model. Agents can modify working files. The walkthrough creates an isolated sample Git repository and disables new project creation.
 
@@ -99,7 +99,7 @@ echo "$lab/workspace.json"
 
 Check the generated file. Adjust `models` and `modelAuthFile` to match your Pi setup. Store only the path to the credentials.
 
-**For Pi Roam**, [install the plugin](../roam/README.md#install) and run `npm run studio:roam -- "$lab/workspace.json"` in the same shell. Continue in [your Coding conversation](QUICKSTART.md#create-a-goal).
+**For Pi Roam**, [install the plugin](../roam/README.md#install) and run `npm run roam -- "$lab/workspace.json"` in the same shell. Continue in [your Coding conversation](QUICKSTART.md#create-a-goal).
 
 ### Legacy Studio web UI
 
@@ -115,9 +115,9 @@ Scroll to zoom, drag to rearrange or double-click a node to maximize it. Open th
 
 ## Use Pi Roam on a phone or desktop
 
-[Install the Micromanager app](../roam/README.md) on a trusted Pi running as the same Linux user. Stop Studio before switching to `npm run studio:roam -- /absolute/path/to/workspace.json`. Use the same private configuration and state directory. Sign into Roam as an owner. Do not forward the Studio URL or expose its HTTP port. Each owner of the connected Pi can see and operate the entire workspace, including starting work, reading notes across projects and changing role assignments.
+[Install the Micromanager app](../roam/README.md) on a trusted Pi running as the same Linux user. Stop Studio before switching to `npm run roam -- /absolute/path/to/workspace.json`. Use the same private configuration and state directory. Sign into Roam as an owner. Do not forward the Studio URL or expose its HTTP port. Each owner of the connected Pi can see and operate the entire workspace, including starting work, reading notes across projects and changing role assignments.
 
-Use a configuration with `projects` to [create goals and manage the workspace in Roam](../roam/README.md#start-a-goal). Start with **New goal** in an existing Coding conversation to receive progress and requests there. Open Micromanager from the app switcher for the full workspace. Using `project` instead starts the single-project monitor.
+Use a configuration with `projects` to [create goals and manage the workspace in Roam](../roam/README.md#start-a-goal). Start with **New goal** in an existing Coding conversation to receive progress and requests there. Open Micromanager from the app switcher for the full workspace. Legacy single-project monitoring requires `npm run studio:roam`.
 
 ## Use your own repositories
 

@@ -71,3 +71,47 @@ test("Studio only binds the private local dashboard when requested, with one liv
   await assert.rejects(start(), /Unsafe Roam socket path/);
   assert.ok(lstatSync(socket).isSymbolicLink());
 });
+
+test("Roam-only CLI serves demo and workspace over the private socket without a TCP listener", async (t) => {
+  const { spawn, execFileSync } = await import("node:child_process");
+  const { once } = await import("node:events");
+  const home = mkdtempSync(join(tmpdir(), "mm-only-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const socket = join(home, ".config", "pi-micromanager", "roam.sock");
+  const repo = join(home, "repo");
+  const file = join(home, "workspace.json");
+  execFileSync("git", ["init", "-q", "-b", "main", repo]);
+  execFileSync("git", ["-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+    "commit", "--allow-empty", "-qm", "base"]);
+  writeFileSync(file, JSON.stringify({
+    projects: { sample: repo }, state: join(home, "state"), semanticMemory: false,
+    models: [{ provider: "faux", model: "faux-1" }],
+  }));
+  const guard = join(home, "socket-only.mjs");
+  writeFileSync(guard, `
+    import { Server } from "node:net";
+    const listen = Server.prototype.listen;
+    Server.prototype.listen = function (...args) {
+      if (args[0] !== ${JSON.stringify(socket)}) throw Error("Unexpected listener");
+      return listen.apply(this, args);
+    };
+  `);
+  for (const mode of ["demo", "workspace"]) {
+    const child = spawn(process.execPath,
+      ["--import", guard, "studio/roam-only.mjs", ...(mode === "demo" ? [] : [file])],
+      { env: { ...process.env, HOME: home }, timeout: 30000, stdio: ["ignore", "pipe", "inherit"] });
+    const exit = once(child, "exit");
+    try {
+      const ready = await Promise.race([once(child.stdout, "data"), exit]);
+      assert.match(String(ready[0]), /ready.*Pi Roam/);
+      assert.doesNotMatch(String(ready[0]), /http:|#/);
+      assert.equal(JSON.parse((await call(socket)).raw).mode, mode);
+      assert.equal((await call(socket, "/")).status, 404);
+    } finally {
+      child.kill("SIGTERM");
+      const [code] = await exit;
+      assert.equal(code, 0);
+    }
+    assert.equal(existsSync(socket), false);
+  }
+});

@@ -1,4 +1,5 @@
-import { recorder, context, choice } from "./diagnostics.mjs";
+import { executionHost } from "./execution-host.mjs";
+import { context, choice } from "./diagnostics.mjs";
 import { snapshot } from "./diagnostic-export.mjs";
 import Fastify from "fastify";
 import websocket from "@fastify/websocket";
@@ -6,12 +7,7 @@ import files from "@fastify/static";
 import { randomBytes } from "node:crypto";
 import { createReadStream, existsSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { demoHost } from "./demo.mjs";
 import { maxEncodedImage } from "./home-image.mjs";
-import { workspace } from "./workspace.mjs";
-import { standaloneRecovery } from "./standalone-recovery.mjs";
-import { localHost } from "./host.mjs";
-import { reserveRoam } from "./roam-socket.mjs";
 
 const allowed = new Set([
   "auto.propose",
@@ -37,63 +33,16 @@ export async function openStudio(config, port = 0, { roam = false } = {}) {
   const app = Fastify({ bodyLimit: 256000 }),
     peers = new Set(),
     secret = randomBytes(32).toString("hex");
-  const multi = !!config.projects;
-  const demo = !config.project && !multi;
-  const notify = () => {
-    bridge?.changed();
+  const host = await executionHost(config, roam, () => {
     for (const socket of peers)
       if (socket.readyState === 1 && socket.bufferedAmount < 4096)
         socket.send("refresh");
-  };
-  const log = demo ? { record() {} } : recorder(config.state);
-  const record = log.record;
-  let engine, recovery, bridge;
-  try {
-    if (roam) bridge = await reserveRoam();
-    engine = multi
-      ? await workspace(config, notify, undefined, record)
-      : demo
-        ? demoHost()
-        : await localHost(config, notify, record);
-    if (!multi && !demo) recovery = standaloneRecovery(config);
-  } catch (error) {
-    record("startup.error", { error });
-    await bridge?.close();
-    await engine?.close();
-    throw error;
-  }
-  record("start");
-  let last = Date.now(),
-    usage = process.cpuUsage(),
-    collecting = false;
-  const monitor = (error) => record("crash", { error });
-  const sample = () => {
-    const now = Date.now(),
-      cpu = process.cpuUsage(),
-      memory = process.memoryUsage();
-    record("sample", {
-      rss: memory.rss,
-      heap: memory.heapUsed,
-      lag: Math.max(0, now - last - 60000),
-      cpuMs: Math.round(
-        (cpu.user + cpu.system - usage.user - usage.system) / 1000,
-      ),
-    });
-    last = now;
-    usage = cpu;
-  };
-  const timer = demo ? undefined : setInterval(sample, 60000).unref();
-  if (!demo) process.on("uncaughtExceptionMonitor", monitor);
+  });
+  const { engine, multi, demo, log, record, recovery, notify } = host;
+  let collecting = false;
   const { request } = engine;
   Object.assign(app, { secret, workspace: engine.workspace });
-  app.addHook("onClose", async () => {
-    clearInterval(timer);
-    process.off("uncaughtExceptionMonitor", monitor);
-    await bridge?.close();
-    record("stop");
-    recovery?.close();
-    await engine.close();
-  });
+  app.addHook("onClose", host.close);
   app.addHook("onRequest", async (req, res) => {
     res.headers({
       "cache-control": "no-store",
@@ -352,7 +301,7 @@ export async function openStudio(config, port = 0, { roam = false } = {}) {
   try {
     await app.listen({ host: "127.0.0.1", port });
     app.authority = "127.0.0.1:" + app.server.address().port;
-    bridge?.attach(engine, multi ? "workspace" : demo ? "demo" : "standalone", notify);
+    host.attach();
     return app;
   } catch (e) {
     record("startup.error", { error: e });

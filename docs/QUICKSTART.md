@@ -10,16 +10,15 @@ Live work can change files. The screenshots below show Chromium running Pi Roam 
 
 ### Connect once
 
-1. [Create the practice workspace](INSTALL.md#start-a-live-workspace) or use your existing configuration with a `projects` map. Check the model list and Pi sign-in. Stop any running Studio instance with Ctrl+C before changing launchers.
-2. Start a trusted Pi Roam 1.11.0 server as the same Linux user on the same machine or WSL distribution. **Every Pi owner can control the entire connected workspace.** Keep the Studio URL private.
-3. From the built Studio root, [install the plugin](../roam/README.md#install) and confirm the directory. Start Studio with your configuration path. For the practice workspace in the same shell, use `"$lab/workspace.json"`.
+1. [Install the plugin](../roam/README.md#install) on a trusted Pi. Every owner can control the whole workspace.
+2. [Create a practice workspace](INSTALL.md#start-a-live-workspace) or use an existing configuration with a `projects` map. Check the model list and Pi sign-in.
+3. Stop any previous launcher with Ctrl+C. From the installation root, start the host. For the practice workspace in the same shell, replace the path with `"$lab/workspace.json"`.
 
 ```sh
-pi-roam plugin install "$PWD/roam"
-npm run studio:roam -- /absolute/path/to/workspace.json
+npm run roam -- /absolute/path/to/workspace.json
 ```
 
-Keep the process running. Sign into Roam as an owner. You can leave the Studio browser tab closed. Without a configuration, the Roam launcher opens a read-only simulation.
+Keep the process running and sign into Pi Roam as an owner. Without a configuration the host serves a read-only simulation.
 
 ### Create a goal
 
