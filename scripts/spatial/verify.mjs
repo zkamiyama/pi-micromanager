@@ -1,0 +1,61 @@
+import { chromium } from "playwright";
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+const browser = await chromium.launch({
+	executablePath: process.env.CHROMIUM_BIN,
+});
+try {
+	const page = await browser.newPage({ viewport: { width: 375, height: 800 } });
+	page.on("pageerror", console.error);
+	page.on("console", (m) => console.log(m.text().slice(0, 160)));
+	await page.context().setOffline(true);
+	await page.addInitScript(() => {
+		window.tracks = [];
+		window.pans = [];
+		const panner = AudioContext.prototype.createStereoPanner;
+		AudioContext.prototype.createStereoPanner = function () {
+			const node = panner.call(this);
+			window.pans.push(node);
+			return node;
+		};
+		const orig = AudioContext.prototype.createMediaElementSource;
+		AudioContext.prototype.createMediaElementSource = function (audio) {
+			const node = orig.call(this, audio),
+				meter = this.createAnalyser();
+			node.connect(meter);
+			window.tracks.push({ audio, meter });
+			return node;
+		};
+	});
+	await page.goto(pathToFileURL(process.argv[2]).href);
+	page.setDefaultTimeout(6000);
+	const press = (name) => page.getByRole("button", { name, exact: true }).first().click();
+	await press("読み上げ開始");
+	await page.getByText("新しい発言を待機中").waitFor();
+	await page.getByText("音声設定", { exact: false }).click();
+	await press("全員で発話");
+	await page.waitForFunction(
+		() =>
+			tracks.filter(({ meter }) => {
+				const a = new Float32Array(2048);
+				meter.getFloatTimeDomainData(a);
+				return a.some((x) => Math.abs(x) > 0.001);
+			}).length >= 5,
+	);
+	await press("全員で発話");
+	await page.waitForFunction(() => tracks.some((t) => t.audio.playbackRate >= 1.19 && t.audio.preservesPitch));
+	console.log("Five non-silent sources; 1.2x pitch-preserving playback");
+	const positions = await page.evaluate(() => pans.map((p) => p.pan.value));
+	assert.ok(positions.every((x) => Math.abs(x) <= 0.5));
+	assert.ok(Math.max(...positions) > 0 && Math.min(...positions) < 0);
+	await page.getByRole("checkbox", { name: "実装" }).uncheck();
+	await page.waitForFunction(() => tracks.filter((t) => !t.audio.paused).length === 3);
+	console.log("Pan and role filter OK", positions);
+	await page.getByRole("button", { name: "ソロ", exact: true, disabled: false }).first().click();
+	await page.waitForFunction(() => tracks.filter((t) => !t.audio.paused).length === 1);
+	await press("全ミュート");
+	assert.ok(await page.evaluate(() => tracks.every((t) => t.audio.paused)));
+	console.log("Solo, mute OK. Width", await page.evaluate(() => document.documentElement.scrollWidth));
+} finally {
+	await browser.close();
+}

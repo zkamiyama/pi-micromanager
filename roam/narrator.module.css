@@ -1,0 +1,57 @@
+.panel {
+	font-size: 0.85rem;
+	min-inline-size: 0;
+}
+.head,
+.head label,
+.line {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+}
+.head label {
+	min-height: 2rem;
+	cursor: pointer;
+}
+.body {
+	border-block-start: 1px solid var(--semantic-color-border-secondary);
+	padding: 0.5rem;
+	max-height: 30dvh;
+	overflow: auto;
+}
+.line {
+	padding: 0.25rem 0;
+	border-top: 1px solid var(--semantic-color-border-secondary);
+}
+.line span:nth-child(2) {
+	flex: 1;
+	min-width: 5rem;
+}
+.line span:first-child {
+	min-width: 6rem;
+}
+.line span:nth-child(3) {
+	font-variant-numeric: tabular-nums;
+	min-width: 3.25rem;
+}
+.line button {
+	font: inherit;
+	color: inherit;
+	background: var(--semantic-color-background-canvas);
+	border: 1px solid var(--semantic-color-border-primary);
+	border-radius: 0.45rem;
+	min-height: 2rem;
+	padding: 0 0.65rem;
+	cursor: pointer;
+}
+.line button[aria-pressed="true"],
+.line[data-speaking="true"] span:first-child {
+	color: var(--semantic-color-icon-information);
+	font-weight: 700;
+	border-color: currentColor;
+}
+.note {
+	color: var(--semantic-color-text-secondary);
+	margin: 0.25rem 0 0.5rem;
+}

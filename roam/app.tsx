@@ -44,10 +44,12 @@ import { Knowledge } from "./knowledge.tsx";
 import type { Evidence } from "./knowledge-api.ts";
 import { activity, attachment, destination, expectsEvidence, scope, selection, view } from "./launch.tsx";
 import { useUiMessages } from "./messages.ts";
+import { Narrator } from "./narrator.tsx";
 import { listState, workSummary } from "./owner-state.ts";
 import { mmPlugin } from "./plugin.ts";
 import { ReworkNote } from "./rework-note.tsx";
 import { Roles } from "./roles.tsx";
+import { spatialEnabled } from "./voice-config.ts";
 import type { Approval, Command, DashboardProps, Flow, Outcome, Snapshot, Step } from "./wire.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
 
@@ -464,6 +466,14 @@ function Workflow({
 						<div ref={attachControls} className={styles.graphControls} />
 					</Stack>
 				</div>
+				{spatialEnabled && available && !editing && (
+					<Narrator
+						key={JSON.stringify([instance, project, workflowId])}
+						rows={currentRows}
+						steps={steps}
+						ja={ja}
+					/>
+				)}
 				<div className={styles.reviewBar}>
 					{!editing && approvals.length > 0 && (
 						<details
