@@ -1,5 +1,6 @@
 // Check the same catalog indexes and inherited policies as Studio's model editor.
 // Authentication and the trusted model catalog stay on the Studio host.
+import { validateEfforts } from "./role-effort.mjs";
 import { roleConflict } from "../packages/renderer/workspace-state.js";
 
 const names = ["home", "planner", "implementer", "qc", "architect", "supervisor"];
@@ -12,11 +13,11 @@ const identifier = (id, max) => typeof id === "string" && id.trim() && id.length
 const all = (roles) => Object.fromEntries(names.map((key) => [key, roles[key]]));
 const message = (text) => Object.assign(Error(text), { publicMessage: true });
 
-function view({ revision, models, roles, overridden, projectRoles }) {
+function view({ levels, efforts, revision, models, roles, overridden, projectRoles }) {
   return {
     revision, overridden, projectRoles: projectRoles.filter((role) => names.includes(role)),
     models: models.map(({ provider, model }) => ({ provider, model })),
-    roles: all(roles),
+    roles: all(roles), levels, efforts,
   };
 }
 
@@ -32,7 +33,7 @@ function allowed(models, roles) {
 export async function rolesOperation(engine, op, input) {
   const list = op === "roles.list";
   if ((!list && op !== "roles.check" && op !== "roles.save") ||
-      !exact(input, list ? ["project"] : ["project", "revision", "roles"]) ||
+      !exact(input, list ? ["project"] : ["project", "revision", "roles", ...(input?.efforts !== undefined ? ["efforts"] : [])]) ||
       !scope(input.project))
     throw Error("Invalid model request");
   const { project, revision, roles } = input;
@@ -43,6 +44,7 @@ export async function rolesOperation(engine, op, input) {
   if (list) return view(current);
   if (revision !== current.revision)
     throw message("Model settings changed. Reload and review the current choices.");
+  if (input.efforts !== undefined) validateEfforts(current.levels, roles, input.efforts);
   if (roles !== null || op === "roles.check") {
     if (!allowed(current.models, roles)) throw Error("Invalid role selection");
     const conflict = roleConflict(current, roles);
@@ -51,6 +53,6 @@ export async function rolesOperation(engine, op, input) {
   }
   // The host rechecks the same revision when saving, including after a reset race.
   return view(await engine.execute("pi.select", {
-    project, revision, roles: roles === null ? null : all(roles),
+    project, revision, ...(input.efforts && { efforts: input.efforts }), roles: roles === null ? null : all(roles),
   }));
 }

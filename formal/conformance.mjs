@@ -98,3 +98,4 @@ await import("./roam-observation.mjs");
 await import("./inbox.mjs");
 await import("./question-history.mjs");
 await import("./destination.mjs");
+await import("./role-effort.mjs");

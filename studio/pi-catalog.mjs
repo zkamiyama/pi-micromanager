@@ -3,7 +3,7 @@ import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 
 // Discovery must not authenticate, read private custom endpoints, broaden
 // the host allowlist, or contact any provider.
-const localRuntime = () => ModelRuntime.create({
+export const localRuntime = () => ModelRuntime.create({
   credentials: new InMemoryCredentialStore(),
   modelsPath: null,
   allowModelNetwork: false,

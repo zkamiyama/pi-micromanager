@@ -191,7 +191,7 @@ export function parseAutopilotConfig(value:unknown):AutopilotConfig{
       cascade=list.map(value=>{
         const m=object(value);
         if(Object.keys(m).some(k=>!["provider","model","effort"].includes(k))||m.provider==="agy"||
-          (m.effort!==undefined&&!["minimal","low","medium","high","xhigh"].includes(String(m.effort))))
+          (m.effort!==undefined&&!["off","minimal","low","medium","high","xhigh","max"].includes(String(m.effort))))
           throw Error("Invalid cascade advisor");
         return {provider:str(m.provider,120),model:str(m.model,160),...(m.effort===undefined?{}:{effort:str(m.effort,32)})};
       });

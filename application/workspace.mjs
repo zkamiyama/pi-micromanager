@@ -247,7 +247,7 @@ export function createWorkspaceService({
             ],
           },
           {
-            reasoning: effort ?? "low",
+            ...(effort !== "off" && { reasoning: effort ?? "low" }),
             maxTokens: 5800,
             signal: AbortSignal.timeout(90000),
           },
@@ -702,6 +702,7 @@ export function createWorkspaceService({
         return drafts.execute(op, i);
       if (op === "pi.catalog") return piCatalog();
       if (op === "pi.auth") return auth.execute(i);
+      if (op === "pi.models" || op === "pi.select") await choices.loadLevels();
       if (op === "pi.models") return choices.list(i.project);
       if (op === "pi.select") {
         check(!busy, "Wait until the launch has finished");

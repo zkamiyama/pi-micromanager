@@ -33,7 +33,7 @@ test("Roam pins all six model roles, rejects inherited conflicts and restores th
     assert.deepEqual(before.projectRoles, ["planner"]);
     assert.equal(before.roles.planner, 2);
     assert.deepEqual(Object.keys(before.models[0]), ["provider", "model"]);
-    assert.doesNotMatch(JSON.stringify(before), /effort|profiles|state|policies|auth/i);
+    assert.doesNotMatch(JSON.stringify(before), /profiles|state|policies|auth/i);
     const same = {
       project: "", revision: defaults.revision, roles: { ...defaults.roles, implementer: 3 },
     };
@@ -121,4 +121,45 @@ if (process.env.MM_LEAN_ROOT) test("Roam's policy checks match every Lean role t
     assert.equal(!conflict, valid === "true", row);
   }
   assert.equal(rows.length, 3584);
+});
+
+test("role effort follows the selected Pi model, survives restart and reaches all six seats", async t => {
+  const root = fixture(t);
+  const cfg = {
+    projects: {}, newProjectRoot: join(root, "projects"), state: join(root, "state"),
+    models: ["gpt-6-luna", "gpt-5", "gpt-4o"].map(model => ({provider:"openai",model})),
+    profiles: { alpha: {}, bravo: {} },
+  };
+  let host = await workspace(cfg, () => {});
+  t.after(() => host.close());
+  const call = (op, payload) => rolesOperation(host, "roles." + op, payload);
+  const project = "alpha";
+  const before = await call("list", {project});
+  assert.ok(before.levels[0].includes("max") && !before.levels[0].includes("minimal"));
+  assert.ok(before.levels[1].includes("minimal") && !before.levels[1].includes("off"));
+  assert.deepEqual(before.levels[2], ["off"]);
+  const roles = {home:0,planner:0,implementer:0,qc:1,architect:0,supervisor:0};
+  const efforts = {home:"low",planner:"off",implementer:"high",qc:"minimal",architect:"xhigh",supervisor:"max"};
+  const input = {project, revision:before.revision, roles, efforts};
+  for (const op of ["save","check"]) {
+    for (const invalid of [{qc:"max"}, {planner:"minimal"}, {extra:"low"}, {qc:0}, {home:""}])
+      await assert.rejects(call(op, {...input, efforts:{...efforts,...invalid}}), /effort/);
+    await assert.rejects(call(op, {...input, roles:{...roles, supervisor:null}}), /effort/);
+  }
+  assert.deepEqual(await call("list",{project}), before);
+  const saved = await call("save",input);
+  assert.deepEqual(saved.efforts,efforts);
+  await assert.rejects(call("save",input),/changed/);
+  await host.close();
+  host = await workspace(cfg, () => {});
+  assert.deepEqual(await call("list",{project}), saved);
+  const {profiles} = await host.execute("overview",{});
+  const {home,models,recovery}=profiles.alpha;
+  for(const role of ["planner","implementer","qc","architect"]) assert.equal(models[role].effort,efforts[role]);
+  assert.equal(home.effort,efforts.home);
+  assert.equal(recovery.supervisor.effort,efforts.supervisor);
+  assert.equal(profiles.bravo.models.implementer.effort, undefined);
+  const updated = await call("save",{...input,revision:saved.revision,efforts:{...efforts,qc:"high"}});
+  assert.notEqual(updated.revision,saved.revision);
+  assert.deepEqual(await call("save",{project,roles:null,revision:updated.revision}),before);
 });
