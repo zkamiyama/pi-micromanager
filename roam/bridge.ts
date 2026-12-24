@@ -112,7 +112,7 @@ async function exchange<T>(
 					? { method: "GET", path: "/v1/snapshot" }
 					: {
 							method: "POST",
-							path: workspace === "notices" ? "/v2/notices" : workspace ? "/v1/workspace" : "/v1/command",
+							path: workspace === "notices" ? "/v3/notices" : workspace ? "/v1/workspace" : "/v1/command",
 							headers: { "content-type": "application/json" },
 						}),
 			},

@@ -471,7 +471,7 @@ function Workflow({
 							<Narrator
 								key={JSON.stringify([instance, project, workflowId])}
 								rows={batch?.speech ?? currentRows}
-								noticeScope={JSON.stringify([instance, project, workflowId])}
+								noticeScope={JSON.stringify([project, workflowId])}
 								pull={
 									holder
 										? async (query) => {

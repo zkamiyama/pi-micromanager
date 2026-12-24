@@ -92,8 +92,6 @@ export class PermissionLedger {
         approval_id TEXT PRIMARY KEY, plan_revision INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS permission_notices(seq INTEGER PRIMARY KEY AUTOINCREMENT,
         scope TEXT,workflow TEXT,receipt TEXT,state TEXT, UNIQUE(receipt,state));
-      CREATE TABLE IF NOT EXISTS spoken_states(scope TEXT,workflow TEXT,notice TEXT,PRIMARY KEY(scope,workflow,notice));
-      CREATE TABLE IF NOT EXISTS spoken_approvals(receipt TEXT PRIMARY KEY);
       CREATE INDEX IF NOT EXISTS permission_notice_scope ON permission_notices(scope,workflow,seq);
       CREATE TRIGGER IF NOT EXISTS notice_request AFTER INSERT ON workflow_approvals
       BEGIN INSERT OR IGNORE INTO permission_notices(scope,workflow,receipt,state)
@@ -137,32 +135,8 @@ export class PermissionLedger {
     }
     return counts;
   }
-  claimState(p:string,o:string,w:string,notice:string):boolean {
-    return this.db.prepare("INSERT OR IGNORE INTO spoken_states(scope,workflow,notice) VALUES(?,?,?)")
-      .run(automationScope(p,o),w,notice).changes===1;
-  }
-  unspokenApprovals(p:string,o:string,w:string){
-    const scope=automationScope(p,o);
-    const pending=new Map(this.list(p,o,w,true).filter(a=>a.state==="pending").map(a=>[a.id,a]));
-    const graph=this.workflows.get(p,o,w);
-    const items=[];
-    for(const row of this.db.prepare(`SELECT n.seq,n.receipt FROM permission_notices n
-      JOIN workflow_approvals a ON a.id=n.receipt
-      WHERE n.scope=? AND n.workflow=? AND n.state='pending' AND a.state='pending'
-      AND NOT EXISTS(SELECT 1 FROM spoken_approvals s WHERE s.receipt=n.receipt)
-      ORDER BY n.seq`).iterate(scope,w)){
-      const a=pending.get(String(row.receipt));
-      if(!a||!graph.tasks[a.taskId]||graph.retiredTaskIds?.includes(a.taskId))continue;
-      items.push({seq:row.seq,id:a.id,taskId:a.taskId,runId:a.runId,action:a.action,state:a.state,event:"pending"});
-      if(items.length===64)break;
-    }
-    return items;
-  }
-  claimApproval(p:string,o:string,w:string,receipt:string):boolean {
-    if(!this.unspokenApprovals(p,o,w).some(a=>a.id===receipt))return false;
-    return this.db.prepare(`INSERT OR IGNORE INTO spoken_approvals(receipt)
-      SELECT id FROM workflow_approvals WHERE scope=? AND workflow_id=? AND id=? AND state='pending'`)
-      .run(automationScope(p,o),w,receipt).changes===1;
+  requestPosition(p:string,o:string,w:string):number {
+    return Number(this.db.prepare("SELECT max(seq) AS pos FROM permission_notices WHERE scope=? AND workflow=?").get(automationScope(p,o),w)?.pos??0);
   }
   notices(p:string,o:string,w:string,after:number,check:string){
     const scope=automationScope(p,o),g=this.workflows.get(p,o,w);

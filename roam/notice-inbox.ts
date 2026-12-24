@@ -27,52 +27,128 @@ export function receive(s: State, page: NoticePage): State {
 	return next;
 }
 export type Guard = () => Promise<boolean>;
-export function subscribe(pull: Pull, send: (row: Row, text: string, guard: Guard) => boolean) {
-	let alive = true;
-	const scheduled = new Set<string>();
-	let timer = 0;
-	const tick = async () => {
-		try {
-			const page = await pull({ errors: 0, requests: 0, check: "" });
-			if (!alive) return;
-			// The host returns only outstanding receipts. A tab never advances a
-			// shared cursor on read; racing clients may prepare the same waveform.
-			const state = receive({ errors: 0, requests: 0, since: 0, items: [] }, page);
-			for (const item of state.items) {
-				const { id, taskId, runId, seat, check } = item;
-				if (scheduled.has(id)) continue;
-				const guard = async () => {
-					if (!alive || !scheduled.has(id)) return false;
+export type History = (key: string, write: boolean) => Promise<boolean>;
+
+// A readwrite transaction serializes tabs sharing one origin and browser profile.
+// The value contains no speech, transcript or credentials.
+export const unseen: History = (key, write) =>
+	new Promise((resolve, reject) => {
+		const request = indexedDB.open("mm-narration-v1", 1);
+		request.onupgradeneeded = () => request.result.createObjectStore("heard");
+		request.onerror = () => reject(request.error);
+		request.onsuccess = () => {
+			const db = request.result;
+			try {
+				const tx = db.transaction("heard", write ? "readwrite" : "readonly", { durability: "strict" });
+				const store = tx.objectStore("heard");
+				const read = store.getKey(key);
+				let fresh = false;
+				read.onsuccess = () => {
+					fresh = read.result === undefined;
+					if (fresh && write) store.add(1, key);
+				};
+				tx.oncomplete = () => resolve(fresh);
+				tx.onabort = () => reject(tx.error);
+			} catch (error) {
+				reject(error);
+			} finally {
+				db.close();
+			}
+		};
+	});
+
+type Alert = { row: Row; text: string; claim?: string | undefined };
+export function subscribe(
+	scope: string,
+	pull: Pull,
+	send: (row: Row, text: string, guard: Guard) => boolean,
+	states: () => Alert[],
+	fail: () => void,
+	history: History = unseen,
+) {
+	let alive = true,
+		timer: ReturnType<typeof setTimeout> | undefined,
+		origin = "";
+	let state: State = { errors: 0, requests: 0, since: 0, items: [] };
+	const scheduled = new Set<string>(),
+		done = new Set<string>();
+	// Existing Home cards remain visible. Only transitions after joining are audible.
+	for (const { claim } of states()) if (claim) done.add(`s:${claim}`);
+	const offer = async (id: string, row: Row, text: string, check: string) => {
+		if (!alive || done.has(id) || scheduled.has(id)) return;
+		const key = JSON.stringify([origin, scope, id]);
+		if (!(await history(key, false))) {
+			done.add(id);
+			return;
+		}
+		if (!alive) return;
+		const guard = async () => {
+			try {
+				if (!alive) return false;
+				if (check) {
+					let result: NoticePage;
 					try {
-						const result = await pull({
-							errors: 0,
-							requests: 0,
-							check: check ? `a:${check}` : `e:${id.slice(1)}`,
-						});
-						return alive && result.pending;
+						result = await pull({ errors: state.errors, requests: state.requests, check });
 					} catch {
 						return false;
-					} finally {
-						scheduled.delete(id);
 					}
-				};
-				if (
-					send(
-						{ taskId, runId, seat, live: false, entries: [], model: "" },
-						!check
-							? "エラーが発生しました。"
-							: item.commit
-								? "コミットの承認をお願いします。"
-								: "承認をお願いします。",
-						guard,
-					)
-				)
-					scheduled.add(id);
+					if (!alive || result.origin !== origin || !result.pending) return false;
+				}
+				const play = await history(key, true);
+				done.add(id);
+				return alive && play;
+			} catch {
+				if (alive) fail();
+				return false;
+			} finally {
+				scheduled.delete(id);
 			}
+		};
+		if (send(row, text, guard)) scheduled.add(id);
+	};
+	const tick = async () => {
+		let delay = 450;
+		try {
+			let page: NoticePage;
+			try {
+				if (!origin) {
+					const first = await pull({ errors: 0, requests: 0, check: "start" });
+					if (!alive || !first.start) return;
+					origin = first.origin;
+					state = { ...state, ...first.start };
+				}
+				page = await pull({ errors: state.errors, requests: state.requests, check: "" });
+			} catch {
+				return;
+			}
+			if (!alive) return;
+			if (origin && origin !== page.origin) {
+				fail();
+				return;
+			}
+			origin = page.origin;
+			state = receive(state, page);
+			if (page.errors.length === 64 || page.approvals.length === 64) delay = 0;
+			for (const { row, text, claim } of states()) if (claim) await offer(`s:${claim}`, row, text, `s:${claim}`);
+			for (const item of state.items) {
+				const { id, taskId, runId, seat, check } = item;
+				await offer(
+					check ? `a:${check}` : id,
+					{ taskId, runId, seat, live: false, entries: [], model: "" },
+					!check
+						? "エラーが発生しました。"
+						: item.commit
+							? "コミットの承認をお願いします。"
+							: "承認をお願いします。",
+					check ? `a:${check}` : "",
+				);
+			}
+			state.items = state.items.filter((x) => !done.has(x.check ? `a:${x.check}` : x.id));
 		} catch {
-			/* Re-read shared outstanding receipts after reconnect. */
+			if (alive) fail();
+		} finally {
+			if (alive) timer = setTimeout(tick, delay);
 		}
-		if (alive) timer = window.setTimeout(tick, 450);
 	};
 	void tick();
 	return () => {

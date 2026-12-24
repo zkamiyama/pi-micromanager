@@ -29,23 +29,22 @@ test("error outbox survives pruning, rollback, restart, workflow gaps and over 3
  assert.deepEqual(all.map(r=>r.at),Array.from({length:137},(_,i)=>i+1));
  assert.ok(!JSON.stringify(all).includes("private"));
  const second=new AgentRegistry(f);
- for(const item of all.slice(0,67)){
-   assert.equal(second.claimError("p","o","other",item.seq),false);
-   assert.equal(reader.claimError("p","o","first",item.seq),true);
-   assert.equal(second.claimError("p","o","first",item.seq),false);
- }
- second.close(); reader.close();
+ assert.equal(reader.errorPosition("p","o","first"),all.at(-1).seq);
+ assert.equal(reader.errorPosition("p","o","missing"),0);
+ const origin=reader.noticeOrigin();
+ assert.equal(second.noticeOrigin(),origin);
+ assert.deepEqual(second.notices("p","o","first",0),all.slice(0,64));
+ assert.deepEqual(second.notices("p","o","other",0),[]);
+ second.close();reader.close();
  const restarted=new AgentRegistry(f);
- const remaining=[];
- for(;;){
-   const rows=restarted.unspokenErrors("p","o","first");
-   if(!rows.length)break;
-   for(const row of rows){assert.ok(restarted.claimError("p","o","first",row.seq));remaining.push(row.at)}
- }
- assert.deepEqual(remaining,all.slice(67).map(x=>x.at));
+ assert.equal(restarted.noticeOrigin(),origin);
+ assert.deepEqual(restarted.notices("p","o","first",all[66].seq),all.slice(67,131));
+ assert.deepEqual(restarted.notices("p","o","first",all[130].seq),all.slice(131));
+ const other=new AgentRegistry(join(dir,"other.sqlite"));
+ assert.notEqual(other.noticeOrigin(),origin);other.close();
  restarted.close();
 });
-test("request and resolution survive a gap while a stale claim loses authority",t=>{
+test("request and resolution survive a gap while a stale request fails revalidation",t=>{
  const dir=mkdtempSync(join(tmpdir(),"mm-permission-"));
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
  const f=join(dir,"p.sqlite"),wf={get:()=>({revision:1,tasks:{a:{}}})};
@@ -61,7 +60,7 @@ test("request and resolution survive a gap while a stale claim loses authority",
  ledger.close();
 });
 
-test("owner devices and a restarted Studio compete for the same durable playback grants",t=>{
+test("reads by either device leave pending requests visible across Studio restarts",t=>{
  const dir=mkdtempSync(join(tmpdir(),"mm-shared-"));
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
  const f=join(dir,"permissions.sqlite"),wf={get:()=>({revision:1,tasks:{a:{}}})};
@@ -69,18 +68,20 @@ test("owner devices and a restarted Studio compete for the same durable playback
  const phone=open(),desktop=open(),db=new DatabaseSync(f);
  const add=db.prepare("INSERT INTO workflow_approvals VALUES(?,?,'w','a','git.integrate','run','head','[1,2,3,4]',?,'pending','now','now')");
  for(const id of ["first","second","third"])add.run(id,automationScope("p","o"),id);
- assert.equal(phone.unspokenApprovals("p","o","w").length,3);
- assert.equal(desktop.unspokenApprovals("p","o","w").length,3);
- assert.equal(phone.claimApproval("p","o","other","first"),false);
- assert.equal(phone.claimApproval("p","o","w","first"),true);
- assert.equal(desktop.claimApproval("p","o","w","first"),false);
- assert.ok(desktop.claimState("p","o","w","held"));
+ const pending=(client,id)=>client.notices("p","o","w",0,id).pending;
+ const joined=phone.requestPosition("p","o","w");
+ assert.equal(joined,3);
+ assert.deepEqual(phone.notices("p","o","w",joined,"").approvals,[]);
+ assert.ok(pending(phone,"first"));
+ assert.ok(pending(desktop,"first"));
+ assert.equal(phone.notices("p","o","other",0,"first").pending,false);
  db.exec("UPDATE workflow_approvals SET state='approved' WHERE id='second'");
- assert.equal(phone.claimApproval("p","o","w","second"),false);
+ assert.equal(pending(phone,"second"),false);
+ assert.deepEqual(phone.notices("p","o","w",joined,"").approvals.map(a=>a.event),["approved"]);
  db.close();desktop.close();phone.close();
  const restarted=open();
- assert.deepEqual(restarted.unspokenApprovals("p","o","w").map(a=>a.id),["third"]);
- assert.equal(restarted.claimState("p","o","w","held"),false);
- assert.ok(restarted.claimApproval("p","o","w","third"));
+ assert.ok(pending(restarted,"first"));
+ assert.equal(pending(restarted,"second"),false);
+ assert.ok(pending(restarted,"third"));
  restarted.close();
 });

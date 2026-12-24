@@ -90,7 +90,7 @@ await import("./core-diagnosis.mjs");
 await import("./roam-continuity.mjs");
 await import("./roam-results.mjs");
 await import("./roam-approvals.mjs");
-execFileSync("lean", ["-DwarningAsError=true", "SharedNotice.lean"], {
+execFileSync("lean", ["-DwarningAsError=true", "DeviceNotice.lean"], {
   cwd: new URL(".", import.meta.url), stdio: "inherit",
 });
 await import("./notice-delivery.mjs");

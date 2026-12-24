@@ -92,12 +92,12 @@ export class NoticeCursor {
 	private pending = new Set<string>();
 	private states = new Map<string, string>();
 	private verdicts = new Set<string>();
-	take(rows: readonly Row[], steps: readonly Step[], approvals: readonly Approval[], since: number) {
+	take(rows: readonly Row[], steps: readonly Step[], approvals: readonly Approval[], since: number, numbered = true) {
 		const out: Notice[] = [];
 		const byId = new Map(steps.map((step, i) => [step.id, { step, index: i + 1 }]));
 		const emit = (row: Row, text: string, claim?: string) => {
 			const item = byId.get(row.taskId);
-			out.push({ row, claim, text: (item ? `工程${item.index}、` : "") + text });
+			out.push({ row, claim, text: (numbered && item ? `工程${item.index}、` : "") + text });
 		};
 		for (const row of rows) {
 			const key = JSON.stringify([row.taskId, row.runId]);
