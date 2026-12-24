@@ -1,5 +1,5 @@
 import type { Static } from "@earendil-works/pi-roam/v1";
-import type { dispatchTool } from "./order.ts";
+import type { dispatchTool, linkTool } from "./order.ts";
 
 // Coding owns language interpretation. An exact excerpt ties its decision to
 // this owner turn, but cannot establish the meaning of the quoted words.
@@ -37,4 +37,26 @@ export function orderScope(words: string, prior: string[], args: Static<typeof d
 	if (args.mode && (!quote || !words.includes(quote))) return;
 	if (args.mode === "yolo" && !namedProject("yolo", quote!)) return;
 	return { ...(project ? { project } : {}), ...(args.mode ? { mode: args.mode } : {}) };
+}
+
+export function linkOrder(words: string, args: Static<typeof linkTool.parameters>) {
+	const { source, evidence } = args,
+		project = args.project.toLowerCase();
+	if (args.intent !== "link_now" || words.trim() !== evidence.trim()) return;
+	const i = words.indexOf(source),
+		j = i + source.length;
+	if (i < 0 || words.lastIndexOf(source) !== i) return;
+	const before = words.slice(0, i),
+		after = words.slice(j);
+	if (!namedProject(project, before + " " + after)) return;
+	const pairs = ["「」", "『』", "【】", "“”", "''", '""', "``"];
+	if (
+		!pairs.some((p) => before.at(-1) === p[0] && after[0] === p[1]) &&
+		!(
+			(!before || " \n\t　をに".includes(before.at(-1)!)) &&
+			(!after.trim() || "。、\n".includes(after[0]) || after.startsWith("を") || after.startsWith("に"))
+		)
+	)
+		return;
+	return { project, source };
 }

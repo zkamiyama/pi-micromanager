@@ -101,3 +101,12 @@ await import("./destination.mjs");
 await import("./role-effort.mjs");
 await import("./next-attempt.mjs");
 await import("./rebuild.mjs");
+const { admitLink } = await import("../application/repository-binding.mjs");
+const gates = execFileSync("lean", ["-DwarningAsError=true", "--run", "RepositoryBinding.lean"], {
+  cwd: new URL(".", import.meta.url), encoding: "utf8",
+}).trim().split("\n");
+assert.equal(new Set(gates).size, 32);
+for (const line of gates) {
+  const [a,b,c,d,e,result] = line.split(" ").map(x => x === "true");
+  assert.equal(admitLink(a,b,c,d,e), result);
+}
