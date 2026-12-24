@@ -288,6 +288,9 @@ function Details({ step, flow, instance, call, activity, sources }: Props & { so
 						</details>
 					)}
 				</div>
+				{info && scope && call && (
+					<IncidentLog key={JSON.stringify([key, revision, generation])} scope={scope} call={call} ja={ja} />
+				)}
 				{info && <History info={info} ja={ja} reviewed={reviewed} />}
 			</div>
 		</div>
@@ -313,6 +316,64 @@ function ChangedFiles({ files, ja }: { files: NodeRun["files"]; ja: boolean }) {
 	);
 }
 
+function IncidentLog({ scope, call, ja }: { scope: NodeScope; call: WorkspaceCall; ja: boolean }) {
+	const [rows, show] = useState<import("./node-api.ts").Incident[]>([]);
+	const [status, set] = useState<"idle" | "busy" | "more" | "done" | "failed">("idle");
+	const load = async () => {
+		if (status === "busy") return;
+		set("busy");
+		try {
+			const page = await call("node.errors", { ...scope, before: rows.at(-1)?.seq ?? Number.MAX_SAFE_INTEGER });
+			show([...rows, ...page]);
+			set(page.length === 32 ? "more" : "done");
+		} catch {
+			set("failed");
+		}
+	};
+	return (
+		<details
+			data-mm-incidents=""
+			onToggle={(e) => {
+				if (e.currentTarget.open && status === "idle") void load();
+			}}
+		>
+			<summary>{ja ? "エラー・停滞の履歴" : "Error and stall history"}</summary>
+			<small>
+				{ja
+					? "過去の記録です。現在の対応要否は Inbox で確認してください。"
+					: "Past events. Check Inbox for current requests."}
+			</small>
+			{rows.map((r) => (
+				<div key={r.seq} className={styles.event}>
+					<strong>
+						{r.kind === "stall"
+							? ja
+								? "停滞を検知"
+								: "Progress stalled"
+							: r.kind === "reminder"
+								? ja
+									? "進捗確認"
+									: "Progress check"
+								: ja
+									? "エラー"
+									: "Error"}{" "}
+						{r.tool}
+					</strong>
+					<div className={styles.muted}>
+						{new Date(r.at).toLocaleString()} · {r.seat} · {r.runId}
+					</div>
+				</div>
+			))}
+			{status === "busy" && <output>{ja ? "読み込み中…" : "Loading…"}</output>}
+			{status === "done" && !rows.length && <div>{ja ? "記録はありません。" : "No events."}</div>}
+			{(status === "more" || status === "failed") && (
+				<Button type="button" hierarchy="secondary" onClick={() => void load()}>
+					{status === "failed" ? (ja ? "再試行" : "Retry") : ja ? "以前の記録" : "Older events"}
+				</Button>
+			)}
+		</details>
+	);
+}
 function History({ info, ja, reviewed }: { info: NodeInfo; ja: boolean; reviewed: NodeRun | undefined }) {
 	const { t } = useUiMessages();
 	return (

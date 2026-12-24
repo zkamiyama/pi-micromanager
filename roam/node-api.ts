@@ -37,7 +37,16 @@ export interface NodeInfo {
 	};
 }
 export type NodeReceipt = { requestId: string; status: "accepted" | "stale" | "failed" | "withheld" | "unconfirmed" };
+export interface Incident {
+	seq: number;
+	at: number;
+	runId: string;
+	seat: string;
+	kind: "error" | "stall" | "reminder";
+	tool?: string;
+}
 export interface NodeApi {
+	"node.errors": [NodeScope & { before: number }, Incident[]];
 	"node.info": [NodeScope, NodeInfo];
 	"node.act": [NodeRequest, NodeReceipt];
 }

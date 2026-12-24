@@ -20,6 +20,7 @@ import {
 import type { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { work } from "./bridge.ts";
 import type { HomeCards } from "./home-api.ts";
+import { actionable } from "./inbox-policy.ts";
 import { syncInbox } from "./inbox-server.ts";
 import { mmPlugin } from "./plugin.ts";
 import { EntryRoute } from "./return-entry.ts";
@@ -198,7 +199,7 @@ export function returnIndex(runtime: ServerRuntime, principal: PiRoamPrincipal) 
 				frame.generation !== flow.generation
 			)
 				return;
-			const pending = frame.cards.filter((c) => c.kind !== "complete").map((c) => ({ id: c.key, kind: c.kind }));
+			const pending = frame.cards.filter((c) => actionable(c.kind)).map((c) => ({ id: c.key, kind: c.kind }));
 			const summary = frame.complete && frame.cards.find((c) => c.kind === "complete")?.summary;
 			const link = {
 				...(summary && { summary }),

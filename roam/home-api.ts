@@ -53,6 +53,8 @@ export type HomeAdvice =
 	| { status: "pending" | "stale" | "withheld" | "unavailable" }
 	| { status: "answered"; message: string; recommend: string };
 export interface HomeApi {
+	"home.seen": [{ binding: string; decision: string }, { seen: boolean; answered: boolean }];
+	"home.notice": [{ binding: string; decision: string }, { seen: boolean; answered: boolean }];
 	"home.cards": [HomeScope, HomeCards];
 	"home.reply": [HomeReply, HomeReceipt];
 	"home.ask": [HomeAsk, HomeAdvice];

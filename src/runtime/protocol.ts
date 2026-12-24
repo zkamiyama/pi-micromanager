@@ -39,6 +39,8 @@ export const activityKinds = [
 ] as const;
 export type ActivityKind = typeof activityKinds[number];
 export interface RuntimeActivity {
+  incident?:"stall"|"tool"|"reminder";
+  tool?:string;
   kind: ActivityKind;
   at: number;
   sequence: number;

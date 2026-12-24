@@ -321,6 +321,7 @@ it("requires an explicit decision about missing evidence after reload, without s
 	assert.equal(submitted.length, 0);
 	await page.user.click(button());
 	assert.equal(submitted.length, 1);
+	assert.deepEqual((submitted[0] as { replyTo: unknown }).replyTo, { workspace: "pi", session: "", conversation: "" });
 	assert.doesNotMatch(JSON.stringify(submitted), /evidenceDigest|query/);
 	assert.deepEqual(page.errors, []);
 });

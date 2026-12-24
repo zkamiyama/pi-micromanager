@@ -85,3 +85,28 @@ test("reads by either device leave pending requests visible across Studio restar
  assert.ok(pending(restarted,"third"));
  restarted.close();
 });
+
+test("incident pages survive activity retention and isolate step, workspace and workflow",t=>{
+ const dir=mkdtempSync(join(tmpdir(),"mm-incidents-"));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const f=join(dir,"a.sqlite");
+ const registry=new AgentRegistry(f),db=new DatabaseSync(f);
+ db.prepare("INSERT INTO execution_runs(project_id,orchestra_workspace_id,workspace_id,workflow_id,task_id,run_id,seat,request_id,session_id,phase,created_at,updated_at) VALUES('p','o','ws','w','task','r','qc','req','s','running','now','now')").run();
+ const binding=registry.get("p","o","s");
+ for(let i=0;i<73;i++)registry.record(binding,{kind:"error",incident:i===0?"stall":"tool",tool:i===0?undefined:"read",text:"private details",at:100,sequence:i});
+ db.exec("DELETE FROM execution_activity");db.close();registry.close();
+ const fresh=new AgentRegistry(f),all=[];
+ for(;;){
+   const page=fresh.incidents("p","o","w","task",all.at(-1)?.seq??Number.MAX_SAFE_INTEGER);
+   if(!page.length)break;
+   assert.ok(page.length<=32);all.push(...page);
+ }
+ assert.equal(all.length,73);
+ assert.equal(new Set(all.map(x=>x.seq)).size,73);
+ assert.equal(all[0].tool,"read");
+ assert.equal(all.at(-1).incident,"stall");
+ assert.ok(!JSON.stringify(all).includes("private"));
+ for(const args of [["p","o","w","other"],["p","o","other","task"],["p","other","w","task"]])
+   assert.deepEqual(fresh.incidents(...args,100),[]);
+ fresh.close();
+});
