@@ -270,7 +270,7 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 			.find((t) => t.workflow.definition.id === id)
 			.home.posts.find((p) => p.kind === "permission")?.automatic;
 	await has("[data-mm-action=approve]");
-	assert.equal(await automatic(workflowId), true);
+	assert.equal(await automatic(workflowId), false);
 	await click("[data-mm-action=pause]");
 	await click("[data-things-confirm-go]");
 	await has("[data-mm-action=resume]");
@@ -336,7 +336,7 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	await has("[data-mm-edit=title]");
 	assert.equal(await browser.evaluate('document.querySelector("[data-mm-edit=title]").value.trim()'), title);
 	assert.equal(calls.length, 2);
-	await click("[data-mm-goal=updates]");
+	assert.equal(await browser.evaluate('!!document.querySelector("[data-mm-goal=updates]")'), false);
 	await click("[data-mm-goal=start]");
 	await has("[data-mm-open]");
 	const next = await browser.evaluate('document.querySelector("[data-mm-open]").getAttribute("data-mm-open")');

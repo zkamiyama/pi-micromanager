@@ -7,6 +7,7 @@ import { Activity, type Batch } from "./activity.ts";
 import { pullNotices, send, snapshot, watchActivity, work } from "./bridge.ts";
 import { chatFolder, LocationLookup } from "./chat-target.ts";
 import { Dashboard, type Feed } from "./contract.ts";
+import { serveNotifications } from "./dag-notify.ts";
 import type { HomeCards } from "./home-api.ts";
 import { serveInbox, syncInbox } from "./inbox-server.ts";
 import { serveOrders } from "./order-server.ts";
@@ -27,6 +28,7 @@ export default defineFacet((host, facet) => {
 			}),
 		);
 	serveRoutes(host);
+	serveNotifications(host);
 	serveOrders(host);
 	host.serve(
 		LocationLookup,
@@ -120,6 +122,7 @@ export default defineFacet((host, facet) => {
 						lifetime && ctx.abortSignal
 							? AbortSignal.any([lifetime, ctx.abortSignal])
 							: (lifetime ?? ctx.abortSignal);
+					if (command.op === "home.lesson") return { ok: false as const, error: "Worker only." };
 					if ((command.op === "repository.set" || command.op === "repository.get") && principal.kind !== "person")
 						return { ok: false as const, error: "Owner only." };
 					if (command.op === "goal.destination") {

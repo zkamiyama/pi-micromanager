@@ -99,15 +99,13 @@ function GitPolicy({ localModes, project, ja }: Pick<Props, "localModes" | "proj
 	);
 }
 
-function HomeUpdates({
+function ChatUpdates({
 	ja,
-	recipient,
 	checked,
 	disabled,
 	onChange,
 }: {
 	ja: boolean;
-	recipient: string;
 	checked: boolean;
 	disabled: boolean;
 	onChange: (value: boolean) => void;
@@ -118,11 +116,11 @@ function HomeUpdates({
 			checked={checked}
 			disabled={disabled}
 			onChange={onChange}
-			label={<span className={styles.choiceLabel}>{ja ? "Home の自動報告" : "Automatic Home updates"}</span>}
+			label={<span className={styles.choiceLabel}>{ja ? "チャットで自動報告" : "Automatic chat updates"}</span>}
 			description={
 				ja
-					? `報告のために依頼の抜粋・目標・判断履歴・関連する記録・結果を ${recipient} に送ることがあります。Studio の画面を開かなくても完了時に送信されます。Home は QC 合格後、再利用できる教訓をプロジェクトメモに自動保存できます。`
-					: `The service may send a request excerpt, goal, decisions, evidence and results to ${recipient} for updates, including at completion with the Studio UI closed. After QC passes, Home can automatically save a lesson in project notes.`
+					? "承認依頼・質問・完了結果を発注元のチャットAIが受け取り、自動で返信します。承認は行いません。QC合格後に教訓を保存できます。"
+					: "The originating chat model receives questions, approval requests and results for updates. It replies automatically without approving actions and can save verified lessons after QC."
 			}
 		/>
 	);
@@ -171,7 +169,8 @@ export function Goal({
 
 	const host = useHost();
 	const autoStart = !!context?.autoStart && !manual;
-	const homeUpdates = !inline && context?.autoFollow === true && !declined;
+	const canNotify = !!replyTo?.session && !!replyTo.conversation && context?.autoFollow === true;
+	const homeUpdates = canNotify && !declined;
 	const launch = launchState(result?.phase);
 	const waiting = !!id && launch.pending;
 	const words = text.trim();
@@ -425,36 +424,21 @@ export function Goal({
 				</Field.Description>
 			</Field.Root>
 			{failed && <output>{draftWarning(ja)}</output>}
-			{context && (
-				<div className={styles.caption}>
-					{context.home === context.planner ? (
-						<>Home / Planner · {context.home}</>
-					) : (
-						<>
-							<div>
-								Home · <bdi>{context.home}</bdi>
-							</div>
-							<div>
-								Planner · <bdi>{context.planner}</bdi>
-							</div>
-						</>
-					)}
-				</div>
-			)}
+			{context && <div className={styles.caption}>Planner · {context.planner}</div>}
 			{context && !project && (
 				<strong>
 					{context?.canCreate
 						? ja
 							? "全案件が対象です。新しい案件が作成される場合もあります。"
-							: "Home can use any project or create a new one."
+							: "Planner can use any project or create a new one."
 						: ja
 							? "全案件が対象です。"
-							: "Home can choose any project."}
+							: "Planner can choose any project."}
 				</strong>
 			)}
 			{recall && recall.hints.length > 0 && (
 				<Card>
-					<strong>{ja ? "Home に送るメモ" : "Notes to share with Home"}</strong>
+					<strong>{ja ? "Planner に送るメモ" : "Notes to share with Planner"}</strong>
 					<ul>
 						{recall.hints.map((h) => (
 							<li key={h.text}>{h.text}</li>
@@ -513,7 +497,7 @@ export function Goal({
 						: "This workspace requires a Task Graph review before work starts."}
 				</span>
 			)}
-			{!inline && context && (context.autoStart || context.autoFollow) && (
+			{!inline && context && (context.autoStart || canNotify) && (
 				<RowList>
 					{context.autoStart && (
 						<CheckRow
@@ -528,10 +512,9 @@ export function Goal({
 							}
 						/>
 					)}
-					{context.autoFollow && (
-						<HomeUpdates
+					{canNotify && (
+						<ChatUpdates
 							ja={ja}
-							recipient={context.home}
 							checked={homeUpdates}
 							disabled={!!id}
 							onChange={(enabled) => decline(!enabled)}
@@ -779,9 +762,8 @@ function Review({
 			)}
 			{result.updatesHome && (
 				<RowList>
-					<HomeUpdates
+					<ChatUpdates
 						ja={ja}
-						recipient={result.updatesHome}
 						checked={!declined}
 						disabled={busy}
 						onChange={(enabled) => change(patches, !enabled)}

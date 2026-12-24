@@ -177,7 +177,7 @@ it("keeps a failed note check recoverable when only surrounding whitespace chang
 		await screen.findByRole("alert");
 		await user.type(field, " ");
 		await user.click(screen.getByRole("button", { name: "Reload" }));
-		await screen.findByText("Home / Planner · Home");
+		await screen.findByText("Planner · Home");
 		await waitFor(() => assert.ok(!screen.getByRole("button", { name: "Plan and run" }).hasAttribute("disabled")), {
 			timeout: 3000,
 		});
@@ -304,7 +304,7 @@ it("names the projects with automatic local Git approval before sending and on e
 		assert.match(policies()[0] ?? "", /require your approval/);
 		assert.doesNotMatch(policies()[0], /blue/);
 		page.render(<Scene project="" />);
-		await page.screen.findByText("Home can choose any project.", {}, { timeout: 3000 });
+		await page.screen.findByText("Planner can choose any project.", {}, { timeout: 3000 });
 		assert.match(policies()[0] ?? "", /blue.*automatic.*QC.*No publishing/);
 		assert.doesNotMatch(policies()[0], /\bred\b/);
 		page.render(<Scene project="" review />);

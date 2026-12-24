@@ -37,6 +37,9 @@ export function ownerOperations(engine, instance, notify, projectFlow) {
         case "goal.match": result = { project: engine.projectAt(input.folder) }; break;
         case "goal.submit": case "goal.context": case "goal.status": case "goal.start":
           result = await goals.invoke(op, input); break;
+        case "home.lesson":
+          if(Object.keys(input).length!==5 || !["project","workflowId","id","taskId","text"].every(k=>typeof input[k]==="string"))return denied;
+          result=await engine.execute(op,input); break;
         case "home.cards": case "home.reply": case "home.ask": case "home.advice":
           result = await home.invoke(op, input); break;
         case "node.timeline": case "node.errors": case "node.rebuild": case "node.attempt": case "node.info": case "node.act":

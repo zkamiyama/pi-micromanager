@@ -24,6 +24,7 @@ export interface HomeCard {
 	results?: { taskId: string; summary: string; headSha: string }[];
 }
 export interface HomeCards extends DagScope {
+	notifyChat?: boolean;
 	title: string;
 	enabled: boolean;
 	complete: boolean;

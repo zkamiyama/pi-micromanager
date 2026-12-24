@@ -241,7 +241,7 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await click(confirm);
 	};
 	try {
-		const chat = await codingSession(page, "請求書");
+		const chat = await codingSession(page, "請求書", ["Received a verified graph event."]);
 		await page.open(chat);
 		await click("[data-coding-session] [data-mm-chat=goal]");
 		await has("[data-mm-goal=project]");
@@ -272,7 +272,7 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await has("[data-mm-edit=title]");
 		assert.match(await b.text("[data-mm-goal=permissions]"), /承認が必要/);
 		await observe("review");
-		await click("[data-mm-goal=updates]");
+		// Keep conversation updates enabled for this goal.
 		await click("[data-mm-goal=start]:enabled");
 		await has("[data-mm-open]");
 		workflowId = await b.evaluate("document.querySelector('[data-mm-open]').dataset.mmOpen");
@@ -380,6 +380,8 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await has("[data-mm-overlay] [data-state=completed]", 20000);
 		await observe("complete");
 		await page.open(chat);
+		await b.wait('document.body.innerText.includes("Received a verified graph event.")');
+		await observe("agent delivery");
 		await click("[data-mm-home=transcript] [data-mm-home=results]");
 		await has("[data-mm-home=verified]");
 		assert.ok((await b.text("[data-mm-home=verified]")).includes(fixedCommit));

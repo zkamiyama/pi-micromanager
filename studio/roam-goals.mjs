@@ -56,7 +56,7 @@ export function goalOperations(engine, notify) {
       (!homeUpdates || policy.autoFollow));
     const args = {
       requestId, text, current, routing, autoStart, preferenceVersion: version,
-      intent: "new-goal", follow: autoStart && homeUpdates, restrictProject: !!current,
+      intent: "new-goal", chat: input.chat===true, follow: autoStart && homeUpdates, restrictProject: !!current,
       ...(query && { query, evidenceDigest }), ...(current && !input.codingMode && { memoryDigest }),
     };
     const result=input.codingMode ? await engine.planCoding(args,input.codingMode) : await engine.execute("plan",args);
@@ -124,7 +124,7 @@ export function goalOperations(engine, notify) {
       return begin(job, "starting", () => start(job, i));
     }
     check(op === "goal.submit" && only(i, "requestId", "project", "text", "routing", "version", "autoStart", "homeUpdates",
-      "query", "evidenceDigest", "memoryDigest", "allProjects", "codingMode") && project(i.project) &&
+      "query", "evidenceDigest", "memoryDigest", "allProjects", "codingMode","chat") && (i.chat===undefined || i.chat===true) && project(i.project) &&
       (i.codingMode===undefined || (i.project && i.autoStart===true && ["default","review","yolo"].includes(i.codingMode))) &&
       (i.project ? i.allProjects === undefined : i.allProjects === true) && text(i.text, 3000) &&
       hash(i.routing) && uuid(i.version) && typeof i.autoStart === "boolean" &&

@@ -87,6 +87,10 @@ export function homeDesk({
   const key = (project, w) => hash(project, rootKey(project), w);
   const lookup = (scope) =>
     db.prepare("SELECT * FROM routes WHERE scope=?").get(scope);
+  // A separate table leaves old Studio receipts untouched. No historical
+  // assignment becomes eligible for a new automatic chat turn on upgrade.
+  db.exec("CREATE TABLE IF NOT EXISTS coding_routes(scope TEXT PRIMARY KEY,notify INTEGER NOT NULL)");
+  const coding = scope => db.prepare("SELECT notify FROM coding_routes WHERE scope=?").get(scope);
   const brief = (id) =>
     db.prepare("SELECT response FROM advice WHERE id=?").get(id);
   const answered = (id) =>
@@ -98,10 +102,10 @@ export function homeDesk({
       )
       .all(scope)
       .reverse();
-  function origin(request, planner) {
+  function origin(request, planner, chat = false) {
     const id = randomUUID();
     if (origins.size >= 100) origins.delete(origins.keys().next().value);
-    origins.set(id, { request: publicText(request, 3000), planner });
+    origins.set(id, { chat, request: publicText(request, 3000), planner });
     return id;
   }
   function prepare(batch, plans, input, rootFor) {
@@ -137,8 +141,12 @@ export function homeDesk({
           publicText(input.tasks[i].goal, 2000),
           from?.request ?? null,
           JSON.stringify(planner),
-          from && input.follow === true ? 1 : 0,
+          from && !from.chat && input.follow === true ? 1 : 0,
         );
+        if (from?.chat)
+          db.prepare("INSERT OR IGNORE INTO coding_routes(scope,notify) VALUES(?,?)").run(
+            hash(project, root, def.id), input.follow === true ? 1 : 0);
+
       }
     };
   }
@@ -286,6 +294,7 @@ export function homeDesk({
       },
     );
     return {
+      coding: coding(scope),
       batch: route?.batch,
       total: route
         ? db
@@ -458,6 +467,16 @@ export function homeDesk({
   async function execute(op, i) {
     const { project, workflowId, id } = i;
     const scope = key(project, workflowId);
+    if (coding(scope) && ["home.ask","home.brief"].includes(op)) throw Error("Use the originating conversation");
+    if (op === "home.lesson") {
+      const {post,status} = await current(i);
+      const evidence = post.results?.find(r=>r.taskId===i.taskId && r.runId && r.headSha && r.summary && !r.summary.includes("[withheld]"));
+      requireValue(remember && mayLearn(coding(scope)?.notify===1,post.kind==="complete",!!evidence,
+        post.id===id,typeof i.text==="string" && !!i.text.trim() && i.text.length<=240 && publicText(i.text,240)===i.text), stale);
+      const source=["Coding",workflowId,evidence.taskId,evidence.runId,evidence.headSha.slice(0,12)].join(" / ");
+      const recorded=await remember(project,source,i.text,()=>key(project,workflowId)===scope && inbox(scope)?.sequence===status.delivered);
+      return {recorded};
+    }
     const old = op === "home.decide" && typeof id === "string" && answered(id);
     const ctx = old && old.scope === scope
       ? { receipt: old }
