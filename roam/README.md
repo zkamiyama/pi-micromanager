@@ -1,38 +1,69 @@
 # Micromanager
 
-Create goals, edit workflows, assign models and use Home memory in Pi Roam. Roam is the primary interface. The local Studio service runs the agents. You can leave the legacy Studio web UI closed.
+Create goals, edit workflows, assign models and use Home memory in Pi Roam. The local host runs the agents and stores work. You can run it without the Studio web server.
 
 See the [illustrated quick start](../docs/QUICKSTART.md#launch-from-a-roam-conversation) to try the workflow. Micromanager defaults to English. Choose **日本語** explicitly in Roam’s language settings for Japanese. Returning to automatic language selection restores English in Micromanager. Studio has a separate **EN / JA** selector.
 
 ## Install
 
-Run Pi Roam and Studio as the same trusted Linux user on the same machine or inside the same WSL distribution. Use a private Pi whose **every owner** may control the entire Studio workspace. A Roam workspace or project selection does not restrict this dashboard. Only install trusted plugins. A server plugin runs with your operating system account's authority.
+Use Linux or WSL 2. Keep the host, repositories and Pi Roam under the same Linux user in one distribution. **Every owner of the connected Pi can control all projects in this workspace.** Use a private Pi and trusted plugins. Server plugins run with your account's permissions.
 
-Use a Pi Roam 1.11.0 server and its `pi-roam` command. Extract the [built release ZIP](https://github.com/zkamiyama/pi-micromanager/releases/latest) and run `OPENUI_TELEMETRY_DISABLED=1 npm ci` once in its root to install Studio's dependencies. For a source checkout, also [build Studio](../docs/INSTALL.md#run-studio-locally).
+### 1. Prepare Pi Roam
 
-Start Pi Roam, then run the following command from the extracted directory. Keep the directory where it is. Roam links to the source folder.
+Use Node.js 26.15.1 or later with npm and a running [Pi Roam](https://pi.dev/roam) server. Check the terminal where you will install the plugin.
 
 ```sh
-pi-roam plugin install "$PWD/roam"
+node --version
+pi-roam status
 ```
 
-Check the folder and approve the install. If you run several Pis, use `--pi <name>` for the intended one. The plugin has no runtime npm dependencies of its own. Roam supplies the UI and the SDK. You only need to install the plugin's development dependencies to change or test it.
+If you already have Pi Roam, use its CLI. For a fresh installation, the following commands install the tested version and start the default Pi. Keep the owner link private.
 
-When upgrading, stop Studio, point the installed plugin at the new release folder using Roam’s Plugins page, and apply the change. Upgrade the host and plugin together.
+```sh
+npm install -g @earendil-works/pi-roam@1.11.0
+pi-roam start
+```
+
+### 2. Install Micromanager once
+
+[Verify and extract the built ZIP](../docs/INSTALL.md#open-the-offline-demo) into a permanent folder under your Linux home directory. A source checkout works too. In the folder containing the root `package.json`, run this in an interactive terminal.
+
+```sh
+npm run roam:setup
+```
+
+For a named Pi, use `npm run roam:setup -- --pi NAME` instead. Check the target and plugin folder before confirming. The command checks the server, installs the locked root dependencies with npm ci, builds the engine when needed and registers the local `roam/` folder. It replaces the root node_modules folder. Roam supplies the plugin SDK. Keep the installation folder in place.
+
+### 3. Choose a launcher
+
+| Where you work | Command | What starts |
+| --- | --- | --- |
+| Pi Roam only | `npm run roam` | Local engine and private Unix socket |
+| Studio only | `npm run studio` | Engine and local Studio web server, no Roam connection |
+| Both | `npm run studio:roam` | One engine with both interfaces |
+
+Run one launcher at a time. From source, run `npm run build` before using either Studio option. The release ZIP includes the web assets. The Roam-only launcher uses the shared package but skips the Studio web build and opens no Studio TCP port.
 
 ## Try the demo
 
-From the Studio root, run `npm run studio:roam` without a configuration. Keep its terminal open and the Studio URL private. Choose **Micromanager** in Roam's app switcher. The demo shows a simulated workflow. It cannot launch agents or approve work.
+Run `npm run roam`. When the terminal says **Micromanager demo ready**, open **Micromanager** from the Pi Roam app switcher. The sample graph is read-only. It uses no model account. Press **Ctrl+C** in the terminal to stop the host.
 
 ## Follow real work
 
-Stop the demo or your existing Studio before restarting it with the same [configuration](../docs/INSTALL.md#start-a-live-workspace).
+[Connect a Git repository and check model access](../docs/INSTALL.md#start-a-live-workspace). Use a `projects` map even for one repository. Stop the demo and run the following command with the path to your configuration.
 
 ```sh
-npm run studio:roam -- /absolute/path/to/workspace.json
+npm run roam -- /absolute/path/to/workspace.json
 ```
 
-Keep this process running. All the following workspace operations work in Roam without opening a Studio browser tab. Use a configuration with `projects`, even for one repository. The older `project` mode supports monitoring and local decisions only.
+Keep the terminal open. Look for **Micromanager workspace ready**, then open **New goal** in Pi Roam. To restart, repeat the launch command with the same configuration. You only need setup on first install or upgrade. The legacy singular `project` format requires `studio:roam` and supports monitoring and local decisions only.
+
+### Troubleshooting and upgrades
+
+- **Missing command or script.** Check `node --version`, `command -v pi-roam` and `npm run` in the root folder. Releases through v1.4.13 use [the older procedure](https://github.com/zkamiyama/pi-micromanager/blob/v1.4.13/roam/README.md#install).
+- **App missing.** Check the selected Pi, owner sign-in and Plugins page. If the CLI only needs to finish registration, run `pi-roam plugin install "$PWD/roam"` in a terminal. Append `--pi NAME` for a named Pi.
+- **Disconnected or already running.** Check the account and WSL distribution. Stop the previous launcher before switching. Do not delete a live socket or lock.
+- **Upgrade.** Stop the host and back up the private state directory. Extract the new release separately, run `OPENUI_TELEMETRY_DISABLED=1 npm ci` there and change the plugin source to its `roam/` folder in Roam's Plugins page. Apply the change and start the new host with your existing configuration. Keep the old folder and backup until you verify the workspace.
 
 ## Start a goal
 

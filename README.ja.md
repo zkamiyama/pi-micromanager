@@ -8,7 +8,7 @@
 
 目標を伝えるとプランナーが工程を組み、エージェントが手分けして実装します。成果を検証するのは別のエージェントです。質問や承認依頼、完了報告は最初に依頼したチャットに届きます。
 
-[Pi Roam にインストール](roam/README.md#install) · [クイックスタート](docs/QUICKSTART.md#launch-from-a-roam-conversation) · [最新版](https://github.com/zkamiyama/pi-micromanager/releases/latest)
+[Pi Roam にインストール](#手元で試す) · [クイックスタート](docs/QUICKSTART.md#launch-from-a-roam-conversation) · [最新版](https://github.com/zkamiyama/pi-micromanager/releases/latest)
 
 <p align="center">
   <img src="docs/images/roam-goal-ja.png" width="31%" alt="請求書の PDF 出力とプレビューを新しい目標として入力する画面">
@@ -34,10 +34,29 @@
 
 ## 手元で試す
 
-非公開の Pi Roam サーバーに[プラグインをインストール](roam/README.md#install)します。配布版を展開したディレクトリで `npm run studio:roam` を実行し、Roam で「Micromanager」を開くとモデルを呼び出さずに動作を試せます。日本語で使うには Roam の言語設定で「日本語」を選んでください。
+Pi Roam だけで使う場合は、Studio の Web サーバーを起動する必要はありません。エージェントの実行と記録の保存を担うローカルプロセスは必要です。接続先の Pi のオーナーは全員、ワークスペース全体を操作できます。信頼できる人だけが管理する Pi を使ってください。
 
-実際に作業を依頼する前に[Git リポジトリとモデルを設定](docs/QUICKSTART.md#launch-from-a-roam-conversation)してください。接続先の Pi のオーナーは全員、ワークスペース全体を操作できます。エージェントはファイルを変更できます。Micromanager 自体からの請求はありません。モデルはご自身の契約に基づいて利用します。
+1. Linux または WSL 2 で、Pi Roam と同じユーザーのターミナルを開きます。Node.js 26.15.1 以上と npm を使い、`pi-roam status` で起動を確認します。[Pi Roam を初めて使う場合の手順](roam/README.md#1-prepare-pi-roam)もあります。
+2. [配布版の ZIP を検証して展開](docs/INSTALL.md#open-the-offline-demo)するか、ソースを取得します。Pi Roam はこのフォルダーを参照するので、インストール後も移動しないでください。
+3. ルートの `package.json` があるディレクトリで次のコマンドを実行します。登録するプラグインの場所を確認して承認してください。接続先の Pi に名前を付けている場合は、1 行目を `npm run roam:setup -- --pi 名前` に置き換えます。
 
-普段は Pi Roam だけで操作できます。旧 UI の Studio を開く必要はありません。エージェントの実行と記録の保存には引き続きローカルの Studio サービスを使います。
+```sh
+npm run roam:setup
+npm run roam
+```
+
+「Micromanager demo ready」と表示されたら、ターミナルを開いたまま Pi Roam で「Micromanager」を選びます。デモではモデルを呼び出しません。日本語で使うには Roam の言語設定で「日本語」を選んでください。
+
+### 実際に作業を依頼する
+
+Ctrl+C でデモを停止し、[Git リポジトリとモデルを設定](docs/INSTALL.md#start-a-live-workspace)します。設定ファイルのパスを自分の環境に合わせて、次のコマンドで起動してください。次回からはこのコマンドだけで起動できます。
+
+```sh
+npm run roam -- /absolute/path/to/workspace.json
+```
+
+Pi Roam のチャットで「新しい目標」を開きます。エージェントはファイルを変更できます。Micromanager 自体からの請求はありません。モデルはご自身の契約に基づいて利用します。
+
+Studio の画面だけを使う場合は `npm run studio`、両方使う場合は `npm run studio:roam` で起動します。ソースから Studio の画面を使うときは先に `npm run build` を実行してください。[v1.4.13 以前の導入方法](https://github.com/zkamiyama/pi-micromanager/blob/v1.4.13/roam/README.md#install)は異なります。
 
 [モデル設定と記憶](roam/README.md#manage-the-workspace) · [詳細資料](docs/REFERENCE.md) · [トラブル対処](docs/INSTALL.md#stop-restart-and-troubleshoot)
