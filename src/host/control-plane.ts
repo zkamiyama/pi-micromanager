@@ -526,6 +526,10 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       ()=>host.logger.error("Workflow report delivery deferred"),{
         decided:(w,id,choice)=>permissions.recorded(port.projectId,port.workspaceId,w,id,choice),
         applied:(w,id)=>store.wasApplied(port.projectId,port.workspaceId,w,id),
+        soleQuestion:(w,task,run)=>{
+          const b=agents.getRun(port.projectId,port.workspaceId,w,run);
+          return b?.taskId===task ? durable.soleParkedId(b) : undefined;
+        },
         clarified:(w,run,input,hash)=>{
           const b=agents.getRun(port.projectId,port.workspaceId,w,run);
           return !!b&&durable.ownerAnswerMatches(b,input,hash);

@@ -105,6 +105,12 @@ export class Clarifications {
       )
       .all(JSON.stringify(keys));
   }
+  // Pre-upgrade incident posts did not carry the immutable input ID.
+  // A run can ask up to three questions. Only a singleton proves identity.
+  soleParkedId(key: string) {
+    const rows=this.db.prepare("SELECT id FROM owner_questions WHERE run_key=? AND parked IS NOT NULL LIMIT 2").all(key);
+    return rows.length===1 ? String(rows[0]!.id) : undefined;
+  }
   first(key: string) {
     return !this.db
       .prepare("SELECT 1 FROM owner_questions WHERE run_key=? AND spent=1")

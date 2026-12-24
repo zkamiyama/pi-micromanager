@@ -1,3 +1,4 @@
+import { mayAppendLesson } from "../dist/core/incident-policy.js";
 // One small, private MemoryJS store per canonical project. Keep the model
 // and the temporary worktree out of the identity so a model switch is safe.
 import { randomUUID } from "node:crypto";
@@ -411,5 +412,24 @@ export function projectMemory(state, roots, hosts, encoder) {
       },
     );
   }
-  return { execute, recall };
+  // Internal only. The caller revalidates the final report. The model never
+  // chooses a project, note ID, pin, or the source attached to a note.
+  async function remember(project, source, value, current) {
+    const text = typeof value === "string" ? value.trim() : "";
+    const safe = safeNote(text) && text.length <= 240;
+    if (!safe) return false;
+    const { path } = scope(project);
+    return withStore(path, "write", async (store, items) => {
+      const duplicate = items.some(x => x.source === source || normalize(x.text) === normalize(text));
+      if (!mayAppendLesson(safe, current(), scope(project).path === path, items.length < 128, duplicate))
+        return false;
+      const now = new Date().toISOString();
+      await store.appendEntity({
+        name: randomUUID(), entityType: kind, observations: [text], importance: 8,
+        tags: [source], createdAt: now, lastModified: now,
+      });
+      return true;
+    });
+  }
+  return { execute, recall, remember };
 }
