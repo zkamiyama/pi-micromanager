@@ -54,11 +54,12 @@ export function goalOperations(engine, notify) {
     const homeUpdates = input.homeUpdates === true;
     check(route.routing === routing && version === policy.version && (!autoStart || policy.autoStart) &&
       (!homeUpdates || policy.autoFollow));
-    const result = await engine.execute("plan", {
+    const args = {
       requestId, text, current, routing, autoStart, preferenceVersion: version,
       intent: "new-goal", follow: autoStart && homeUpdates, restrictProject: !!current,
-      ...(query && { query, evidenceDigest }), ...(current && { memoryDigest }),
-    });
+      ...(query && { query, evidenceDigest }), ...(current && !input.codingMode && { memoryDigest }),
+    };
+    const result=input.codingMode ? await engine.planCoding(args,input.codingMode) : await engine.execute("plan",args);
     if (result.replayed) return result.launch ? launchProgress(requestId, result) : unknown;
     if (result.launch) return launchProgress(requestId, result, result.tasks);
     if (!result.tasks.length) return { phase: "answer", message: result.message };
@@ -123,11 +124,12 @@ export function goalOperations(engine, notify) {
       return begin(job, "starting", () => start(job, i));
     }
     check(op === "goal.submit" && only(i, "requestId", "project", "text", "routing", "version", "autoStart", "homeUpdates",
-      "query", "evidenceDigest", "memoryDigest", "allProjects") && project(i.project) &&
+      "query", "evidenceDigest", "memoryDigest", "allProjects", "codingMode") && project(i.project) &&
+      (i.codingMode===undefined || (i.project && i.autoStart===true && ["default","review","yolo"].includes(i.codingMode))) &&
       (i.project ? i.allProjects === undefined : i.allProjects === true) && text(i.text, 3000) &&
       hash(i.routing) && uuid(i.version) && typeof i.autoStart === "boolean" &&
       (i.homeUpdates === undefined || typeof i.homeUpdates === "boolean") &&
-      (i.project ? hash(i.memoryDigest) : i.memoryDigest === undefined) &&
+      (i.project && !i.codingMode ? hash(i.memoryDigest) : i.memoryDigest === undefined) &&
       (i.query === undefined ? i.evidenceDigest === undefined : text(i.query, 120) && hash(i.evidenceDigest)));
     // A retransmitted flat command may have been serialized in another key order.
     const signature = digest(JSON.stringify(i, Object.keys(i).sort()));

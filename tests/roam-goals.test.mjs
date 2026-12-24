@@ -408,3 +408,27 @@ test("a single project never captures global chat and creating a destination is 
   assert.equal(host.engine.projectAt(""), null);
   assert.equal(calls.length, 0);
 });
+
+test("Coding YOLO only grants local operations to this exact DAG and cannot change a sibling or the next order",async t=>{
+  const {open,calls}=await fixture(t);
+  const h=await open();
+  t.after(()=>h.close());
+  const before=h.engine.localModes();
+  for(const codingMode of ["yolo","default"]){
+    const input={...await h.goal("Check the invoice parser"),codingMode};
+    delete input.memoryDigest;
+    await h.call("goal.submit",input);
+    await h.drain();
+    const status=await h.call("goal.status",{requestId:input.requestId});
+    assert.equal(status.phase,"complete",JSON.stringify(status));
+    assert.equal(status.results[0].started,true);
+    assert.equal(status.results[0].project,"alpha");
+    const host=h.engine.activityHost("alpha");
+    const graph=await host.request("get",status.results[0].workflowId);
+    const decision=codingMode==="yolo"?"allow":"ask";
+    assert.deepEqual(graph.definition.permissions,{default:"deny",actions:{"git.commit":decision,"git.integrate":decision}});
+    assert.deepEqual(h.engine.localModes(),before);
+    assert.equal((await h.rpc("goal.submit",{...input,codingMode:"review"})).ok,false);
+  }
+  assert.equal(calls.length,2);
+});

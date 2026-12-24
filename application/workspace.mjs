@@ -649,7 +649,14 @@ export function createWorkspaceService({
         ),
       };
     }
-    async function execute(op, i) {
+    // The private argument is only supplied by the owner Coding route. A
+    // generic HTTP input or Planner-generated task cannot grant local YOLO.
+    async function execute(op, i, codingMode) {
+      const profileFor=(id,options)=>{
+        if(!codingMode||codingMode==="default")return projectProfile(config,id,options);
+        const profiles={...config.profiles,[id]:{...config.profiles?.[id],localYolo:codingMode==="yolo"}};
+        return projectProfile({...config,profiles},id,options);
+      };
       if (op === "memory.preview" && i.bind === true) {
         const result = await memory.execute(op, i);
         const hints = homePlanner(i.project).agy ? [] : result.hints;
@@ -780,7 +787,8 @@ export function createWorkspaceService({
           );
         unchanged();
         const separate = homeModel(config, i.current || "");
-        const notes = i.current && !contact.agy
+        // Direct Coding orders have no preview. Never transmit unreviewed notes.
+        const notes = !codingMode && i.current && !contact.agy
           ? await memory.recall(i.current, text)
           : undefined;
         check(reviewedHints(notes?.hints ?? [], i.memoryDigest),
@@ -874,7 +882,7 @@ export function createWorkspaceService({
               steps: previewSteps(
                 goal,
                 t.steps,
-                projectProfile(config, t.project),
+                profileFor(t.project),
               ),
               create: !hosts.has(t.project),
             };
@@ -891,7 +899,7 @@ export function createWorkspaceService({
         const batch = "b" + i.requestId;
         const tasks = plan.tasks.map((t) => ({
           ...t,
-          reviewedProfile: projectProfile(config, t.project).quality.version,
+          reviewedProfile: profileFor(t.project).quality.version,
         }));
         const start = () => execute("launch", {
           batch,
@@ -900,7 +908,7 @@ export function createWorkspaceService({
           sourceVersion: i.draftVersion,
           origin: plan.origin,
           follow: i.follow === true,
-        });
+        }, codingMode);
         const launch = newGoal ? await queueLaunch(async () => {
           await verifyNotes();
           checkConsent();
@@ -929,7 +937,7 @@ export function createWorkspaceService({
               (hosts.has(t.project) || (base && t.create === true)),
             "Explicit creation required",
           );
-          let profile = projectProfile(config, t.project, {
+          let profile = profileFor(t.project, {
             legacyBatch: retry && !Object.hasOwn(t, "reviewedProfile"),
           });
           if(retry && t.reviewedProfile && t.reviewedProfile !== profile.quality.version)
@@ -1102,6 +1110,12 @@ export function createWorkspaceService({
       },
       close,
       // Kept off the generic HTTP execute route. Only the owner socket can invoke it.
+      planCoding(input, mode) {
+        check(input.current && hosts.has(input.current) && input.restrictProject === true &&
+          input.autoStart === true && input.intent==="new-goal" && ["default","review","yolo"].includes(mode),
+          "Invalid Coding order");
+        return batches.planOnce({...input,codingMode:mode},()=>execute("plan",input,mode));
+      },
       localModes: () => [...roots.keys()].map(modes.read),
       setLocalMode(input) {
         check(!busy, "Wait until launch has finished");

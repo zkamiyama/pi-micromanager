@@ -766,4 +766,22 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 	await b.wait('document.querySelector("[data-mm-home=transcript] [data-mm-home=dag]")');
 	assert.deepEqual(plans, [english, order]);
 	assert.equal(await b.evaluate('document.querySelectorAll("[data-mm-home=transcript]").length'), 1);
+
+	const direct = callAnswer("micromanager_dispatch", {
+		target: "task_graph",
+		intent: "run_now",
+		project: "invoices",
+		evidence: "ディスパッチしてみて",
+		context: "Check the invoice parser.",
+		mode: "yolo",
+		modeEvidence: "YOLOで",
+	});
+	await page.open(await codingSession(page, ["Understood.", direct, direct, "Named order received."]));
+	await send("Invoicesで請求書パーサのテストをしたい。");
+	await b.wait('document.body.innerText.includes("Understood.")');
+	const follow = "プロジェクト作った。YOLOでディスパッチしてみて。";
+	await send(follow);
+	await b.wait('document.body.innerText.includes("Named order received.")');
+	assert.deepEqual(plans, [english, order, `${follow}\n\nReferenced work: Check the invoice parser.`]);
+	await b.wait('document.querySelector("[data-mm-home=transcript] [data-mm-home=dag]")');
 });

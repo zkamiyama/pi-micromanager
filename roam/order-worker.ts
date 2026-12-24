@@ -3,7 +3,7 @@ import { conversationKey, inputAuthor, saidParts } from "@earendil-works/pi-roam
 import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import { defineTool, HarnessPlugins, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { CodingOrder, dispatchInstructions, dispatchTool } from "./order.ts";
-import { dispatchGoal } from "./order-intent.ts";
+import { dispatchGoal, orderScope } from "./order-intent.ts";
 
 export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 	contribute(host, "micromanager.studio.orders", (self) => {
@@ -51,18 +51,48 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 								.join(" ");
 							const goal = dispatchGoal(words, args);
 							if (!goal) return fail;
+							const prior = entries.items
+								.flatMap((e) => {
+									const a = inputAuthor(e);
+									if (
+										e === entry ||
+										e.conversationId !== api.conversationId ||
+										a?.kind !== "person" ||
+										a.person !== author.person
+									)
+										return [];
+									const m = e.model?.find((m) => m.role === "user");
+									if (!m || typeof m.content === "string") return [];
+									return [
+										saidParts(m.content, e)
+											.map((p) => (p.type === "text" ? p.text : ""))
+											.join(" "),
+									];
+								})
+								.slice(0, 6);
+							const scope = orderScope(words, prior, args);
+							if (!scope)
+								return {
+									output: [
+										{
+											type: "text" as const,
+											text: "Nothing launched. Ask the owner in chat to name the project and mode explicitly, e.g. <project> でこの DAG を YOLO で実行して. Do not guess a destination.",
+										},
+									],
+									isError: true,
+								};
 							const override = session.conversations.get(conversation)?.location;
 							const location = override === undefined ? session.location : override;
-							if (!location) return fail;
-							const { machine, folder } = location;
+
 							const text = await runtime.value.host.root(
 								async (c) =>
 									(await c.get(CodingOrder, {})).submit(
 										{
 											person: author.person,
 											conversation,
-											machine,
-											folder,
+											...scope,
+											...(location ? { machine: location.machine } : {}),
+											folder: location?.folder ?? "",
 											entry: String(entry.id),
 											text: goal,
 										},
