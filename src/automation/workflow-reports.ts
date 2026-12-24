@@ -1,3 +1,4 @@
+import { questionKey } from "../core/incident-policy.js";
 import { DatabaseSync } from "node:sqlite";
 import {
   mayAnswer,
@@ -74,12 +75,14 @@ export class WorkflowReports {
     private readonly evidence?: {
       decided(w: string, id: string, choice: string): boolean;
       applied(w: string, commandId: string): boolean;
+      soleQuestion?(w:string,task:string,run:string):string|undefined;
       clarified?(w: string, run: string, input: string, answerDigest: string): boolean;
     },
   ) {
     this.scope = automationScope(port.projectId, port.workspaceId);
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;
+      BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS report_routes(
         scope TEXT NOT NULL,workflow_id TEXT NOT NULL,requested_by TEXT NOT NULL,
         request_id TEXT NOT NULL,conversation_id TEXT NOT NULL,report_to TEXT NOT NULL,
@@ -107,14 +110,27 @@ export class WorkflowReports {
           CAST(unixepoch('subsec')*1000 AS INTEGER),
           (SELECT id FROM report_intents WHERE scope=NEW.scope AND workflow_id=NEW.workflow_id AND label='resume'));
       END;
-      CREATE TRIGGER IF NOT EXISTS log_incident_post AFTER UPDATE OF payload ON report_routes
+      CREATE TABLE IF NOT EXISTS incident_questions(
+        scope TEXT NOT NULL,workflow TEXT NOT NULL,task TEXT NOT NULL,run TEXT NOT NULL,
+        input TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(scope,workflow,task,run,input));
+      CREATE INDEX IF NOT EXISTS clarification_input ON report_clarifications(scope,workflow_id,run_id,input_id);
+      DROP TRIGGER IF EXISTS log_incident_post;
+      CREATE TRIGGER IF NOT EXISTS log_incident_post_v2 AFTER UPDATE OF payload ON report_routes
       BEGIN
+        INSERT OR IGNORE INTO incident_questions
+        SELECT NEW.scope,NEW.workflow_id,value->>'taskId',value->>'runId',value->>'inputId',
+          CAST(unixepoch('subsec')*1000 AS INTEGER)
+        FROM json_each(NEW.payload,'$.posts') WHERE value->>'kind'='clarification'
+          AND length(value->>'inputId')>0 AND length(value->>'runId')>0 AND length(value->>'taskId')>0;
+
         INSERT OR IGNORE INTO incident_posts
         SELECT NEW.scope,NEW.workflow_id,value->>'id',CAST(unixepoch('subsec')*1000 AS INTEGER),
           value->>'kind',value->>'taskId',coalesce(json_extract(value,'$.approval.runId'),
           json_extract(value,'$.report.runId'),value->>'runId'),value->>'reviewId',json_extract(value,'$.approval.id')
         FROM json_each(NEW.payload,'$.posts') WHERE value->>'kind' IN
-          ('intervention','recovery','clarification','permission','review','compare','paused');
+          ('intervention','recovery','permission','review','compare','paused')
+          OR (value->>'kind'='clarification' AND NOT (coalesce(length(value->>'inputId'),0)>0
+            AND coalesce(length(value->>'runId'),0)>0 AND coalesce(length(value->>'taskId'),0)>0));
       END;
       CREATE TRIGGER IF NOT EXISTS confirm_report_resume AFTER UPDATE ON autopilots
         WHEN OLD.enabled=0 AND NEW.enabled=1 BEGIN
@@ -123,7 +139,8 @@ export class WorkflowReports {
       CREATE INDEX IF NOT EXISTS report_recent ON report_answers(scope,workflow_id,at);
       CREATE TRIGGER IF NOT EXISTS mark_report_dirty AFTER UPDATE ON autopilots BEGIN
         UPDATE report_routes SET dirty=dirty+1 WHERE scope=NEW.scope AND workflow_id=NEW.workflow_id;
-      END;`);
+      END;
+      COMMIT;`);
   }
   owns(project: string, workspace: string) {
     return (
@@ -214,6 +231,53 @@ export class WorkflowReports {
       .all(this.scope, w);
     return (rows as unknown as Receipt[]).reverse();
   }
+  // All new writes go to one row per immutable question, in the same
+  // transaction as delivery. Preserve old raw records, even if ambiguous.
+  private questionHistory(w:string){
+    const questions=this.db.prepare(`SELECT task,run,input,at FROM incident_questions
+      WHERE scope=? AND workflow=?`).all(this.scope,w);
+    const bindings=this.db.prepare(`SELECT c.run_id AS run,c.input_id AS input,c.id,a.at AS answered
+      FROM report_clarifications c LEFT JOIN report_answers a ON a.scope=c.scope
+        AND a.workflow_id=c.workflow_id AND a.id=c.id AND a.label='clarify'
+      WHERE c.scope=? AND c.workflow_id=? ORDER BY a.at`).all(this.scope,w);
+    const route=this.row(w);
+    const live:Offered[]=route?.payload?JSON.parse(route.payload).posts:[];
+    const exact=new Map(bindings.map(b=>[b.id,b]));
+    const active=new Set<string>();
+    const key=(run:string,input:string)=>JSON.stringify([run,input]);
+    for(const p of live){
+      if(p.kind!=="clarification"||!p.inputId||!p.runId)continue;
+      exact.set(p.id,{id:p.id,run:p.runId,input:p.inputId,answered:null});
+      if(!route?.dirty)active.add(key(p.runId,p.inputId));
+    }
+    const accepted=new Map<string,number>();
+    for(const b of bindings)if(b.answered!=null){
+      const k=key(String(b.run),String(b.input));
+      if(!accepted.has(k))accepted.set(k,Number(b.answered));
+    }
+    const entries=new Map<string,{id:string;taskId:string;runId:string;kind:string;at:number;
+      current:number;answered:number|null;label:string|null}>();
+    const include=(taskId:string,runId:string,input:string,at:number)=>{
+      const id=digest(questionKey(this.scope,w,taskId,runId,input));
+      const previous=entries.get(id);
+      const k=key(runId,input),answered=accepted.get(k)??null;
+      entries.set(id,{id,taskId,runId,kind:"clarification",at:Math.min(previous?.at??at,at),
+        current:Number(answered===null&&active.has(k)),answered,label:answered===null?null:"clarify"});
+    };
+    for(const q of questions)include(String(q.task),String(q.run),String(q.input),Number(q.at));
+    const singletons=new Map<string,string|undefined>();
+    const legacy=(p:Record<string,unknown>)=>{
+      if(p.kind!=="clarification"||!p.taskId||!p.runId)return false;
+      const task=String(p.taskId),run=String(p.runId),ref=JSON.stringify([task,run]);
+      const found=exact.get(String(p.id));
+      if(!found&&!singletons.has(ref))singletons.set(ref,this.evidence?.soleQuestion?.(w,task,run));
+      const input=found?(found.run===run?String(found.input):undefined):singletons.get(ref);
+      if(!input)return false;
+      include(task,run,input,Number(p.at));
+      return true;
+    };
+    return {entries,legacy};
+  }
   timeline(w:string){
     const rows=this.db.prepare(`SELECT p.id,p.at,p.kind,p.taskId,p.runId,p.reviewId,p.approvalId,a.at AS answered,a.label,
       EXISTS(SELECT 1 FROM report_routes r,json_each(r.payload,'$.posts') j WHERE r.scope=p.scope
@@ -221,12 +285,18 @@ export class WorkflowReports {
       FROM incident_posts p LEFT JOIN report_answers a ON a.scope=p.scope AND a.workflow_id=p.workflow AND a.id=p.id
       WHERE p.scope=? AND p.workflow=?
       UNION ALL SELECT a.id,a.at,'legacy',NULL,NULL,NULL,NULL,a.at,a.label,0 FROM report_answers a
-      WHERE a.scope=? AND a.workflow_id=? AND NOT EXISTS
+      WHERE a.scope=? AND a.workflow_id=?
+        AND NOT EXISTS(SELECT 1 FROM report_clarifications c JOIN incident_questions q ON q.scope=c.scope
+          AND q.workflow=c.workflow_id AND q.run=c.run_id AND q.input=c.input_id
+          WHERE c.scope=a.scope AND c.workflow_id=a.workflow_id AND c.id=a.id)
+        AND NOT EXISTS
         (SELECT 1 FROM incident_posts p WHERE p.scope=a.scope AND p.workflow=a.workflow_id AND p.id=a.id)`)
       .all(this.scope,w,this.scope,w);
     const starts=this.db.prepare("SELECT generation,at,reply FROM incident_starts WHERE scope=? AND workflow=?")
       .all(this.scope,w);
-    return {rows,starts};
+    const {entries,legacy}=this.questionHistory(w);
+    const other=rows.filter(p=>!legacy(p));
+    return {rows:[...other,...entries.values()],starts};
   }
   feedback(w: string) {
     return this.history(w).map((r) => r.subject);

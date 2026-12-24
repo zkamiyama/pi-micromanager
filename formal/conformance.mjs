@@ -96,3 +96,4 @@ execFileSync("lean", ["-DwarningAsError=true", "DeviceNotice.lean"], {
 await import("./notice-delivery.mjs");
 await import("./roam-observation.mjs");
 await import("./inbox.mjs");
+await import("./question-history.mjs");

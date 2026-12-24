@@ -1,3 +1,4 @@
+import { mayLearn } from "../dist/core/incident-policy.js";
 import { DatabaseSync } from "node:sqlite";
 import { lstatSync, chmodSync } from "node:fs";
 import { join } from "node:path";
@@ -439,7 +440,9 @@ export function homeDesk({
     const checked = await current(i, false, auto ? post.adviceId : undefined);
     const lesson = result.lesson;
     const evidence = verified.find(r => r.taskId === lesson?.taskId);
-    if (evidence && checked.post.id === post.id && lesson && Object.keys(lesson).length === 2) {
+    if (mayLearn(auto && !!route?.automatic, kind === "complete", !!evidence,
+        checked.post.id === post.id, !!lesson && Object.keys(lesson).length === 2 &&
+        typeof lesson.text === "string" && !!lesson.text.trim())) {
       const source = ["Home AI", i.workflowId, evidence.taskId, evidence.runId, evidence.headSha.slice(0, 12)].join(" / ");
       try {
         await remember(i.project, source, lesson.text, () =>

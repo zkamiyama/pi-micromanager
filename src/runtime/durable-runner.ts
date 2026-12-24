@@ -790,6 +790,7 @@ export class DurableRunHost {
   ownerAnswerMatches(b:AgentBinding,id:string,answerDigest:string):boolean{
     return this.safety.questions.ownerAnswerMatches(sessionHash(b),id,answerDigest);
   }
+  soleParkedId(b:AgentBinding){return this.safety.questions.soleParkedId(sessionHash(b));}
   firstQuestion(b:AgentBinding){return this.safety.questions.first(sessionHash(b));}
   claimScreen(b:AgentBinding){return this.safety.questions.screen(sessionHash(b));}
   advise(b:AgentBinding,id:string,text:string){this.safety.questions.advise(sessionHash(b),id,text);}
