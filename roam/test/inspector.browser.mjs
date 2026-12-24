@@ -574,6 +574,15 @@ test("An owner approves in the original Coding chat and steers the worker on des
 		await b.back();
 		await closed();
 		await captureSize(b, DESKTOP);
+		await click("[data-mm-history=open]");
+		await has("[data-mm-chain] li:nth-child(2)");
+		assert.ok(
+			await b.evaluate(
+				'Array.from(document.querySelectorAll("[data-mm-chain] li:nth-child(2)")).some(el=>el.textContent.includes("#1 →"))',
+			),
+		);
+		await b.back();
+		await b.wait('!document.querySelector("[data-mm-chain]")');
 		await click("[data-mm-view=models]");
 		await has("[data-mm-role=planner]");
 		await capture("roam-models");

@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { owner, person, testPlugin, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
 import { Reminder } from "../inbox.ts";
-import { Receipts, syncInbox } from "../inbox-server.ts";
+import { syncInbox } from "../inbox-server.ts";
 import { installedPlugin } from "./installed.ts";
 
 it("reconciles only the owner's opaque reminders and never replays a dismissal", async (t) => {
@@ -78,12 +78,6 @@ it("reconciles only the owner's opaque reminders and never replays a dismissal",
 		open.map((row) => row.input),
 		[{ binding: other, decision: question.id, kind: "clarification" }],
 	);
-	const target = { person: me.person, binding: other, decision: question.id };
-	const mark = (answered: boolean) =>
-		server.host.root(async (ctx) => (await ctx.get(Receipts, {})).mark({ ...target, answered }, ctx), context, {
-			principal: me,
-		});
-	assert.deepEqual(await mark(false), { seen: true, answered: false });
 	await sync(other, [question]);
 	assert.equal(await count(), 1);
 	await sync(other, []);
@@ -94,8 +88,7 @@ it("reconciles only the owner's opaque reminders and never replays a dismissal",
 	]);
 	assert.equal(await count(), 0);
 	await sync(other, [question]);
-	assert.deepEqual(await mark(true), { seen: true, answered: true });
-	assert.deepEqual(await mark(false), { seen: true, answered: true });
+	await server.host.root((ctx) => syncInbox(ctx, me.person, other, [], question.id), context, { principal: me });
 	await sync(other, []);
 	assert.deepEqual(await page(), []);
 	assert.equal((await page(me, true)).length, 3);

@@ -1,3 +1,4 @@
+import {incidentId} from "./recovery-log.js";
 import {setTimeout as sleep} from "node:timers/promises";
 import {internalRunId} from "../core/identifiers.js";
 import type {WorkflowStore} from "../core/store.js";
@@ -232,6 +233,7 @@ export class RecoverySupervisor {
     })();
     this.active.add(flight);
     void flight.finally(()=>this.active.delete(flight)).catch(()=>{});
+    return incidentId(r,i);
   }
   status(r:AutopilotRecord,g:WorkflowInstance) {
     if(!r.config.recovery)return r;

@@ -295,8 +295,8 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       catch{viewer.close();}
     }
   }
-  function emit(binding:AgentBinding,event:RuntimeActivity):void {
-    agents.record(binding,event);
+  function emit(binding:AgentBinding,event:RuntimeActivity,operation?:string):void {
+    agents.record(binding,event,operation);
     if(event.kind==="agent_settled"){
       notifyRun(agents.get(binding.projectId,binding.orchestraWorkspaceId,binding.sessionId!));
       scheduleAutopilot(binding.projectId,binding.orchestraWorkspaceId,binding.workflowId);
@@ -1184,6 +1184,11 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
           }
           case "auto.permissions":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
+            if(input.timeline===true){
+              const scope={projectId:p,orchestraWorkspaceId:o,workflowId};
+              return j({errors:agents.timeline(p,o,workflowId),approvals:permissions.timeline(p,o,workflowId),reviews:ledger.recovery.timeline(scope),
+                owner:reports?.owns(p,o)?reports.timeline(workflowId):[]});
+            }
             if(input.incidents){
               const {taskId,before}=object(input.incidents);
               if(typeof before!=="number"||!Number.isSafeInteger(before)||before<1)throw Error("Invalid history position");

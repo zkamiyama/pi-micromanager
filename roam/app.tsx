@@ -40,6 +40,7 @@ import { Dependencies } from "./dependencies.tsx";
 import { goalPart } from "./draft-state.ts";
 import { Goal } from "./goal.tsx";
 import { criterion, requirements } from "./home-copy.ts";
+import { Incidents } from "./incidents.tsx";
 import { Inspector } from "./inspector.tsx";
 import { Knowledge } from "./knowledge.tsx";
 import type { Evidence } from "./knowledge-api.ts";
@@ -434,6 +435,7 @@ function Workflow({
 						</div>
 					</div>
 					<Stack direction="row" gap="small" align="center" wrap="wrap">
+						{available && call && <Incidents {...{ call, instance, project, workflowId, ja }} />}
 						{!demo && flow.canPause && (
 							<Button
 								hierarchy="tertiary"

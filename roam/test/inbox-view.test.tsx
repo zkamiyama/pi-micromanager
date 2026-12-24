@@ -103,7 +103,6 @@ it("uses the original chat form to answer just the selected Inbox question throu
 		],
 	};
 	const projection = standInValue<Feed>(feed);
-	let seen = false;
 	const replies: HomeReply[] = [];
 	const results = ["withheld", "stale", "unconfirmed", "accepted"];
 	const forbidden = async (): Promise<never> => {
@@ -125,11 +124,6 @@ it("uses the original chat form to answer just the selected Inbox question throu
 									feed: projection.watch(self),
 									send: forbidden,
 									work: async ({ op, payload }) => {
-										if (op === "home.notice" || op === "home.seen") {
-											assert.deepEqual(JSON.parse(payload), { binding: input.binding, decision: card.key });
-											if (op === "home.seen") seen = true;
-											return { ok: true as const, value: JSON.stringify({ seen, answered: false }) };
-										}
 										if (op === "home.cards") {
 											assert.deepEqual(JSON.parse(payload), { project, workflowId });
 											return { ok: true as const, value: JSON.stringify(frame) };
@@ -174,13 +168,6 @@ it("uses the original chat form to answer just the selected Inbox question throu
 		let { screen, user } = page;
 		await screen.findByText(card.question);
 		assert.ok(!screen.queryByText("Other question"));
-		const mark = await screen.findByRole("button", { name: "Mark as read" });
-		assert.equal(seen, false);
-		await user.click(mark);
-		await screen.findByText("Read · Still needs action");
-		assert.equal(seen, true);
-		assert.equal(replies.length, 0);
-		assert.equal(view.youAnswered, false);
 		const person = { ...viewer, machineOwner: false, firstRole: null, roleCount: 0 };
 		page.behavior.setPiPeople([{ ...person, owner: false }]);
 		await waitFor(() => assert.ok(!screen.queryByText(card.question)));

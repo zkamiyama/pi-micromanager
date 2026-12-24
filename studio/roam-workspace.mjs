@@ -29,7 +29,7 @@ export function ownerOperations(engine, instance, notify, projectFlow) {
           result = await goals.invoke(op, input); break;
         case "home.cards": case "home.reply": case "home.ask": case "home.advice":
           result = await home.invoke(op, input); break;
-        case "node.errors": case "node.info": case "node.act":
+        case "node.timeline": case "node.errors": case "node.info": case "node.act":
           result = await engine.node(op, input); break;
         case "dag.info": case "dag.preview": case "dag.apply":
           result = await dagOperation(engine, op, input); break;

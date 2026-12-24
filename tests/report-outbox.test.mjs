@@ -198,3 +198,35 @@ test("Only current reports reach a reconnected inbox. Concurrent answers execute
     /recorded/,
   );
 });
+
+test("incident escalation, exact decision and scheduling restart survive projection replacement",async t=>{
+ const dir=mkdtempSync(join(tmpdir(),"incident-")),path=join(dir,"store.db");
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const ledger=new AutopilotLedger(path);
+ const db=new DatabaseSync(path);
+ const state={auto:{enabled:false,generation:1,status:"Paused for supervisor review of alpha. Inspect",config:{},
+  recoveryHistory:[{taskId:"alpha",role:"supervisor",event:"pause",runId:"run",summary:"private",reviewId:"cause"}]},
+  workflow:{definition:{id:"wf"},revision:1,tasks:{alpha:{spec:{id:"alpha",kind:"implementation",dependsOn:[]},status:"ready"}},amendments:[]},approvals:[]};
+ const open=()=>new WorkflowReports(path,{projectId:"p",workspaceId:"o",origin:()=>({requestedBy:"home",requestId:"req",conversationId:"conv"}),deliver:()=>true},async()=>state,()=>{});
+ const reports=open();
+ reports.bind("wf");
+ await reports.refresh("wf");
+ const post=reports.timeline("wf").rows[0];
+ assert.equal(post.reviewId,"cause");
+ assert.equal(post.current,1);
+ const scope=db.prepare("select scope from report_routes").get().scope;
+ db.prepare("INSERT INTO autopilots(scope,workflow_id,enabled,config_json,status,updated_at,generation) VALUES(?,'wf',0,'{}','paused','now',1)").run(scope);
+ await reports.answer({workflowId:"wf",conversationId:"conv",id:post.id,choice:"resume",revision:1,generation:1},async()=>{
+   db.exec("UPDATE autopilots SET enabled=1,generation=2");
+   state.auto.enabled=true;state.auto.generation++;
+ });
+ await reports.close();
+ const reopened=open();
+ const {rows,starts}=reopened.timeline("wf");
+ assert.equal(rows.length,1);
+ assert.equal(rows[0].label,"resume");
+ assert.equal(starts[0].reply,post.id);
+ assert.equal(JSON.stringify(rows).includes("private"),false);
+ assert.deepEqual(reopened.timeline("other"),{rows:[],starts:[]});
+ await reopened.close();db.close();ledger.close();
+});

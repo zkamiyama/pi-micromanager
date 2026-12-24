@@ -9,7 +9,7 @@ type Scope=Pick<AutopilotRecord,"projectId"|"orchestraWorkspaceId"|"workflowId">
 interface Entry {
   at:number; role:"host"|Incident["role"]; taskId:string; runId?:string;
   event:"nudge"|"review"|"resume"|"failed"|"stale"|"progress"|RecoveryPlan["action"];
-  summary:string;
+  summary:string; reason?:string; reviewId?:string;
 }
 interface Receipt {
   generation:number; status:RecoveryPlan["action"]|"pending"|"failed"|"stale";
@@ -57,7 +57,12 @@ export class RecoveryLog {
   }
   private add(r:Scope,token:string,entry:Entry) {
     this.db.prepare("INSERT OR IGNORE INTO recovery_events VALUES (?,?,?)")
-      .run(scope(r),token,JSON.stringify(entry));
+      .run(scope(r),token,JSON.stringify(token.startsWith("nudge:")?entry:{...entry,reviewId:token.split(":")[0]}));
+  }
+  timeline(r:Scope){
+    return this.db.prepare(`SELECT token,json_extract(entry,'$.event') AS event,json_extract(entry,'$.role') AS role,
+      json_extract(entry,'$.taskId') AS taskId,json_extract(entry,'$.runId') AS runId,json_extract(entry,'$.at') AS at,
+      json_extract(entry,'$.reason') AS reason FROM recovery_events WHERE scope=? ORDER BY rowid`).all(scope(r));
   }
   history(r:Scope):Entry[] {
     return (this.db.prepare("SELECT entry FROM recovery_events WHERE scope=? ORDER BY rowid DESC")
@@ -102,7 +107,7 @@ export class RecoveryLog {
         throw Error("Recovery limit reached. Human review required");
       this.db.prepare("INSERT INTO recovery_calls VALUES(?,?,?,?,?,?,'pending','')")
         .run(id,key,fault,progress,i.role,r.generation);
-      this.add(r,id,{role:i.role,taskId:i.taskId,...(runId?{runId}:{}),at:Date.now(),event:"review",
+      this.add(r,id,{role:i.role,taskId:i.taskId,...(runId?{runId}:{}),at:Date.now(),event:"review",reason:i.reason,
         summary:"Read-only review requested for "+i.reason+
           (i.reason==="rework"&&i.level!==undefined?" at tier "+i.level+" ("+(i.phase??"decision")+")":"")+"."});
       return id;

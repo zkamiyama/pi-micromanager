@@ -116,6 +116,9 @@ export class AgentRegistry {
       CREATE TABLE IF NOT EXISTS run_notices(seq INTEGER PRIMARY KEY AUTOINCREMENT,
         project TEXT,workspace TEXT,workflow TEXT,task TEXT,run TEXT,seat TEXT,at INTEGER);
       CREATE INDEX IF NOT EXISTS incident_page ON run_notices(project,workspace,workflow,task,seq);
+      CREATE TABLE IF NOT EXISTS stall_review(seq INTEGER PRIMARY KEY, reviewId TEXT);
+      CREATE TABLE IF NOT EXISTS incident_retry(seq INTEGER PRIMARY KEY, operation TEXT, recovered INTEGER);
+      CREATE INDEX IF NOT EXISTS open_retries ON incident_retry(operation) WHERE recovered IS NULL;
       CREATE TABLE IF NOT EXISTS incident_kind(seq INTEGER PRIMARY KEY,incident TEXT,tool TEXT);
       CREATE TABLE IF NOT EXISTS notice_origin(singleton INTEGER PRIMARY KEY CHECK(singleton=1),origin TEXT NOT NULL);
       INSERT OR IGNORE INTO notice_origin VALUES(1,lower(hex(randomblob(16))));
@@ -319,7 +322,7 @@ export class AgentRegistry {
     return this.get(binding.projectId,binding.orchestraWorkspaceId,binding.sessionId);
   }
   /** Pi agent_settled ends one execution; later stages always spawn a new session. */
-  record(binding:AgentBinding,event:RuntimeActivity):void {
+  record(binding:AgentBinding,event:RuntimeActivity,operation?:string):void {
     if(!binding.sessionId)return;
     // Settlement/abort proof must be sticky. Late asynchronous tool/text
     // notifications must not overwrite the final "Agent interrupted" marker:
@@ -334,7 +337,8 @@ export class AgentRegistry {
       .run(event.kind,event.text,event.kind,event.kind,new Date().toISOString(),binding.sessionId);
     if(event.kind==="message_delta")return;
     const tagged=event.kind==="error" && !!event.incident;
-    if(tagged)this.db.exec("SAVEPOINT incident");
+    const tracing=tagged||!!operation;
+    if(tracing)this.db.exec("SAVEPOINT incident");
     try {
     this.db.prepare("INSERT INTO execution_activity(project_id,orchestra_workspace_id,session_id,kind,text,at)"+
       " VALUES(?,?,?,?,?,?)")
@@ -342,9 +346,16 @@ export class AgentRegistry {
     if(tagged){
       this.db.prepare("INSERT INTO incident_kind SELECT seq,?,? FROM run_notices WHERE project=? AND workspace=? AND workflow=? ORDER BY seq DESC LIMIT 1")
         .run(event.incident!,event.tool??"",binding.projectId,binding.orchestraWorkspaceId,binding.workflowId);
-      this.db.exec("RELEASE incident");
+      if(operation&&event.incident==="stall")this.db.prepare("INSERT INTO stall_review VALUES(last_insert_rowid(),?)").run(operation);
+      if(operation&&event.incident==="tool")this.db.prepare("INSERT INTO incident_retry VALUES(last_insert_rowid(),?,NULL)").run(operation);
     }
-    }catch(error){if(tagged)this.db.exec("ROLLBACK TO incident; RELEASE incident");throw error;}
+    if(operation&&event.kind==="tool_finished"){
+      this.db.prepare(`UPDATE incident_retry SET recovered=?,operation=NULL WHERE operation=? AND recovered IS NULL
+        AND seq IN (SELECT seq FROM run_notices WHERE project=? AND workspace=? AND workflow=? AND task=? AND run=? AND seat=?)`)
+        .run(event.at,operation,binding.projectId,binding.orchestraWorkspaceId,binding.workflowId,binding.taskId,binding.runId,binding.seat);
+    }
+    if(tracing)this.db.exec("RELEASE incident");
+    }catch(error){if(tracing)this.db.exec("ROLLBACK TO incident; RELEASE incident");throw error;}
     this.db.prepare("DELETE FROM execution_activity WHERE project_id=? AND orchestra_workspace_id=? AND session_id=?"+
       " AND id NOT IN (SELECT id FROM execution_activity"+
       " WHERE project_id=? AND orchestra_workspace_id=? AND session_id=? ORDER BY id DESC LIMIT 60)")
@@ -439,6 +450,11 @@ export class AgentRegistry {
       .run(evidenceRef,new Date().toISOString(),projectId,orchestraWorkspaceId,sessionId);
     if(changed.changes!==1) throw new Error("Only settled runs with captured evidence may be sealed");
     return this.get(projectId,orchestraWorkspaceId,sessionId);
+  }
+  timeline(p:string,o:string,w:string){
+    return this.db.prepare(`SELECT n.seq,n.task AS taskId,n.run AS runId,n.seat,n.at,k.incident,k.tool,r.recovered,s.reviewId
+      FROM run_notices n LEFT JOIN incident_kind k USING(seq) LEFT JOIN incident_retry r USING(seq) LEFT JOIN stall_review s USING(seq)
+      WHERE n.project=? AND n.workspace=? AND n.workflow=? ORDER BY n.seq`).all(p,o,w);
   }
   incidents(p:string,o:string,w:string,task:string,before:number){
     return this.db.prepare(`SELECT n.seq,n.run AS runId,n.seat,n.at,k.incident,k.tool FROM run_notices n

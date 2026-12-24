@@ -59,11 +59,11 @@ interface DurableCallbacks {
   finalContracts?(binding:AgentBinding):FinalQcContract[];
   canNudge?(binding:AgentBinding):boolean;
   onNudge?(binding:AgentBinding,reminders:number):void;
-  onStall?(binding:AgentBinding,detail:StallDetail):void;
+  onStall?(binding:AgentBinding,detail:StallDetail):string|void;
   models?:Models;
   limits?:RunLimits;
   lifetimeSignal?:AbortSignal;
-  activity(binding:AgentBinding,event:RuntimeActivity):void;
+  activity(binding:AgentBinding,event:RuntimeActivity,operation?:string):void;
   changed(binding:AgentBinding):void;
   report(binding:AgentBinding,report:RunReport):void;
   wake(binding:AgentBinding):void;
@@ -515,6 +515,8 @@ export class DurableRunHost {
         const stream=await watchEvents(harness,root.id,BACKGROUND_CONTEXT);
         const live:Active={idle,liveness,kind,workflowBudget,harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
           seq:0,text:"",abortRequested:false,completion:undefined,timer:undefined};
+        // Correlate only committed calls. Never emit arguments or fingerprints to viewers.
+        const calls=new Map<string,string>();
         stream.start(async events=>{
           if(live.closed)return;
           for(const event of events){
@@ -524,7 +526,17 @@ export class DurableRunHost {
             const v=durableActivity(event,live.text,++live.seq);if(!v)continue;live.text=v.text;
             const b=this.current(binding);
             if(b?.sessionId!==sid||b.phase==="sealed"||b.phase==="failed")continue;
-            this.options.activity(b,v.event);
+            let operation:string|undefined;
+            if(event.type==="tool_execution_start"&&!event.parentToolCallId&&!event.taskId){
+              calls.set(event.toolCallId,createHash("sha256").update(JSON.stringify([b.runId,event.toolName,event.args])).digest("hex"));
+            }
+            if(event.type==="tool_execution_end"){
+              const result=event.entry?.model?.[0];
+              if(result?.role==="toolResult"&&result.toolCallId===event.toolCallId&&result.toolName===event.toolName&&typeof result.isError==="boolean")
+                operation=calls.get(event.toolCallId);
+              calls.delete(event.toolCallId);
+            }
+            this.options.activity(b,v.event,operation);
           }
         });
         if(this.closing)throw new Error("Durable host shutting down during open");
@@ -609,7 +621,7 @@ export class DurableRunHost {
     if(!result||this.closing||live.closed)return;
     const current=this.current(b);
     if(!current||current.sessionId!==b.sessionId)return;
-    let text:string;
+    let text:string,review:string|void=undefined;
     if(result==="queued"){
       clock.queued();
       const count=clock.snapshot().reminders;
@@ -619,14 +631,14 @@ export class DurableRunHost {
       const status=this.liveness(b);
       if(!status||status.state==="waiting"||!clock.due())return;
       const {reminders,lastProgressAt}=status;
-      this.options.onStall?.(current,{reminders,lastProgressAt,reason:result==="budget"?"silent":result});
+      review=this.options.onStall?.(current,{reminders,lastProgressAt,reason:result==="budget"?"silent":result});
       this.options.ledger.recordQuality(current,"live-stall",result);
       clock.stop();live.stopWatch?.();
       text=result==="budget"?"No remaining capacity for a recovery reminder. Supervisor review needed.":
         result==="silent"?"No response after queued reminders. Supervisor review needed.":
         "Unconfirmed reminder delivery. Reconciliation required before any further input.";
     }
-    this.options.activity(current,{kind:"error",incident:result==="queued"?"reminder":"stall",at:Date.now(),sequence:++live.seq,text});
+    this.options.activity(current,{kind:"error",incident:result==="queued"?"reminder":"stall",at:Date.now(),sequence:++live.seq,text},review||undefined);
   }
   private supervise(live:Active):Promise<void>{
     if(live.completion)return live.completion;

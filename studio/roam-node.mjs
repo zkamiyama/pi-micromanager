@@ -1,3 +1,4 @@
+import { incidentPage } from "./roam-incidents.mjs";
 // An owner's task inspector. Keep native session IDs, prompts, tool payloads,
 // raw diagnostics and private Git patches behind the Studio boundary.
 import { currentWorkerRun } from "../dist/automation/engine.js";
@@ -22,6 +23,7 @@ const visible = (s, n) => typeof s === "string" && !s.includes("[withheld]") && 
 const text = (s, n) => typeof s === "string" && s.length <= n && !!s.trim();
 
 function valid(op, i) {
+  if(op==="node.timeline")return shape(i,["project","workflowId","before","run"])&&id(i.project)&&id(i.workflowId)&&[i.before,i.run].every(x=>typeof x==="string"&&x.length<=20);
   if (!id(i.project) || !id(i.workflowId) || !id(i.taskId) || !number(i.revision) || !number(i.generation))
     return false;
   if(op==="node.errors")return shape(i,[...scopeKeys,"before"])&&number(i.before)&&i.before>0;
@@ -247,6 +249,10 @@ export function nodeOperations(hosts, home, isStarting, notify) {
       return { requestId, status: "withheld" };
     const h = hosts.get(project);
     if (!h) throw Error("Unknown project");
+    if(op==="node.timeline"){
+      const data=await h.request("auto.permissions",{workflowId,timeline:true});
+      return incidentPage(data,i.before,i.run);
+    }
     const bindings = (await h.request("agents.list", { view: "studio" }))
       .filter((b) => b.workflowId === workflowId && b.taskId === taskId);
     const state = await h.request("auto.report.state", { workflowId });

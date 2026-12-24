@@ -16,7 +16,7 @@ export type Feed = Static<typeof Feed>;
 export const Dashboard = mmPlugin.remote(
 	"dashboard",
 	{
-		version: 6,
+		version: 7,
 		params: {},
 		hostAddress: () => Server(),
 		admission: obj({}),

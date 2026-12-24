@@ -1,5 +1,3 @@
-// Opening the sheet is not a decision. Only the original owner can record
-// a read, and only a verified response can settle the native request as answered.
 export function actionable(kind: string) {
 	return (
 		kind === "permission" ||
