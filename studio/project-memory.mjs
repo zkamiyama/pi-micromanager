@@ -411,5 +411,22 @@ export function projectMemory(state, roots, hosts, encoder) {
       },
     );
   }
-  return { execute, recall };
+  // Internal only. The caller revalidates the final report. The model never
+  // chooses a project, note ID, pin, or the source attached to a note.
+  async function remember(project, source, value, current) {
+    const text = typeof value === "string" ? value.trim() : "";
+    if (!safeNote(text) || text.length > 240) return false;
+    const { path } = scope(project);
+    return withStore(path, "write", async (store, items) => {
+      if (items.length >= 128 || !current() || scope(project).path !== path ||
+          items.some(x => x.source === source || normalize(x.text) === normalize(text))) return false;
+      const now = new Date().toISOString();
+      await store.appendEntity({
+        name: randomUUID(), entityType: kind, observations: [text], importance: 8,
+        tags: [source], createdAt: now, lastModified: now,
+      });
+      return true;
+    });
+  }
+  return { execute, recall, remember };
 }

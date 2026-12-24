@@ -121,8 +121,8 @@ function HomeUpdates({
 			label={<span className={styles.choiceLabel}>{ja ? "Home の自動報告" : "Automatic Home updates"}</span>}
 			description={
 				ja
-					? `報告のために依頼の抜粋・目標・判断履歴・関連する記録・結果を ${recipient} に送ることがあります。Studio の画面を開かなくても完了時に送信されます。`
-					: `The service may send a request excerpt, goal, decisions, evidence and results to ${recipient} for updates, including at completion with the Studio UI closed.`
+					? `報告のために依頼の抜粋・目標・判断履歴・関連する記録・結果を ${recipient} に送ることがあります。Studio の画面を開かなくても完了時に送信されます。Home は QC 合格後、再利用できる教訓をプロジェクトメモに自動保存できます。`
+					: `The service may send a request excerpt, goal, decisions, evidence and results to ${recipient} for updates, including at completion with the Studio UI closed. After QC passes, Home can automatically save a lesson in project notes.`
 			}
 		/>
 	);
