@@ -41,6 +41,8 @@ export const NoticeQuery = obj({ errors: count, requests: count, check: str({ ma
 export type NoticeQuery = Static<typeof NoticeQuery>;
 const state = oneOf("pending", "approved", "rejected", "stale");
 export const NoticePage = obj({
+	origin: id,
+	start: opt(obj({ errors: count, requests: count })),
 	pending: bool(),
 	errors: arr(obj({ seq: count, taskId: id, runId: id, seat: id, at: count }), { max: 64 }),
 	approvals: arr(obj({ seq: count, id, taskId: id, runId: id, action: id, state, event: state }), { max: 64 }),
@@ -50,7 +52,7 @@ export type Pull = (query: NoticeQuery) => Promise<NoticePage>;
 export const Activity = mmPlugin.remote(
 	"activity",
 	{
-		version: 3,
+		version: 4,
 		// Chord keys are scalar. Reserve -1 for workflows with scheduling off.
 		params: { ...params, generation: int({ min: -1, max: Number.MAX_SAFE_INTEGER }) },
 		hostAddress: () => Server(),

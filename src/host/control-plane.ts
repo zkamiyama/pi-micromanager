@@ -1187,13 +1187,12 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             if(input.notices){
               const {errors,requests,check}=object(input.notices);
               if(typeof errors!=="number"||typeof requests!=="number"||![errors,requests].every(n=>Number.isSafeInteger(n)&&n>=0)||typeof check!=="string")throw Error("Invalid notice position");
-              if(check){
-                const granted=check.startsWith("s:")?permissions.claimState(p,o,workflowId,check):check.startsWith("a:")?permissions.claimApproval(p,o,workflowId,check.slice(2)):
-                  check.startsWith("e:")&&Number.isSafeInteger(Number(check.slice(2)))&&
-                    agents.claimError(p,o,workflowId,Number(check.slice(2)));
-                return j({pending:granted,errors:[],approvals:[]});
-              }
-              return j({pending:false,approvals:permissions.unspokenApprovals(p,o,workflowId),errors:agents.unspokenErrors(p,o,workflowId)});
+              const origin=agents.noticeOrigin();
+              if(check==="start")return j({origin,pending:false,approvals:[],errors:[],start:{
+                errors:agents.errorPosition(p,o,workflowId),requests:permissions.requestPosition(p,o,workflowId)}});
+              const page=permissions.notices(p,o,workflowId,requests,check.startsWith("a:")?check.slice(2):"");
+              if(check)return j({origin,pending:page.pending,approvals:[],errors:[]});
+              return j({origin,...page,errors:agents.notices(p,o,workflowId,errors)});
             }
             const approvals=permissions.list(p,o,workflowId,true,agents);
             const declined=declinedStep(ledger.get(p,o,workflowId)??undefined,approvals);

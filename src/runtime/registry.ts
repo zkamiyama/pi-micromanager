@@ -115,7 +115,8 @@ export class AgentRegistry {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS run_notices(seq INTEGER PRIMARY KEY AUTOINCREMENT,
         project TEXT,workspace TEXT,workflow TEXT,task TEXT,run TEXT,seat TEXT,at INTEGER);
-      CREATE TABLE IF NOT EXISTS spoken_errors(seq INTEGER PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS notice_origin(singleton INTEGER PRIMARY KEY CHECK(singleton=1),origin TEXT NOT NULL);
+      INSERT OR IGNORE INTO notice_origin VALUES(1,lower(hex(randomblob(16))));
       CREATE INDEX IF NOT EXISTS run_notice_scope ON run_notices(project,workspace,workflow,seq);
       CREATE TRIGGER IF NOT EXISTS notice_error AFTER INSERT ON execution_activity WHEN NEW.kind='error'
       BEGIN INSERT INTO run_notices(project,workspace,workflow,task,run,seat,at)
@@ -428,18 +429,12 @@ export class AgentRegistry {
     if(changed.changes!==1) throw new Error("Only settled runs with captured evidence may be sealed");
     return this.get(projectId,orchestraWorkspaceId,sessionId);
   }
-  // A receipt and its source share a database. Only one owner device
-  // can cross the playback boundary, even after a process restart.
-  claimError(p:string,o:string,w:string,seq:number):boolean {
-    return this.db.prepare(`INSERT OR IGNORE INTO spoken_errors(seq)
-      SELECT seq FROM run_notices WHERE project=? AND workspace=? AND workflow=? AND seq=?`)
-      .run(p,o,w,seq).changes===1;
+  errorPosition(p:string,o:string,w:string):number {
+    return Number(this.db.prepare("SELECT max(seq) AS pos FROM run_notices WHERE project=? AND workspace=? AND workflow=?").get(p,o,w)?.pos??0);
   }
-  unspokenErrors(p:string,o:string,w:string){
-    return this.db.prepare(`SELECT seq,task AS taskId,run AS runId,seat,at FROM run_notices n
-      WHERE project=? AND workspace=? AND workflow=?
-      AND NOT EXISTS(SELECT 1 FROM spoken_errors s WHERE s.seq=n.seq)
-      ORDER BY seq LIMIT 64`).all(p,o,w);
+  // Stable across Studio restarts, distinct for independently created stores.
+  noticeOrigin():string {
+    return String(this.db.prepare("SELECT origin FROM notice_origin WHERE singleton=1").get()!.origin);
   }
   notices(p:string,o:string,w:string,after:number){
     return this.db.prepare("SELECT seq,task AS taskId,run AS runId,seat,at FROM run_notices WHERE project=? AND workspace=? AND workflow=? AND seq>? ORDER BY seq LIMIT 64").all(p,o,w,after);

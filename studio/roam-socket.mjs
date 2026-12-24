@@ -74,7 +74,7 @@ async function serve(req, res, dashboard, owner, listeners, stopped) {
   if (req.method === "GET" && req.url === "/v1/snapshot")
     return send(res, 200, await dashboard.snapshot());
   const work = req.url === "/v1/workspace" && dashboard.owner;
-  const notices = req.url === "/v2/notices";
+  const notices = req.url === "/v3/notices";
   const activity = req.url === "/v1/activity";
   const limit = work ? 196608 : 8192;
   if (req.method !== "POST" || (!work && !notices && !activity && req.url !== "/v1/command"))

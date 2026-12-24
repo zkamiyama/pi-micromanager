@@ -249,7 +249,8 @@ export function roamDashboard(engine, mode, notify) {
           check==="s:"+JSON.stringify([s.id,s.status,s.attempts])) ||
         (s.qc && ["fail","inconclusive"].includes(s.qc.verdict) &&
           check==="s:"+JSON.stringify([s.id,s.qc.runId,s.qc.verdict])));
-      if(!valid)return {pending:false,errors:[],approvals:[]};
+      const page=await h.request("auto.permissions",{workflowId,notices:{errors,requests,check}});
+      return {...page,pending:!!valid};
     }
     return h.request("auto.permissions",{workflowId,notices:{errors,requests,check}});
   }

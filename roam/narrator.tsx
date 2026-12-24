@@ -1,5 +1,5 @@
 import { Button } from "@earendil-works/elanor-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Pull, Row } from "./activity.ts";
 import { Mixer } from "./mixer.ts";
 import styles from "./narrator.module.css";
@@ -53,14 +53,14 @@ export function Narrator({
 		: { implementer: "Build", qc: "QC", senior: "Senior QC", planner: "Planner", home: "Home" };
 	const enabled = state === "on" || state === "loading";
 	const since = useRef(0);
-	function stop(error = false) {
+	const stop = useCallback((error = false) => {
 		const previous = mixer.current;
 		mixer.current = undefined;
 		previous?.close();
 		set(error ? "error" : "off");
 		show([]);
 		count(0);
-	}
+	}, []);
 	function start(value = volume) {
 		try {
 			const fail = () => {
@@ -92,11 +92,12 @@ export function Narrator({
 		},
 		[],
 	);
-	const live = useRef({ pull, current, steps, muted, solo });
-	live.current = { pull, current, steps, muted, solo };
+	const live = useRef({ pull, current, steps });
+	live.current = { pull, current, steps };
 	useEffect(() => {
 		if (!enabled || !noticeScope) return;
 		return subscribe(
+			noticeScope,
 			async (q) => {
 				const read = live.current.pull;
 				if (!read) throw Error("Disconnected");
@@ -109,7 +110,7 @@ export function Narrator({
 				const known = env.current.find((r) => keyOf(r) === key);
 				row = known ?? { ...row, seat: row.seat || env.steps[index]?.role || "planner" };
 				const role = roleOf(row) ?? "planner";
-				if (env.muted.includes(role) || env.muted.includes(key) || (env.solo && env.solo !== key)) {
+				if (muted.includes(role) || muted.includes(key) || (solo && solo !== key)) {
 					return false;
 				}
 				draining.set(key, { ...row, live: false, entries: [] });
@@ -121,8 +122,10 @@ export function Narrator({
 				);
 				return true;
 			},
+			() => new NoticeCursor().take([], live.current.steps, [], 0, false),
+			() => stop(true),
 		);
-	}, [noticeScope, enabled, cast, draining]);
+	}, [noticeScope, enabled, cast, draining, stop, muted, solo]);
 	useEffect(() => {
 		if (rows) remember(rows);
 		const keys = new Set(current.map(keyOf));
@@ -135,30 +138,13 @@ export function Narrator({
 			else draining.delete(key);
 		}
 		if (solo && !keys.has(solo)) focus("");
-		if (enabled)
-			for (const { row, text, claim } of notices.take(
-				noticeScope ? [] : current,
-				steps,
-				noticeScope ? [] : (approvals ?? []),
-				since.current,
-			)) {
+		if (enabled && !noticeScope)
+			for (const { row, text } of notices.take(current, steps, approvals ?? [], since.current)) {
 				const key = keyOf(row);
 				const role = roleOf(row);
 				if (!role || muted.includes(role) || muted.includes(key) || (solo && solo !== key)) continue;
 				if (!draining.has(key)) draining.set(key, { ...row, live: false, entries: [] });
-				const guard =
-					noticeScope && claim
-						? async () => {
-								const read = live.current.pull;
-								if (!read) return false;
-								try {
-									return (await read({ errors: 0, requests: 0, check: `s:${claim}` })).pending;
-								} catch {
-									return false;
-								}
-							}
-						: undefined;
-				mixer.current?.say(key, [{ text, ...cast.assign(row.taskId, role) }], true, guard);
+				mixer.current?.say(key, [{ text, ...cast.assign(row.taskId, role) }], true);
 			}
 		for (const row of current) {
 			const role = roleOf(row);

@@ -41,8 +41,16 @@ theorem replay (pages : List Nat) (c e : Nat) (old : e ≤ c) :
   rw [exactly_once]
   simp [consume, Nat.not_lt.mpr old]
 
+-- Every new subscription starts at the current durable stream position.
+-- A fresh browser can have an empty local history and still skip old events.
+theorem lateJoin (before after : List Nat) (start joined e : Nat)
+    (fresh : start < e) (caught : e ≤ finalPos start before)
+    (monotone : finalPos start before ≤ joined) :
+    run start e before = 1 ∧ run joined e after = 0 :=
+  ⟨reconnected before start e fresh caught, replay after joined e (Nat.le_trans caught monotone)⟩
+
 -- Each claim checks the live ledger after synthesis. A failed check retains
--- the item. Atomic claims on the same ID are serialized by the shared ledger.
+-- the item. Device-local writes serialize tabs on the same ID.
 def claim (queued : Bool) (live : Option Bool) : Bool × Bool :=
   match live with
   | none => (queued, false)
