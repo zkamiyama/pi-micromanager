@@ -126,8 +126,7 @@ it("opens a goal over chat, keeps the draft on Back, and sends the chosen answer
 		await user.click(await screen.findByRole("button", { name: "New goal" }));
 		await chooseApp(page);
 		await user.type(await screen.findByRole("textbox"), "Fix increment");
-		await screen.findByText(/Luna for updates/);
-		await user.click(screen.getByText("Automatic Home updates"));
+		assert.equal(screen.queryByText("Automatic chat updates"), null);
 		assert.equal(page.history.url, chat);
 		page.back();
 		await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
@@ -294,13 +293,13 @@ it("keeps an unbound answer separate from the workspace draft, evidence and perm
 		await chooseApp(page);
 		await user.click(await screen.findByRole("button", { name: "Use as goal" }));
 		await user.click(await screen.findByText("Review Task Graph before running"));
-		await user.click(await screen.findByText("Automatic Home updates"));
+		assert.equal(screen.queryByText("Automatic chat updates"), null);
 		assert.doesNotMatch(document.body.textContent, /Private search|Direct workspace draft/);
 		await user.click(screen.getByRole("button", { name: "Open Micromanager" }));
 		await screen.findByRole("tab", { name: "Overview" });
 		await screen.findByDisplayValue("Quoted answer");
 		await screen.findByRole("checkbox", { name: /Review Task Graph/, checked: true }, { timeout: 3000 });
-		await screen.findByRole("checkbox", { name: /Home updates/, checked: false }, { timeout: 3000 });
+		assert.equal(screen.queryByText("Automatic chat updates"), null);
 		assert.ok(!screen.queryByText(follow));
 		assert.doesNotMatch(document.body.textContent, /Private search/);
 		await user.click(screen.getByRole("tab", { name: "Overview" }));
@@ -314,7 +313,7 @@ it("keeps an unbound answer separate from the workspace draft, evidence and perm
 			timeout: 3000,
 		});
 		await screen.findByRole("checkbox", { name: /Review Task Graph/, checked: false }, { timeout: 3000 });
-		await screen.findByRole("checkbox", { name: /Home updates/, checked: true }, { timeout: 3000 });
+		assert.equal(screen.queryByText("Automatic chat updates"), null);
 		assert.deepEqual(requests, []);
 		assert.deepEqual(page.errors, []);
 	} finally {

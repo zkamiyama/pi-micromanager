@@ -116,3 +116,15 @@ for(const row of rowsRepo){
     assert.equal(permitWrite(p,r,a==="true",b==="true"),c==="true");
   }
 }
+
+const notify = await import("../roam/notify-policy.ts");
+const events = execFileSync("lean", ["-DwarningAsError=true","--run","ChatNotification.lean"],{
+  cwd:new URL(".",import.meta.url), encoding:"utf8",
+}).trim().split("\n");
+assert.equal(new Set(events).size,128);
+for (const row of events) {
+  const [a,b,c,d,e,r,send,tool,stop] = row.split(" ").map(x=>JSON.parse(x));
+  assert.equal(notify.eligible(a,b,c,d,e),send);
+  assert.equal(notify.permitTool(a,b),tool);
+  assert.equal(notify.terminate(r),stop);
+}

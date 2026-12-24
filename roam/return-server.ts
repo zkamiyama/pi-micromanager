@@ -35,6 +35,9 @@ export const Routes = mmPlugin.local("return-routes", {
 	version: 1,
 	params: {},
 	members: {
+		recipient: method(obj({ receipt: Receipt }), union([nul(), Target])),
+		delivered: method(obj({ key: str() }), bool()),
+		confirm: method(obj({ key: str() })),
 		reserve: method(Target, bool()),
 		lookup: method(
 			obj({ receipt: Receipt, person: PersonId }),
@@ -48,10 +51,23 @@ const Records = mmPlugin.table("origins", {
 	columns: { receipt: str(), person: PersonId, origin: json(Origin, { version: 1 }), placed: bool() },
 	key: ["receipt"],
 });
+const Deliveries = mmPlugin.table("delivered-events", { version: 1, columns: { key: str() }, key: ["key"] });
 export function serveRoutes(host: FacetHost<PiRoamPrincipal>) {
 	host.serve(Routes, (_params, self) => {
-		const table = self.table(Records);
+		const table = self.table(Records),
+			sent = self.table(Deliveries);
 		return {
+			recipient: ({ receipt }, ctx) =>
+				self.tx(async (tx) => {
+					const row = await tx.get(table, { receipt });
+					return row ? { receipt, origin: row.origin, person: row.person } : null;
+				}, ctx),
+			delivered: ({ key }, ctx) => self.tx(async (tx) => !!(await tx.get(sent, { key })), ctx),
+			confirm: ({ key }, ctx) =>
+				self.tx(async (tx) => {
+					tx.put(sent, { key });
+					return null;
+				}, ctx),
 			reserve: (target, ctx) =>
 				self.tx(async (tx) => {
 					const row = await tx.get(table, { receipt: target.receipt });
@@ -97,7 +113,7 @@ export async function routeGoal(command: Work, person: PersonId, ctx: Caller): P
 	)
 		throw Error("Invalid origin");
 	if (!(await (await ctx.get(Routes, {})).reserve(target, ctx))) throw Error("Origin changed");
-	return { ...command, payload: JSON.stringify(goal) };
+	return { ...command, payload: JSON.stringify({ ...goal, chat: true }) };
 }
 
 function digest(data: string) {

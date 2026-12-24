@@ -308,7 +308,7 @@ function LiveCard({
 		<section data-mm-home="card" lang={t("locale")} className={styles.card}>
 			<div className={styles.row}>
 				<span className={styles.meta}>
-					<strong>Home</strong> · {project}
+					<strong>Task Graph</strong> · {project}
 				</span>
 				<Button
 					type="button"

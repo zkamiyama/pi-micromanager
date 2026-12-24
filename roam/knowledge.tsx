@@ -53,9 +53,11 @@ export function Knowledge({ instance, project, projects, call, ja, onAttach }: P
 				<Memory instance={instance} project={project} call={call} ja={ja} />
 			) : (
 				<>
-					<RowHeading>{ja ? "Home の長期記憶" : "Home memory"}</RowHeading>
+					<RowHeading>{ja ? "プロジェクトの長期記憶" : "Project memory"}</RowHeading>
 					<RowNote>
-						{ja ? "案件を選ぶと Home の長期記憶を管理できます。" : "Select a project to manage its Home memory."}
+						{ja
+							? "案件を選ぶと プロジェクトの長期記憶を管理できます。"
+							: "Select a project to manage its Project memory."}
 					</RowNote>
 				</>
 			)}
@@ -305,7 +307,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 			: ja
 				? "新しいメモ"
 				: "New note";
-	const previewName = ja ? "Home に送るメモを確認" : "Preview Home notes locally";
+	const previewName = ja ? "Planner に送るメモを確認" : "Preview project notes locally";
 	const status = (
 		<>
 			{pending && <output>{ja ? "処理中…" : "Working…"}</output>}
@@ -327,12 +329,12 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 	const editorOpen = sheet.isOpen("edit");
 	const previewOpen = sheet.isOpen("preview");
 	const privacy = ja
-		? "依頼時にこの案件の関連メモを最大6件、Home に送ります。機密情報は保存しないでください。"
-		: "Home may receive up to six notes with each project request. Never save sensitive information.";
+		? "依頼時にこの案件の関連メモを最大6件、Planner に送ります。機密情報は保存しないでください。"
+		: "Planner may receive up to six notes with each project request. Never save sensitive information.";
 	return (
 		<>
 			<RowHeading>
-				{ja ? "Home の長期記憶" : "Home memory"} · <bdi>{project}</bdi>
+				{ja ? "プロジェクトの長期記憶" : "Project memory"} · <bdi>{project}</bdi>
 				{notes && ` · ${notes.items.length}/128`}
 			</RowHeading>
 			{notes && (
@@ -351,7 +353,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 					<ActionRow
 						Icon={VisibilityIcon}
 						data={{ "data-mm-memory": "recall" }}
-						label={ja ? "送信するメモを確認" : "Preview Home notes"}
+						label={ja ? "送信するメモを確認" : "Preview project notes"}
 						plain
 						disabled={pending || draft}
 						onChoose={() => {
@@ -465,7 +467,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 						{editing?.source && <RowNote>{editing.source}</RowNote>}
 						<RowList>
 							<CheckRow
-								label={`${ja ? "Home に毎回送る" : "Always include this note"} · ${count}/4`}
+								label={`${ja ? "Planner に毎回送る" : "Always include this note"} · ${count}/4`}
 								data={{ "data-mm-memory": "pin" }}
 								checked={pin}
 								disabled={pending || stale || (!pin && count >= 4 && !saved?.pinned)}
@@ -547,7 +549,7 @@ function Memory({ instance, project, call, ja }: MemoryProps) {
 					text={
 						ja
 							? "今後の依頼にはこのメモを添付しません。過去の会話には残る場合があります。"
-							: "Home will stop using this note for new requests. It may remain in earlier conversations."
+							: "Planner will stop using this note for new requests. It may remain in earlier conversations."
 					}
 					act={ja ? "削除" : "Delete"}
 					onClose={() => setDeleting(undefined)}
@@ -658,8 +660,8 @@ function Search({ project, projects, call, ja, onAttach }: Omit<Props, "instance
 						</strong>
 						<RowNote>
 							{ja
-								? "添付すると、次の目標を送るときに以下の抜粋だけを Home と委任先の Planner に共有します。"
-								: "If you attach these results, only the excerpts below go to Home and any separate Planner when you send the goal."}
+								? "添付すると、次の目標を送るときに以下の抜粋だけを Planner に共有します。"
+								: "If you attach these results, only the excerpts below go to Planner when you send the goal."}
 						</RowNote>
 						<RowList>
 							{result.excerpt.map((row) => (

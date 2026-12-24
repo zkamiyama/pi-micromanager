@@ -76,6 +76,7 @@ export const Work = obj({
 		"goal.submit",
 		"goal.status",
 		"goal.start",
+		"home.lesson",
 		"home.cards",
 		"home.reply",
 		"home.ask",

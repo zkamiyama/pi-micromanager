@@ -195,6 +195,7 @@ export function homeOperations(engine, instance, notify, projectFlow) {
     const { title, revision, generation, steps } = flow;
     const result = {
       project, workflowId, revision, generation, title,
+      ...(data.home.coding && {notifyChat:data.home.coding.notify===1}),
       enabled: data.enabled, complete: false,
       total: steps.filter((s) => s.qcEligible !== false).length,
       passed: steps.filter((s) => s.qc?.verdict === "pass").length,
@@ -206,6 +207,7 @@ export function homeOperations(engine, instance, notify, projectFlow) {
       if (p.revision !== revision || p.generation !== generation || !hash(p.id) || !kinds.has(p.kind) ||
           (p.taskId && !steps.some((s) => s.id === p.taskId))) throw Error("Home changed");
       const card = await projectCard(engine, flow, questions, p, data.workflow.tasks[p.taskId]?.spec);
+      if(data.home.coding)delete card.planner;
       bytes += Buffer.byteLength(JSON.stringify(card));
       if (bytes > 192 * 1024 || result.cards.length >= 32) {
         result.truncated = true;

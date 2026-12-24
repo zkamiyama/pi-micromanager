@@ -46,7 +46,7 @@ it("edits approved memory, previews locally and confirms deletion before forgett
 	await page.user.click(page.screen.getByRole("button", { name: "Save note" }));
 	await page.screen.findByText("Note saved.");
 	assert.deepEqual(calls[0], ["knowledge.save", { project: "blue", revision: "v1", text: note.text, pinned: true }]);
-	await page.user.click(page.screen.getByRole("button", { name: "Preview Home notes" }));
+	await page.user.click(page.screen.getByRole("button", { name: "Preview project notes" }));
 	await page.user.type(await page.screen.findByRole("textbox", { name: "Example request" }), "test");
 	await page.user.click(page.screen.getByRole("button", { name: "Preview notes" }));
 	assert.ok(within(await page.screen.findByRole("dialog")).getByText(note.text));

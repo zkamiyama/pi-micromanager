@@ -44,7 +44,8 @@ function Scene({
 	sheet,
 	call,
 	withEvidence = false,
-}: Destination & { call: WorkspaceCall; withEvidence?: boolean }) {
+	withRoute = false,
+}: Destination & { call: WorkspaceCall; withEvidence?: boolean; withRoute?: boolean }) {
 	const [id] = usePageSlot(activity);
 	const [attached, attach] = useState(withEvidence);
 	const [expected, expect] = usePageSlot(expectsEvidence, goalPart(instance, project, origin));
@@ -57,7 +58,7 @@ function Scene({
 				project={project}
 				instance={instance}
 				call={call}
-				surface={sheet ? "sheet" : origin ? "inline" : "workspace"}
+				surface={sheet ? "sheet" : origin && !withRoute ? "inline" : "workspace"}
 				replyTo={origin}
 				evidence={
 					attached
@@ -211,7 +212,7 @@ it("keeps only the changed review fields for one receipt and erases them before 
 		page.render(<Scene call={call} />);
 		await page.screen.findByDisplayValue("Edited title", {}, { timeout: 4000 });
 		assert.deepEqual(starts, []);
-		await page.user.click(page.screen.getByRole("checkbox", { name: /Home updates/ }));
+		await page.user.click(page.screen.getByRole("checkbox", { name: /chat updates/ }));
 		await page.user.click(page.screen.getByRole("button", { name: "Run Task Graph" }));
 		await page.screen.findByRole("button", { name: "Run Task Graph" }, { timeout: 4000 });
 		const expected = { title: "Edited title", updates: false };
@@ -220,12 +221,12 @@ it("keeps only the changed review fields for one receipt and erases them before 
 			(page.screen.getByRole("textbox", { name: "Step title" }) as HTMLInputElement).value,
 			expected.title,
 		);
-		page.screen.getByRole("checkbox", { name: /Home updates/, checked: false });
+		page.screen.getByRole("checkbox", { name: /chat updates/, checked: false });
 		page.screen.getByText(/still waiting for review/);
 		assert.ok(!JSON.stringify(window.localStorage).includes("Edited title"));
 		assert.ok(!JSON.stringify(window.localStorage).includes(ticket));
 		fireEvent.change(page.screen.getByRole("textbox", { name: "Step title" }), { target: { value: "Final title" } });
-		page.screen.getByRole("checkbox", { name: /Home updates/, checked: false });
+		page.screen.getByRole("checkbox", { name: /chat updates/, checked: false });
 		await page.user.click(page.screen.getByRole("button", { name: "Run Task Graph" }));
 		await page.screen.findByRole("button", { name: "Open Task Graph" }, { timeout: 4000 });
 		assert.deepEqual(starts, [expected, { ...expected, title: "Final title" }]);
@@ -382,6 +383,8 @@ for (const variant of ["answer", "cancel", "discard", "recheck"]) {
 		const withEvidence = variant === "answer" || variant === "cancel";
 		let reads = 0;
 		const call = (async (op: string, input: (typeof requests)[number]) => {
+			if (op === "knowledge.list") return { revision: "test" };
+			if (op === "knowledge.preview") return { memoryDigest: "digest", hints: [] };
 			if (op === "goal.context")
 				return { autoStart: true, autoFollow: true, home: "Luna", planner: "Sol", routing: "route" };
 			if (op === "goal.submit") {
@@ -419,9 +422,17 @@ for (const variant of ["answer", "cancel", "discard", "recheck"]) {
 		}) as WorkspaceCall;
 		const click = async (name: string) =>
 			page.user.click(await page.screen.findByRole("button", { name }, { timeout: 4000 }));
-		const updates = () => page.screen.getByRole("checkbox", { name: /Home updates/ });
+		const updates = () => page.screen.getByRole("checkbox", { name: /chat updates/ });
 		const compose = () =>
-			page.render(<Scene project="" call={call} withEvidence={withEvidence && !requests.length} />);
+			page.render(
+				<Scene
+					withRoute
+					project="alpha"
+					origin={chat}
+					call={call}
+					withEvidence={withEvidence && !requests.length}
+				/>,
+			);
 		const checkEvidence = () => {
 			const reminder = page.screen.queryByRole("button", { name: "Continue without evidence" });
 			assert.equal(!!reminder, withEvidence);
@@ -436,6 +447,12 @@ for (const variant of ["answer", "cancel", "discard", "recheck"]) {
 			await page.user.type(await page.screen.findByRole("textbox"), "Build it");
 			await page.user.click(await page.screen.findByRole("checkbox", { name: /Review Task Graph/ }));
 			if (variant !== "cancel" && variant !== "discard") await page.user.click(updates());
+			await waitFor(() =>
+				assert.equal(
+					page.screen.getByRole("button", { name: "Generate Task Graph" }).hasAttribute("disabled"),
+					false,
+				),
+			);
 			await click("Generate Task Graph");
 			if (variant === "recheck") await click("Check again");
 			if (variant === "cancel" || variant === "discard") {
@@ -452,7 +469,7 @@ for (const variant of ["answer", "cancel", "discard", "recheck"]) {
 			await page.screen.findByDisplayValue("Build it");
 			assert.equal(requests.length, 1);
 			assert.equal(requests[0].evidenceDigest, withEvidence ? "private digest" : undefined);
-			checkEvidence();
+			await waitFor(checkEvidence);
 			const storage = { ...window.localStorage };
 			assert.doesNotMatch(JSON.stringify(storage), /private query|private digest/);
 			await page.close(context);
@@ -460,9 +477,15 @@ for (const variant of ["answer", "cancel", "discard", "recheck"]) {
 			compose();
 			await page.screen.findByDisplayValue("Build it");
 			await page.screen.findByRole("checkbox", { name: /Review Task Graph/, checked: true });
-			await page.screen.findByRole("checkbox", { name: /Home updates/, checked: false });
-			checkEvidence();
+			await page.screen.findByRole("checkbox", { name: /chat updates/, checked: false });
+			await waitFor(checkEvidence);
 			if (withEvidence) await click("Continue without evidence");
+			await waitFor(() =>
+				assert.equal(
+					page.screen.getByRole("button", { name: "Generate Task Graph" }).hasAttribute("disabled"),
+					false,
+				),
+			);
 			await click("Generate Task Graph");
 			assert.equal(requests.length, 2);
 			assert.equal(requests[1].evidenceDigest, undefined);
@@ -472,7 +495,7 @@ for (const variant of ["answer", "cancel", "discard", "recheck"]) {
 			assert.equal(requests[1].homeUpdates, false);
 			await click("Dismiss previous result");
 			await page.screen.findByRole("checkbox", { name: /Review Task Graph/, checked: false });
-			await page.screen.findByRole("checkbox", { name: /Home updates/, checked: true });
+			await page.screen.findByRole("checkbox", { name: /chat updates/, checked: true });
 			assert.deepEqual(page.errors, []);
 		} finally {
 			await page.close(context);

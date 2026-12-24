@@ -7,6 +7,7 @@ import { OwnerAccess, ServerRuntime, Things } from "@earendil-works/pi-roam/v1/s
 import { MachineConnections, reachMachine, scratchRootOf } from "@earendil-works/pi-roam/v1/server/environments";
 import { snapshot, work } from "./bridge.ts";
 import { codingStatus } from "./coding-status.ts";
+import { saveLesson } from "./dag-notify.ts";
 import { CodingOrder } from "./order.ts";
 import { routeGoal } from "./return-server.ts";
 import type { GoalContext, Work } from "./workspace-api.ts";
@@ -18,6 +19,7 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 			const runtime = self.registry(ServerRuntime),
 				machines = self.registry(MachineConnections);
 			return {
+				lesson: (q, ctx) => saveLesson(runtime.value.home, principal, q, ctx),
 				setRepository: async ({ person, project, source }, ctx) => {
 					const stop =
 						"Setting unconfirmed. Check the exact local Git path and project. Do not retry automatically.";

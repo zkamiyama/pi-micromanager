@@ -241,7 +241,7 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await click(confirm);
 	};
 	try {
-		const chat = await codingSession(page, "請求書");
+		const chat = await codingSession(page, "請求書", ["Received a verified graph event."]);
 		await page.open(chat);
 		await click("[data-coding-session] [data-mm-chat=goal]");
 		await has("[data-mm-goal=project]");
@@ -272,7 +272,7 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await has("[data-mm-edit=title]");
 		assert.match(await b.text("[data-mm-goal=permissions]"), /承認が必要/);
 		await observe("review");
-		await click("[data-mm-goal=updates]");
+		// Keep conversation updates enabled for this goal.
 		await click("[data-mm-goal=start]:enabled");
 		await has("[data-mm-open]");
 		workflowId = await b.evaluate("document.querySelector('[data-mm-open]').dataset.mmOpen");
@@ -350,26 +350,33 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await observe("results");
 		const db = new DatabaseSync(join(root, "state", "host-invoices", "autopilot.sqlite"), { readOnly: true });
 		try {
-			const jobs = db
+			const launches = db
 				.prepare("SELECT job_json FROM autopilot_launches ORDER BY rowid")
 				.all()
 				.map((x) => JSON.parse(x.job_json))
 				.filter((j) => j.taskId === "step-1");
 			const session = (j) =>
 				db.prepare("SELECT receipt FROM quality_receipts WHERE stage='pi-root' AND run_id=?").get(j.runId)?.receipt;
-			assert.ok(session(jobs[1]));
-			assert.equal(session(jobs[1]), session(jobs[3]));
-			assert.notEqual(session(jobs[1]), session(jobs[2]));
+			// The investigation planner runs concurrently with the first implementation.
+			// Its row can land on either side of the worker launch and has no Pi root.
+			assert.deepEqual(
+				launches.filter((j) => j.seat === "planner").map((j) => j.model.effort),
+				[undefined],
+			);
+			const jobs = launches.filter((j) => j.seat !== "planner");
 			assert.deepEqual(
 				jobs.map((j) => [j.seat, j.model.effort]),
 				[
-					["planner", undefined],
 					["implementer", undefined],
 					["qc", undefined],
 					["implementer", "high"],
 					["qc", undefined],
 				],
 			);
+			for (const job of jobs) assert.ok(session(job), job.runId);
+			assert.equal(session(jobs[0]), session(jobs[2]));
+			assert.notEqual(session(jobs[0]), session(jobs[1]));
+			assert.notEqual(session(jobs[2]), session(jobs[3]));
 		} finally {
 			db.close();
 		}
@@ -380,6 +387,8 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await has("[data-mm-overlay] [data-state=completed]", 20000);
 		await observe("complete");
 		await page.open(chat);
+		await b.wait('document.body.innerText.includes("Received a verified graph event.")');
+		await observe("agent delivery");
 		await click("[data-mm-home=transcript] [data-mm-home=results]");
 		await has("[data-mm-home=verified]");
 		assert.ok((await b.text("[data-mm-home=verified]")).includes(fixedCommit));

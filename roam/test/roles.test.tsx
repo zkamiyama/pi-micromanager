@@ -30,7 +30,7 @@ async function choose(label: string, name: string) {
 	await page.user.click(await page.screen.findByRole("menuitemradio", { name }));
 }
 
-it("requires an exact review for six roles and confirms project reset on a phone", async () => {
+it("requires an exact review for five roles and confirms project reset on a phone", async () => {
 	page.behavior.setViewport(PHONE);
 	const writes: RolesApi["roles.save"][0][] = [];
 	const call = (async (op: string, input: RolesApi["roles.save"][0]) => {
@@ -48,7 +48,7 @@ it("requires an exact review for six roles and confirms project reset on a phone
 	assert.ok(document.querySelector("[data-mm-roles=ready] [data-mm-role=planner]"));
 	assert.ok(document.querySelector('[data-pick-option="planner-1"]'));
 	await page.user.click(picker.getByRole("button", { name: "pi / second" }));
-	await page.screen.findByText(/pins all six/);
+	await page.screen.findByText(/pins all five/);
 	const save = page.screen.getByRole("button", { name: "Save roles" });
 	await page.user.click(save);
 	let dialog = within(await page.screen.findByRole("dialog"));
@@ -103,11 +103,11 @@ it("rechecks an uncertain save and never replays stale choices after the catalog
 		throw Error("lost reply");
 	}) as WorkspaceCall;
 	page.render(<Roles project="" instance="studio" call={call} ja={false} />);
-	await choose("Home", "pi / second");
+	await choose("Planner", "pi / second");
 	await page.screen.findByText(/projects that inherit/);
 	await page.user.click(page.screen.getByRole("button", { name: "Save roles" }));
 	const dialog = within(await page.screen.findByRole("dialog"));
-	assert.ok(dialog.getByText(/attached evidence/));
+	assert.equal(dialog.queryByText("Home"), null);
 	await page.user.click(dialog.getByRole("button", { name: "Save roles" }));
 	await page.screen.findByText(/Save not confirmed/);
 	await page.user.click(page.screen.getByRole("button", { name: "Reload settings" }));
@@ -128,7 +128,7 @@ it("keeps repeated catalog names distinct in the native picker and changes nothi
 	await page.screen.findByRole("button", { name: /^Planner/ });
 	assert.equal(page.screen.queryByRole("button", { name: "Save roles" }), null);
 	await choose("Planner", "pi / first · #4");
-	await page.screen.findByText(/pins all six/);
+	await page.screen.findByText(/pins all five/);
 	assert.equal(checks.at(-1), 3);
 	await page.user.click(page.screen.getByRole("button", { name: "Discard changes" }));
 	assert.match(page.screen.getByRole("button", { name: /^Planner/ }).textContent ?? "", /#1/);
@@ -156,7 +156,7 @@ it("waits for a save across visits before loading settings again, without blocki
 	const show = (project: string) => page.render(<Roles project={project} instance="studio" call={call} ja={false} />);
 	show("alpha");
 	await choose("Planner", "pi / second");
-	await page.screen.findByText(/pins all six/);
+	await page.screen.findByText(/pins all five/);
 	await page.user.click(page.screen.getByRole("button", { name: "Save roles" }));
 	const dialog = within(await page.screen.findByRole("dialog"));
 	await page.user.click(dialog.getByRole("button", { name: "Save roles" }));

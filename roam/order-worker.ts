@@ -1,10 +1,35 @@
 import { contribute, type FacetHost, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
-import { conversationKey, inputAuthor, saidParts } from "@earendil-works/pi-roam/v1/harness";
-import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
+import { conversationKey, drawnInput, inputAuthor, saidParts } from "@earendil-works/pi-roam/v1/harness";
+import {
+	type AfterToolsDecision,
+	defineTask,
+	GenerationTask,
+	hook,
+	hookTask,
+	ToolTask,
+	WorkerRuntime,
+} from "@earendil-works/pi-roam/v1/worker";
 import { defineTool, HarnessPlugins, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
-import { CodingOrder, dispatchInstructions, dispatchTool, repositoryTool, statusTool } from "./order.ts";
+import { DagEntry } from "./dag-event.ts";
+import { permitTool, terminate } from "./notify-policy.ts";
+import { CodingOrder, dispatchInstructions, dispatchTool, lessonTool, repositoryTool, statusTool } from "./order.ts";
 import { dispatchGoal, orderScope, repositoryOrder } from "./order-intent.ts";
+import { mmPlugin } from "./plugin.ts";
 
+const stopNotice = defineTask<null, { phase: "done" }, AfterToolsDecision>({
+	name: mmPlugin.id("stop-notice"),
+	version: 1,
+	initial: () => ({ phase: "done" }),
+	phases: {
+		done: (_t, r, c) =>
+			r.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { terminate: true } } }), c),
+	},
+	abort: (_t, r, c) => r.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), c),
+});
+function isEvent(entry: Parameters<typeof inputAuthor>[0]) {
+	const a = inputAuthor(entry);
+	return entry?.kind === DagEntry.kind && a?.kind === "plugin" && a.plugin === mmPlugin.name;
+}
 export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 	contribute(host, "micromanager.studio.orders", (self) => {
 		const runtime = self.registry(WorkerRuntime),
@@ -14,6 +39,37 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 		self.contribute(HarnessPlugins, [
 			{
 				name: "micromanager.studio.orders",
+				tasks: [stopNotice],
+				hooks: [
+					hook(ToolTask, {
+						beforeTool: async (call, api, ctx) => {
+							const { items } = await api.entries({}, 64, undefined, ctx);
+							const i = items.findIndex((e) => inputAuthor(e) || e.model?.some((m) => m.role === "user"));
+							if (i < 0 || !isEvent(items[i])) return;
+							if (
+								!permitTool(
+									call.name === lessonTool.name,
+									items.slice(0, i).some((e) => e.model?.some((m) => m.role === "toolResult")),
+								)
+							)
+								return { block: "Report the DAG event in text only. No commands or further tool calls." };
+							return;
+						},
+					}),
+					hook(GenerationTask, {
+						afterTools: async (_a, _r, api, ctx) => {
+							const { items } = await api.entries({}, 64, undefined, ctx);
+							const i = items.findIndex((e) => inputAuthor(e) || e.model?.some((m) => m.role === "user"));
+							if (
+								i >= 0 &&
+								isEvent(items[i]) &&
+								terminate(items.slice(0, i).filter((e) => e.model?.some((m) => m.role === "assistant")).length)
+							)
+								return { tasks: [hookTask(stopNotice, null)] };
+							return;
+						},
+					}),
+				],
 				sections: [
 					{
 						key: "micromanager",
@@ -21,6 +77,44 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 					},
 				],
 				tools: [
+					defineTool({
+						...lessonTool,
+						direct: true,
+						scope: "main",
+						async execute(args, api, ctx) {
+							const fail = {
+								isError: true,
+								output: [{ type: "text" as const, text: "No lesson saved. Do not retry." }],
+							};
+							const conversation = conversationKey(api.conversationId),
+								session = settings.value,
+								open = harness.value;
+							if (!session?.known || session.ended || session.main !== conversation || !open || open.closing)
+								return fail;
+							const target = await open.durable.conversation(api.conversationId, ctx);
+							if (!target) return fail;
+							const entry = (await target.entries({}, 48, undefined, ctx)).items.find(
+								(e) => inputAuthor(e) || e.model?.some((m) => m.role === "user"),
+							);
+							if (!entry || !isEvent(entry) || entry.conversationId !== api.conversationId) return fail;
+							const data = drawnInput(entry)?.data as
+								| { kind: string; receipt: string; project: string; workflowId: string; event: string }
+								| undefined;
+							if (data?.kind !== "complete") return fail;
+							const { receipt, project, workflowId, event } = data;
+							const ok = await runtime.value.host.root(
+								async (c) =>
+									(await c.get(CodingOrder, {})).lesson(
+										{ conversation, receipt, project, workflowId, event, ...args },
+										c,
+									),
+								ctx,
+							);
+							return ok
+								? { output: [{ type: "text" as const, text: "Lesson saved. Report the result." }] }
+								: fail;
+						},
+					}),
 					defineTool({
 						...repositoryTool,
 						direct: true,

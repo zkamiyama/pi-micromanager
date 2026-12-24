@@ -224,8 +224,8 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 		: text("The original workspace settings apply.", "元のワークスペース設定を使います。");
 	const effect = project
 		? text(
-				"Saving pins all six model choices to this project.",
-				"保存すると、この案件では6つの役割すべての設定が固定されます。",
+				"Saving pins all five model choices to this project.",
+				"保存すると、この案件では5つの役割すべての設定が固定されます。",
 			)
 		: text("Changes affect all projects that inherit these roles.", "この設定を引き継ぐすべての案件に反映されます。");
 	return (
@@ -234,38 +234,40 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 			<div>
 				<RowHeading>{text("Models by role", "役割別モデル")}</RowHeading>
 				<RowList>
-					{roleNames.map((role) => {
-						const levels = supported(roles[role]);
-						const available = !!efforts && levels.length > 0;
-						return (
-							<div key={role} className={styles.assignment}>
-								<Choice
-									role={role}
-									value={roles[role]}
-									settings={current}
-									disabled={saving || stale}
-									ja={ja}
-									pick={(index) => pick(role, index)}
-								/>
-								{available && (
-									<PickRow
-										data={{ "data-mm-effort": role }}
-										label={text("Effort", "推論強度")}
-										value={efforts[role] ?? "default"}
-										options={[
-											{ value: "default", label: auto },
-											...levels.map((value) => ({ value, label: value })),
-										]}
-										onPick={
-											saving || stale
-												? undefined
-												: (value) => pick(role, roles[role], value === "default" ? null : value)
-										}
+					{roleNames
+						.filter((role) => role !== "home")
+						.map((role) => {
+							const levels = supported(roles[role]);
+							const available = !!efforts && levels.length > 0;
+							return (
+								<div key={role} className={styles.assignment}>
+									<Choice
+										role={role}
+										value={roles[role]}
+										settings={current}
+										disabled={saving || stale}
+										ja={ja}
+										pick={(index) => pick(role, index)}
 									/>
-								)}
-							</div>
-						);
-					})}
+									{available && (
+										<PickRow
+											data={{ "data-mm-effort": role }}
+											label={text("Effort", "推論強度")}
+											value={efforts[role] ?? "default"}
+											options={[
+												{ value: "default", label: auto },
+												...levels.map((value) => ({ value, label: value })),
+											]}
+											onPick={
+												saving || stale
+													? undefined
+													: (value) => pick(role, roles[role], value === "default" ? null : value)
+											}
+										/>
+									)}
+								</div>
+							);
+						})}
 				</RowList>
 			</div>
 			<RowNote>
@@ -355,20 +357,14 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 					<Stack gap="small" align="stretch" className={styles.review}>
 						<strong>{scope}</strong>
 						{review === "save" &&
-							roleNames.map((role) => (
-								<div key={role}>
-									<strong>{labels[role][Number(ja)]}</strong> · {name(current, role, roles[role], ja)}
-									{efforts && supported(roles[role]).length > 0 && ` · ${effortLabel(role)}`}
-								</div>
-							))}
-						{review === "save" && roles.home !== null && (
-							<div>
-								{text(
-									"Home can share requests and attached evidence with a separate Planner.",
-									"依頼と添付した記録は、Home から別の Planner にも送られる場合があります。",
-								)}
-							</div>
-						)}
+							roleNames
+								.filter((role) => role !== "home")
+								.map((role) => (
+									<div key={role}>
+										<strong>{labels[role][Number(ja)]}</strong> · {name(current, role, roles[role], ja)}
+										{efforts && supported(roles[role]).length > 0 && ` · ${effortLabel(role)}`}
+									</div>
+								))}
 					</Stack>
 				</ConfirmSheet>
 			)}

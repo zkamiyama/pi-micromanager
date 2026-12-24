@@ -770,7 +770,9 @@ export function createWorkspaceService({
         const info = [];
         for (const [project, h] of hosts)
           info.push({ project, tasks: await h.request("auto.report.summaries", null) });
-        const contact = homePlanner(i.current || "");
+        const contact = i.chat === true ? (useAgy && !custom
+          ? {label:"Antigravity (agy)",agy:digest(config.agyPlanner)}
+          : projectProfile(config,project).models.planner) : homePlanner(i.current || "");
         const request = {
           ...(newGoal && { intent: "new-goal" }),
           request: text,
@@ -790,7 +792,7 @@ export function createWorkspaceService({
             "Projects or models changed. Submit the request again.",
           );
         unchanged();
-        const separate = homeModel(config, i.current || "");
+        const separate = !i.chat && homeModel(config, i.current || "");
         // Direct Coding orders have no preview. Never transmit unreviewed notes.
         const notes = !codingMode && i.current && !contact.agy
           ? await memory.recall(i.current, text)
@@ -867,7 +869,7 @@ export function createWorkspaceService({
                 origin: home.origin(text, {
                   ...contact,
                   homeScope: i.current || "",
-                }),
+                }, i.chat === true),
                 contact: contact.label ?? contact.provider + "/" + contact.model,
               }
             : {}),
