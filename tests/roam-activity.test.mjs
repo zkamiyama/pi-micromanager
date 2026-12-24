@@ -174,3 +174,24 @@ test("Narration keeps a sealed implementation through QC without changing card r
   workflow.tasks.bill.attempts++;
   assert.deepEqual((await read(scope)).speech, []);
 });
+
+test("speech carries typed error receipts separately from prose, without diagnostic text", async () => {
+  const { read, events } = fixture("workspace", true);
+  events.push(event(1,"error","private diagnostic"), event(2,"error",""),
+    event(3,"tool_finished","failed"),event(4,"error","other","wrong"));
+  for(let id=5;id<16;id++) events.push(event(id,"message_completed","No errors. Approval requested."));
+  const page=await read(scope);
+  assert.deepEqual(page.speech[0].errors,[{id:1,at:t0+1},{id:2,at:t0+2}]);
+  assert.equal(page.speech[0].entries.length,8);
+  assert.equal(JSON.stringify(page).includes("private diagnostic"),false);
+});
+test("failed runs can alert after leaving the active graph without replaying old prose", async () => {
+  const { read, run, events } = fixture("workspace", true);
+  Object.assign(run,{phase:"failed",updatedAt:new Date().toISOString()});
+  events.push(event(1,"message_completed","old"));
+  const page=await read(scope);
+  assert.deepEqual(page.speech[0].entries,[]);
+  assert.equal(page.speech[0].errors.length,1);
+  run.abortRequested=true;
+  assert.deepEqual((await read(scope)).speech,[]);
+});

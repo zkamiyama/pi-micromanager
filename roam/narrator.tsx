@@ -1,16 +1,35 @@
 import { Button } from "@earendil-works/elanor-react";
 import { useEffect, useRef, useState } from "react";
-import type { Row } from "./activity.ts";
+import type { Pull, Row } from "./activity.ts";
 import { Mixer } from "./mixer.ts";
 import styles from "./narrator.module.css";
-import { Cast, type Role, roleOf, SpeechCursor } from "./spatial.ts";
-import type { Step } from "./wire.ts";
+import { subscribe } from "./notice-inbox.ts";
+import { Cast, NoticeCursor, type Role, roleOf, SpeechCursor } from "./spatial.ts";
+import type { Approval, Step } from "./wire.ts";
 
 const roles: Role[] = ["implementer", "qc", "senior", "planner"];
 const keyOf = (r: Row) => `${r.taskId}/${r.runId}`;
 const empty: Row[] = [];
-export function Narrator({ rows, steps, ja }: { rows: Row[] | undefined; steps: readonly Step[]; ja: boolean }) {
+export function Narrator({
+	rows,
+	steps,
+	ja,
+	approvals,
+	noticeScope,
+	pull,
+}: {
+	noticeScope?: string;
+	pull?: Pull | undefined;
+	approvals?: readonly Approval[];
+	rows: Row[] | undefined;
+	steps: readonly Step[];
+	ja: boolean;
+}) {
+	const [notices] = useState(() => new NoticeCursor());
 	const [cast] = useState(() => new Cast());
+	const controls = useRef<HTMLDivElement>(null);
+	const settings = useRef<HTMLButtonElement>(null);
+	const restore = useRef(65);
 	const [cursors] = useState(() => new Map<string, SpeechCursor>());
 	const mixer = useRef<Mixer | undefined>(undefined);
 	const [state, set] = useState<"off" | "loading" | "on" | "error">("off");
@@ -42,7 +61,7 @@ export function Narrator({ rows, steps, ja }: { rows: Row[] | undefined; steps: 
 		show([]);
 		count(0);
 	}
-	function start() {
+	function start(value = volume) {
 		try {
 			const fail = () => {
 				if (mixer.current === audio) stop(true);
@@ -52,7 +71,8 @@ export function Narrator({ rows, steps, ja }: { rows: Row[] | undefined; steps: 
 				count(n);
 			}, fail);
 			mixer.current = audio;
-			audio.volume(volume / 100);
+			audio.attach(controls.current?.closest<HTMLElement>("[data-mm-audio-root]") ?? undefined);
+			audio.volume(value / 100);
 			since.current = Date.now();
 			set("loading");
 			void audio
@@ -72,6 +92,37 @@ export function Narrator({ rows, steps, ja }: { rows: Row[] | undefined; steps: 
 		},
 		[],
 	);
+	const live = useRef({ pull, current, steps, muted, solo });
+	live.current = { pull, current, steps, muted, solo };
+	useEffect(() => {
+		if (!enabled || !noticeScope) return;
+		return subscribe(
+			async (q) => {
+				const read = live.current.pull;
+				if (!read) throw Error("Disconnected");
+				return read(q);
+			},
+			(row, text, guard) => {
+				const env = live.current;
+				const index = env.steps.findIndex((s) => s.id === row.taskId);
+				const key = keyOf(row);
+				const known = env.current.find((r) => keyOf(r) === key);
+				row = known ?? { ...row, seat: row.seat || env.steps[index]?.role || "planner" };
+				const role = roleOf(row) ?? "planner";
+				if (env.muted.includes(role) || env.muted.includes(key) || (env.solo && env.solo !== key)) {
+					return false;
+				}
+				draining.set(key, { ...row, live: false, entries: [] });
+				mixer.current?.say(
+					key,
+					[{ text: index < 0 ? text : `工程${index + 1}、${text}`, ...cast.assign(row.taskId, role) }],
+					true,
+					guard,
+				);
+				return true;
+			},
+		);
+	}, [noticeScope, enabled, cast, draining]);
 	useEffect(() => {
 		if (rows) remember(rows);
 		const keys = new Set(current.map(keyOf));
@@ -84,6 +135,31 @@ export function Narrator({ rows, steps, ja }: { rows: Row[] | undefined; steps: 
 			else draining.delete(key);
 		}
 		if (solo && !keys.has(solo)) focus("");
+		if (enabled)
+			for (const { row, text, claim } of notices.take(
+				noticeScope ? [] : current,
+				steps,
+				noticeScope ? [] : (approvals ?? []),
+				since.current,
+			)) {
+				const key = keyOf(row);
+				const role = roleOf(row);
+				if (!role || muted.includes(role) || muted.includes(key) || (solo && solo !== key)) continue;
+				if (!draining.has(key)) draining.set(key, { ...row, live: false, entries: [] });
+				const guard =
+					noticeScope && claim
+						? async () => {
+								const read = live.current.pull;
+								if (!read) return false;
+								try {
+									return (await read({ errors: 0, requests: 0, check: `s:${claim}` })).pending;
+								} catch {
+									return false;
+								}
+							}
+						: undefined;
+				mixer.current?.say(key, [{ text, ...cast.assign(row.taskId, role) }], true, guard);
+			}
 		for (const row of current) {
 			const role = roleOf(row);
 			if (!role) continue;
@@ -96,69 +172,144 @@ export function Narrator({ rows, steps, ja }: { rows: Row[] | undefined; steps: 
 			}
 			const active = enabled && !muted.includes(role) && !muted.includes(key) && (!solo || solo === key);
 			if (!active) mixer.current?.stop(key);
-			for (const text of cursor.take(row, active, since.current)) {
-				mixer.current?.say(key, { text, ...cast.assign(row.taskId, role) });
+			for (const parts of cursor.take(row, active, since.current)) {
+				const voice = cast.assign(row.taskId, role);
+				mixer.current?.say(
+					key,
+					parts.map((text) => ({ text, ...voice })),
+				);
 			}
 		}
-	}, [rows, current, enabled, solo, muted, cast, cursors, draining, playing]);
+	}, [noticeScope, notices, approvals, steps, rows, current, enabled, solo, muted, cast, cursors, draining, playing]);
 	const toggle = (id: string) => mute((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+	useEffect(() => {
+		if (!open) return;
+		const outside = (e: Event) => {
+			if (e.target instanceof Node && !controls.current?.contains(e.target)) expand(false);
+		};
+		const pressEscape = (e: KeyboardEvent) => {
+			if (e.key === "Escape") {
+				expand(false);
+				settings.current?.focus();
+			}
+		};
+		document.addEventListener("pointerdown", outside);
+		document.addEventListener("focusin", outside);
+		document.addEventListener("keydown", pressEscape);
+		return () => {
+			document.removeEventListener("pointerdown", outside);
+			document.removeEventListener("focusin", outside);
+			document.removeEventListener("keydown", pressEscape);
+		};
+	}, [open]);
+	function change(n: number) {
+		level(n);
+		if (!n) {
+			stop();
+			return;
+		}
+		restore.current = n;
+		if (!mixer.current) start(n);
+		else mixer.current.volume(n / 100);
+	}
+	const title = enabled ? (ja ? "全ミュート" : "Mute all") : ja ? "読み上げ開始" : "Listen";
+	const config = ja ? "音声設定" : "Mixer";
 	return (
-		<div className={styles.panel}>
-			<div className={styles.head}>
-				<Button
-					hierarchy={enabled ? "primary" : "tertiary"}
+		<div className={styles.panel} ref={controls}>
+			<div className={styles.volume}>
+				<button
+					type="button"
+					className={styles.icon}
+					aria-label={title}
+					title={title}
 					data-mm-speech="toggle"
-					onClick={() => (enabled ? stop() : start())}
+					data-state={state}
+					aria-pressed={enabled}
+					onClick={() => {
+						expand(false);
+						if (enabled) stop();
+						else change(volume || restore.current);
+					}}
 				>
-					{enabled ? (ja ? "全ミュート" : "Mute all") : ja ? "読み上げ開始" : "Listen"}
-				</Button>
-				<Button hierarchy="tertiary" aria-expanded={open} onClick={() => expand(!open)}>
-					{ja ? "音声設定" : "Mixer"} {open ? "▴" : "▾"}
-				</Button>
-				<output>
-					{state === "error"
-						? ja
-							? "音声を開始できません。再試行してください"
-							: "Audio unavailable. Retry."
-						: state === "loading"
-							? ja
-								? "音声を準備中…"
-								: "Loading voices…"
-							: enabled
-								? playing.length
-									? ja
-										? `${playing.length}人が発話中`
-										: `${playing.length} speaking`
-									: ja
-										? "新しい発言を待機中"
-										: "Listening for new speech"
-								: ""}
-					{waiting > 0 ? ` · ${waiting}${ja ? "件待ち" : " queued"}` : ""}
-				</output>
-				{solo && (
-					<Button hierarchy="tertiary" onClick={() => focus("")}>
-						{ja ? "ソロ解除" : "Clear solo"}
-					</Button>
-				)}
-			</div>
-			{open && (
-				<div className={styles.body}>
-					<div className={styles.head}>
-						<label>
-							{ja ? "音量" : "Volume"}{" "}
+					<svg viewBox="0 0 24 24" aria-hidden="true">
+						<path d="M3 9h4l5-4v14l-5-4H3z" />
+						{enabled ? (
+							<>
+								<path d="M15.5 8.5a5 5 0 0 1 0 7" />
+								{volume > 45 && <path d="M18 5a9 9 0 0 1 0 14" />}
+							</>
+						) : (
+							<path d="m16 9 6 6m0-6-6 6" />
+						)}
+					</svg>
+				</button>
+				{!open && (
+					<div className={styles.fly}>
+						<div>
 							<input
+								aria-label={ja ? "音量" : "Volume"}
+								aria-orientation="vertical"
 								type="range"
 								min="0"
 								max="100"
-								value={volume}
-								onChange={(e) => {
-									const n = Number(e.target.value);
-									level(n);
-									mixer.current?.volume(n / 100);
-								}}
-							/>{" "}
-							{volume}%
-						</label>
+								value={enabled ? volume : 0}
+								onChange={(e) => change(Number(e.target.value))}
+							/>
+							<span>{enabled ? volume : 0}</span>
+						</div>
+					</div>
+				)}
+			</div>
+			<button
+				ref={settings}
+				type="button"
+				className={styles.icon}
+				aria-label={config}
+				title={config}
+				aria-expanded={open}
+				onClick={() => expand(!open)}
+			>
+				<svg viewBox="0 0 24 24" aria-hidden="true">
+					<path d="M10 3h4l.6 2.1 1.9 1.1 2.2-.5 2 3.5-1.6 1.6v2.4l1.6 1.6-2 3.5-2.2-.5-1.9 1.1L14 21h-4l-.6-2.1-1.9-1.1-2.2.5-2-3.5 1.6-1.6v-2.4L3.3 9.2l2-3.5 2.2.5 1.9-1.1z" />
+					<circle cx="12" cy="12" r="3.1" />
+				</svg>
+			</button>
+			{state === "error" && !open && (
+				<div role="alert" className={styles.alert}>
+					{ja ? "音声を再試行してください" : "Retry audio"}
+				</div>
+			)}
+			{open && (
+				<div className={styles.body}>
+					<div className={styles.head}>
+						<strong>{config}</strong>
+						<output>
+							{state === "error"
+								? ja
+									? "音声を開始できません。再試行してください"
+									: "Audio unavailable. Retry."
+								: state === "loading"
+									? ja
+										? "音声を準備中…"
+										: "Loading voices…"
+									: enabled
+										? playing.length
+											? ja
+												? `${playing.length}人が発話中`
+												: `${playing.length} speaking`
+											: ja
+												? "新しい発言を待機中"
+												: "Listening for new speech"
+										: ""}
+							{waiting > 0 ? ` · ${waiting}${ja ? "件待ち" : " queued"}` : ""}
+						</output>
+						{solo && (
+							<Button hierarchy="tertiary" onClick={() => focus("")}>
+								{ja ? "ソロ解除" : "Clear solo"}
+							</Button>
+						)}
+					</div>
+					<div className={styles.head}>
 						{roles.map((r) => (
 							<label key={r}>
 								<input
@@ -175,13 +326,13 @@ export function Narrator({ rows, steps, ja }: { rows: Row[] | undefined; steps: 
 					</div>
 					<div className={styles.note}>
 						{ja
-							? "ヘッドホン推奨 • 新しい公開本文のみ。次の文が届くと、その話者だけ最大1.2倍速になります。"
-							: "Use headphones. New public text only. Queued voices catch up at up to 1.2×."}
+							? "通常の報告は最新を優先します。エラーや承認要求はスキップしません。"
+							: "Newer reports take priority. Errors and approval requests are kept."}
 					</div>
 					{visible.map((row) => {
 						const key = keyOf(row);
 						const role = roleOf(row);
-						if (!role || (!row.live && !playing.includes(key))) return null;
+						if (!role || (!row.live && !mixer.current?.pending(key))) return null;
 						const { voice, pan } = cast.assign(row.taskId, role);
 						return (
 							<div className={styles.line} key={key} data-speaking={playing.includes(key)}>

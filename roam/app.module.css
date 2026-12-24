@@ -672,3 +672,40 @@
 	block-size: 10rem;
 	pointer-events: none;
 }
+/* An opacity-only ring follows the speech envelope without changing graph geometry. */
+.step > .open {
+	position: relative;
+}
+.step > .open::after {
+	content: "";
+	position: absolute;
+	inset: -2px;
+	pointer-events: none;
+	border-radius: inherit;
+	border: 3px solid var(--semantic-color-icon-information);
+	box-shadow: 0 0 9px color-mix(in srgb, var(--semantic-color-icon-information) 48%, transparent);
+	opacity: 0;
+	transition: opacity 130ms ease-out;
+}
+.step[data-mm-level="1"] > .open::after {
+	opacity: 0.25;
+}
+.step[data-mm-level="2"] > .open::after {
+	opacity: 0.45;
+}
+.step[data-mm-level="3"] > .open::after {
+	opacity: 0.65;
+}
+.step[data-mm-level="4"] > .open::after {
+	opacity: 0.82;
+}
+.step[data-mm-level="5"] > .open::after {
+	opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+	.step[data-mm-level] > .open::after {
+		transition: none;
+		opacity: 0.65;
+		box-shadow: none;
+	}
+}

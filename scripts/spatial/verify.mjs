@@ -31,9 +31,9 @@ try {
 	page.setDefaultTimeout(6000);
 	const press = (name) => page.getByRole("button", { name, exact: true }).first().click();
 	await press("読み上げ開始");
-	await page.getByText("新しい発言を待機中").waitFor();
-	await page.getByText("音声設定", { exact: false }).click();
-	await press("全員で発話");
+	await page.locator('[data-mm-speech][data-state="on"]').waitFor();
+	await press("音声設定");
+	await page.evaluate(()=>[...document.querySelectorAll("button")].find(b=>b.textContent==="全員で発話").click());
 	await page.waitForFunction(
 		() =>
 			tracks.filter(({ meter }) => {
@@ -42,11 +42,11 @@ try {
 				return a.some((x) => Math.abs(x) > 0.001);
 			}).length >= 5,
 	);
-	await press("全員で発話");
-	await page.waitForFunction(() => tracks.some((t) => t.audio.playbackRate >= 1.19 && t.audio.preservesPitch));
-	console.log("Five non-silent sources; 1.2x pitch-preserving playback");
+	await page.evaluate(()=>[...document.querySelectorAll("button")].find(b=>b.textContent==="全員で発話").click());
+	await page.waitForFunction(() => tracks.some((t) => t.audio.playbackRate >= 1.99 && t.audio.preservesPitch));
+	console.log("Five non-silent sources; 2x pitch-preserving playback");
 	const positions = await page.evaluate(() => pans.map((p) => p.pan.value));
-	assert.ok(positions.every((x) => Math.abs(x) <= 0.5));
+	assert.ok(positions.every((x) => Math.abs(x) <= 0.75));
 	assert.ok(Math.max(...positions) > 0 && Math.min(...positions) < 0);
 	await page.getByRole("checkbox", { name: "実装" }).uncheck();
 	await page.waitForFunction(() => tracks.filter((t) => !t.audio.paused).length === 3);

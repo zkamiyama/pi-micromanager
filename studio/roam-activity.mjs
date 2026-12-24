@@ -69,7 +69,7 @@ async function sample(h, r, old) {
   const delta = r.latestKind === "message_delta";
   const stamp = delta ? null : r.latestKind + ":" + r.updatedAt;
   const now = Date.now();
-  let { entries = [], spoken = [], lastId = 0, blocked = false, hideThrough = 0, expires = 0 } = old ?? {};
+  let { entries = [], spoken = [], errors = [], lastId = 0, blocked = false, hideThrough = 0, expires = 0 } = old ?? {};
   if (now >= expires || old?.stamp !== stamp) {
     const history = (await h.request("agents.history", { sessionId: r.sessionId }))
       .filter((e) => e.sessionId === r.sessionId && version(e.id))
@@ -82,6 +82,10 @@ async function sample(h, r, old) {
     const clean = history.filter((e) => e.kind !== "message_delta" &&
       (e.kind !== "message_completed" || e.id > hideThrough)).map(entry).filter(Boolean);
     entries = clean.slice(-8);
+    // The voice alert never consumes a diagnostic, tool name or tool argument.
+    // Keep type-only receipts separate from the rolling public prose window.
+    errors = history.filter(e => e.kind === "error" && version(e.at) && e.at <= 8_640_000_000_000_000)
+      .slice(-32).map(({ id, at }) => ({ id, at }));
     spoken = clean.filter(e => e.kind === "message_completed").slice(-8);
     expires = now + 5000;
   }
@@ -90,7 +94,7 @@ async function sample(h, r, old) {
     if (!visible(r.latestText)) blocked = true;
     if (!blocked) current = entry({ kind: r.latestKind, text: r.latestText, at: Date.parse(r.updatedAt) });
   }
-  return { cache: { entries, spoken, stamp, lastId, blocked, hideThrough, expires },
+  return { cache: { entries, spoken, errors, stamp, lastId, blocked, hideThrough, expires },
     entries: current ? [...entries.slice(-7), current] : entries.slice() };
 }
 
@@ -148,15 +152,23 @@ export function activityReader(engine, mode, instance, speech = false) {
           r.runId === internalRunId("impl", r.taskId, t.attempts) &&
           Date.now() - Date.parse(r.updatedAt) < 120000;
       }).sort((a,b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+      const failed = runs.filter(r => r.phase === "failed" && !r.abortRequested &&
+        !archived.has(r.taskId) && Date.now() - Date.parse(r.updatedAt) < 120000 &&
+        (matchesAttempt(g, r) || (["held", "needs_human", "failed"].includes(g.tasks[r.taskId].status) &&
+          ["impl", "task", "qc"].some(prefix => r.runId === internalRunId(prefix, r.taskId, g.tasks[r.taskId].attempts)))));
       const tracks = [];
-      for (const r of [...candidates.slice(0, rows.length), ...previous]) {
+      for (const r of [...candidates.slice(0, rows.length), ...failed, ...previous]) {
         if (tracks.length >= 32) break;
         if (!r.sessionId || !id(r.runId)) continue;
         const key = JSON.stringify([project, workflowId, r.taskId, r.runId, r.sessionId]);
         const record = next.get(key) ?? (await sample(h, r, cache.get(key))).cache;
         next.set(key, record);
+        const errors = record.errors.slice();
+        if (r.phase === "failed" && !errors.length && version(Date.parse(r.updatedAt)))
+          errors.push({ id: 0, at: Date.parse(r.updatedAt) });
         const row = { taskId: r.taskId, runId: r.runId, seat: r.seat, model: "",
-          live: r.phase === "running", entries: record.spoken };
+          ...(errors.length && { errors }),
+          live: r.phase === "running", entries: r.phase === "failed" ? [] : record.spoken };
         bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
         if (bytes > 128 * 1024 - 32) break;
         tracks.push(row);

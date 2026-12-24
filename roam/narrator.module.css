@@ -55,3 +55,120 @@
 	color: var(--semantic-color-text-secondary);
 	margin: 0.25rem 0 0.5rem;
 }
+.panel {
+	display: inline-flex;
+	align-items: center;
+	border: 1px solid var(--semantic-color-border-secondary);
+	border-radius: 24px;
+	background: var(--semantic-color-background-canvas);
+	padding: 2px;
+	gap: 2px;
+}
+.volume {
+	position: relative;
+}
+.icon {
+	background: transparent;
+	color: inherit;
+	border: 0;
+	width: 36px;
+	height: 36px;
+	display: grid;
+	place-items: center;
+	border-radius: 50%;
+	cursor: pointer;
+	padding: 0;
+}
+.icon:hover,
+.icon[aria-expanded="true"],
+.icon[aria-pressed="true"] {
+	color: var(--semantic-color-icon-information);
+	background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.icon svg {
+	width: 20px;
+	height: 20px;
+	stroke: currentColor;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+	stroke-width: 1.8;
+	fill: none;
+}
+.icon[data-state="loading"] svg {
+	opacity: 0.45;
+}
+.fly {
+	display: none;
+	position: absolute;
+	top: 100%;
+	left: 50%;
+	transform: translateX(-50%);
+	padding-top: 7px;
+	z-index: 5;
+}
+.volume:hover .fly,
+.volume:focus-within .fly {
+	display: block;
+}
+.fly > div,
+.body,
+.alert {
+	background: var(--semantic-color-background-canvas);
+	border: 1px solid var(--semantic-color-border-secondary);
+	border-radius: 18px;
+	box-shadow: 0 8px 30px #07192822;
+}
+.fly > div {
+	display: grid;
+	justify-items: center;
+	gap: 6px;
+	padding: 14px 6px 9px;
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+.fly input {
+	writing-mode: vertical-lr;
+	direction: rtl;
+	width: 28px;
+	height: 112px;
+	margin: 0;
+	cursor: pointer;
+	accent-color: var(--semantic-color-icon-information);
+}
+.body,
+.alert {
+	position: absolute;
+	z-index: 6;
+	inset-inline-end: 10px;
+	top: calc(100% + 6px);
+	padding: 14px;
+	box-sizing: border-box;
+}
+.body {
+	width: min(440px, calc(100% - 20px));
+	max-height: min(52dvh, 480px);
+	overflow: auto;
+}
+.head {
+	justify-content: space-between;
+}
+.head label input {
+	accent-color: var(--semantic-color-icon-information);
+}
+.note {
+	margin-bottom: 12px;
+	font-size: 0.78rem;
+}
+.line {
+	padding: 8px 0;
+}
+.line button:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+@media (pointer: coarse) {
+	.icon {
+		width: 42px;
+		height: 42px;
+	}
+}

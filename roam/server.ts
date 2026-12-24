@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { contribute, defineFacet } from "@earendil-works/pi-roam/v1";
 import { admitOwner, Http, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { Activity, type Batch } from "./activity.ts";
-import { send, snapshot, watchActivity, work } from "./bridge.ts";
+import { pullNotices, send, snapshot, watchActivity, work } from "./bridge.ts";
 import { Dashboard, type Feed } from "./contract.ts";
 import { serveInbox } from "./inbox-server.ts";
 import { serveOrders } from "./order-server.ts";
@@ -45,7 +45,15 @@ export default defineFacet((host, facet) => {
 					await delay(1200, undefined, { signal }).catch(() => {});
 				}
 			});
-			return { latest: self.derive([latest], ([value]) => value) };
+			return {
+				notices: (q, ctx) =>
+					pullNotices(
+						home,
+						{ ...q, instance: params.instance, workflowId: params.workflowId, project: params.project },
+						ctx.abortSignal,
+					),
+				latest: self.derive([latest], ([value]) => value),
+			};
 		},
 		{ admit: admitOwner, untraced: true },
 	);

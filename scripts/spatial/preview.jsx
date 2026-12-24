@@ -67,11 +67,11 @@ function Preview() {
 		);
 	}
 	return (
-		<main>
+		<main data-mm-audio-root="">
 			<small>PI MICROMANAGER　 /　 SPATIAL AUDIO　 •　 SIMULATION</small>
 			<h1>エージェントの試聴室</h1>
 			<p>
-				「読み上げ開始」を押してから、聞きたい発言を選んでください。模擬の作業報告をこの端末で音声に変換します。
+				スピーカーをオンにしてから、聞きたい発言を選んでください。模擬の作業報告をこの端末で音声に変換します。
 			</p>
 			<section>
 				<Narrator rows={rows} steps={steps} ja />
@@ -90,7 +90,7 @@ function Preview() {
 					maxLength={400}
 				/>
 				{channels.map(([id, , name, line], i) => (
-					<button className="line" key={id} onClick={() => say([i])}>
+					<button data-mm-step={id} className="line" key={id} onClick={() => say([i])}>
 						<b>▷　{name}</b>
 						<span>{text.trim() || line}</span>
 					</button>

@@ -25,6 +25,7 @@ import {
 	RowList,
 	useHeld,
 	useNarrowViewport,
+	useAction as useNoticeAction,
 	usePageSlot,
 	usePopup,
 } from "@earendil-works/pi-roam/v1/web";
@@ -225,7 +226,7 @@ function Workspace({ snapshot, ...actions }: Actions & { snapshot: Snapshot }) {
 			</Stack>
 		);
 	return (
-		<div className={styles.canvas}>
+		<div className={styles.canvas} data-mm-audio-root="">
 			<Workflow
 				key={key}
 				flow={flow}
@@ -355,6 +356,8 @@ function Workflow({
 		activityRead,
 	);
 	const batch = watch && activityHold.kind === "ready" ? activityHold.held.data.latest : undefined;
+	const holder = activityHold.kind === "ready" ? activityHold.held : undefined;
+	const { overlap: readPage } = useNoticeAction(holder);
 	const currentRows = batch?.rows;
 
 	const closeInspector = () => select(undefined);
@@ -464,17 +467,28 @@ function Workflow({
 								{ja ? "タスクグラフを編集" : "Edit Task Graph"}
 							</Button>
 						)}
+						{spatialEnabled && available && !editing && (
+							<Narrator
+								key={JSON.stringify([instance, project, workflowId])}
+								rows={batch?.speech ?? currentRows}
+								noticeScope={JSON.stringify([instance, project, workflowId])}
+								pull={
+									holder
+										? async (query) => {
+												const result = await readPage((ctx) => holder.plain.notices(query, ctx));
+												if (result.kind !== "done") throw Error("Disconnected");
+												return result.value;
+											}
+										: undefined
+								}
+								approvals={approvals}
+								steps={steps}
+								ja={ja}
+							/>
+						)}
 						<div ref={attachControls} className={styles.graphControls} />
 					</Stack>
 				</div>
-				{spatialEnabled && available && !editing && (
-					<Narrator
-						key={JSON.stringify([instance, project, workflowId])}
-						rows={batch?.speech ?? currentRows}
-						steps={steps}
-						ja={ja}
-					/>
-				)}
 				<div className={styles.reviewBar}>
 					{!editing && approvals.length > 0 && (
 						<details
