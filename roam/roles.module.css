@@ -3,3 +3,18 @@
 	overflow: auto;
 	overflow-wrap: anywhere;
 }
+
+.assignment {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
+	column-gap: 1rem;
+}
+.assignment > * {
+	min-inline-size: 0;
+}
+@media (max-width: 660px) {
+	.assignment {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}

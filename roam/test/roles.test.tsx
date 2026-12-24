@@ -177,3 +177,31 @@ it("waits for a save across visits before loading settings again, without blocki
 	assert.equal(reads, initialReads + 1);
 	assert.equal(writes, 1);
 });
+
+it("limits effort to the selected model and clears the draft level on a model switch", async () => {
+	const efforts = { home: null, planner: "high", implementer: "low", qc: "off", architect: null, supervisor: null };
+	const writes: RolesApi["roles.save"][0][] = [];
+	const call = (async (op: string, input: RolesApi["roles.save"][0]) => {
+		if (op === "roles.list") return { ...defaults, levels: [["low", "high"], ["off"], []], efforts };
+		if (op === "roles.check") return { conflict: null };
+		writes.push(input);
+		return { ...defaults, roles: input.roles, efforts: input.efforts };
+	}) as WorkspaceCall;
+	page.render(<Roles project="alpha" instance="studio" call={call} ja={false} />);
+	await page.screen.findByText("Models by role");
+	const control = (role: string) => document.querySelector<HTMLElement>(`[data-mm-effort=${role}]`);
+	assert.equal(control("home"), null);
+	assert.equal(control("supervisor"), null);
+	assert.match(control("planner")?.textContent ?? "", /high/);
+	await choose("Planner", "pi / second");
+	assert.match(control("planner")?.textContent ?? "", /Default/);
+	await page.user.click(control("planner") as HTMLElement);
+	assert.equal(document.querySelector('[data-pick-option="high"]'), null);
+	await page.user.click(await page.screen.findByRole("menuitemradio", { name: "off" }));
+	const save = page.screen.getByRole("button", { name: "Save roles" });
+	await waitFor(() => assert.equal((save as HTMLButtonElement).disabled, false));
+	await page.user.click(save);
+	await page.user.click(within(await page.screen.findByRole("dialog")).getByRole("button", { name: "Save roles" }));
+	await page.screen.findByText("Saved for future work.");
+	assert.deepEqual(writes[0]?.efforts, { ...efforts, planner: "off" });
+});

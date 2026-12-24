@@ -32,7 +32,7 @@ function resolveRole(config, k, choice) {
     Number.isInteger(model) &&
       config.models[model] &&
       (effort === undefined ||
-        ["minimal", "low", "medium", "high", "xhigh"].includes(effort)),
+        ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(effort)),
   );
   if (config.models[model].provider === "agy") {
     ok(

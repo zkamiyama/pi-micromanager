@@ -7,6 +7,8 @@ import {
   rmSync,
 } from "node:fs";
 import { join } from "node:path";
+import { capabilities, validateEfforts } from "./role-effort.mjs";
+import { localRuntime } from "./pi-catalog.mjs";
 import { digest } from "../dist/automation/quality.js";
 import { projectProfile, supervisorChoice } from "./profiles.mjs";
 
@@ -24,9 +26,9 @@ const check = (ok) => {
   if (!ok) throw Error("Invalid workspace model selection");
 };
 
-// Store only role indexes. Any owner change to the catalog or starting profiles
+// Persist role indexes and explicit reasoning levels separately. Any owner change to the catalog or starting profiles
 // invalidates these preferences rather than silently redirecting future prompts.
-export function modelChoices(initial, state, hasProject) {
+export function modelChoices(initial, state, hasProject, catalog = localRuntime) {
   const { models, defaults, profiles } = initial;
   const source = hash([models, defaults, profiles]);
   const file = join(state, "role-models.json");
@@ -34,9 +36,14 @@ export function modelChoices(initial, state, hasProject) {
     ? JSON.parse(readFileSync(file, "utf8"))
     : null;
   let choices = new Map(saved?.source === source ? saved.entries : []);
+  let overrides = new Map((saved?.efforts ?? []).filter(([id]) => choices.has(id)));
+  let levels;
+  async function loadLevels() {
+    if (!levels) levels = capabilities(models, await catalog());
+  }
   const validScope = (id) =>
     typeof id === "string" && (id === "" || hasProject(id));
-  function settings(entries) {
+  function settings(entries, effortMap) {
     const cfg = { ...initial, profiles: { ...profiles } };
     for (const [id, selection] of entries) {
       check(
@@ -65,6 +72,12 @@ export function modelChoices(initial, state, hasProject) {
                 (role === "supervisor" && index === selection.architect
                   ? (base.roles?.architect ?? defaults?.roles?.architect)
                   : undefined);
+              const explicit = effortMap.get(id);
+              if (explicit && Object.hasOwn(explicit, role))
+                return { model: index, ...(explicit[role] && { effort: explicit[role] }) };
+              // Legacy clients only send indexes. Drop a known incompatible inherited level.
+              if (levels?.[index]?.length && current?.effort && !levels[index].includes(current.effort))
+                return { model: index };
               return { ...current, model: index };
             }),
           ).filter(([, value]) => value !== undefined),
@@ -77,7 +90,7 @@ export function modelChoices(initial, state, hasProject) {
       projectProfile(cfg, id);
     return cfg;
   }
-  let config = settings(choices);
+  let config = settings(choices, overrides);
   // A workspace edit must also work in projects that inherit only some
   // roles. Send indexes and constraints, never private profile details.
   function policy(id, inherited) {
@@ -112,6 +125,12 @@ export function modelChoices(initial, state, hasProject) {
       ...config.profiles[project]?.roles,
     };
     return {
+      levels: levels ?? models.map(() => []),
+      efforts: pairs(role => {
+        const choice = role === "supervisor" ? supervisorChoice(config, selected) : selected[role];
+        if (choice == null && (role === "home" || role === "supervisor")) return null;
+        return choice?.effort ?? models[choice?.model ?? 0]?.effort ?? null;
+      }),
       policies: [
         policy(project, false),
         ...(project
@@ -143,7 +162,7 @@ export function modelChoices(initial, state, hasProject) {
       projectRoles: roles.filter((role) =>
         Object.hasOwn(profiles?.[project]?.roles ?? {}, role),
       ),
-      revision: hash([source, project, ...choices]),
+      revision: hash([source, project, [...choices], [...overrides], levels]),
     };
   }
   function save(input) {
@@ -153,10 +172,20 @@ export function modelChoices(initial, state, hasProject) {
     const next = new Map(choices);
     if (selection === null) next.delete(project);
     else next.set(project, selection);
-    const updated = settings(next);
+    const nextOverrides = new Map(overrides);
+    if (input.efforts !== undefined) {
+      validateEfforts(levels ?? [], selection, input.efforts);
+      nextOverrides.set(project, pairs(role => input.efforts[role]));
+    } else if (selection === null) nextOverrides.delete(project);
+    else if (overrides.has(project)) {
+      const before = list(project);
+      nextOverrides.set(project, pairs(role =>
+        selection[role] === before.roles[role] ? overrides.get(project)[role] : null));
+    }
+    const updated = settings(next, nextOverrides);
     const tmp = file + "." + randomUUID();
     try {
-      writeFileSync(tmp, JSON.stringify({ source, entries: [...next] }), {
+      writeFileSync(tmp, JSON.stringify({ source, efforts: [...nextOverrides], entries: [...next] }), {
         flag: "wx",
         mode: 0o600,
       });
@@ -164,12 +193,13 @@ export function modelChoices(initial, state, hasProject) {
     } finally {
       rmSync(tmp, { force: true });
     }
+    overrides = nextOverrides;
     choices = next;
     config = updated;
     return list(project);
   }
   return {
-    list,
+    list, loadLevels,
     save,
     get config() {
       return config;

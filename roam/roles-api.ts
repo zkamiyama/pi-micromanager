@@ -2,7 +2,10 @@ export const roleNames = ["home", "planner", "implementer", "qc", "architect", "
 export type Role = (typeof roleNames)[number];
 export type Selection = Record<Role, number | null>;
 
+export type Efforts = Record<Role, string | null>;
 export type RoleSettings = {
+	levels?: string[][];
+	efforts?: Efforts;
 	revision: string;
 	models: { provider: string; model: string }[];
 	roles: Selection;
@@ -11,7 +14,7 @@ export type RoleSettings = {
 };
 
 export type Conflict = { project: string; issue: "qc" | "unassigned" | "architect" | "supervisor" };
-type Target = { project: string; revision: string };
+type Target = { efforts?: Efforts; project: string; revision: string };
 
 export interface RolesApi {
 	"roles.list": [{ project: string }, RoleSettings];

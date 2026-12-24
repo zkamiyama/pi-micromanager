@@ -34,3 +34,11 @@ The theorems are about the model. The finite comparisons and integration tests c
 - [Nielsen’s heuristics](https://www.nngroup.com/articles/ten-usability-heuristics/) and [Shneiderman’s rules](https://www.cs.umd.edu/users/ben/goldenrules.html) informed progress feedback, explicit cancellation and restoring work after errors.
 - W3C guidance on [pointer cancellation](https://www.w3.org/WAI/WCAG22/Understanding/pointer-cancellation.html), [keyboard access](https://www.w3.org/WAI/WCAG22/Understanding/keyboard.html), [status messages](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html) and [review before submission](https://www.w3.org/WAI/WCAG22/Techniques/general/G98) informed the interaction tests. This is not a WCAG conformance assessment.
 - [Idempotent retries](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/) and [React state identity](https://react.dev/learn/preserving-and-resetting-state) informed receipt handling and draft boundaries.
+
+## Per-role reasoning effort
+
+The owner can pin a Pi thinking level alongside each selected role model. Pi supplies the supported levels for each provider and model. The host validates the complete selection against that catalog on check and save. A null level uses the runtime default. Explicit `off` is distinct from a default and from a disabled role. A linked Home inherits Planner. Existing runs retain their frozen profiles.
+
+The editor clears a draft effort on model changes. The confirmation shows the level that will be saved. The settings revision covers the catalog capabilities and saved levels, so an older editor must reload after an effort-only edit.
+
+The Lean model checks admission and exact selection against an assumed capability list. Provider mapping and remote inference remain outside the proof. The browser test checks the value supplied to the planner, and the host tests cover persistence, scope isolation and all six profile assignments.

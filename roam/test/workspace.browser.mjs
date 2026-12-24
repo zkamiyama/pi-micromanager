@@ -73,11 +73,11 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	const calls = [];
 	ModelRuntime.create = async () => ({
 		getModel(provider, id) {
-			return { provider, id, input: ["text"] };
+			return { provider, id, input: ["text"], reasoning: id === "faux-2", thinkingLevelMap: { minimal: null } };
 		},
-		async completeSimple(model, request) {
+		async completeSimple(model, request, options) {
 			const input = JSON.parse(request.messages[0].content);
-			calls.push({ model: model.id, input });
+			calls.push({ model: model.id, input, reasoning: options.reasoning });
 			await planner.promise;
 			const answer =
 				input.request === "Missing scope"
@@ -195,6 +195,11 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	await click("[data-mm-view=models]");
 	await click("[data-mm-role=planner]");
 	await click('[data-pick-option="planner-1"]');
+	await browser.settled("[data-mm-effort=planner]");
+	await click("[data-mm-effort=planner]");
+	await has('[data-pick-option="high"]');
+	assert.equal(await browser.evaluate('!!document.querySelector("[data-pick-option=minimal]")'), false);
+	await click('[data-pick-option="high"]');
 	await click("[data-mm-roles-save]");
 	await click("[data-things-confirm-go]");
 	await has("[data-mm-roles-saved=saved]");
@@ -247,6 +252,7 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	assert.equal(calls[0].input.request, request);
 	assert.equal(calls[0].input.projectMemory[0].text, note);
 	assert.equal(calls[0].model, "faux-2");
+	assert.equal(calls[0].reasoning, "high");
 
 	await click("[data-mm-open]");
 	await has('[data-mm-step="step-1"]');

@@ -12,12 +12,12 @@ import {
 import { useEffect, useState } from "react";
 import { mmPlugin } from "./plugin.ts";
 import styles from "./roles.module.css";
-import { type Conflict, type Role, type RoleSettings, roleNames, type Selection } from "./roles-api.ts";
+import { type Conflict, type Efforts, type Role, type RoleSettings, roleNames, type Selection } from "./roles-api.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
 import { useWorkspaceWrite } from "./write.ts";
 
 type Props = { project: string; instance: string; call: WorkspaceCall; ja: boolean };
-type Edit = { revision: string; roles: Selection };
+type Edit = { efforts?: Efforts; revision: string; roles: Selection };
 const edits = plugin(mmPlugin.name).pageSlot<Edit | undefined>("role-edits", { initial: undefined });
 const labels = {
 	home: ["Home", "Home（相談）"],
@@ -174,15 +174,28 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 	const policy = edit && check?.edit === edit ? check : undefined;
 	const conflict = policy?.conflict;
 	const canSave = !!policy && !conflict && !stale && !saving;
-	const pick = (role: Role, index: number | null) => {
+	const efforts = (stale ? undefined : edit?.efforts) ?? current.efforts;
+	const supported = (index: number | null) => (index === null ? [] : (current.levels?.[index] ?? []));
+	const pick = (role: Role, index: number | null, level?: string | null) => {
 		const next = { ...roles, [role]: index };
+		const selected =
+			level !== undefined
+				? level
+				: index === roles[role]
+					? efforts?.[role]
+					: index === current.roles[role]
+						? current.efforts?.[role]
+						: null;
+		const updated = efforts ? { ...efforts, [role]: selected ?? null } : undefined;
 		change(
-			roleNames.some((key) => next[key] !== current.roles[key])
-				? { revision: current.revision, roles: next }
+			roleNames.some((key) => next[key] !== current.roles[key] || updated?.[key] !== current.efforts?.[key])
+				? { revision: current.revision, roles: next, ...(updated && { efforts: updated }) }
 				: undefined,
 		);
 		show(undefined);
 	};
+	const auto = text("Default", "既定");
+	const effortLabel = (role: Role) => efforts?.[role] ?? auto;
 	const confirm = async () => {
 		if (!review || stale || (review === "save" && !canSave) || !write.begin()) return;
 		show("saving");
@@ -190,6 +203,7 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 			const settings = await call("roles.save", {
 				project,
 				roles: review === "reset" ? null : roles,
+				...(review === "save" && efforts && { efforts }),
 				revision: current.revision,
 			});
 			change((before) => (before === edit ? undefined : before));
@@ -222,17 +236,38 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 			<div>
 				<RowHeading>{text("Models by role", "役割別モデル")}</RowHeading>
 				<RowList>
-					{roleNames.map((role) => (
-						<Choice
-							key={role}
-							role={role}
-							value={roles[role]}
-							settings={current}
-							disabled={saving || stale}
-							ja={ja}
-							pick={(index) => pick(role, index)}
-						/>
-					))}
+					{roleNames.map((role) => {
+						const levels = supported(roles[role]);
+						const available = !!efforts && levels.length > 0;
+						return (
+							<div key={role} className={styles.assignment}>
+								<Choice
+									role={role}
+									value={roles[role]}
+									settings={current}
+									disabled={saving || stale}
+									ja={ja}
+									pick={(index) => pick(role, index)}
+								/>
+								{available && (
+									<PickRow
+										data={{ "data-mm-effort": role }}
+										label={text("Effort", "推論強度")}
+										value={efforts[role] ?? "default"}
+										options={[
+											{ value: "default", label: auto },
+											...levels.map((value) => ({ value, label: value })),
+										]}
+										onPick={
+											saving || stale
+												? undefined
+												: (value) => pick(role, roles[role], value === "default" ? null : value)
+										}
+									/>
+								)}
+							</div>
+						);
+					})}
 				</RowList>
 			</div>
 			<RowNote>
@@ -325,6 +360,7 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 							roleNames.map((role) => (
 								<div key={role}>
 									<strong>{labels[role][Number(ja)]}</strong> · {name(current, role, roles[role], ja)}
+									{efforts && supported(roles[role]).length > 0 && ` · ${effortLabel(role)}`}
 								</div>
 							))}
 						{review === "save" && roles.home !== null && (
