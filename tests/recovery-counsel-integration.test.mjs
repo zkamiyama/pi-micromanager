@@ -11,6 +11,7 @@ import { PermissionLedger } from "../dist/automation/permissions.js";
 import { RecoverySupervisor } from "../dist/automation/recovery-supervisor.js";
 import { digest } from "../dist/automation/quality.js";
 
+import { nodeOperations } from "../studio/roam-node.mjs";
 import { projectProfile } from "../studio/profiles.mjs";
 import { questions } from "../dist/automation/report-projection.js";
 import { Supervision } from "../dist/automation/supervision.js";
@@ -609,7 +610,21 @@ for(const decision of ["accept","decline","automatic"])test("QC cascade rebuild 
     assert.equal(x.status().enabled,false);
     await x.restart();
     assert.throws(()=>x.decide("continue"));
-    act(decision==="accept");
+    const scope={project:ids[0],workflowId:ids[2],taskId:"api",generation:x.status().generation,
+      revision:x.graph().revision,approve:decision==="accept"};
+    const host={request:async(op,i)=>{
+      if(op==="agents.list")return [];
+      if(op==="auto.report.state")return {workflow:x.graph(),auto:x.status()};
+      assert.equal(op,"act");
+      assert.equal(i.expectedGeneration,x.status().generation);
+      assert.equal(i.expectedRevision,x.graph().revision);
+      return x.act(i.commandId,i.action);
+    }};
+    const node=nodeOperations(new Map([[ids[0],host]]),{},()=>false,()=>{});
+    await assert.rejects(node("node.rebuild",{...scope,revision:scope.revision-1}));
+    await assert.rejects(node("node.rebuild",{...scope,approve:"yes"}));
+    assert.deepEqual(await node("node.rebuild",scope),{approved:scope.approve});
+    await assert.rejects(node("node.rebuild",scope));
     assert.throws(()=>act(decision!=="accept"));
     x.resume();
     if(decision==="decline"){
