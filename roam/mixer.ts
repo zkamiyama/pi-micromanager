@@ -141,12 +141,23 @@ export class Mixer {
 			};
 			audio.onerror = () => this.failed();
 		}
-		if (c.queue.length >= 8) c.queue.shift();
+		if (c.queue.length >= 64) {
+			this.failed();
+			return;
+		}
 		c.queue.push(line);
 		this.pump();
 	}
+	pending(key: string) {
+		return this.channels.has(key);
+	}
 	private pump() {
+		// A new reviewer shares the same stereo position. Wait for the previous speaker.
+		const lanes = new Set<string>();
 		for (const c of this.channels.values()) {
+			const lane = c.key.split("/")[0];
+			if (lanes.has(lane)) continue;
+			lanes.add(lane);
 			if (c.busy || !c.queue.length) continue;
 			const slot = this.slots.find((s) => s.ready && !s.channel);
 			if (!slot) {

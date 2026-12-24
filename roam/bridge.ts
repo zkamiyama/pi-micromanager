@@ -1,3 +1,4 @@
+import { spatialEnabled } from "./voice-config.ts";
 // Unix HTTP stays on the server. Neither the socket path nor an HTTP route comes from a tab.
 
 import { Buffer } from "node:buffer";
@@ -58,7 +59,7 @@ export async function watchActivity(home: string, scope: Scope, signal: AbortSig
 		signal,
 		method: "POST",
 		path: "/v1/activity",
-		headers: { "content-type": "application/json" },
+		headers: { ...(spatialEnabled && { "x-mm-speech": "1" }), "content-type": "application/json" },
 	});
 	req.on("error", () => {}); // The signal can abort after the response has already started.
 	req.setTimeout(8000, () => req.destroy(Error("Activity timeout")));

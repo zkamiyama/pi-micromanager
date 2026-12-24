@@ -1,5 +1,5 @@
 // A read-only Roam hold for one graph. Dashboard snapshots never contain transcripts.
-import { arr, bool, int, nullable, obj, oneOf, Server, type Static, str } from "@earendil-works/pi-roam/v1";
+import { arr, bool, int, nullable, obj, oneOf, opt, Server, type Static, str } from "@earendil-works/pi-roam/v1";
 import { mmPlugin } from "./plugin.ts";
 
 const count = int({ min: 0, max: Number.MAX_SAFE_INTEGER });
@@ -22,7 +22,7 @@ const row = obj({
 	entries: arr(entry, { max: 8 }),
 });
 export type Row = Static<typeof row>;
-export const Batch = obj({ rows: arr(row, { max: 32 }) });
+export const Batch = obj({ rows: arr(row, { max: 32 }), speech: opt(arr(row, { max: 32 })) });
 export type Batch = Static<typeof Batch>;
 export const Activity = mmPlugin.remote(
 	"activity",

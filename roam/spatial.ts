@@ -53,40 +53,25 @@ export class Cast {
 	}
 }
 
-// Deltas are rolling snapshots. Consume only whole sentences until commit.
+// The stream can skip partial snapshots. Only the committed text is authoritative.
 export class SpeechCursor {
 	private seen = new Set<string>();
-	private prefix = "";
-	private pending = "";
 	take(row: Row, enabled: boolean, since = 0) {
 		const out: string[] = [];
-		const keys = new Set<string>();
 		for (const e of row.entries) {
-			if (e.kind !== "message_completed" && e.kind !== "message_delta") continue;
-			const key = JSON.stringify([e.kind, e.at, e.text]);
-			keys.add(key);
+			if (e.kind !== "message_completed") continue;
+			const key = JSON.stringify([e.at, e.text]);
 			if (this.seen.has(key)) continue;
-			const done = e.kind === "message_completed";
-			let overlap = Math.min(this.prefix.length, e.text.length);
-			while (overlap && !this.prefix.endsWith(e.text.slice(0, overlap))) overlap--;
-			if (!overlap) this.pending = "";
-			this.pending += e.text.slice(overlap);
-			this.prefix = done ? "" : e.text;
-			const cut = done
-				? this.pending.length
-				: Math.max(...["。", "！", "？", "!", "?", "\n"].map((c) => this.pending.lastIndexOf(c))) + 1;
-			if (enabled && e.at >= since && cut) {
-				const text = this.pending
-					.slice(0, cut)
-					.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-					.replace(/[*#`]+/g, "")
-					.trim();
-				if (text) out.push(...(text.match(/[^。！？!?\n]{1,110}[。！？!?]*/gu) ?? []));
-			}
-			this.pending = enabled && e.at >= since ? this.pending.slice(cut) : "";
+			this.seen.add(key);
+			if (!enabled || e.at < since) continue;
+			const text = e.text
+				.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+				.replace(/[*#`]+/g, "")
+				.trim();
+			for (const part of text.match(/[^。！？!?\n]{1,110}[。！？!?]*/gu) ?? [])
+				if (part.trim()) out.push(part.trim());
 		}
-		this.seen = new Set([...this.seen, ...keys].slice(-24));
-		if (!enabled) this.pending = "";
+		this.seen = new Set([...this.seen].slice(-24));
 		return out;
 	}
 }

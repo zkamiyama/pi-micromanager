@@ -354,7 +354,8 @@ function Workflow({
 		watch ? { instance, project, workflowId, revision, generation: generation ?? -1 } : undefined,
 		activityRead,
 	);
-	const currentRows = watch && activityHold.kind === "ready" ? activityHold.held.data.latest?.rows : undefined;
+	const batch = watch && activityHold.kind === "ready" ? activityHold.held.data.latest : undefined;
+	const currentRows = batch?.rows;
 
 	const closeInspector = () => select(undefined);
 	useEffect(() => {
@@ -469,7 +470,7 @@ function Workflow({
 				{spatialEnabled && available && !editing && (
 					<Narrator
 						key={JSON.stringify([instance, project, workflowId])}
-						rows={currentRows}
+						rows={batch?.speech ?? currentRows}
 						steps={steps}
 						ja={ja}
 					/>

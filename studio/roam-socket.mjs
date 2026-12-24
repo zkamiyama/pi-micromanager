@@ -95,7 +95,7 @@ async function serve(req, res, dashboard, owner, listeners, stopped) {
     return send(res, 400);
   }
   owner.assertHeld();
-  if (activity) return stream(res, command, dashboard.activity(), owner, listeners, stopped);
+  if (activity) return stream(res, command, dashboard.activity(req.headers["x-mm-speech"] === "1"), owner, listeners, stopped);
   if (work) return send(res, 200, await work.request(command));
   return send(res, 200, { outcome: await dashboard.command(command) });
 }

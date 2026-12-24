@@ -11,11 +11,11 @@ test("public speech ignores tools, history, duplicate snapshots and muted backlo
 	assert.deepEqual(cursor.take(done("前回。", 1), true, 2), []);
 	assert.deepEqual(cursor.take({ ...base, entries: [{ kind: "tool_started", text: "bash", at: 2 }] }, true), []);
 	assert.deepEqual(cursor.take(delta("調べ", 3), true), []);
-	assert.deepEqual(cursor.take(delta("調べます。あれ", 4), true), ["調べます。"]);
-	assert.deepEqual(cursor.take(done("調べます。あれ？", 5), true), ["あれ？"]);
+	assert.deepEqual(cursor.take(delta("調べます。あれ", 4), true), []);
+	assert.deepEqual(cursor.take(done("調べます。あれ？", 5), true), ["調べます。", "あれ？"]);
 	assert.deepEqual(cursor.take(done("調べます。あれ？", 5), true), []);
 	assert.deepEqual(cursor.take(delta("中断中", 6), false), []);
-	assert.deepEqual(cursor.take(done("中断中です。", 7), true), ["です。"]);
+	assert.deepEqual(cursor.take(done("中断中です。", 7), true), ["中断中です。"]);
 });
 test("casting keeps locations across QC and uses distinct voices until exhausted", () => {
 	const cast = new Cast();

@@ -21,7 +21,14 @@ export function Narrator({ rows, steps, ja }: { rows: Row[] | undefined; steps: 
 	const [playing, show] = useState<string[]>([]);
 	const [waiting, count] = useState(0);
 	const [last, remember] = useState<Row[]>(empty);
+	const [draining] = useState(() => new Map<string, Row>());
 	const current = rows ?? last;
+	const visible = [
+		...current,
+		...[...draining.values()].filter(
+			(r) => !current.some((c) => keyOf(c) === keyOf(r)) && mixer.current?.pending(keyOf(r)),
+		),
+	];
 	const labels = ja
 		? { implementer: "実装", qc: "QC", senior: "上位QC", planner: "監督", home: "Home" }
 		: { implementer: "Build", qc: "QC", senior: "Senior QC", planner: "Planner", home: "Home" };
@@ -68,29 +75,32 @@ export function Narrator({ rows, steps, ja }: { rows: Row[] | undefined; steps: 
 	useEffect(() => {
 		if (rows) remember(rows);
 		const keys = new Set(current.map(keyOf));
+		for (const row of current) draining.set(keyOf(row), { ...row, live: false, entries: [] });
+		for (const [key, row] of draining) {
+			if (keys.has(key)) continue;
+			const role = roleOf(row);
+			if (!role || muted.includes(role) || muted.includes(key) || (solo && solo !== key)) mixer.current?.stop(key);
+			if (playing.includes(key) || mixer.current?.pending(key)) keys.add(key);
+			else draining.delete(key);
+		}
 		if (solo && !keys.has(solo)) focus("");
-		for (const key of cursors.keys())
-			if (!keys.has(key)) {
-				mixer.current?.stop(key);
-				cursors.delete(key);
-			}
 		for (const row of current) {
 			const role = roleOf(row);
 			if (!role) continue;
 			const key = keyOf(row);
 			let cursor = cursors.get(key);
-			const fresh = !cursor;
+
 			if (!cursor) {
 				cursor = new SpeechCursor();
 				cursors.set(key, cursor);
 			}
 			const active = enabled && !muted.includes(role) && !muted.includes(key) && (!solo || solo === key);
 			if (!active) mixer.current?.stop(key);
-			for (const text of cursor.take(row, active, fresh ? since.current : 0)) {
+			for (const text of cursor.take(row, active, since.current)) {
 				mixer.current?.say(key, { text, ...cast.assign(row.taskId, role) });
 			}
 		}
-	}, [rows, current, enabled, solo, muted, cast, cursors]);
+	}, [rows, current, enabled, solo, muted, cast, cursors, draining, playing]);
 	const toggle = (id: string) => mute((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 	return (
 		<div className={styles.panel}>
@@ -155,7 +165,7 @@ export function Narrator({ rows, steps, ja }: { rows: Row[] | undefined; steps: 
 									type="checkbox"
 									checked={!muted.includes(r)}
 									onChange={() => {
-										if (current.some((row) => roleOf(row) === r && keyOf(row) === solo)) focus("");
+										if (visible.some((row) => roleOf(row) === r && keyOf(row) === solo)) focus("");
 										toggle(r);
 									}}
 								/>
@@ -168,7 +178,7 @@ export function Narrator({ rows, steps, ja }: { rows: Row[] | undefined; steps: 
 							? "ヘッドホン推奨 • 新しい公開本文のみ。次の文が届くと、その話者だけ最大1.2倍速になります。"
 							: "Use headphones. New public text only. Queued voices catch up at up to 1.2×."}
 					</div>
-					{current.map((row) => {
+					{visible.map((row) => {
 						const key = keyOf(row);
 						const role = roleOf(row);
 						if (!role || (!row.live && !playing.includes(key))) return null;

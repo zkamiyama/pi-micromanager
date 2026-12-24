@@ -14,7 +14,7 @@ const worker = (id = "bill") => ({
   latestKind: "message_delta", latestText: "請求額を確認", updatedAt: new Date(t0).toISOString(),
 });
 const event = (id, kind, text, sessionId = "private-bill") => ({ id, kind, text, at: t0 + id, sessionId });
-function fixture(mode = "workspace") {
+function fixture(mode = "workspace", speech = false) {
   const workflow = { definition: { id: "pdf" }, tasks: { bill: task() }, amendments: [], revision: 4 };
   const run = worker(), runs = [run], events = [], posts = [];
   const auto = mode === "workspace" ? { generation: 2, enabled: false } : undefined;
@@ -34,7 +34,7 @@ function fixture(mode = "workspace") {
   const engine = mode === "workspace" ? {
     activityHost: (project) => project === "invoices" && host, activityHome: () => ({ posts }),
   } : host;
-  return { read: activityReader(engine, mode, scope.instance), run, runs, events, history, workflow, posts };
+  return { read: activityReader(engine, mode, scope.instance, speech), run, runs, events, history, workflow, posts };
 }
 
 test("Roam replaces rolling deltas in one DAG without replaying history or leaking private payloads", async () => {
@@ -157,4 +157,20 @@ test("A card can receive four tool calls with both start and finish receipts", a
   const entries = (await read(scope)).rows[0].entries;
   assert.equal(entries.length, 8);
   assert.deepEqual(entries.filter(e => e.kind === "tool_finished").map(e => e.text), ["read", "edit", "write", "bash"]);
+});
+
+test("Narration keeps a sealed implementation through QC without changing card rows or replaying older attempts", async () => {
+  const { read, run, events, workflow } = fixture("workspace", true);
+  Object.assign(run, { phase: "sealed", evidenceRef: "private", updatedAt: new Date().toISOString(), latestKind: "agent_settled" });
+  Object.assign(workflow.tasks.bill, {status: "awaiting_qc", pendingWork: {attempt: 1}});
+  events.push(event(1, "message_completed", "実装を確認しました。"));
+  for (let n=2; n<14; n++) events.push(event(n, "tool_started", "read"));
+  const result = await read(scope);
+  assert.deepEqual(result.rows, []);
+  assert.deepEqual(result.speech.map(r=>r.entries.map(e=>e.text)), [["実装を確認しました。"]]);
+  run.abortRequested = true;
+  assert.deepEqual((await read(scope)).speech, []);
+  run.abortRequested = false;
+  workflow.tasks.bill.attempts++;
+  assert.deepEqual((await read(scope)).speech, []);
 });
