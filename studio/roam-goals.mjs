@@ -123,7 +123,8 @@ export function goalOperations(engine, notify) {
       return begin(job, "starting", () => start(job, i));
     }
     check(op === "goal.submit" && only(i, "requestId", "project", "text", "routing", "version", "autoStart", "homeUpdates",
-      "query", "evidenceDigest", "memoryDigest") && project(i.project) && text(i.text, 3000) &&
+      "query", "evidenceDigest", "memoryDigest", "allProjects") && project(i.project) &&
+      (i.project ? i.allProjects === undefined : i.allProjects === true) && text(i.text, 3000) &&
       hash(i.routing) && uuid(i.version) && typeof i.autoStart === "boolean" &&
       (i.homeUpdates === undefined || typeof i.homeUpdates === "boolean") &&
       (i.project ? hash(i.memoryDigest) : i.memoryDigest === undefined) &&

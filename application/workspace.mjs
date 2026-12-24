@@ -1,3 +1,4 @@
+import { folderTarget, sameDestination } from "./destination.mjs";
 import { advisorTurn, recentHomeTurns } from "../dist/runtime/advisor-session.js";
 import { withModelBudget } from "../dist/security/model-boundary.js";
 import { localMode } from "./local-mode.mjs";
@@ -860,7 +861,7 @@ export function createWorkspaceService({
           tasks: result.tasks.map((t) => {
             // A scoped Roam goal cannot create work in a different project.
             if (i.restrictProject === true)
-              check(t.project === project, "Requested project differs from the proposed destination.");
+              check(hosts.has(project) && sameDestination(project, [t]), "Requested project differs from the proposed destination.");
             check(
               valid(t.project) && (hosts.has(t.project) || base),
               "Unknown project. Review project names.",
@@ -1070,10 +1071,16 @@ export function createWorkspaceService({
     }
     return {
       projectAt(folder) {
-        if (folder === "" && roots.size === 1) return roots.keys().next().value;
-        if (typeof folder !== "string" || !isAbsolute(folder) || realpathSync(folder) !== folder) return null;
-        const matches = [...roots].filter(([, root]) => folder === root || folder.startsWith(root + "/"));
-        return matches.length === 1 ? matches[0][0] : null;
+        if (typeof folder !== "string" || !isAbsolute(folder)) return null;
+        try { return realpathSync(folder) === folder ? folderTarget(folder, roots) : null; }
+        catch { return null; }
+      },
+      createProject(id) {
+        return launchIfIdle(async () => {
+          await create(id);
+          notify();
+          return {project:id};
+        });
       },
       execute: async (op, input) => {
         if (op === "launch" || op === "launch.retry")
@@ -1108,6 +1115,8 @@ export function createWorkspaceService({
       launchReviewed(input, review) {
         return queueLaunch(() => {
           const policy = drafts.preferences();
+          if (review.current) check(sameDestination(review.current,input.tasks) && hosts.has(review.current),
+            "Project changed during review");
           check(review.routing === routing(review.current) && review.version === policy.version &&
             (!input.follow || (policy.autoFollow && review.homeUpdates)),
             "The reviewed settings changed. Review the plan again.");

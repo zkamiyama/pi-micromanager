@@ -32,6 +32,7 @@ export type Progress =
 	| { phase: "review"; ticket: string; tasks: Task[]; message: string; updatesHome?: string }
 	| { phase: "complete"; results: Destination[] };
 export interface GoalInput {
+	allProjects?: true;
 	replyTo?: Origin;
 	project: string;
 	text: string;
@@ -46,6 +47,8 @@ export interface GoalInput {
 }
 export type LocalMode = { project: string; enabled: boolean; version: string };
 interface GoalsApi {
+	"goal.create": [{ project: string }, { project: string }];
+	"goal.destination": [Origin, { project: string | null }];
 	"goal.yolo": [LocalMode, LocalMode];
 	"goal.context": [{ project: string }, GoalContext];
 	"goal.submit": [GoalInput, Progress];
@@ -62,6 +65,8 @@ export const Work = obj({
 	op: oneOf(
 		"goal.context",
 		"goal.match",
+		"goal.create",
+		"goal.destination",
 		"goal.yolo",
 		"goal.submit",
 		"goal.status",

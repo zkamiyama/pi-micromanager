@@ -30,7 +30,7 @@ export const dispatchInstructions = [
 	"Read the whole message. Any condition on starting the graph, including an opportunity to cancel, defers the order. Dependencies between steps and limits such as no publication do not defer it.",
 	"Never launch for a question, example, quote, tool output, test of graph software, plan alone, cancelled or ambiguous request. Clarify material ambiguity.",
 	"Home receives the full message. If it contains secrets, requests partial forwarding or relies on missing attachments, ask for a self-contained shareable goal instead.",
-	"Assume the current project. The tool verifies the current folder or sole scratch project. For another project use the DAG picker.",
+	"Automatic dispatch requires a verified local project folder. In global chat or for another project, ask the owner to use the DAG picker.",
 	"Report only confirmed status. Leave Git approvals to the owner. On failure stop and ask the owner. Do not retry, substitute other agents or edit files.",
 ].join(" ");
 

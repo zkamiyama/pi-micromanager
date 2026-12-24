@@ -15,11 +15,11 @@ const step = {
   nonGoals: "No export", criteria: ["Reports totals", "Keeps original invoices"], after: [],
 };
 
-async function fixture(t, { project = "alpha", target = project, separateHome = false, allowNew = false } = {}) {
+async function fixture(t, { project = "alpha", target = project, separateHome = false, single = false, allowNew = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "roam-goals-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const projects = {};
-  for (const p of [project, "bravo"]) {
+  for (const p of single ? [project] : [project, "bravo"]) {
     const path = projects[p] = join(dir, p);
     execFileSync("git", ["init", "-q", "-b", "main", path]);
     execFileSync("git", ["-C", path, "-c", "user.name=Demo", "-c", "user.email=user@example.org",
@@ -391,4 +391,20 @@ if (process.env.MM_LEAN_ROOT) test("Roam notifications match all 112 Lean launch
     if(settled)assert.deepEqual(reply.results.map(r=>r.started),results.map(r=>r.started));
   }
   assert.equal(cases.length,112);
+});
+
+test("a single project never captures global chat and creating a destination is not a launch", async t => {
+  const { open, calls } = await fixture(t, { single: true, allowNew: true });
+  const host = await open();
+  t.after(() => host.close());
+  assert.equal(host.engine.projectAt(""), null);
+  const input = { ...await host.goal(), project: "", memoryDigest: undefined };
+  assert.equal((await host.rpc("goal.submit", input)).ok, false);
+  for (const project of ["alpha", "../escape", ""]) {
+    assert.equal((await host.rpc("goal.create", {project})).ok, false);
+  }
+  assert.deepEqual(await host.call("goal.create", {project:"sample"}), {project:"sample"});
+  assert.equal((await host.rpc("goal.create", {project:"sample"})).ok, false);
+  assert.equal(host.engine.projectAt(""), null);
+  assert.equal(calls.length, 0);
 });

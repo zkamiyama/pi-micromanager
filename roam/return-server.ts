@@ -85,6 +85,8 @@ type Caller = Ctx<PiRoamPrincipal>;
 export async function routeGoal(command: Work, person: PersonId, ctx: Caller): Promise<Work> {
 	const { replyTo, ...goal } = JSON.parse(command.payload);
 	if (replyTo === undefined) return command;
+	if ((replyTo.workspace !== "pi" || replyTo.session || replyTo.conversation) && (!goal.project || goal.allProjects))
+		throw Error("Choose a project");
 	const receipt = goal.requestId;
 	const target = { receipt, origin: replyTo, person };
 	if (

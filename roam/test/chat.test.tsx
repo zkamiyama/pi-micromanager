@@ -48,6 +48,8 @@ function chatPage(requests: GoalInput[], noPlan = false) {
 								work: async ({ op, payload }) => {
 									const ok = (response: unknown) => ({ ok: true as const, value: JSON.stringify(response) });
 									switch (op) {
+										case "goal.destination":
+											return ok({ project: null });
 										case "goal.context":
 											return ok({
 												routing: "r",
@@ -104,6 +106,11 @@ function Answer({ text }: { text: string }) {
 	);
 }
 
+async function chooseApp(page: Awaited<ReturnType<typeof chatPage>>) {
+	const { user, screen } = page;
+	await user.click(await screen.findByText("Project"));
+	await user.click(await screen.findByText("app"));
+}
 it("opens a goal over chat, keeps the draft on Back, and sends the chosen answer once without leaving chat", async () => {
 	const requests: GoalInput[] = [];
 	const page = await chatPage(requests);
@@ -117,6 +124,7 @@ it("opens a goal over chat, keeps the draft on Back, and sends the chosen answer
 			</>,
 		);
 		await user.click(await screen.findByRole("button", { name: "New goal" }));
+		await chooseApp(page);
 		await user.type(await screen.findByRole("textbox"), "Fix increment");
 		await screen.findByText(/Luna for updates/);
 		await user.click(screen.getByText("Automatic Home updates"));
@@ -194,12 +202,13 @@ it("routes answers through the clicked pane on a phone, never through a parent o
 		assert.equal(buttons.length, 3);
 		for (const button of buttons.slice(0, 2)) {
 			await user.click(button);
-			await screen.findByRole("textbox");
+			await screen.findByText("Project");
 			assert.equal(screen.queryByText(follow), null);
 			page.back();
 			await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
 		}
 		await user.click(buttons[2]);
+		await chooseApp(page);
 		await screen.findByText(follow);
 		await user.click(await screen.findByRole("button", { name: "Use as goal" }));
 		const submit = await screen.findByRole("button", { name: "Plan and run" });
@@ -230,6 +239,7 @@ it("retains the origin when transferring to the workspace and drops it after lea
 		const { screen, user } = page;
 		page.render(<TransferScene />);
 		await user.click(await screen.findByRole("button", { name: "Use answer as goal" }));
+		await chooseApp(page);
 		await screen.findByText("Pending import");
 		await screen.findByText(follow);
 		await user.type(await screen.findByRole("textbox"), "Private project notes");
@@ -281,6 +291,7 @@ it("keeps an unbound answer separate from the workspace draft, evidence and perm
 		page.render(<Scene />);
 		await user.click(await screen.findByRole("button", { name: "Prepare workspace" }));
 		await user.click(await screen.findByRole("button", { name: "Use answer as goal" }));
+		await chooseApp(page);
 		await user.click(await screen.findByRole("button", { name: "Use as goal" }));
 		await user.click(await screen.findByText("Review Task Graph before running"));
 		await user.click(await screen.findByText("Automatic Home updates"));
@@ -361,6 +372,7 @@ it("keeps each sheet draft in its own conversation when returning to the same pr
 		]) {
 			page.render(<ComposerGoal {...where(id)} />);
 			await user.click(await screen.findByRole("button", { name: "New goal" }));
+			if (!expected) await chooseApp(page);
 			const field = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
 			assert.equal(field.value, expected);
 			if (append) await user.type(field, append);

@@ -2,8 +2,10 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { contribute, defineFacet } from "@earendil-works/pi-roam/v1";
 import { admitOwner, Http, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import { Activity, type Batch } from "./activity.ts";
 import { pullNotices, send, snapshot, watchActivity, work } from "./bridge.ts";
+import { chatFolder, LocationLookup } from "./chat-target.ts";
 import { Dashboard, type Feed } from "./contract.ts";
 import type { HomeCards } from "./home-api.ts";
 import { serveInbox, syncInbox } from "./inbox-server.ts";
@@ -26,6 +28,14 @@ export default defineFacet((host, facet) => {
 		);
 	serveRoutes(host);
 	serveOrders(host);
+	host.serve(
+		LocationLookup,
+		(_params, _principal, _admitted, self) => {
+			const machines = self.registry(MachineConnections);
+			return { folder: (origin, ctx) => chatFolder(origin, ctx, machines.value) };
+		},
+		{ admit: admitOwner, untraced: true },
+	);
 	serveInbox(facet);
 	host.serve(
 		Activity,
@@ -63,6 +73,7 @@ export default defineFacet((host, facet) => {
 		(_params, principal, _admitted, self) => {
 			const runtime = self.registry(ServerRuntime).value;
 			const home = runtime.home;
+
 			const returns = returnIndex(runtime, principal);
 			const feed = self.writable<Feed>({ status: "loading" });
 			let reading: Promise<void> | undefined;
@@ -109,6 +120,20 @@ export default defineFacet((host, facet) => {
 						lifetime && ctx.abortSignal
 							? AbortSignal.any([lifetime, ctx.abortSignal])
 							: (lifetime ?? ctx.abortSignal);
+					if (command.op === "goal.destination") {
+						const lookup = await ctx.get(LocationLookup, {});
+						let folder = "";
+						try {
+							folder = await lookup.folder(JSON.parse(command.payload), ctx);
+						} finally {
+							lookup.release();
+						}
+						return work(
+							home,
+							{ instance: command.instance, op: "goal.match", payload: JSON.stringify({ folder }) },
+							signal,
+						);
+					}
 					if (principal.kind === "person" && command.op === "home.reply") {
 						if (writing) return { ok: false as const, error: "Another decision is being saved." };
 						writing = true;

@@ -242,6 +242,12 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		const chat = await codingSession(page, "請求書");
 		await page.open(chat);
 		await click("[data-coding-session] [data-mm-chat=goal]");
+		await has("[data-mm-goal=project]");
+		assert.equal(await b.evaluate('!!document.querySelector("[data-mm-goal=send],[data-mm-yolo]")'), false);
+		await click("[data-mm-goal=project]");
+		await click('[data-pick-option="invoices"]');
+		await b.wait('!document.querySelector("[data-pick-option]")');
+
 		await b.settled("[data-mm-goal=text]");
 		await b.type("[data-mm-goal=text]", goal);
 		await has("[data-mm-goal=send]:enabled");

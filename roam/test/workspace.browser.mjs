@@ -95,6 +95,7 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	studio = await openStudio(
 		{
 			projects: repositories(server.home),
+			newProjectRoot: join(server.home, "fresh"),
 			state: join(server.home, "state"),
 			semanticMemory: false,
 			models: ["faux-1", "faux-2"].map((model) => ({ provider: "faux", model })),
@@ -162,7 +163,8 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	};
 	await page.open("/?app=pi.coding.app");
 	await click("[data-mm-chat=goal]");
-	await has("[data-mm-goal=text]");
+	await has("[data-mm-goal=project]");
+	assert.equal(await browser.evaluate('!!document.querySelector("[data-mm-goal=send]")'), false);
 	const sheetProject = "[data-mm-goal=project]";
 	const fromCoding = "Draft from the Coding start screen";
 	await browser.settled(sheetProject);
@@ -349,6 +351,19 @@ test("A Roam owner selects a Planner, recalls a project note, launches once and 
 	await click("[data-mm-goal=revise]");
 	await has("[data-mm-goal=text]");
 	assert.equal(await browser.evaluate('document.querySelector("[data-mm-goal=text]").value'), "Missing scope");
+	assert.equal(calls.length, 3);
+	await page.open("/?app=pi.coding.app");
+	await click("[data-mm-chat=goal]");
+	await browser.settled(sheetProject);
+	await click(sheetProject);
+	await browser.settled('[data-pick-option="+"]');
+	await click('[data-pick-option="+"]');
+	await has("[data-mm-create=name]");
+	await browser.settled("[data-mm-create=name]");
+	await type("[data-mm-create=name]", "sample");
+	await click("[data-mm-create=submit]");
+	await wait('document.querySelector("[data-mm-goal=project]").textContent.includes("sample")');
+	await has("[data-mm-goal=text]");
 	assert.equal(calls.length, 3);
 	await browser.leave();
 	assert.deepEqual(browser.errors, []);
