@@ -1764,10 +1764,10 @@ document.documentElement.lang = $("lang").value;
 $("lang").addEventListener("change", applyLanguage);
 const actionLabels = {
   "Edit DAG": "DAG を編集", "Review plan": "計画を確認", "Retry save": "保存を再試行", "Delete": "削除",
-  "Start": "作業を開始", "Cancel": "キャンセル", "Reply to Home": "Home に質問",
+  "Start": "作業を開始", "Cancel": "キャンセル", "Ask Planner": "Planner に質問",
   "Inspect step": "工程を確認", "View graph": "作業グラフを見る", "Open DAG": "作業グラフを開く",
   "Close reply": "返信を閉じる", "Read QC": "QC を確認", "Search across projects": "案件を横断検索",
-  "Send reply": "返信を送る", "Ask Home to revise DAG": "Home に計画の修正を依頼",
+  "Send reply": "返信を送る", "Ask Planner to revise DAG": "Planner に計画の修正を依頼",
   "Ask Supervisor to revise DAG": "監督役に計画の修正を依頼",
 };
 const activeHome = () => document.body.classList.contains("home");
@@ -1870,7 +1870,7 @@ function hubMessage(text, user = false, rich = false, project, route) {
         icon("house", 16) +
         "</span>") +
     '<div><div class="flex"><b>' +
-    (user ? "You" : "Home") +
+    (user ? "You" : "Planner") +
     "</b><time>" +
     new Date().toLocaleTimeString("en-GB") +
     "</time></div><p></p></div>";
@@ -2278,7 +2278,7 @@ function renderInbox() {
     action(box, "Open DAG", (b) => inspectInbox(s, null, b));
   }
   if (!next.children.length)
-    packet(next, ui("No tasks", "タスクはありません"), ui("Send a request to start.", "Home に依頼すると、ここにタスクが表示されます。"));
+    packet(next, ui("No tasks", "タスクはありません"), ui("Send a request to start.", "Planner に依頼すると、ここにタスクが表示されます。"));
   // Preserve focus and click targets while unrelated workers update.
   const rows = new Map(Array.from(el.children, (b) => [b.dataset.key, b]));
   const ordered = Array.from(next.children, (box) => {
@@ -2735,7 +2735,7 @@ function requestLength() {
   let waiting = "";
   if (phase === "resetting") waiting = startingChat();
   else if (phase === "preparing") waiting = ui("Preparing manual review…", "手動作成の準備中…");
-  else if (phase === "sending") waiting = ui("Waiting for Home…", "Home の回答待ち…");
+  else if (phase === "sending") waiting = ui("Waiting for Planner…", "Planner の回答待ち…");
   else if (launchLocked()) waiting = ui(
     "Launch settings locked during other requests", "他の依頼が完了するまで開始設定は変更できません",
   );
@@ -2784,8 +2784,8 @@ const memoryPreviews = new Map();
     $("memoryTitle").textContent = t("Project memory", "プロジェクトの記憶") + " · " + project;
     $("memoryClose").ariaLabel = t("Close memory", "記憶を閉じる");
     $("memoryHelp").textContent = t(
-      "Studio sends pinned and relevant notes to the Pi Home provider. Unpinned notes lose half their weight every 30 days. After 90 days they stay listed here. Edit one to use it again.",
-      "Pi の Home に、このプロジェクトの固定メモと依頼に関連するメモを送ります。未固定のメモは30日ごとに重みが半減し、90日後は一覧に残りますが、編集するまで送信を休止します。",
+      "Studio sends pinned and relevant notes to the Planner provider. Unpinned notes lose half their weight every 30 days. After 90 days they stay listed here. Edit one to use it again.",
+      "Planner に、このプロジェクトの固定メモと依頼に関連するメモを送ります。未固定のメモは30日ごとに重みが半減し、90日後は一覧に残りますが、編集するまで送信を休止します。",
     );
     $("memoryPrivacy").textContent = t(
       "Studio stores notes in plain text in its private folder. Keep secrets out. Replies and handoffs may quote notes and persist after deletion. Antigravity does not retrieve notes directly.",
@@ -3200,7 +3200,7 @@ function renderDrafts() {
     const label = plan
       ? ui("Plan", "計画")
       : kind === "home"
-        ? "Home · " + (id || ui("All projects", "すべての案件"))
+        ? "Planner · " + (id || ui("All projects", "すべての案件"))
         : key.slice(5).replaceAll("/", " · ");
     const row = packet(list, label, new Date(d.at).toLocaleString(ui("en-US", "ja-JP")));
     if (value)
@@ -3375,7 +3375,7 @@ historyButton.onclick = async () => {
   chatDialog.dataset.route = routing;
   $("chatTitle").textContent = [ui("Recent conversation", "最近の会話"), project || ui("All projects", "全案件"), home.model].join(" · ");
   $("chatHelp").textContent = ui(
-    "Home saves this chat on the host even with drafts off. Pi may resend previous turns to this model. Up to 12 recent messages are shown. Starting a new chat keeps old records, existing workflows and project notes.",
+    "Studio saves this chat on the host even with drafts off. Pi may resend previous turns to this model. Up to 12 recent messages are shown. Starting a new chat keeps old records, existing workflows and project notes.",
     "下書きがオフでも会話はホストに保存されます。Pi は以前の会話をこのモデルに再送することがあります。直近のメッセージを最大12件表示します。新しい会話を始めても過去の記録、進行中の作業、案件のメモは残ります。",
   );
   const entries = $("chatTurns"), fresh = $("chatNew"), error = $("chatError");
@@ -3440,7 +3440,7 @@ historyButton.onclick = async () => {
     error.textContent = turns.length ? "" : ui("No recent messages.", "最近のメッセージはありません。");
     for (const turn of turns) {
       const item = element(entries, "article", "");
-      element(item, "b", turn.role === "user" ? ui("You", "あなた") : "Home");
+      element(item, "b", turn.role === "user" ? ui("You", "あなた") : "Planner");
       element(item, "p", turn.text);
     }
   } catch (e) {
@@ -4089,8 +4089,8 @@ function preview(result, manual = false, restoredBatch, project, route, original
     follow.checked = autoFollow.checked;
     label.append(
       $("lang").value === "ja"
-        ? `この計画だけ、Home（${result.contact}）に判断の説明と結果の報告を依頼します。保存した依頼の抜粋と目標、選択した根拠をこの提供元に送ります。`
-        : `Let Home (${result.contact}) explain decisions and report results for this plan only. Updates share the saved request excerpt, goal and selected evidence with this provider.`,
+        ? `この計画だけ、Planner（${result.contact}）に判断の説明と結果の報告を依頼します。保存した依頼の抜粋と目標、選択した根拠をこの提供元に送ります。`
+        : `Let Planner (${result.contact}) explain decisions and report results for this plan only. Updates share the saved request excerpt, goal and selected evidence with this provider.`,
     );
   }
   const valid = () => limits.every((check) => check());
@@ -4314,12 +4314,12 @@ function updateImageStatus() {
   if (attachment) {
     const { file, recipient } = attachment;
     status.textContent = ja
-      ? `送信時に「${file.name}」1件をメタデータごと Home（${recipient}）に送ります。本文を入力してください。`
-      : `Send will share only “${file.name}”, including metadata, with Home (${recipient}). Enter a message.`;
+      ? `送信時に「${file.name}」1件をメタデータごと Planner（${recipient}）に送ります。本文を入力してください。`
+      : `Send will share only “${file.name}”, including metadata, with Planner (${recipient}). Enter a message.`;
   } else if (previewTray.querySelector("[data-unconfirmed]")) {
     status.textContent = ja
-      ? "画像の添付を外しました。前の画像はすでに Home に届いた可能性があります。もう一度送るには再度添付してください。"
-      : "Image detached. Home may have received the previous image. Attach it again to resend it.";
+      ? "画像の添付を外しました。前の画像はすでに Planner に届いた可能性があります。もう一度送るには再度添付してください。"
+      : "Image detached. Planner may have received the previous image. Attach it again to resend it.";
   } else {
     status.textContent = ja
       ? "端末内のプレビューのみ。モデルには見えません。"
@@ -4371,7 +4371,7 @@ function showLocalPreview(file) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "attachImage";
-      button.textContent = ja ? `Home（${recipient}）に添付` : `Attach to Home (${recipient})`;
+      button.textContent = ja ? `Planner（${recipient}）に添付` : `Attach to Planner (${recipient})`;
       button.onclick = () => {
         if (hubInput.readOnly || previewRoute !== composerRoute()) return;
         attachment = { row, file, recipient };
@@ -4409,7 +4409,7 @@ function launchOptions(){
  $("localPreview").textContent=ja?"プレビュー":"Preview";
  $("localPreview").title=ja?"画像・音声・動画を端末内で表示（送信なし）":"Preview local images, audio or video without uploading";
  $("autoLabel").textContent=ja?"新規DAGを自動承認して開始":"Approve and start new DAGs automatically";
- $("autoFollowLabel").textContent=ja?"Home の自動報告":"Home updates";
+ $("autoFollowLabel").textContent=ja?"チャットで自動報告":"Chat updates";
 }
 function setLaunchAvailability() {
   autoStart.disabled = autoFollow.disabled = !launchVersion || !!launchPending || launchLocked();
@@ -4543,8 +4543,8 @@ $("hubForm").onsubmit = async (e) => {
     const failure = hubMessage(e.message, false, false, originProject, routing);
     if (evidence?.attempted) {
       element(failure, "p", ui(
-        "Evidence detached. Home may have received it. Review it again to share.",
-        "根拠の添付を外しました。すでに Home に届いた可能性があります。再送するにはもう一度確認してください。",
+        "Evidence detached. Planner may have received it. Review it again to share.",
+        "根拠の添付を外しました。すでに Planner に届いた可能性があります。再送するにはもう一度確認してください。",
       ));
       action(failure, ui("Review evidence", "根拠を確認"), () => findEvidence(evidence.query));
     }
@@ -5082,7 +5082,6 @@ $("revisions").onclick = () => {
     scope = $("piScope"),
     provider = $("piProvider");
   const labels = {
-    home: "Home",
     planner: "Planner",
     implementer: "Implementer",
     qc: "Quality check",
@@ -5090,7 +5089,7 @@ $("revisions").onclick = () => {
     supervisor: "DAG Supervisor",
   };
   const roleLabel = (role) => ui(labels[role], {
-    home: "相談窓口（Home）", planner: "計画（Planner）", implementer: "実装", qc: "品質確認（QC）",
+    planner: "計画（Planner）", implementer: "実装", qc: "品質確認（QC）",
     architect: "設計", supervisor: "DAG 監督",
   }[role]);
   const auth = (input) => api("pi.auth", input);
@@ -5133,7 +5132,7 @@ $("revisions").onclick = () => {
   function roleState(role) {
     const choice = $("pi-" + role),
       status = $("piState-" + role);
-    const model = data.models[choice.value]??(role==="home"?data.models[$("pi-planner").value]:undefined);
+    const model = data.models[choice.value];
     const user = account(model?.provider);
     const agy = model?.provider === "agy";
     status.textContent = !model
@@ -5204,7 +5203,7 @@ $("revisions").onclick = () => {
     );
   }
   function renderRoles() {
-    const projectNames = data.projectRoles.map(roleLabel);
+    const projectNames = data.projectRoles.filter(role => role in labels).map(roleLabel);
     let source = "Using the owner's workspace configuration.";
     if (project) {
       source = projectNames.length
@@ -5256,7 +5255,6 @@ $("revisions").onclick = () => {
       status.id = "piState-" + role;
       select.id = label.htmlFor = "pi-" + role;
       label.textContent = roleLabel(role);
-      if(role==="home")select.add(new Option(ui("Same as Planner", "Planner と同じ"),"off"));
       if (role === "supervisor") select.add(new Option(ui("Off", "オフ"), "off"));
       if (["implementer", "qc", "architect", "supervisor"].includes(role))
         select.setAttribute("aria-describedby", "piRecovery");
@@ -5267,7 +5265,6 @@ $("revisions").onclick = () => {
       });
       select.value = data.roles[role] ?? "off";
       select.onchange = () => {
-        if(role==="planner")roleState("home");
         if (role === "supervisor") suggest = false;
         if (role === "architect" && suggest) {
           $("pi-supervisor").value =
@@ -5620,8 +5617,8 @@ $("revisions").onclick = () => {
     $("piRecovery").hidden = true;
     $("piPlannerHint").hidden=false;
     $("piPlannerHint").textContent=$("lang").value === "ja"
-      ? "Home は質問への回答と結果の報告を担当し、Planner は計画を作成します。別のモデルを選ぶと依頼が両方のプロバイダーに送られます。" + (snapshot.homePlanner ? "新しい計画には " + snapshot.homePlanner + " を使います。" : "")
-      : "Home answers questions and reports results. Planner builds new DAGs. Using different models sends work requests to both providers."+(snapshot.homePlanner?" New plans use "+snapshot.homePlanner+".":"");
+      ? "Planner がチャットでの回答、計画作成、結果報告を担当します。" + (snapshot.homePlanner ? "新しい計画には " + snapshot.homePlanner + " を使います。" : "")
+      : "Planner handles chat, task planning and reports."+(snapshot.homePlanner?" New plans use "+snapshot.homePlanner+".":"");
     scope.replaceChildren(
       new Option(ui("Workspace defaults", "ワークスペース共通設定"), ""),
       ...snapshot.projects.map((p) => new Option(p.id, p.id)),

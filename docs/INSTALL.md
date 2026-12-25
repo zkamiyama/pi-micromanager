@@ -52,7 +52,7 @@ Stop the server with **Ctrl+C** before continuing.
 
 ## Start a live workspace
 
-For an upgrade, stop the old server and back up the entire private state directory. Use the same project paths and state directory when you restart. The host imports existing Home routes and up to six recent decisions for each workflow. It rebuilds current questions from its ledgers. Keep the backup if you need to revert.
+For an upgrade, stop the old server and back up the entire private state directory. Use the same project paths and state directory when you restart. Planner handles Studio chat and reports. Remove obsolete `roles.home` entries. Older workflows retain local records and decisions but cannot post new automated reports to a different chat. It rebuilds current questions from its ledgers. Keep the backup if you need to revert.
 
 You can close the browser while the server runs. Reopen Micromanager in Roam or the private Studio URL to see current questions and local results in Home. Closing the server stops local scheduling. The server checks saved state on restart. See [report delivery](adr/0023-workflow-reports.md) for the recovery rules.
 
@@ -188,7 +188,7 @@ npm run diagnostics -- /absolute/path/to/state /private/path/incident.zip
 
 Start with `summary.md` and `diagnostics.json`. Check missing sources and dropped events before drawing conclusions. Follow an action from a click to its API request in `timeline.jsonl`. Use the trace for related server events and the workflow, task and run references for database records. The databases are read separately, so repeat the export if a delivery appears to be in flight.
 
-To consult Home, review the smaller excerpt and the named Home model in **Diagnostics**. **Send excerpt for diagnosis** sends the excerpt to that model. Reopen the dialog if the five-minute preview expires, another preview replaces it or the planner changes. **Draft repair request** fills an empty Home composer. Check the target repository and proposed test before sending. Diagnosis grants no execution or approval rights.
+To consult Planner, review the smaller excerpt and the named Planner model in **Diagnostics**. **Send excerpt for diagnosis** sends the excerpt to that model. Reopen the dialog if the five-minute preview expires, another preview replaces it or the planner changes. **Draft repair request** fills an empty Home composer. Check the target repository and proposed test before sending. Diagnosis grants no execution or approval rights.
 
 Studio keeps two local log segments of up to 256 KiB each in the private state directory. Browser events are rate-limited and may be lost if the tab closes during an outage. The export samples recent records with row and size limits. It excludes raw exception messages, request bodies, prompts, source code, test output, access keys and model reasoning. A hard crash before startup or a full disk can leave gaps. See [diagnostic boundaries](adr/0024-diagnostics.md).
 

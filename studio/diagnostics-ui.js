@@ -108,8 +108,8 @@
       );
       $("diagnosticClose").textContent = say("閉じる", "Close");
       $("diagnosticNote").textContent = say(
-        "ZIP は全案件の履歴を含みます。共有前に確認してください。下記の抜粋だけを Home のモデルに送れます。",
-        "ZIP includes all projects. Inspect it before sharing. Only the excerpt below goes to the Home model if you choose to send it.",
+        "ZIP は全案件の履歴を含みます。共有前に確認してください。下記の抜粋だけを Planner のモデルに送れます。",
+        "ZIP includes all projects. Inspect it before sharing. Only the excerpt below goes to the Planner model if you choose to send it.",
       );
       draft.textContent = say("修正依頼を下書き", "Draft repair request");
       ask.textContent = say("抜粋を送信して診断", "Send excerpt for diagnosis");
@@ -129,7 +129,7 @@
         });
         ticket = p.ticket;
         status.textContent =
-          "Home · " +
+          "Planner · " +
           p.model +
           " · " +
           p.payload.findings.length +
@@ -188,7 +188,7 @@
       progress.textContent = "";
       answer.textContent = say(
         "診断中です。この画面を閉じても診断は続きます。同じタブで診断を開くと結果を確認できます。",
-        "Consulting Home… Close and reopen Diagnostics in this tab to check the result.",
+        "Consulting Planner… Close and reopen Diagnostics in this tab to check the result.",
       );
       try {
         const response = await api("diagnostics.ask", {
@@ -233,7 +233,7 @@
       ) {
         progress.textContent = say(
           "先に Home の送信完了を待ち、入力内容と添付を確認して入力欄を空にしてください。",
-          "Wait for Home to finish, then clear the composer and detach any image or evidence first.",
+          "Wait for Planner to finish, then clear the composer and detach any image or evidence first.",
         );
         return;
       }

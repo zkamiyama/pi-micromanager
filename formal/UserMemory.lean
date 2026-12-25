@@ -10,9 +10,14 @@ inductive Purpose where
   | diagnostic | intake | report | plan | unknown
 
 def history : Purpose → Bool → Bool
-  | .intake, _ | .report, _ => true
+  | .report, _ => true
   | .plan, separate => !separate
   | _, _ => false
+
+theorem retired (externalChat : Bool) : history .intake externalChat = false := rfl
+
+theorem singleChat : history .plan false = true ∧ history .report false = true ∧
+    history .plan true = false := by decide
 
 theorem isolated (separate : Bool) :
     history .diagnostic separate = false ∧ history .unknown separate = false :=

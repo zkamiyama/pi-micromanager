@@ -110,7 +110,6 @@ test("Previously pinned four-role choices never enable paid recovery on upgrade"
   assert.equal(quality.version, profile.version);
   assert.deepEqual((await w.execute("pi.models", { project: "" })).roles, {
     ...pinned,
-    home:null,
     supervisor: null,
   });
 });

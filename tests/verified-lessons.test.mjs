@@ -49,7 +49,7 @@ test("one verified automatic Home lesson, retained on restart, scoped, editable 
  const note=notes.items[0];
  assert.equal(note.text,text);
  assert.equal(note.pinned,false);
- assert.match(note.source,/Home AI.*wk-cart.*qc-ship/);
+ assert.match(note.source,/Planner.*wk-cart.*qc-ship/);
  assert.equal((await x.memory.recall(project,"送料")).hints[0].text,text);
  assert.equal((await x.memory.recall("other","送料")).hints.length,0);
  const edited=await x.memory.execute("memory.save",{project,revision:notes.revision,id:note.id,pinned:true,text:"訂正された送料"});

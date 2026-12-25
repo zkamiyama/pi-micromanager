@@ -25,9 +25,7 @@ try {
       calls.push([model.id, tool]);
       inputs.push(JSON.parse(context.messages[0].content));
       const result =
-        tool === "home_intake"
-          ? { delegate: true, message: "Planning" }
-          : {
+        {
               message: "Proposed",
               tasks: [
                 {
@@ -76,7 +74,7 @@ try {
   await page.addInitScript(() => localStorage.setItem("studio-tip-language", "en"));
   page.setDefaultTimeout(8000);
   await page.goto("http://" + app.authority + "/#" + app.secret);
-  await page.getByText("home-test", { exact: true }).waitFor();
+  await page.getByText("planner-test", { exact: true }).first().waitFor();
   assert.ok(await page.isChecked("#autoStart"));
   assert.equal(await page.isVisible("#memory"), false);
   await testMedia(page);
@@ -95,12 +93,11 @@ try {
     .getByText(/Started/)
     .waitFor();
   assert.deepEqual(calls, [
-    ["home-test", "home_intake"],
     ["planner-test", "propose_workspace_plan"],
   ]);
   await page.uncheck("#autoStart");
   await page.reload();
-  await page.getByText("home-test", { exact: true }).waitFor();
+  await page.getByText("planner-test", { exact: true }).first().waitFor();
   assert.equal(await page.isChecked("#autoStart"), false);
   assert.equal((await send()).launch, undefined);
   await page
@@ -108,7 +105,7 @@ try {
     .first()
     .waitFor();
   console.log(
-    "PASS separate Home and Planner, automatic start and persisted review preference",
+    "PASS single Planner conversation, automatic start and persisted review preference",
   );
   await checkProjectMemory(page, send);
   await checkHomeScope(page);
@@ -146,16 +143,14 @@ async function checkProjectMemory(page, send) {
     const response = await send();
     assert.equal(response.tasks?.length, 1, JSON.stringify(response));
     await page.locator("#hubInput:not([readonly])").waitFor();
-    assert.equal(inputs.length, before + 2);
-    const [home, planner] = inputs.slice(before);
+    assert.equal(inputs.length, before + 1);
+    const [home] = inputs.slice(before);
     assert.equal(home.current, "parser");
     assert.deepEqual(
       home.projectMemory?.map(({ text, pinned }) => ({ text, pinned })),
       text ? [{ text, pinned }] : undefined,
     );
-    assert.equal(planner.projectMemory, undefined);
-    assert.ok(!JSON.stringify(planner).includes(note));
-    assert.ok(!JSON.stringify(planner).includes(updated));
+    assert.equal(home.homeHandoff, undefined);
   };
   await checkRecall(note, true);
   await page.click("#memory");
@@ -194,7 +189,7 @@ async function checkProjectMemory(page, send) {
   await page.click("#memoryClose");
   await checkRecall();
   await page.setViewportSize(viewport);
-  console.log("PASS project memory save, reload, word preview, Home-only recall, edit and deletion");
+  console.log("PASS project memory save, reload, word preview, Planner recall, edit and deletion");
 }
 
 async function checkHomeScope(page) {

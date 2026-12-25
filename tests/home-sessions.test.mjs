@@ -109,6 +109,7 @@ test("Two delayed briefings and a question on one original Home transcript each 
   const gate = Promise.withResolvers(),
     entered = Promise.withResolvers();
   const calls = [];
+  let received;
   const reply = async (ctx) => {
     const turn = JSON.parse(ctx.messages.at(-1).content);
     const { format, input } = turn;
@@ -126,6 +127,7 @@ test("Two delayed briefings and a question on one original Home transcript each 
       );
     }
     assert.equal(turn.responseFormat, undefined);
+    if (input.request === "are we done?") received = JSON.stringify(ctx.messages);
     calls.push(input.request);
     return fauxAssistantMessage(
       JSON.stringify({
@@ -175,6 +177,8 @@ test("Two delayed briefings and a question on one original Home transcript each 
     gate.resolve();
     const answers = await all;
     assert.equal((await question).message, "Ready");
+    assert.match(received, /Advice for alpha/);
+    assert.match(received, /Advice for beta/);
     for (const [i, b] of briefs.entries())
       assert.equal(answers[i].message, "Advice for " + b.project);
     await restart();

@@ -53,7 +53,7 @@ function updateAdvice(view, advice, options, { project, code }) {
   if (view.firstElementChild && renderedAdvice.get(view) === key) return;
   view.replaceChildren(homeMessage(advice.message, project, code));
   renderedAdvice.set(view, key);
-  if (offer) element(view, "b", "Home recommends · " + offer.label);
+  if (offer) element(view, "b", "Planner recommends · " + offer.label);
 }
 function homeChoice(post, text) {
   const value = text
@@ -334,11 +334,11 @@ function homeReply(row) {
   const sectionBox = element(body, "div", "", "reply");
   sectionBox.hidden = true;
   const prompt = element(sectionBox, "textarea", "");
-  prompt.setAttribute("aria-label", "Reply to Home for " + s.key);
+  prompt.setAttribute("aria-label", "Ask Planner for " + s.key);
   const fitsReply = watchLength(prompt, 1000);
   prompt.placeholder = "Ask about the tradeoffs or type a decision…";
   localize(prompt, "リスクや選択肢について質問するか、判断を入力…", "placeholder");
-  localize(prompt, s.key + " の Home に返信", "ariaLabel");
+  localize(prompt, s.key + " の Planner に返信", "ariaLabel");
   localize(element(
     sectionBox,
     "small",
@@ -375,7 +375,7 @@ function homeReply(row) {
       discussion = [
         ...discussion,
         "Owner: " + text,
-        "Home: " + answer.message,
+        "Planner: " + answer.message,
       ].slice(-4);
       element(response, "p", "You · " + text);
       updateAdvice(
@@ -395,7 +395,7 @@ function homeReply(row) {
       action(
         controls,
         source === "home"
-          ? "Ask Home to revise DAG"
+          ? "Ask Planner to revise DAG"
           : "Ask Supervisor to revise DAG",
         async () => {
           if (!fitsReply()) return prompt.focus();
@@ -601,7 +601,7 @@ function homeCard(s, post) {
     const ja = choiceJa(post, o);
     if (ja) localize(button, ja);
   }
-  action(buttons, "Reply to Home", homeReply(row), true);
+  action(buttons, "Ask Planner", homeReply(row), true);
   if (post.taskId)
     action(buttons, "Inspect step", () =>
       inspect(-1, undefined, s, s.data.workflow.tasks[post.taskId].spec),
@@ -685,11 +685,11 @@ function renderHomeUpdates() {
         if (post.brief) updateAdvice(row.advice, post.brief, post.options, s);
         else if (post.unavailable)
           row.advice.textContent =
-            ui("Home advice unavailable. The verified choices remain available.", "Home の助言を取得できません。確認済みの選択肢は引き続き使えます。");
+            ui("Planner advice unavailable. The verified choices remain available.", "Planner の助言を取得できません。確認済みの選択肢は引き続き使えます。");
         const review = post.id + "/" + post.adviceId;
         if (post.automatic && !homeSeen.has(review)) {
           homeSeen.add(review);
-          row.advice.textContent = ui("Home is reviewing this update…", "Home が変更内容を確認中…");
+          row.advice.textContent = ui("Planner is reviewing this update…", "Planner が変更内容を確認中…");
           api("home.brief", { ...target(s), id: post.id })
             .then((r) => {
               if (row.post.adviceId === post.adviceId && r.message)
@@ -698,7 +698,7 @@ function renderHomeUpdates() {
             .catch(() => {
               if (row.post.adviceId !== post.adviceId || row.post.brief) return;
               row.advice.textContent =
-                ui("Home advice unavailable. Review the local choices.", "Home の助言を取得できません。画面の選択肢を確認してください。");
+                ui("Planner advice unavailable. Review the local choices.", "Planner の助言を取得できません。画面の選択肢を確認してください。");
             });
         }
       }

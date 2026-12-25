@@ -107,8 +107,8 @@ await run(
       .getByRole("button", { name: "Answer this step", exact: true })
       .click();
     assert.equal(await p.locator("#actions button:visible").count(), 0);
-    await p.getByRole("button", { name: "Reply to Home", exact: true }).click();
-    const reply = p.locator('textarea[aria-label^="Reply to Home"]');
+    await p.getByRole("button", { name: "Ask Planner", exact: true }).click();
+    const reply = p.locator('textarea[aria-label^="Ask Planner"]');
     await p.keyboard.insertText("b".repeat(1000) + "!");
     assert.equal((await reply.inputValue()).length, 1001);
     assert.equal(await reply.getAttribute("aria-invalid"), "true");

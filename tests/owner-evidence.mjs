@@ -23,7 +23,7 @@ await run(async ({ p, errors }) => {
   const input = p.locator("#hubInput");
   const chip = p.locator("#attachedQuery");
   const panel = p.locator("#auditBody");
-  const attach = panel.getByRole("button", { name: "Attach search to Home" });
+  const attach = panel.getByRole("button", { name: "Attach search to Planner" });
   await p.route("**/api/evidence.search", r => r.fulfill({
     json: { rows: excerpt, excerpt, evidenceDigest },
   }));
@@ -61,11 +61,11 @@ await run(async ({ p, errors }) => {
   await p.locator("#hubInput:not([readonly])").waitFor();
   await capture();
   assert.equal(await chip.isVisible(), false, "A new conversation inherited the old evidence");
-  assert.match(review, /faux\/home/);
+  assert.doesNotMatch(review, /faux\/home/);
   assert.match(review, /faux\/planner/);
   assert.ok(!observed[0].manual, "Manual silently ignores evidence");
 
-  // A separate tab can change either recipient while the attachment or
+  // A separate tab can change the recipient while the attachment or
   // its local review is still on screen.
   const changeModel = async (role, index) => p.evaluate(async ({ role, index }) => {
     const project = "alpha";
@@ -78,7 +78,7 @@ await run(async ({ p, errors }) => {
   await capture();
   assert.ok(await chip.isHidden());
   await search();
-  await changeModel("home", 1);
+  await changeModel("planner", 1);
   await attach.click();
   await panel.getByText(/Search again/).waitFor();
   await p.click("#auditClose");

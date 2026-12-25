@@ -39,7 +39,7 @@ await run(async ({ p, errors, calls }) => {
   const terms = panel.getByLabel("Search terms");
   await terms.fill("failure");
   await terms.press("Enter");
-  const attach = button(panel, "Attach search to Home");
+  const attach = button(panel, "Attach search to Planner");
   await attach.click();
   const busy = await panel.innerText();
   hold.resolve();
@@ -96,7 +96,7 @@ await run(async ({ p, errors, calls }) => {
   await field("Reason for change").fill("");
   const query = panel.getByLabel("Search across projects (optional)");
   const request = panel.getByLabel("Request", { exact: true });
-  const ask = button(panel, "Ask Home");
+  const ask = button(panel, "Ask Planner");
   const review = button(panel, "Preview evidence");
   const before = calls.length;
   await request.fill("あ".repeat(2001));

@@ -216,8 +216,8 @@ function costPanel(label, host, t) {
           : routing.estimatedUsd > 0 && routing.estimatedUsd < 0.000001
             ? "< $0.000001" : money.format(routing.estimatedUsd);
         results.append(node("p", t(
-          `ワークスペース全体・全期間の呼び出し（応答待ちを含む）　Home ${routing.home} 回、Planner ${routing.planner} 回。推定額 ${price}`,
-          `Workspace calls, all time (including pending) · Home ${routing.home} · Planner ${routing.planner} · Est. ${price}`,
+          `ワークスペース全体・全期間の呼び出し（応答待ちを含む）　報告 ${routing.home} 回、Planner ${routing.planner} 回。推定額 ${price}`,
+          `Workspace calls, all time (including pending) · Reports ${routing.home} · Planner ${routing.planner} · Est. ${price}`,
         )));
       }
       if (rows.length)

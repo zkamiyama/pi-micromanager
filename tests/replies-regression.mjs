@@ -321,8 +321,8 @@ await run(async ({ p, dir, errors }) => {
     const first = present().posts[0];
     assert.equal(first.taskId, "b");
     await started.promise;
-    const box = p.locator('textarea[aria-label^="Reply to Home for "]');
-    await p.getByRole("button", { name: "Reply to Home", exact: true }).click();
+    const box = p.locator('textarea[aria-label^="Ask Planner for "]');
+    await p.getByRole("button", { name: "Ask Planner", exact: true }).click();
     const text = "Bについて確認したいことがあります。";
     await box.fill(text);
     const headSha = "a".repeat(40);

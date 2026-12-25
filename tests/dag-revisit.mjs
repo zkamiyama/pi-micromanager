@@ -83,7 +83,7 @@ await run(async ({ p, errors, calls }) => {
   await p.click("#manageDag");
   const request = panel.getByLabel("Request", { exact: true });
   await request.fill("Compare methods");
-  const ask = button(panel, "Ask Home");
+  const ask = button(panel, "Ask Planner");
   const count = calls.length;
   await ask.click();
   await asked;

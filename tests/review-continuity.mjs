@@ -190,7 +190,7 @@ async function inspectAndEdit({ p, errors }) {
     if (/\/api\/dag\.(home|apply)$/.test(req.url())) writes.push(req.url());
   };
   p.on("request", observe);
-  await exit(() => button(panel, "Ask Home").click(), false);
+  await exit(() => button(panel, "Ask Planner").click(), false);
   assert.equal(await title.inputValue(), "Verify the results");
   await panel.getByText("Start parallel alternatives").click();
   await panel.getByLabel("Approaches · one per line").fill("First\nSecond");
