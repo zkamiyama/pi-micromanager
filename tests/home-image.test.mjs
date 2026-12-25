@@ -47,13 +47,11 @@ async function setup(t, { separate = false, input = ["text", "image"] } = {}) {
 }
 
 for (const separate of [true, false]) {
-  test(`Image reaches the current Pi Home call only (separate Planner ${separate})`, async (t) => {
+  test(`Image reaches the current Planner call only (obsolete Home setting ${separate})`, async (t) => {
     const { state, faux, plan, supported } = await setup(t, { separate });
     assert.equal(supported, true);
     const seen = [];
-    const replies = separate
-      ? [{ delegate: true }, { tasks: [] }, { delegate: false }]
-      : [{ tasks: [] }, { tasks: [] }];
+    const replies = [{ tasks: [] }, { tasks: [] }];
     faux.setResponses(
       replies.map((reply) => (ctx) => {
         seen.push(ctx.messages);

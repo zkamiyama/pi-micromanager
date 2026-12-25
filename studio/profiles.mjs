@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createProjectProfile } from "../application/profiles.mjs";
-export { supervisorChoice, homeModel } from "../application/profiles.mjs";
+export { supervisorChoice } from "../application/profiles.mjs";
 export { normalizeStep } from "../application/workflow.mjs";
 const roles = ["planner", "implementer", "qc", "architect"];
 const bodies = Object.fromEntries(

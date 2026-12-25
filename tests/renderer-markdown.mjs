@@ -57,7 +57,7 @@ export async function testMarkdown(page) {
   page.off("request", observe);
   assert(!calls.some((url) => url.startsWith("https://example.org/")));
   await page.reload();
-  await page.getByText("home-test", { exact: true }).waitFor();
+  await page.getByText("planner-test", { exact: true }).waitFor();
   console.log(
     "PASS Home Markdown, table, inert markup, sandboxed diagram and raw fallback",
   );

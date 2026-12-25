@@ -102,7 +102,7 @@ test("Project resets preserve owner role overrides and resume workspace inherita
   assert.deepEqual((await read("alpha")).roles, alpha.roles);
 });
 
-test("Home answers separately, delegates work to Planner, and starts only valid requested plans", async (t) => {
+test("Planner answers and plans without dispatching to the retired Home model", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "home-start-"));
   const cfg = {
     projects: {},
@@ -125,11 +125,7 @@ test("Home answers separately, delegates work to Planner, and starts only valid 
           frozen?.model ??
             config.models[config.defaults.roles.planner.model].model,
         ]);
-        if (tool?.name === "home_intake")
-          return {
-            delegate: input.request !== "question",
-            message: "Home reply",
-          };
+        if (input.request === "question") return {message:"Planner reply",tasks:[]};
         if (tool) return { message: "status", recommend: "none" };
         return {
           message: "DAG",
@@ -162,38 +158,35 @@ test("Home answers separately, delegates work to Planner, and starts only valid 
   await w.execute("pi.select", {
     project: "",
     revision: current.revision,
-    roles: { ...current.roles, home: 1, planner: 0 },
+    roles: { ...current.roles, planner: 0 },
   });
   await w.close();
   w = await open();
-  assert.equal((await w.execute("pi.models", { project: "" })).roles.home, 1);
+  const settings = await w.execute("pi.models", { project: "" });
+  assert.equal(Object.hasOwn(settings.roles,"home"),false);
+  assert.equal(Object.hasOwn(settings.efforts,"home"),false);
+  await assert.rejects(w.execute("pi.select", {project:"",revision:settings.revision,roles:{...settings.roles,home:1}}), /Invalid workspace model selection/);
   const ask = (text, autoStart = true) =>
     w.execute("plan", { text, autoStart, follow: false, requestId: crypto.randomUUID() });
   const routing = (await w.execute("overview", {})).defaultProfile.routing;
-  assert.notEqual(routing, previous);
-  await assert.rejects(
-    w.execute("plan", { routing: previous, text: "question", context: ["private draft"] }),
-    /Home or Planner changed/,
-  );
+  assert.equal(routing, previous);
+  await assert.rejects(w.execute("plan",{routing:"stale",text:"question",context:["private draft"]}),/Planner or conversation changed/);
   assert.equal(calls.length, 0);
   assert.deepEqual((await w.execute("plan", { text: "question", routing })).tasks, []);
-  assert.deepEqual(calls, [["home_intake", "faux-2"]]);
+  assert.deepEqual(calls, [[undefined, "faux-1"]]);
   invalid = true;
   await assert.rejects(ask("work"), /dependency/);
   invalid = false;
   const plan = await ask("work", false);
-  assert.equal(plan.contact, "faux/faux-2");
+  assert.equal(plan.contact, "faux/faux-1");
   assert.equal((await w.execute("overview", {})).projects.length, 0);
   const result = await ask("work");
   assert.equal(result.launch.results[0].started, true);
-  assert.deepEqual(calls.slice(-2), [
-    ["home_intake", "faux-2"],
-    [undefined, "faux-1"],
-  ]);
+  assert.deepEqual(calls,Array(4).fill([undefined,"faux-1"]));
   const info = await w.execute("dag.info", {
     project: "alpha",
     workflowId: result.launch.results[0].workflowId,
   });
-  assert.equal(info.homePlanner, "faux/faux-2");
+  assert.equal(info.homePlanner, "faux/faux-1");
   assert.equal(info.planner.model, "faux-1");
 });

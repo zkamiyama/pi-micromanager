@@ -270,7 +270,7 @@ async function replies(p) {
     }
     await p.waitForFunction(b => !b.disabled, button);
   };
-  await p.getByRole("button", { name: "Reply to Home", exact: true }).click();
+  await p.getByRole("button", { name: "Ask Planner", exact: true }).click();
   const reply = p.locator(".reply textarea");
   const text = "What are the tradeoffs?";
   await reply.fill(text);
@@ -294,7 +294,7 @@ async function replies(p) {
   observed.replies.push(await reply.inputValue());
   assert.deepEqual(observed.replies, [text, ""]);
   await p.getByRole("button", { name: "Close reply", exact: true }).press("Enter");
-  const opener = p.getByRole("button", { name: "Reply to Home", exact: true });
+  const opener = p.getByRole("button", { name: "Ask Planner", exact: true });
   assert.ok(await opener.evaluate(el => el === document.activeElement));
 
   // A typed decision belongs to one draft, even after the owner switches

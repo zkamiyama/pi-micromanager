@@ -12,7 +12,7 @@ import { piCatalog, supportsImages } from "./pi-catalog.mjs";
 import { createPiAuth } from "./pi-auth.mjs";
 import { modelChoices } from "./model-choices.mjs";
 import { agyPlanner } from "./agy.mjs";
-import { projectProfile, homeModel } from "./profiles.mjs";
+import { projectProfile } from "./profiles.mjs";
 import { batchStore } from "./batches.mjs";
 import { localEmbeddings } from "./memory-encoder.mjs";
 import { projectMemory } from "./project-memory.mjs";
@@ -34,7 +34,7 @@ export const { workspace, planWithPi } = createWorkspaceService({
   createPiAuth,
   modelChoices,
   agyPlanner,
-  projectProfile, homeModel,
+  projectProfile,
   batchStore,
   localEmbeddings,
   projectMemory,

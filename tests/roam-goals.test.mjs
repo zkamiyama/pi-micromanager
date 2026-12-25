@@ -33,7 +33,7 @@ async function fixture(t, { project = "alpha", target = project, separateHome = 
       ...(separateHome && { defaults: { roles: { home: { model: 0 } } } }),
       semanticMemory: false }, () => {}, async (_cfg, input, tool, instructions) => {
       calls.push({ input, tool, instructions });
-      if (tool?.name === "home_intake") return { message: "Home summary", delegate: false };
+      assert.notEqual(tool?.name, "home_intake");
       if (input.request === "question") return { message: "Please clarify", tasks: [] };
       return { message: "Ready", tasks: [{ project: target, goal: input.request, steps: [step] }] };
     });
@@ -67,15 +67,6 @@ for (const separateHome of [false, true]) {
     const host = await open();
     t.after(() => host.close());
     const { engine, call, rpc, goal, drain, dashboard } = host;
-    if (separateHome) {
-      // The same text sent as ordinary chat can still get a Home-only reply.
-      const answer = await engine.execute("plan", { current: project, text: originalRequest });
-      assert.deepEqual(answer, { message: "Home summary", tasks: [] });
-      assert.equal(calls.length, 1);
-      const chat = calls.shift();
-      assert.equal(chat.input.intent, undefined);
-      assert.ok(chat.tool.parameters.required.includes("delegate"));
-    }
     const text = "Remember the private testing convention";
     const { revision } = await call("knowledge.list", { project });
     await call("knowledge.save", { project, revision, text, pinned: true });
@@ -86,7 +77,7 @@ for (const separateHome of [false, true]) {
     const result = await call("goal.status", { requestId: input.requestId });
     assert.equal(result.phase, "complete");
     assert.equal(result.results[0].started, true);
-    assert.equal(calls.length, separateHome ? 2 : 1);
+    assert.equal(calls.length, 1);
     for (const turn of calls) {
       assert.equal(turn.input.intent, "new-goal");
       assert.equal(turn.input.current, project);
@@ -95,12 +86,7 @@ for (const separateHome of [false, true]) {
     }
     assert.equal(calls[0].input.projectMemory[0].text, text);
     const planner = calls.at(-1);
-    if (separateHome) {
-      assert.equal(calls[0].tool.name, "home_intake");
-      assert.deepEqual(calls[0].tool.parameters.required, ["message"]);
-      assert.equal(planner.input.homeHandoff, "Home summary");
-      assert.doesNotMatch(JSON.stringify(planner.input), /private testing convention/);
-    }
+    assert.equal(planner.input.homeHandoff, undefined);
     assert.equal(planner.tool.name, "propose_workspace_plan");
     assert.equal(planner.tool.parameters.properties.tasks.minItems, 1);
     assert.deepEqual(planner.input.capabilities.allowed, ["propose_workspace_plan"]);
@@ -153,7 +139,7 @@ test("Roam dispatches through Home once, recovers a lost receipt after restart a
   assert.equal((await host.dashboard.snapshot()).flows.length,1);
 });
 
-test("Only explicitly selected Home updates make a Studio explanation eligible, with Git approval still pending", async t => {
+test("Only explicitly selected Chat updates make a Studio explanation eligible, with Git approval still pending", async t => {
   const { open, calls } = await fixture(t);
   const host = await open();
   t.after(() => host.close());

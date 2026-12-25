@@ -17,7 +17,7 @@ function fixture(t) {
   return root;
 }
 
-test("Roam pins all six model roles, rejects inherited conflicts and restores the owner's project settings", async (t) => {
+test("Roam pins all five model roles, rejects inherited conflicts and restores the owner's project settings", async (t) => {
   const root = fixture(t);
   const config = {
     projects: {}, newProjectRoot: join(root, "projects"), state: join(root, "state"), models,
@@ -41,7 +41,7 @@ test("Roam pins all six model roles, rejects inherited conflicts and restores th
       { conflict: { project: "alpha", issue: "qc" } });
     await assert.rejects(rolesOperation(host, "roles.save", same), /conflict/);
     assert.deepEqual(await list(""), defaults);
-    const roles = { home: 0, planner: 1, implementer: 2, qc: 0, architect: 1, supervisor: 2 };
+    const roles = { home: null, planner: 1, implementer: 2, qc: 0, architect: 1, supervisor: 2 };
     const saved = await rolesOperation(host, "roles.save", { project, roles, revision: before.revision });
     assert.deepEqual(saved.roles, roles);
     assert.ok(saved.overridden);
@@ -115,7 +115,7 @@ if (process.env.MM_LEAN_ROOT) test("Roam's policy checks match every Lean role t
       return settings.list(input.project);
     } };
     const roles = {
-      ...current.roles, implementer: n & 3, qc: (n >> 2) & 3, architect: (n >> 4) & 3, supervisor: n & 64 ? 2 : null,
+      ...current.roles, home:null, implementer: n & 3, qc: (n >> 2) & 3, architect: (n >> 4) & 3, supervisor: n & 64 ? 2 : null,
     };
     const { conflict } = await rolesOperation(engine, "roles.check", { project, roles, revision: current.revision });
     assert.equal(!conflict, valid === "true", row);
@@ -123,7 +123,7 @@ if (process.env.MM_LEAN_ROOT) test("Roam's policy checks match every Lean role t
   assert.equal(rows.length, 3584);
 });
 
-test("role effort follows the selected Pi model, survives restart and reaches all six seats", async t => {
+test("role effort follows the selected Pi model, survives restart and reaches all five seats", async t => {
   const root = fixture(t);
   const cfg = {
     projects: {}, newProjectRoot: join(root, "projects"), state: join(root, "state"),
@@ -138,8 +138,8 @@ test("role effort follows the selected Pi model, survives restart and reaches al
   assert.ok(before.levels[0].includes("max") && !before.levels[0].includes("minimal"));
   assert.ok(before.levels[1].includes("minimal") && !before.levels[1].includes("off"));
   assert.deepEqual(before.levels[2], ["off"]);
-  const roles = {home:0,planner:0,implementer:0,qc:1,architect:0,supervisor:0};
-  const efforts = {home:"low",planner:"off",implementer:"high",qc:"minimal",architect:"xhigh",supervisor:"max"};
+  const roles = {home:null,planner:0,implementer:0,qc:1,architect:0,supervisor:0};
+  const efforts = {home:null,planner:"off",implementer:"high",qc:"minimal",architect:"xhigh",supervisor:"max"};
   const input = {project, revision:before.revision, roles, efforts};
   for (const op of ["save","check"]) {
     for (const invalid of [{qc:"max"}, {planner:"minimal"}, {extra:"low"}, {qc:0}, {home:""}])
@@ -156,7 +156,7 @@ test("role effort follows the selected Pi model, survives restart and reaches al
   const {profiles} = await host.execute("overview",{});
   const {home,models,recovery}=profiles.alpha;
   for(const role of ["planner","implementer","qc","architect"]) assert.equal(models[role].effort,efforts[role]);
-  assert.equal(home.effort,efforts.home);
+  assert.equal(home.effort,efforts.planner);
   assert.equal(recovery.supervisor.effort,efforts.supervisor);
   assert.equal(profiles.bravo.models.implementer.effort, undefined);
   const updated = await call("save",{...input,revision:saved.revision,efforts:{...efforts,qc:"high"}});

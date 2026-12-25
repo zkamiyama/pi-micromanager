@@ -83,7 +83,7 @@ test("Home can explain dependencies without launching work in either model confi
   ModelRuntime.create = async () => models;
   const message = "Both reviews precede release.\n\n```mermaid\nflowchart TD\n  A --> C\n  B --> C\n```";
   const prompts = [];
-  faux.setResponses([{ tasks: [] }, { delegate: false }].map(fields => context => {
+  faux.setResponses([{ tasks: [] }, { tasks: [] }].map(fields => context => {
     prompts.push(JSON.parse(context.messages.at(-1).content).instructions);
     return fauxAssistantMessage(JSON.stringify({ message, ...fields }));
   }));
@@ -109,14 +109,14 @@ test("Home can explain dependencies without launching work in either model confi
   }
 });
 
-test("Home plans in its native conversation across restart and isolates explicit Planner handoffs",async t=>{
+test("Planner keeps its native conversation across restart and ignores retired Home settings",async t=>{
   const x=fixture(t), models=createModels(), faux=fauxProvider({tokensPerSecond:100000});
   models.setProvider(faux.provider);
   ModelRuntime.create=async()=>models;
   const seen=[];
-  faux.setResponses(["remember-lime","planning","handoff","delegated"].map(message=>context=>{
+  faux.setResponses(["remember-lime","planning","direct"].map(message=>context=>{
     seen.push(JSON.stringify(context.messages));
-    return fauxAssistantMessage(JSON.stringify(message==="handoff"?{delegate:true,message}:{message,tasks:[]}));
+    return fauxAssistantMessage(JSON.stringify({message,tasks:[]}));
   }));
   let w=await x.open();
   t.after(()=>w.close());
@@ -130,8 +130,7 @@ test("Home plans in its native conversation across restart and isolates explicit
   x.config.defaults={roles:{home:{model:0},planner:{model:0}}};
   w=await x.open();
   await w.execute("plan",{text:"Delegate this"});
-  assert.equal(seen.length,4);
-  assert.match(seen[3],/handoff/);
-  assert.doesNotMatch(seen[3],/remember-lime/);
-  assert.equal(x.summary().requests,4);
+  assert.equal(seen.length,3);
+  assert.match(seen[2],/remember-lime/);
+  assert.equal(x.summary().requests,3);
 });

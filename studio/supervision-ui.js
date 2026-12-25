@@ -1,8 +1,8 @@
 // Shares the authenticated transport and inspector with the workspace.
 Object.assign(actionLabels, {
-  "Search": "検索", "Attach search to Home": "検索結果を Home に添付",
+  "Search": "検索", "Attach search to Planner": "検索結果を Planner に添付",
   "Open attempt": "試行の詳細", "Open QC": "QC を開く",
-  "Ask Home": "Home に依頼", "Ask Supervisor": "監督役に依頼",
+  "Ask Planner": "Planner に依頼", "Ask Supervisor": "監督役に依頼",
   "Preview alternatives": "比較案を確認", "Add step": "工程を追加",
   "Discard step": "工程を破棄", "Preview edits": "変更内容を確認",
   "Back to edit": "編集に戻る", "Discard preview": "変更案を破棄",
@@ -103,23 +103,20 @@ function findEvidence(initial = "") {
             const route = snapshot && composerRoute();
             const profile = snapshot && homeProfile();
             const home = profile?.home?.label ?? modelLabel(profile?.home);
-            const planner = snapshot?.homePlanner ?? modelLabel(profile?.models.planner);
             element(attach, "p", ui(
-              `Send up to six summaries and citations to Home (${home}) with your next request.` +
-                (profile?.separateHome ? ` If Home delegates work, Planner (${planner}) also receives them.` : ""),
-              `次の依頼で要約と出典を最大6件、Home（${home}）に送ります。` +
-                (profile?.separateHome ? `作業を委任すると Planner（${planner}）にも送ります。` : ""),
+              `Send up to six summaries and citations to Planner (${home}) with your next request.`,
+              `次の依頼で要約と出典を最大6件、Planner（${home}）に送ります。`,
             ));
             const details = element(attach, "details", "");
             element(details, "summary", ui("Review the attachment", "送信する抜粋を確認"));
             showExcerpt(details, excerpt);
             const notice = element(attach, "p", "", "notice");
             notice.setAttribute("role", "status");
-            action(attach, "Attach search to Home", () => {
+            action(attach, "Attach search to Planner", () => {
               if (hubInput.readOnly) {
                 notice.textContent = ui(
-                  "Wait for Home to finish, then attach these results.",
-                  "Home の回答後に、もう一度添付してください。",
+                  "Wait for Planner to finish, then attach these results.",
+                  "Planner の回答後に、もう一度添付してください。",
                 );
                 return;
               }
@@ -440,7 +437,7 @@ function manageDag(s) {
           update();
           return request.finally(update);
         };
-        const home = action(ask, "Ask Home", () => send("dag.home"), true);
+        const home = action(ask, "Ask Planner", () => send("dag.home"), true);
         const supervisor = action(ask, "Ask Supervisor", () => send("dag.supervisor"));
         const update = () => {
           const q = query.value.trim();
@@ -479,7 +476,7 @@ function manageDag(s) {
         element(
           ask,
           "p",
-          "Home · " +
+          "Planner · " +
             (info.homePlanner ||
               snapshot.homePlanner ||
               modelLabel(info.planner)) +

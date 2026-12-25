@@ -22,14 +22,14 @@ await run(async ({ p, calls, errors }) => {
   await p.click("#piSettings");
   await p.locator("#pi-implementer").waitFor();
   assert.equal(await p.innerText("#piTitle"), "モデルとアカウント");
-  assert.match(await p.innerText("#piPlannerHint"), /両方のプロバイダーに送られ/);
+  assert.match(await p.innerText("#piPlannerHint"), /チャットでの回答、計画作成、結果報告/);
   assert.equal(await p.innerText("#piSave"), "モデルを保存");
   await p.click("#piClose");
-  // The first two calls plan a task. No worker was started or billed.
+  // The first call plans a task. No worker was started or billed.
   await p.uncheck("#autoStart");
   const proposal = await send("task");
   assert.equal(proposal.tasks.length, 1);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   await p.click("#homeOverview");
   await p.locator("#homeDisplay .mm-switch button").last().click();
   const cost = p.locator("#homeDisplay section[data-openui=CostSummary]");
@@ -37,9 +37,9 @@ await run(async ({ p, calls, errors }) => {
   await cost.locator("button[data-usage]").click();
   assert.deepEqual(await (await usage).json(), {
     rows: [],
-    routing: { home: 1, planner: 1, estimatedUsd: null },
+    routing: { home: 0, planner: 1, estimatedUsd: null },
   });
-  await cost.getByText(/Home 1 回、Planner 1 回/).waitFor();
+  await cost.getByText(/報告 0 回、Planner 1 回/).waitFor();
   assert.match(await cost.innerText(), /推定額 不明/);
   assert.match(await cost.innerText(), /作業者の実行に該当する記録はありません/);
   await p.click("#homeOverview");
@@ -81,9 +81,8 @@ await run(async ({ p, calls, errors }) => {
   assert.deepEqual(errors, []);
   console.log("PASS routing usage, short answers, cross-project pending approval");
 }, (input, step, tool) => {
-  if (tool === "home_intake")
-    return { delegate: ["task", "yes."].includes(input.request), message: "出力は CSV 形式でよろしいですか？" };
   if (tool === "home_update") return { message: "Inspect the scope first." };
+  if (!["task","yes."].includes(input.request)) return {message:"出力は CSV 形式でよろしいですか？",tasks:[]};
   return { message: "提案", tasks: [{ project: input.current, goal: "Review format", steps: [step] }] };
 }, "ja", {
   models: [{ provider: "faux", model: "planner-test" }, { provider: "faux", model: "home-test" }],

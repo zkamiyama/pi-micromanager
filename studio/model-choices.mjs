@@ -13,7 +13,6 @@ import { digest } from "../dist/automation/quality.js";
 import { projectProfile, supervisorChoice } from "./profiles.mjs";
 
 const roles = [
-  "home",
   "planner",
   "implementer",
   "qc",
@@ -37,6 +36,7 @@ export function modelChoices(initial, state, hasProject, catalog = localRuntime)
     : null;
   let choices = new Map(saved?.source === source ? saved.entries : []);
   let overrides = new Map((saved?.efforts ?? []).filter(([id]) => choices.has(id)));
+  for (const selection of [...choices.values(), ...overrides.values()]) delete selection.home;
   let levels;
   async function loadLevels() {
     if (!levels) levels = capabilities(models, await catalog());
@@ -58,10 +58,7 @@ export function modelChoices(initial, state, hasProject, catalog = localRuntime)
           Object.entries(
             pairs((role) => {
               const index = selection[role];
-              // A persisted choice predating this role cannot authorize new calls.
-              if (role === "home" && index === undefined)
-                return base.roles?.home;
-              if ((role === "home" || role === "supervisor") && index == null)
+              if (role === "supervisor" && index == null)
                 return null;
               check(
                 Number.isInteger(index) && index >= 0 && index < models.length,
@@ -128,7 +125,7 @@ export function modelChoices(initial, state, hasProject, catalog = localRuntime)
       levels: levels ?? models.map(() => []),
       efforts: pairs(role => {
         const choice = role === "supervisor" ? supervisorChoice(config, selected) : selected[role];
-        if (choice == null && (role === "home" || role === "supervisor")) return null;
+        if (choice == null && role === "supervisor") return null;
         return choice?.effort ?? models[choice?.model ?? 0]?.effort ?? null;
       }),
       policies: [
@@ -139,13 +136,9 @@ export function modelChoices(initial, state, hasProject, catalog = localRuntime)
       ],
       models: models.map(({ provider, model }) => ({ provider, model })),
       roles: pairs((role) =>
-        role === "home"
-          ? selected.home === null || selected.home === undefined
-            ? null
-            : (selected.home.model ?? 0)
-          : role === "supervisor"
-            ? (supervisorChoice(config, selected)?.model ?? null)
-            : (selected[role]?.model ?? 0),
+        role === "supervisor"
+          ? (supervisorChoice(config, selected)?.model ?? null)
+          : (selected[role]?.model ?? 0),
       ),
       cascade: config.profiles[project]?.cascade ?? config.defaults?.cascade,
       attempts: config.profiles[project]?.attempts ?? config.defaults?.attempts,

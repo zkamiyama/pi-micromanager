@@ -34,11 +34,10 @@ export async function inHomeSession(state, session, run) {
 
 // These are host-defined schema names, never model output. A new schema is
 // isolated until its transcript policy is explicitly reviewed.
-export function usesHomeTranscript(name, separatePlanner) {
+export function usesHomeTranscript(name, externalChat) {
   return (
-    name === "home_intake" ||
     name === "home_update" ||
-    (name === "propose_workspace_plan" && !separatePlanner)
+    (name === "propose_workspace_plan" && !externalChat)
   );
 }
 

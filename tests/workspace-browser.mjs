@@ -194,8 +194,7 @@ try {
     for (const index of ["1", "0"]) {
       await p.click("#piSettings");
       if (index === "1") {
-        assert.equal(await p.inputValue("#pi-home"),"off");
-        await p.selectOption("#pi-home","1");
+        assert.equal(await p.locator("#pi-home").count(), 0);
         assert.equal(await p.inputValue("#pi-planner"),"0");
         await p.selectOption("#pi-architect", "1");
         assert.equal(await p.inputValue("#pi-supervisor"), "1");
@@ -373,7 +372,7 @@ try {
     await p.keyboard.press("Escape");
     await p.fill("#hubInput", "");
     await p.setViewportSize({ width: 390, height: 844 });
-    await card.getByRole("button", { name: "Reply to Home" }).click();
+    await card.getByRole("button", { name: "Ask Planner" }).click();
     const reply = card.getByRole("textbox");
     await p.route(
       "**/api/home.ask",
@@ -388,7 +387,7 @@ try {
     );
     await reply.fill("What are the risks?");
     await reply.press("Enter");
-    await card.getByText("Home recommends · Decline").waitFor();
+    await card.getByText("Planner recommends · Decline").waitFor();
     await card.getByRole("button", { name: /alpha @ HEAD .*artifacts\/音声 1\.wav/ }).waitFor();
     assert.equal(await card.locator("img").count(), 0);
     assert.equal(await card.locator("audio").count(), 0);

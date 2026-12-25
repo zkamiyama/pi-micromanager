@@ -37,13 +37,6 @@ function resolveRole(config, k, choice) {
   }
   return { ...config.models[model], ...(effort ? { effort } : {}) };
 }
-export function homeModel(config, project) {
-  const choice = {
-    ...config.defaults?.roles,
-    ...config.profiles?.[project]?.roles,
-  }.home;
-  return choice == null ? undefined : resolveRole(config, "home", choice);
-}
 export function createProjectProfile(bodies) {
   return function projectProfile(config, project, { legacyBatch = false, previousRouting = false } = {}) {
     const settings = Object.hasOwn(config.profiles ?? {}, project)
@@ -76,7 +69,6 @@ export function createProjectProfile(bodies) {
       ),
     );
     const resolve = (k, choice) => resolveRole(config, k, choice);
-    homeModel(config, project);
     const models = Object.fromEntries(
       roles.map((k) => [k, resolve(k, choices[k] ?? {})]),
     );

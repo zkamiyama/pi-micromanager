@@ -61,7 +61,7 @@ async function setup(t, planner, separate = false) {
   };
 }
 
-test("Automatic approval belongs to one preference revision at each paid handoff and launch", async (t) => {
+test("Automatic approval belongs to one preference revision during planning and launch", async (t) => {
   const calls = [];
   let at, entered, release;
   const { call, restart } = await setup(
@@ -73,9 +73,8 @@ test("Automatic approval belongs to one preference revision at each paid handoff
         entered.resolve();
         await release.promise;
       }
-      return tool
-        ? { delegate: true, message: "Check the examples" }
-        : proposal;
+      assert.equal(tool, undefined);
+      return proposal;
     },
     true,
   );
@@ -83,8 +82,8 @@ test("Automatic approval belongs to one preference revision at each paid handoff
   let current = await prefs();
   const original = current.version;
   for (const [stage, setting, restore] of [
-    ["home", "autoStart", false],
-    ["home", "autoFollow", true],
+    ["planner", "autoStart", false],
+    ["planner", "autoFollow", true],
     ["planner", "autoStart", true],
   ]) {
     at = stage;
@@ -97,7 +96,7 @@ test("Automatic approval belongs to one preference revision at each paid handoff
     if (restore) current = await prefs({ ...current, [setting]: true });
     release.resolve();
     await assert.rejects(pending, /preferences changed/);
-    assert.deepEqual(calls, stage === "home" ? ["home"] : ["home", "planner"]);
+    assert.deepEqual(calls, ["planner"]);
     assert.deepEqual((await call("overview")).projects, []);
     if (!restore) current = await prefs({ ...current, [setting]: true });
   }
@@ -120,14 +119,14 @@ test("Automatic approval belongs to one preference revision at each paid handoff
     await call("plan.receipt", { requestId: input.requestId }),
     replay,
   );
-  assert.deepEqual(calls, ["home", "planner"]);
+  assert.deepEqual(calls, ["planner"]);
   const preview = await call(
     "plan",
     request({ autoStart: false, preferenceVersion: original }),
   );
   assert.equal(preview.launch, undefined);
   assert.equal(preview.tasks.length, 1);
-  assert.deepEqual(calls, ["home", "planner", "home", "planner"]);
+  assert.deepEqual(calls, ["planner", "planner"]);
 });
 
 test("Preparing a worktree is not a paused workflow that can be started again", async (t) => {
