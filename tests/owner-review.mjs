@@ -44,7 +44,7 @@ await run(async ({ p, errors, calls }) => {
   const busy = await panel.innerText();
   hold.resolve();
   await p.locator("#hubInput:not([readonly])").waitFor();
-  assert.match(busy, /Wait for Home/);
+  assert.match(busy, /Wait for Planner/);
   assert.equal(await p.locator("#attachedQuery").evaluate(el => el.value), "");
   await attach.click();
   assert.equal(await p.locator("#attachedQuery").evaluate(el => el.value), "failure");
