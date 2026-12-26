@@ -31,9 +31,23 @@ const harness = {
   "scripts/build_devapp_guarded.ps1": "2abc88561e34d94f83ae9ceb22a4865dc9a340a33370f457c0071feb0ee49d55",
   "tools/hyb_evidence.cpp": "b83deccf6f182deb68ea73075f2d6869e8daf600cb348ae248f0fe01c7c24871",
 };
-export function verifyHarness(root) {
-  for (const [name, hash] of Object.entries(harness))
-    check(digest(readFileSync(join(root, name))) === hash, "Unreviewed harness: " + name);
+// Even local trust does not change the entry commands, sampler or supervisor.
+// Other project code is bound at staging, then rechecked after transfer and build.
+const fixed = new Set([
+  "scripts/wsl_build.sh",
+  "scripts/build_devapp_guarded.ps1",
+  "scripts/hyb_trial.ps1",
+  "scripts/hyb_compare.mjs",
+]);
+export function verifyHarness(root, local = false, staged) {
+  const pins = {};
+  for (const [name, hash] of Object.entries(harness)) {
+    const actual = digest(readFileSync(join(root, name)));
+    if (!local || fixed.has(name)) check(actual === hash, "Unreviewed harness: " + name);
+    if (staged) check(staged[name] === actual, "Harness changed after staging: " + name);
+    pins[name] = actual;
+  }
+  return pins;
 }
 export function validateName(name) {
   for (const part of name.split("/"))
@@ -116,7 +130,7 @@ export function exportTree(repo, sha, out, links = {}) {
   check(start === data.length, "Unexpected source bytes");
   return digest(tree);
 }
-export function prepareSource(repo, key, out) {
+export function prepareSource(repo, key, out, local = false) {
   const trees = { source: exportTree(repo, key.sha, out, modules) };
   mkdirSync(join(out, "third_party"), { recursive: true });
   for (const [name, id] of Object.entries(modules))
@@ -127,8 +141,7 @@ export function prepareSource(repo, key, out) {
     mkdirSync(dirname(join(out, name)), { recursive: true });
     writeFileSync(join(out, name), bytes, { flag: "wx" });
   }
-  verifyHarness(out);
-  return { trees, modules, extra, harness };
+  return { trees, modules, extra, harness: verifyHarness(out, local) };
 }
 
 // Only data crosses the operator boundary. The worker receives neither the
@@ -156,17 +169,17 @@ export function inventory(root) {
   visit("");
   return files;
 }
-export function stageSource(repo, key, packet) {
+export function stageSource(repo, key, packet, local = false) {
   mkdirSync(packet);
   check(realpathSync(packet) === packet, "Noncanonical packet");
   const root = join(packet, "s");
-  const closure = prepareSource(repo, key, root);
+  const closure = prepareSource(repo, key, root, local);
   const files = inventory(root);
   const data = JSON.stringify({ key, closure, files });
   writeFileSync(join(packet, "source.json"), data, { flag: "wx" });
   return { sha: key.sha, files: files.length, sourceDigest: digest(data) };
 }
-export function copyPacket(packet, sourceDigest, key, out) {
+export function copyPacket(packet, sourceDigest, key, out, local = false) {
   const manifest = join(packet, "source.json");
   const st = lstatSync(manifest);
   check(
@@ -188,6 +201,6 @@ export function copyPacket(packet, sourceDigest, key, out) {
     check(digest(blob) === file.sha256, "Source changed during copy");
     writeFileSync(dest, blob, { flag: "wx" });
   }
-  verifyHarness(out);
+  verifyHarness(out, local, data.closure.harness);
   return { ...data.closure, sourceDigest };
 }

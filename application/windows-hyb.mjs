@@ -1,6 +1,7 @@
 // One reviewed profile; no argv, script paths, cwd or environment from a Run.
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  existsSync,
   closeSync,
   copyFileSync,
   lstatSync,
@@ -113,7 +114,7 @@ function inspectTrials(flag, dir, build, collect) {
   return result.summary.candidate;
 }
 
-export function runHyb(options, key, assertLive) {
+export function runHyb(options, key, assertLive, local = false) {
   const { work, evidence, logs, packet, sourceDigest, control, materialX, prefix, node22 } = options;
   for (const root of [work, evidence, logs]) {
     win(dirname(root));
@@ -164,10 +165,10 @@ export function runHyb(options, key, assertLive) {
       "Windows Node 22 required",
     );
     stage = "export";
-    const closure = copyPacket(packet, sourceDigest, key, src);
+    const closure = copyPacket(packet, sourceDigest, key, src, local);
     function invoke(label, file, args, timeout, flag) {
       assertLive();
-      verifyHarness(src);
+      verifyHarness(src, local, closure.harness);
       const log = openSync(join(logs, label + ".txt"), "wx");
       try {
         const result = spawnSync(file, args, {
@@ -284,6 +285,30 @@ export function runHyb(options, key, assertLive) {
     outcome.targetMet = summaries.off.targetMet;
   } catch (error) {
     failure = error;
+    // Never return the arbitrary stderr of project code as a trusted diagnosis.
+    const flag = stage === "hyb-off" ? "off" : stage === "hyb-on" ? "on" : null;
+    let reason = "stage failed";
+    if (flag) {
+      const log = join(logs, flag + ".txt");
+      if (existsSync(log) && lstatSync(log).isFile() && lstatSync(log).size < 1048576) {
+        const text = readFileSync(log, "utf8");
+        for (const label of [
+          "Monitor heartbeat lost",
+          "Late heartbeat",
+          "Monitor disconnected",
+          "Monitoring interrupted",
+          "Resource guard tripped",
+          "Unexpected mode",
+          "Insufficient RAM",
+          "Worker timeout",
+        ])
+          if (text.includes(label)) {
+            reason = label;
+            break;
+          }
+      }
+    }
+    outcome.failure = reason;
   }
   record("outcome.json", { ...outcome, stage });
   const manifest = {

@@ -10,6 +10,13 @@ import {
 } from "../security/windows-broker.js";
 import type { SandboxLimits } from "../security/sandbox.js";
 
+export type LocalWindowsBuild = (job: {
+  root: string;
+  cwd: string;
+  ticket: string;
+  assertCurrent: () => void;
+}) => Promise<void>;
+
 export function windowsTools(
   state: string,
   cwd: string,
@@ -18,6 +25,7 @@ export function windowsTools(
   limits: SandboxLimits,
   access: { kind: "implementation"; locked: () => boolean } | { kind: "qc"; headSha: string },
   fence: () => void,
+  local?: LocalWindowsBuild,
 ): ToolRegistration[] {
   const root = join(state, "windows-builds");
   const snapshot = async (signal?: AbortSignal) => {
@@ -54,8 +62,9 @@ export function windowsTools(
       defineTool({
         name: "mm_windows_build",
         replay: "unsafe",
-        description:
-          "Request one operator-reviewed Windows clang-cl Release guarded build + monitored HYB SCG-0 comparison for this exact committed HEAD. Does not run a shell. Ask the owner for the evidence and end the turn; do not poll.",
+        description: local
+          ? "Build and run this committed HEAD on the trusted Windows account. Project code runs with owner authority. Guarded clang-cl Release, monitored HYB only. Wait for evidence; not QC or publication."
+          : "Request one operator-reviewed Windows clang-cl Release guarded build + monitored HYB SCG-0 comparison for this exact committed HEAD. Does not run a shell. Ask the owner for the evidence and end the turn; do not poll.",
         parameters: Type.Object({}, { additionalProperties: false }),
         async execute(args, _api, ctx) {
           if (Object.keys(args).length || access.locked())
@@ -63,7 +72,19 @@ export function windowsTools(
           const key = await snapshot(ctx.abortSignal);
           if (access.locked()) throw Error("Windows build is locked");
           mkdirSync(root, { recursive: true, mode: 0o700 });
-          return output(requestWindowsBuild(root, key, run));
+          const request = requestWindowsBuild(root, key, run);
+          if (!local) return output(request);
+          const assertCurrent = () => {
+            ctx.abortSignal?.throwIfAborted();
+            fence();
+            if (access.locked()) throw Error("Windows build is locked");
+          };
+          await local({ root, cwd, ticket: request.ticket, assertCurrent });
+          assertCurrent();
+          const current = await snapshot(ctx.abortSignal);
+          if (JSON.stringify(key) !== JSON.stringify(current))
+            throw Error("Windows HEAD changed during execution");
+          return output(windowsEvidence(root, key));
         },
       }),
     );

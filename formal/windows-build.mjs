@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
+import { trustedAdmission } from "../application/windows-trust.mjs";
 import { permit } from "../application/windows-worker.mjs";
 import { ticketFor, buildKey } from "../dist/security/windows-broker.js";
 const rows = execFileSync("lean", ["-DwarningAsError=true", "--run", "WindowsBuild.lean"], {
@@ -8,13 +9,21 @@ const rows = execFileSync("lean", ["-DwarningAsError=true", "--run", "WindowsBui
 })
   .trim()
   .split("\n");
-assert.equal(new Set(rows).size, 64);
+assert.equal(new Set(rows).size, 96);
 const key = buildKey(
   { projectId: "p", orchestraWorkspaceId: "o", workflowId: "w", taskId: "t", generation: 7 },
   "a".repeat(64),
   "b".repeat(40),
 );
 for (const row of rows) {
+  if (row.startsWith("local ")) {
+    const [a, b, c, d, e, f] = row
+      .split(" ")
+      .slice(1)
+      .map((x) => JSON.parse(x));
+    assert.equal(trustedAdmission(a, b, c, d, e), f);
+    continue;
+  }
   const [ticket, source, generation, reviewed, fresh, used, expected] = row
     .split(" ")
     .map((s) => JSON.parse(s));
@@ -27,4 +36,4 @@ for (const row of rows) {
   };
   assert.equal(permit(key, approval, used, 100), expected);
 }
-console.log("64 Windows build admission cases passed");
+console.log("96 Windows build admission cases passed");

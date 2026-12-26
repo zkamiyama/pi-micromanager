@@ -129,3 +129,5 @@ Maintenance returns a persisted bounded admission receipt immediately. Repeated 
 ## Optional Windows build requests
 
 [ADR 0049](docs/adr/0049-windows-build.md) describes an opt-in, local-owner-only offline broker. A request is not permission to run repository code on the control host. Dedicated worker isolation, exact operator approval, receipt review and independent QC remain necessary.
+
+[ADR 0050](docs/adr/0050-local-windows-trust.md) describes a separate, **unsafe for untrusted code**, project-specific local-owner opt-in. It runs committed project code on the Windows account without per-job review; Bubblewrap cannot contain that code. The offline boundary remains the default.

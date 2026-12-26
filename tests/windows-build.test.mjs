@@ -287,3 +287,80 @@ test("offline qualification cannot replace a live request, execute a shell or by
   assert.equal(existsSync(join(root, offline + ".claimed")), false);
   assert.throws(() => cli("powershell", root, offline, settings));
 });
+
+test("local trust is never inferred from YOLO, a workflow, a path or a different project", async (t) => {
+  const { windowsProjects } = await import("../application/windows-auto.mjs");
+  const { loadWindowsTrust } = await import("../application/windows-trust.mjs");
+  const dir = temp(t),
+    roots = new Map([["example", dir]]),
+    path = join(dir, "local.json");
+  assert.equal(windowsProjects(undefined, roots, []).size, 0);
+  for (const value of [true, null, [], { other: path }, { example: true }])
+    assert.throws(() => windowsProjects(value, roots, []));
+  writeFileSync(path, JSON.stringify({ mode: "trust-local-windows-project-code", project: "example" }), {
+    mode: 0o600,
+  });
+  assert.throws(() => windowsProjects({ example: path }, roots, [dir]), /outside/);
+  assert.throws(() => loadWindowsTrust(path, "elsewhere"), /Explicit/);
+  assert.throws(() => loadWindowsTrust(path, "example"), /input/);
+  writeFileSync(path, JSON.stringify({ mode: "local-owner", project: "example", yolo: true }));
+  assert.throws(() => loadWindowsTrust(path, "example"), /Explicit/);
+  const alias = join(dir, "alias");
+  symlinkSync(path, alias);
+  assert.throws(() => loadWindowsTrust(alias, "example"), /Unsafe/);
+});
+
+test("only the host can bind automatic execution; identities are rechecked after the job", async (t) => {
+  const { root, cwd, head } = linked(t);
+  let calls = 0;
+  const run = async ({ root: inbox, cwd: workspace, ticket, assertCurrent }) => {
+    assertCurrent();
+    calls++;
+    assert.equal(cwd, workspace);
+    const { key } = readRequest(inbox, ticket);
+    assert.equal(key.sha, head);
+    writeFileSync(join(cwd, "source"), "post-job mutation");
+  };
+  const writer = windowsTools(
+    root,
+    cwd,
+    scope,
+    "impl",
+    limits,
+    { kind: "implementation", locked: () => false },
+    () => {},
+    run,
+  )[1];
+  await assert.rejects(writer.execute({ powershell: "other project" }, null, context));
+  assert.equal(calls, 0);
+  await assert.rejects(writer.execute({}, null, context), /clean/);
+  assert.equal(calls, 1);
+  const qc = windowsTools(root, cwd, scope, "qc", limits, { kind: "qc", headSha: head }, () => {}, run);
+  assert.deepEqual(
+    qc.map((t) => t.name),
+    ["mm_windows_evidence"],
+  );
+});
+
+test("local cancellation does not deliver evidence or run another operation", async (t) => {
+  const { root, cwd } = linked(t);
+  const ac = new AbortController();
+  let calls = 0;
+  const tools = windowsTools(
+    root,
+    cwd,
+    scope,
+    "impl",
+    limits,
+    { kind: "implementation", locked: () => false },
+    () => {},
+    async (job) => {
+      calls++;
+      job.assertCurrent();
+      ac.abort();
+      assert.throws(job.assertCurrent);
+    },
+  );
+  await assert.rejects(tools[1].execute({}, null, { abortSignal: ac.signal }), /abort/i);
+  assert.equal(calls, 1);
+});

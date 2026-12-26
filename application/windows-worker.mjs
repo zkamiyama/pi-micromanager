@@ -1,4 +1,4 @@
-// Offline, owner-operated entry point. Never called by the daemon or the agent.
+// Owner CLI. Only the explicitly trusted local-owner integration may start stage/local.
 import { execFileSync } from "node:child_process";
 import { existsSync, openSync, closeSync, readFileSync, lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -13,6 +13,7 @@ import {
   ticketFor,
   windowsSnapshot,
 } from "../dist/security/windows-broker.js";
+import { localWindowsJob } from "./windows-trust.mjs";
 import { runHyb } from "./windows-hyb.mjs";
 import { check, stageSource } from "./windows-source.mjs";
 
@@ -37,8 +38,9 @@ async function main(args) {
   const [op, root, ticket, file, pin] = args;
   if (op === "import" && args.length === 5) return importEvidence(root, ticket, file, pin);
   check(
-    (op === "run" && args.length === 5) || (["offline", "stage"].includes(op) && args.length === 4),
-    "Expected run INBOX TICKET APPROVAL APPROVAL_SHA256, import INBOX TICKET EVIDENCE RECEIPT_SHA256 stage INBOX TICKET SETTINGS or offline INBOX SHA SETTINGS",
+    (["run", "local"].includes(op) && args.length === 5) ||
+      (["offline", "stage"].includes(op) && args.length === 4),
+    "Expected local INBOX TICKET SETTINGS TRUST_FILE, run INBOX TICKET APPROVAL APPROVAL_SHA256, import INBOX TICKET EVIDENCE RECEIPT_SHA256 stage INBOX TICKET SETTINGS or offline INBOX SHA SETTINGS",
   );
   const stats = lstatSync(file);
   check(
@@ -67,10 +69,17 @@ async function main(args) {
   if (op === "stage") {
     check(ticketFor(await snapshot(key)) === ticket, "Workspace changed");
     check(digest(realpathSync(join(settings.repo, ".git"))) === key.repository, "Repository mismatch");
-    const packet = stageSource(settings.repo, key, settings.packet);
+    const packet = stageSource(settings.repo, key, settings.packet, settings.localProject === true);
     check(ticketFor(await snapshot(key)) === ticket, "Workspace changed while staging");
     console.log(packet);
     return;
+  }
+  if (op === "local") {
+    const local = await localWindowsJob(root, ticket, settings, pin);
+    return locked(root, () => {
+      local.claim();
+      if (!runHyb(local.options, local.key, local.validate, true)) process.exitCode = 2;
+    });
   }
   check(digest(bytes) === pin, "Approval digest mismatch");
   const validate = () => {
@@ -81,13 +90,17 @@ async function main(args) {
     check(ticketFor(readRequest(root, ticket).key) === ticket, "Request changed");
   };
   validate();
+  return locked(root, () => {
+    validate();
+    claim(root, key, settings, Date.now());
+    if (!runHyb(settings, key, validate)) process.exitCode = 2;
+  });
+}
+export function locked(root, fn) {
   const fd = openSync(join(inbox(root), "windows.lock"), "a", 0o600);
   try {
     execFileSync("/usr/bin/flock", ["-n", "3"], { stdio: ["ignore", "ignore", "ignore", fd] });
-    validate();
-    claim(root, key, settings, Date.now());
-    const targetMet = runHyb(settings, key, validate);
-    if (!targetMet) process.exitCode = 2;
+    return fn();
   } finally {
     closeSync(fd);
   }

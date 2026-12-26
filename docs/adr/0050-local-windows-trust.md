@@ -1,0 +1,25 @@
+# 0050. Opt a local-owner project into executing project code on Windows
+
+ADR 0049 remains the default. A single-owner WSL installation can instead make a **standing trust decision for a specific project and repository**. This is independent of YOLO. No setting supplied by a DAG, model or repository grants Windows execution. Strict production, planning, QC and final integration cannot request it.
+
+## Authority and risk
+
+This option deliberately trusts arbitrary code in the project's build, tools, libraries and renderer with the privileges of the Windows account. The account's files, network and credentials may be reachable. Pinning a SHA identifies the code; it does **not** make it safe. Do not use this for untrusted contributions. The Linux tool shell is still sandboxed, but that sandbox does not contain the Windows process. No generic remote shell, PowerShell parameters or deployment/publication tools are added. Use a separate build account or retain offline review for untrusted projects. Independent QC remains necessary; results produced by the trusted project are observations, not attestations.
+
+## Configuration
+
+Add `"trustedWindowsProjects": {"example":"/home/owner/windows-trust/example.json"}` to the owner's workspace configuration. Use an owned 0700 directory and 0600 regular file outside Studio, projects and state. The file is a JSON object with **only** the following fields:
+
+- `mode`: the literal `trust-local-windows-project-code`; `project`: the exact registered ID, here `example`.
+- `repo`: canonical WSL path of the real Windows-local repository, not the Linux managed branch or a project placeholder.
+- `node22`, `materialX`, `prefix`, `control`: canonical paths of the Windows Node 22 executable, MaterialX installation, dependency prefix, and historical control Release directory for the HYB profile.
+
+Start the updated engine with that workspace configuration. On this project, `mm_windows_build` now runs the guarded job for the current committed source and returns an evidence inventory instead of asking an operator to transfer the job. If both settings are present the explicit `trustedWindowsProjects` entry selects execution. Keep `windowsBuildProjects` alone to request offline review instead. Delete the entry and restart to disable it. Withdrawing the private file prevents further admissions, but does not interrupt an active Windows process. No automatic migration or restart of active hosts.
+
+The CLI also supports an independently staged operator job, `node application/windows-worker.mjs local INBOX TICKET JOB_JSON TRUST_FILE`. The private job file names `workspace`, `packet`, `sourceDigest`, `work`, `logs` and `evidence` (see 0049). Use fresh output directories below the trusted repository's `_tmp/` task namespace. An offline qualification is not a live task answer. Exit 1 means failed or incomplete; 2 means measured but the target was missed. Neither means QC passed.
+
+## Fences and limits
+
+The first profile is SCG-0. The guarded entry commands, HYB comparison driver and PID sampler are still pinned. Other project code, including measurement helpers, can change with the commit; bind those hashes in the packet and recheck after transfer and build. The runner pins the Git directory, session, project, task, generation and HEAD, uses a create-once reservation and rechecks authorization between stages. A change or abort prevents returning the result. The parent joins the worker; cancellation does not kill an arbitrary Windows process tree or bypass its monitor. Do not replay a failed or uncertain job. Reconcile before proceeding. Task directories and receipts are retained for review. The backend does not answer owner questions, grant QC, publish or change task state.
+
+The Lean model covers the local admission conjunction, not the OS trust decision, availability of a GPU, job containment, malicious code, or actual completion. Windows hardware qualification is separate from portable tests.

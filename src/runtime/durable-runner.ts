@@ -56,6 +56,7 @@ export interface FinalQcContract {
   taskId:string;title:string;description?:string;acceptanceCriteria?:string[];qcSha:string;
 }
 interface DurableCallbacks {
+  localWindowsBuild?:import("./windows-tools.js").LocalWindowsBuild;
   ownerInput?:boolean;
   dataDirectory:string;agents:AgentRegistry;ledger:AutopilotLedger;
   finalContracts?(binding:AgentBinding):FinalQcContract[];
@@ -440,7 +441,7 @@ export class DurableRunHost {
             const current=this.current(binding);
             if(!current||current.phase!=="running"||current.sessionId!==sid||current.abortRequested||
               questions.current(key)||ledger.report(contractBinding))throw Error("Inactive Windows build scope");
-          }));
+          },this.options.localWindowsBuild));
       }
       const inputTool=defineTool({name:"mm_request_input",replay:"safe",
         description:"Request a missing owner fact after inspecting available sources. No credentials, commands or approvals. End the turn immediately after acceptance.",

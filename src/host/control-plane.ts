@@ -96,6 +96,7 @@ function plannedRunId(task:TaskState,seat:Seat):string {
 }
 type Fanout={scope:string;send:(payload:JsonValue)=>void;close:()=>void};
 export interface ControlOptions {
+  localWindowsBuild?:import("../runtime/windows-tools.js").LocalWindowsBuild;
   repositoryFor?:(workflowId:string)=>string;
   workspaces:WorkspaceResolver;
   studioPlans?:boolean;
@@ -161,6 +162,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   const startFlights=new Map<string,Promise<AutopilotRecord>>();
   const durable=new DurableRunHost({
     ownerInput:!!(options.reporting&&options.studioPlans),
+    ...(options.localWindowsBuild?{localWindowsBuild:options.localWindowsBuild}:{}),
     dataDirectory:host.dataDirectory,lifetimeSignal:host.lifetimeSignal,agents,ledger,
     canNudge:binding=>automationReady&&supervisor.canNudge(binding),
     onNudge:(binding,n)=>ledger.recovery.reminder(binding,n),

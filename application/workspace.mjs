@@ -1,3 +1,4 @@
+import { windowsProjects } from "./windows-auto.mjs";
 import { repositorySettings } from "./repository.mjs";
 import {useCliModels,modelOptions} from "../dist/runtime/pi-cli-models.js";
 import { folderTarget, sameDestination } from "./destination.mjs";
@@ -342,6 +343,7 @@ export function createWorkspaceService({
       roots.size || base,
       "Configure at least one project or a creation root",
     );
+    const windowsLocal = windowsProjects(config.trustedWindowsProjects,roots,paths);
     const windowsBuildProjects = config.windowsBuildProjects === undefined ? [] : config.windowsBuildProjects;
     check(Array.isArray(windowsBuildProjects) && windowsBuildProjects.every(id => roots.has(id)),
       "Windows build requires explicit project IDs");
@@ -372,7 +374,8 @@ export function createWorkspaceService({
           state: privateDir(join(state, "host-" + id)),
           models: config.models,
           ...(worker ? { agyWorker: worker } : {}),
-          ...(windowsBuildProjects.includes(id) ? { windowsBuild: true } : {}),
+          ...(windowsBuildProjects.includes(id) || windowsLocal.has(id) ? { windowsBuild: true } : {}),
+          ...(windowsLocal.has(id) ? { localWindowsBuild: windowsLocal.get(id) } : {}),
           limits,
           publication: [],
           localRetention: { autoReclaimWorktrees: false },

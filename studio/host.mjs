@@ -64,7 +64,7 @@ function execute({
   });
 }
 export async function localHost(
-  { project, state, repository, studioPlans, reporting, pool, ...settings },
+  { project, state, repository, studioPlans, reporting, pool, localWindowsBuild, ...settings },
   notify,
   record,
 ) {
@@ -253,6 +253,7 @@ export async function localHost(
   privateStateRoot(dataDirectory);
   assertWorkspaceBoundary(policy, root, root, dataDirectory, packageRoot);
   const runtime = await openControlPlane(host, {
+    ...(localWindowsBuild ? {localWindowsBuild} : {}),
     workspaces: { resolve: lookup },
     ...(repository && {
       repositoryFor: (workflowId) => repository.target(workflowId).root,
