@@ -128,3 +128,5 @@ for (const row of events) {
   assert.equal(notify.permitTool(a,b),tool);
   assert.equal(notify.terminate(r),stop);
 }
+
+await import("./windows-build.mjs");

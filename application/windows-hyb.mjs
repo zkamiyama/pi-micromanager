@@ -1,0 +1,301 @@
+// One reviewed profile; no argv, script paths, cwd or environment from a Run.
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  closeSync,
+  copyFileSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { check, copyPacket, verifyHarness } from "./windows-source.mjs";
+import { digest, parseReceipt, ticketFor } from "../dist/security/windows-broker.js";
+
+const controlHash = "489d084fb0e15f7eaed207e14177a0967c1d64519a692eb1eadc1c489ee8158d";
+const imageHash = "c5680952b350ff4d58c3596655c82e9506f0f054f5afdd166adb7b1d60e047f2";
+const compiler =
+  "/mnt/c/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/Llvm/x64/bin/clang-cl.exe";
+const win = (path) => {
+  check(/^\/mnt\/[a-z]\//.test(path) && realpathSync(path) === path, "Expected canonical Windows drive path");
+  const result = execFileSync("/usr/bin/wslpath", ["-w", path], { encoding: "utf8", timeout: 5000 }).trim();
+  check(/^[A-Z]:\\/i.test(result) && !/[\r\n"]/.test(result), "Not a local Windows path");
+  return result;
+};
+const hashFile = (name) => digest(readFileSync(name));
+const json = (path) => JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
+const save = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2), { flag: "wx" });
+export function validateMonitor(m, row) {
+  check(
+    m.exitCode === 0 &&
+      m.pid === row.pid &&
+      Number.isSafeInteger(m.pid) &&
+      m.pid > 0 &&
+      m.seconds === row.seconds &&
+      Array.isArray(m.samples) &&
+      m.samples.length &&
+      /^--scene "[^"]+" --mode 2 --frames 1 --width 64 --height 64 --output "[^"]+"$/.test(m.arguments),
+    "Invalid HYB monitor",
+  );
+  let time = 0;
+  for (const { privateBytes, freeBytes, seconds } of m.samples) {
+    check(
+      Number.isSafeInteger(privateBytes) &&
+        privateBytes > 0 &&
+        privateBytes < 14 * 2 ** 30 &&
+        Number.isSafeInteger(freeBytes) &&
+        freeBytes > 12 * 2 ** 30 &&
+        Number.isFinite(seconds) &&
+        seconds > time &&
+        seconds - time <= 0.5,
+      "Unsafe HYB sample",
+    );
+    time = seconds;
+  }
+  check(
+    Number.isFinite(m.seconds) && m.seconds >= time && m.seconds - time <= 0.5 && m.seconds < 600,
+    "Incomplete HYB monitoring",
+  );
+}
+export function validateShadow(source, build) {
+  const files = {};
+  for (const name of ["renderer_rasterizer.cpp", "raster_shader_cache.hpp"]) {
+    const relative = join("vk_gltf_renderer", "src", name);
+    const hash = hashFile(join(source, "patches", relative));
+    check(hashFile(join(build, "overlays", relative)) === hash, "Patch shadow mismatch: " + name);
+    files[name] = hash;
+  }
+  return files;
+}
+function inspectTrials(flag, dir, build, collect) {
+  const result = json(join(dir, "result.json"));
+  check(result.rows.length === 18 && result.layerHash === build.layer, "Incomplete HYB run");
+  const seen = new Set();
+  for (const row of result.rows) {
+    const { series, run, side, phase } = row;
+    const name = `${side}-${series}/${phase}`;
+    check(
+      ["control", "candidate"].includes(side) &&
+        ["a", "b", "c"].includes(series) &&
+        Number.isInteger(run) &&
+        ["Cold", "Warm1", "Warm2"][run] === phase &&
+        !seen.has(name),
+      "Invalid series",
+    );
+    seen.add(name);
+    const file = (f) => join(dir, name, f);
+    const monitor = json(file("monitor.json"));
+    validateMonitor(monitor, row);
+    const request = json(file("request.json"));
+    const traced = side === "candidate" && flag === "on";
+    check(
+      request.scg0 === traced &&
+        Boolean(row.metrics) === traced &&
+        request.flags.mode === 2 &&
+        request.layerHash === build.layer &&
+        request.binary === row.binary &&
+        row.binary === (side === "candidate" ? build.binary : controlHash) &&
+        (side === "control" || row.build.source === build.source) &&
+        row.image === imageHash &&
+        hashFile(file("image.png")) === imageHash &&
+        hashFile(file("request.json")) === row.requestHash &&
+        hashFile(file("monitor.json")) === row.monitorHash &&
+        digest(row.route) === row.routeHash &&
+        digest(["out", "err"].map((x) => readFileSync(file(x + ".txt"), "utf8")).join("\n")) === row.logHash,
+      "Trial identity mismatch",
+    );
+    for (const f of ["monitor.json", "request.json", "image.png", "out.txt", "err.txt"])
+      collect(`${flag}/${name}/${f}`, file(f));
+  }
+  collect(`${flag}/result.json`, join(dir, "result.json"));
+  return result.summary.candidate;
+}
+
+export function runHyb(options, key, assertLive) {
+  const { work, evidence, logs, packet, sourceDigest, control, materialX, prefix, node22 } = options;
+  for (const root of [work, evidence, logs]) {
+    win(dirname(root));
+    mkdirSync(root);
+    win(root);
+  }
+  const src = join(work, "s"),
+    build = join(work, "b");
+  const files = [];
+  function collect(name, path) {
+    const dest = join(evidence, name);
+    if (path !== dest) {
+      mkdirSync(dirname(dest), { recursive: true });
+      copyFileSync(path, dest, 1);
+    }
+    const bytes = lstatSync(dest).size;
+    check(bytes <= 16 * 1024 * 1024, "Oversize evidence file");
+    files.push({ name, bytes, sha256: hashFile(dest) });
+  }
+  function record(name, value) {
+    const file = join(evidence, name);
+    save(file, value);
+    collect(name, file);
+  }
+  let stage = "preflight",
+    failure;
+  const outcome = {
+    ticket: ticketFor(key),
+    sha: key.sha,
+    profile: key.profile,
+    state: "failed",
+    targetMet: false,
+  };
+  try {
+    check(hashFile(join(control, "render_cli.exe")) === controlHash, "Wrong control");
+    win("/mnt/c/Program Files/PowerShell/7/pwsh.exe");
+    const cc = win(compiler);
+    const env = {
+      PATH: "/usr/bin:/bin:/mnt/c/Program Files/PowerShell/7",
+      WSL_INTEROP: process.env.WSL_INTEROP,
+      WSLENV: "CC:CXX:A3D_SCG0",
+      CC: cc,
+      CXX: cc,
+    };
+    for (const path of [materialX, prefix, node22, control]) win(path);
+    check(
+      /^v22\./.test(execFileSync(node22, ["--version"], { encoding: "utf8", cwd: work, env, timeout: 5000 })),
+      "Windows Node 22 required",
+    );
+    stage = "export";
+    const closure = copyPacket(packet, sourceDigest, key, src);
+    function invoke(label, file, args, timeout, flag) {
+      assertLive();
+      verifyHarness(src);
+      const log = openSync(join(logs, label + ".txt"), "wx");
+      try {
+        const result = spawnSync(file, args, {
+          cwd: file === node22 ? logs : src,
+          env: flag === undefined ? env : { ...env, A3D_SCG0: flag },
+          stdio: ["ignore", log, log],
+          timeout,
+          killSignal: "SIGKILL",
+        });
+        check(
+          !result.error && !result.signal && Number.isInteger(result.status),
+          "Process outcome uncertain: " + label,
+        );
+        assertLive();
+        return result.status;
+      } finally {
+        closeSync(log);
+      }
+    }
+    stage = "guarded-build";
+    check(
+      invoke(
+        "build",
+        "/bin/bash",
+        [
+          "scripts/wsl_build.sh",
+          "-Target",
+          "aspirin3d_headless",
+          "-MaterialXRoot",
+          materialX,
+          "-DependencyPrefix",
+          prefix,
+          "-BuildDirectory",
+          build,
+          "-Ninja",
+          "-Jobs",
+          "8",
+          "-FastClangProducer",
+        ],
+        1800000,
+      ) === 0,
+      "Guarded build failed",
+    );
+    stage = "shadow";
+    const shadow = validateShadow(src, build);
+    const cache = readFileSync(join(build, "CMakeCache.txt"), "utf8").replaceAll("\\", "/");
+    for (const [k, v] of Object.entries({
+      CMAKE_GENERATOR: "Ninja",
+      CMAKE_BUILD_TYPE: "Release",
+      CMAKE_CXX_COMPILER: cc,
+      CMAKE_HOME_DIRECTORY: win(src),
+      ASPIRIN3D_EXTERNALS: win(prefix),
+      A3D_MATERIALX_LIBRARY_ROOT: win(materialX),
+    })) {
+      const lines = cache.split(/\r?\n/).filter((line) => line.startsWith(k + ":"));
+      check(
+        lines.length === 1 && lines[0].split("=").slice(1).join("=") === v.replaceAll("\\", "/"),
+        "CMake identity mismatch: " + k,
+      );
+    }
+    const release = join(build, "output", "_bin", "Release");
+    const receipt = {
+      source: key.sha,
+      binary: hashFile(join(release, "render_cli.exe")),
+      toolchain: "clang-cl/Ninja/Release",
+    };
+    save(join(release, "hyb-build.json"), receipt);
+    const linked = {
+      ...receipt,
+      layer: hashFile(join(release, "hyb_evidence.dll")),
+      shadow,
+      closure,
+      cache: digest(cache),
+      compiler: hashFile(compiler),
+      node22: hashFile(node22),
+      control: controlHash,
+      log: hashFile(join(logs, "build.txt")),
+    };
+    record("build.json", linked);
+    const summaries = {};
+    for (const flag of ["off", "on"]) {
+      stage = "hyb-" + flag;
+      const out = join(work, flag);
+      const code = invoke(
+        flag,
+        node22,
+        [win(join(src, "scripts/hyb_compare.mjs")), win(control), win(release), win(work) + "\\" + flag],
+        12000000,
+        flag === "off" ? "0" : "1",
+      );
+      // The pinned harness writes result.json BEFORE returning 1 for a missed
+      // performance target. A missing result or any other failure is fatal.
+      summaries[flag] = inspectTrials(flag, out, linked, collect);
+      check(code === (summaries[flag].targetMet ? 0 : 1), "HYB exit mismatch");
+    }
+    stage = "pair";
+    check(
+      invoke(
+        "pair",
+        node22,
+        [
+          win(join(src, "scripts/scg_pair.mjs")),
+          ...["off", "on"].map((f) => win(join(work, f, "result.json"))),
+        ],
+        60000,
+      ) === 0,
+      "SCG pair failed",
+    );
+    const pairs = json(join(logs, "pair.txt"));
+    check(pairs.deltas.length === 9, "Missing on/off pairs");
+    record("pair.json", pairs);
+    assertLive();
+    outcome.state = "measured";
+    outcome.targetMet = summaries.off.targetMet;
+  } catch (error) {
+    failure = error;
+  }
+  record("outcome.json", { ...outcome, stage });
+  const manifest = {
+    ticket: outcome.ticket,
+    sha: key.sha,
+    profile: key.profile,
+    state: outcome.state,
+    files,
+  };
+  parseReceipt(Buffer.from(JSON.stringify(manifest)), key);
+  save(join(evidence, "receipt.json"), manifest);
+  console.log({ ...outcome, stage, receipt: hashFile(join(evidence, "receipt.json")) });
+  if (failure) throw failure;
+  return outcome.targetMet;
+}

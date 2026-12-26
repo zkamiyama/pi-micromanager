@@ -342,6 +342,9 @@ export function createWorkspaceService({
       roots.size || base,
       "Configure at least one project or a creation root",
     );
+    const windowsBuildProjects = config.windowsBuildProjects === undefined ? [] : config.windowsBuildProjects;
+    check(Array.isArray(windowsBuildProjects) && windowsBuildProjects.every(id => roots.has(id)),
+      "Windows build requires explicit project IDs");
     const worker =
       config.agyWorker === undefined
         ? undefined
@@ -369,6 +372,7 @@ export function createWorkspaceService({
           state: privateDir(join(state, "host-" + id)),
           models: config.models,
           ...(worker ? { agyWorker: worker } : {}),
+          ...(windowsBuildProjects.includes(id) ? { windowsBuild: true } : {}),
           limits,
           publication: [],
           localRetention: { autoReclaimWorktrees: false },

@@ -1,0 +1,96 @@
+// Offline, owner-operated entry point. Never called by the daemon or the agent.
+import { execFileSync } from "node:child_process";
+import { existsSync, openSync, closeSync, readFileSync, lstatSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  digest,
+  inbox,
+  importEvidence,
+  putOnce,
+  readRequest,
+  requestWindowsBuild,
+  ticketFor,
+  windowsSnapshot,
+} from "../dist/security/windows-broker.js";
+import { runHyb } from "./windows-hyb.mjs";
+import { check, stageSource } from "./windows-source.mjs";
+
+export function permit(key, approval, used, now) {
+  return (
+    !used &&
+    approval.ticket === ticketFor(key) &&
+    approval.sha === key.sha &&
+    approval.generation === key.generation &&
+    approval.reviewed === true &&
+    Number.isSafeInteger(approval.expiresAt) &&
+    approval.expiresAt > now &&
+    approval.expiresAt <= now + 8 * 3600_000
+  );
+}
+export function claim(dir, key, approval, now) {
+  const marker = join(inbox(dir), ticketFor(key) + ".claimed");
+  check(permit(key, approval, existsSync(marker), now), "Used, stale or mismatched Windows build approval");
+  putOnce(marker, JSON.stringify({ at: now, approval: digest(JSON.stringify(approval)) }));
+}
+async function main(args) {
+  const [op, root, ticket, file, pin] = args;
+  if (op === "import" && args.length === 5) return importEvidence(root, ticket, file, pin);
+  check(
+    (op === "run" && args.length === 5) || (["offline", "stage"].includes(op) && args.length === 4),
+    "Expected run INBOX TICKET APPROVAL APPROVAL_SHA256, import INBOX TICKET EVIDENCE RECEIPT_SHA256 stage INBOX TICKET SETTINGS or offline INBOX SHA SETTINGS",
+  );
+  const stats = lstatSync(file);
+  check(
+    stats.isFile() &&
+      stats.nlink === 1 &&
+      stats.size <= 16384 &&
+      realpathSync(file) === file &&
+      stats.uid === process.getuid() &&
+      !(stats.mode & 0o077),
+    "Private worker settings required",
+  );
+  const bytes = readFileSync(file),
+    settings = JSON.parse(bytes.toString());
+  const { workspace } = settings;
+  const snapshot = (scope) =>
+    windowsSnapshot(workspace, scope, { maxCommandMs: 60000, maxWorkspaceBytes: 512 * 1024 * 1024 });
+  if (op === "offline") {
+    // Distinct namespace for operator tests on an older installation. No
+    // synthetic Run, import into live state or effect on the active Workflow.
+    const key = await snapshot({ ...settings, orchestraWorkspaceId: "offline", generation: 0 });
+    check(key.sha === ticket, "Wrong offline source");
+    console.log(requestWindowsBuild(root, key, "offline-review"));
+    return;
+  }
+  const { key } = readRequest(root, ticket);
+  if (op === "stage") {
+    check(ticketFor(await snapshot(key)) === ticket, "Workspace changed");
+    check(digest(realpathSync(join(settings.repo, ".git"))) === key.repository, "Repository mismatch");
+    const packet = stageSource(settings.repo, key, settings.packet);
+    check(ticketFor(await snapshot(key)) === ticket, "Workspace changed while staging");
+    console.log(packet);
+    return;
+  }
+  check(digest(bytes) === pin, "Approval digest mismatch");
+  const validate = () => {
+    check(
+      digest(readFileSync(file)) === pin && permit(key, settings, false, Date.now()),
+      "Approval expired or withdrawn",
+    );
+    check(ticketFor(readRequest(root, ticket).key) === ticket, "Request changed");
+  };
+  validate();
+  const fd = openSync(join(inbox(root), "windows.lock"), "a", 0o600);
+  try {
+    execFileSync("/usr/bin/flock", ["-n", "3"], { stdio: ["ignore", "ignore", "ignore", fd] });
+    validate();
+    claim(root, key, settings, Date.now());
+    const targetMet = runHyb(settings, key, validate);
+    if (!targetMet) process.exitCode = 2;
+  } finally {
+    closeSync(fd);
+  }
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+  await main(process.argv.slice(2));

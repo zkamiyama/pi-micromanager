@@ -39,6 +39,7 @@ import {productionPolicy,assertProductionModel} from "../security/policy.js";
 import {validateModelAuthFile} from "../security/auth-source.js";
 import {verifyQuality} from "./quality-checks.js";
 import {capabilities} from "./capabilities.js";
+import {windowsTools} from "./windows-tools.js";
 import {productionTools,restrictedTest} from "./production-tools.js";
 import {sandboxExec,type SandboxLimits} from "../security/sandbox.js";
 import {reportTools} from "./durable-reports.js";
@@ -429,6 +430,18 @@ export class DurableRunHost {
       const ask=this.options.ownerInput && binding.requestId.startsWith("auto:") && !binding.runId.startsWith("recheck-") &&
         (kind==="qc"||kind==="implementation")&&!finalQc&&binding.taskId!=="mm-final-integration"&&model.provider!=="agy";
       const questions=this.safety.questions;
+      if(ask&&production?.mode==="local-owner"&&production.windowsBuild&&job&&
+        (kind==="implementation"||kind==="qc"&&job.headSha)){
+        const control=ledger.get(binding.projectId,binding.orchestraWorkspaceId,binding.workflowId);
+        if(control) coding.push(...windowsTools(this.options.dataDirectory,canonical,
+          {...binding,generation:control.generation},binding.runId,production,
+          kind==="qc"?{kind:"qc",headSha:job.headSha!}:{kind:"implementation",locked:()=>!!restrictedTest(environment)},()=>{
+            this.assertLive(); this.safety.assertActive(key); ledger.assertCurrent(control);
+            const current=this.current(binding);
+            if(!current||current.phase!=="running"||current.sessionId!==sid||current.abortRequested||
+              questions.current(key)||ledger.report(contractBinding))throw Error("Inactive Windows build scope");
+          }));
+      }
       const inputTool=defineTool({name:"mm_request_input",replay:"safe",
         description:"Request a missing owner fact after inspecting available sources. No credentials, commands or approvals. End the turn immediately after acceptance.",
         parameters:Type.Object({category:Type.Union(["missing","ambiguous","conflict","access"].map(x=>Type.Literal(x))),

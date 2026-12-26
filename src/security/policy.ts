@@ -12,6 +12,7 @@ export interface ProductionPolicy {
   maxCommandMs:number;maxWorkspaceBytes:number;storage:StorageLimits;diagnostics:TestDiagnosticPolicy;
   modelAuthFile?:string;
   agyWorker?:string;
+  windowsBuild?:true;
   localRetention?:{maxBytes:number;maxAgeDays:number;autoReclaimWorktrees:boolean};
 }
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
@@ -33,7 +34,7 @@ export function parseProductionLimits(value:unknown):RunLimits{
 export function parseProductionPolicy(value:unknown):ProductionPolicy|undefined{
   if(value===undefined)return;
   if(!object(value)||(value.mode!=="production"&&value.mode!=="local-owner"))throw new Error("Explicit host production policy required");
-  if(Object.keys(value).some(k=>!["mode","projectRoots","models","publication","limits","maxCommandMs","maxWorkspaceBytes","storage","diagnostics","modelAuthFile","agyWorker","localRetention"].includes(k)))
+  if(Object.keys(value).some(k=>!["mode","projectRoots","models","publication","limits","maxCommandMs","maxWorkspaceBytes","storage","diagnostics","modelAuthFile","agyWorker","localRetention","windowsBuild"].includes(k)))
     throw new Error("Unknown production policy field");
   if(!Array.isArray(value.projectRoots)||!value.projectRoots.length||value.projectRoots.length>32)
     throw new Error("Production requires 1..32 explicit project roots");
@@ -68,6 +69,7 @@ export function parseProductionPolicy(value:unknown):ProductionPolicy|undefined{
     maxAgeDays:bound(rawRetention.maxAgeDays,30,1,365),
     autoReclaimWorktrees:rawRetention.autoReclaimWorktrees!==false,
   }:undefined;
+  if(value.windowsBuild!==undefined&&(!local||value.windowsBuild!==true))throw Error("Windows build requires explicit local-owner opt-in");
   if(value.agyWorker!==undefined&&!local)throw Error("agyWorker requires local-owner mode");
   const agyWorker=value.agyWorker===undefined?undefined:validateAgyWorker(value.agyWorker,projectRoots);
   if(models.some(m=>m.provider==="agy"&&(!agyWorker||m.model!=="default")))
@@ -76,6 +78,7 @@ export function parseProductionPolicy(value:unknown):ProductionPolicy|undefined{
     validateModelAuthFile(value.modelAuthFile,projectRoots);
   return {mode:value.mode,projectRoots,models,publication,limits,...(localRetention?{localRetention}:{}),storage:parseStorageLimits(value.storage),diagnostics:parseTestDiagnosticPolicy(value.diagnostics),
     ...(agyWorker?{agyWorker}:{}),
+    ...(value.windowsBuild?{windowsBuild:true as const}:{}),
     ...(modelAuthFile?{modelAuthFile}:{}),
     maxCommandMs:bound(value.maxCommandMs,60_000,1000,120_000),
     maxWorkspaceBytes:bound(value.maxWorkspaceBytes,512*1024*1024,1024*1024,4*1024*1024*1024)};

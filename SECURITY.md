@@ -125,3 +125,7 @@ Owned-resource retirement requires an original Worktree creation identity, stabl
 Durable DB reclamation additionally requires verified archive bytes, actual Harness shutdown, successful committed inputs, pre-open file identity and SQLite checkpoint/integrity. Busy WAL readers and aliased/damaged files fail closed. A persisted tombstone prevents reopening the removed Run as new work. Human native Session files and user-created Worktrees are not managed by this feature.
 
 Maintenance returns a persisted bounded admission receipt immediately. Repeated request IDs observe that result; interrupted attempts become uncertain, and shutdown joins admitted work before ownership release. An absent resource alone is not a successful deletion receipt. There is no automatic unquarantine or reset of uncertain operations. CI uses only fresh synthetic data and no real provider credentials. The particular WSL host remains unverified until its own post-merge evidence is recorded.
+
+## Optional Windows build requests
+
+[ADR 0049](docs/adr/0049-windows-build.md) describes an opt-in, local-owner-only offline broker. A request is not permission to run repository code on the control host. Dedicated worker isolation, exact operator approval, receipt review and independent QC remain necessary.

@@ -1,0 +1,270 @@
+/** Offline transport. The control process never launches Windows, a project build or a provider-specified command. */
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { managedBranch } from "../core/identifiers.js";
+import { assertBrokerCheckout, localGit } from "./git-broker.js";
+import type { SandboxLimits } from "./sandbox.js";
+
+export const windowsProfile = "aspirin3d-hyb-scg0-v1";
+export const digest = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
+const hex = /^[0-9a-f]{64}$/;
+const leaf = /^[a-z][a-z0-9-]{0,63}$/;
+export interface WindowsScope {
+  projectId: string;
+  orchestraWorkspaceId: string;
+  workflowId: string;
+  taskId: string;
+  generation: number;
+}
+export function buildKey(scope: WindowsScope, repository: string, sha: string) {
+  const { projectId, orchestraWorkspaceId, workflowId, taskId, generation } = scope;
+  if (
+    ![projectId, orchestraWorkspaceId].every(
+      (v) => typeof v === "string" && v.length > 0 && v.length <= 512,
+    ) ||
+    typeof workflowId !== "string" ||
+    typeof taskId !== "string" ||
+    typeof repository !== "string" ||
+    typeof sha !== "string" ||
+    !leaf.test(workflowId) ||
+    !leaf.test(taskId) ||
+    !Number.isSafeInteger(generation) ||
+    generation < 0 ||
+    !hex.test(repository) ||
+    !/^(?!0{40})[0-9a-f]{40}$/.test(sha)
+  )
+    throw Error("Invalid Windows build identity");
+  return {
+    profile: windowsProfile,
+    projectId,
+    orchestraWorkspaceId,
+    workflowId,
+    taskId,
+    generation,
+    repository,
+    sha,
+  };
+}
+export type BuildKey = ReturnType<typeof buildKey>;
+export function ticketFor(key: BuildKey) {
+  return digest(JSON.stringify(key));
+}
+
+/** A dedicated, operator-owned inbox, never a directory under the worker mount. */
+export function inbox(root: string) {
+  const st = lstatSync(root);
+  if (!st.isDirectory() || st.uid !== process.getuid?.() || st.mode & 0o077 || realpathSync(root) !== root)
+    throw Error("Private Windows broker directory required");
+  return root;
+}
+export function putOnce(path: string, bytes: string | Buffer) {
+  const fd = openSync(path, "wx", 0o600);
+  try {
+    writeFileSync(fd, bytes);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  const parent = openSync(dirname(path), "r");
+  try {
+    fsyncSync(parent);
+  } finally {
+    closeSync(parent);
+  }
+}
+function readPrivate(path: string, max: number) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1 || st.uid !== process.getuid?.() || st.mode & 0o077 || st.size > max)
+      throw Error("Unsafe Windows broker file");
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+export function requestWindowsBuild(root: string, key: BuildKey, run: string) {
+  const ticket = ticketFor(key);
+  const file = join(inbox(root), ticket + ".request");
+  if (!existsSync(file)) putOnce(file, JSON.stringify({ key, run }));
+  const request = readRequest(root, ticket);
+  return {
+    ticket,
+    sha: key.sha,
+    profile: key.profile,
+    producer: request.run,
+    state: "requested",
+    message: "Owner review on a separate worker is required. No build or QC pass is implied.",
+  };
+}
+export function readRequest(root: string, ticket: string): { key: BuildKey; run: string } {
+  if (!hex.test(ticket)) throw Error("Invalid Windows ticket");
+  const request = JSON.parse(readPrivate(join(inbox(root), ticket + ".request"), 8192).toString());
+  const key = buildKey(request.key, request.key.repository, request.key.sha);
+  if (
+    ticketFor(key) !== ticket ||
+    JSON.stringify(key) !== JSON.stringify(request.key) ||
+    typeof request.run !== "string" ||
+    !request.run ||
+    request.run.length > 128
+  )
+    throw Error("Windows request mismatch");
+  return { key, run: request.run };
+}
+
+export interface Entry {
+  name: string;
+  sha256: string;
+  bytes: number;
+}
+export interface Receipt {
+  ticket: string;
+  sha: string;
+  profile: string;
+  state: "failed" | "measured";
+  files: Entry[];
+}
+export function parseReceipt(raw: Buffer, key: BuildKey): Receipt {
+  if (raw.length > 65536) throw Error("Oversize Windows receipt");
+  const r: Receipt = JSON.parse(raw.toString());
+  if (
+    r.ticket !== ticketFor(key) ||
+    r.sha !== key.sha ||
+    r.profile !== windowsProfile ||
+    !["failed", "measured"].includes(r.state) ||
+    !Array.isArray(r.files) ||
+    !r.files.length ||
+    r.files.length > 256
+  )
+    throw Error("Windows receipt mismatch");
+  const names = new Set<string>();
+  let total = 0;
+  const files = r.files.map(({ name, sha256, bytes }) => {
+    if (
+      typeof name !== "string" ||
+      !/^(?:[a-zA-Z0-9_-]+\/){0,3}[a-zA-Z0-9_-]+\.(?:txt|json|png)$/.test(name) ||
+      name.length > 100 ||
+      names.has(name) ||
+      typeof sha256 !== "string" ||
+      !hex.test(sha256) ||
+      !Number.isSafeInteger(bytes) ||
+      bytes < 0 ||
+      bytes > 16 * 1024 * 1024 ||
+      (total += bytes) > 128 * 1024 * 1024
+    )
+      throw Error("Invalid Windows evidence inventory");
+    names.add(name);
+    return { name, sha256, bytes };
+  });
+  const required = ["outcome.json"];
+  if (r.state === "measured") {
+    required.push("build.json", "pair.json");
+    for (const flag of ["off", "on"]) {
+      required.push(flag + "/result.json");
+      for (const side of ["candidate", "control"])
+        for (const series of ["a", "b", "c"])
+          for (const phase of ["Cold", "Warm1", "Warm2"])
+            for (const file of ["image.png", "monitor.json", "err.txt", "out.txt", "request.json"])
+              required.push(`${flag}/${side}-${series}/${phase}/${file}`);
+    }
+  }
+  if (required.some((name) => !names.has(name))) throw Error("Incomplete Windows evidence");
+  return { ticket: r.ticket, sha: r.sha, profile: r.profile, state: r.state, files };
+}
+/** The owner pins the reviewed manifest independently. An incomplete import is never a receipt. */
+export function importEvidence(root: string, ticket: string, source: string, pin: string) {
+  const { key } = readRequest(root, ticket);
+  function load(name: string, limit: number) {
+    const path = join(source, name),
+      st = lstatSync(path);
+    if (!st.isFile() || st.nlink !== 1 || realpathSync(path) !== path || st.size > limit)
+      throw Error("Unsafe evidence input");
+    return readFileSync(path);
+  }
+  const manifest = load("receipt.json", 65536);
+  if (digest(manifest) !== pin) throw Error("Windows receipt digest mismatch");
+  const receipt = parseReceipt(manifest, key);
+  const dir = join(root, ticket);
+  mkdirSync(dir, { mode: 0o700 });
+  for (const [index, file] of receipt.files.entries()) {
+    const b = load(file.name, file.bytes);
+    if (b.length !== file.bytes || digest(b) !== file.sha256) throw Error("Windows evidence changed");
+    putOnce(join(dir, String(index)), b);
+  }
+  putOnce(join(dir, "receipt"), manifest);
+}
+export function windowsEvidence(root: string, key: BuildKey, index?: number, offset = 0) {
+  const ticket = ticketFor(key);
+  readRequest(root, ticket);
+  const dir = join(root, ticket);
+  if (!existsSync(dir)) return { ticket, state: "awaiting operator" };
+  const raw = readPrivate(join(inbox(dir), "receipt"), 65536);
+  const receipt = parseReceipt(raw, key);
+  if (index === undefined) return { ...receipt, manifest: digest(raw) };
+  const file = receipt.files[index];
+  if (
+    !Number.isSafeInteger(index) ||
+    !file ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    offset > file.bytes
+  )
+    throw Error("Invalid Windows evidence page");
+  const b = readPrivate(join(dir, String(index)), file.bytes);
+  if (b.length !== file.bytes || digest(b) !== file.sha256) throw Error("Windows evidence changed");
+  const end = Math.min(offset + 24000, b.length);
+  return {
+    ticket,
+    ...file,
+    offset,
+    next: end < b.length ? end : null,
+    base64: b.subarray(offset, end).toString("base64"),
+  };
+}
+
+export async function windowsSnapshot(
+  cwd: string,
+  scope: WindowsScope,
+  limits: SandboxLimits,
+  signal?: AbortSignal,
+) {
+  const group = basename(dirname(dirname(cwd)));
+  const expected = digest(JSON.stringify([scope.projectId, scope.orchestraWorkspaceId])).slice(0, 16);
+  const offline = scope.orchestraWorkspaceId === "offline" && scope.generation === 0;
+  if (
+    !/^[a-f0-9]{16}$/.test(group) ||
+    (!offline && group !== expected) ||
+    basename(cwd) !== scope.taskId ||
+    basename(dirname(cwd)) !== scope.workflowId
+  )
+    throw Error("Windows broker requires the exact managed task workspace");
+  await assertBrokerCheckout(cwd, limits, signal);
+  const git = async (args: string[]) => {
+    const r = await localGit(cwd, args, signal);
+    if (r.exitCode || r.truncated || r.stderr) throw Error("Cannot verify Windows source snapshot");
+    return r.stdout.trim();
+  };
+  const branch = managedBranch(group, scope.workflowId, scope.taskId);
+  const head = await git(["rev-parse", "--verify", "HEAD^{commit}"]);
+  if (
+    (await git(["symbolic-ref", "--short", "HEAD"])) !== branch ||
+    (await git(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]))
+  )
+    throw Error("Windows build requires the clean managed branch");
+  const repository = realpathSync(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+  if (head !== (await git(["rev-parse", "--verify", "HEAD^{commit}"]))) throw Error("Windows source moved");
+  return buildKey(scope, digest(repository), head);
+}
