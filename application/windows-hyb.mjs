@@ -12,9 +12,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { failedTrial, watchdogFailure } from "./windows-failure.mjs";
+import { isDeepStrictEqual as equal } from "node:util";
 import { inspectShaders } from "./windows-inspect.mjs";
 import { dirname, join } from "node:path";
-import { check, copyPacket, verifyHarness } from "./windows-source.mjs";
+import { check, copyPacket, livePair, stagedDriver, verifyHarness } from "./windows-source.mjs";
 import { digest, parseReceipt, ticketFor } from "../dist/security/windows-broker.js";
 
 const controlHash = "489d084fb0e15f7eaed207e14177a0967c1d64519a692eb1eadc1c489ee8158d";
@@ -30,6 +31,30 @@ const win = (path) => {
 const hashFile = (name) => digest(readFileSync(name));
 const json = (path) => JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
 const save = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2), { flag: "wx" });
+// Only the settings parser normalizes drive separators. The measured link
+// contains the SHA-256 of CMakeCache.txt as written by CMake, not of that view.
+export function cacheIdentity(bytes) {
+  return { text: bytes.toString("utf8").replaceAll("\\", "/"), sha256: digest(bytes) };
+}
+export function validateAudit(report, pairs, build, facts) {
+  const { harness } = build.closure;
+  const driver = harness["scripts/hyb_compare.mjs"];
+  check(livePair(driver, harness["scripts/hyb_trial.ps1"]), "Unknown HYB pair");
+  if (driver !== stagedDriver) {
+    check(equal(report, pairs), "Legacy raw trial replay failed");
+    return;
+  }
+  // Do not trim the expanded report down to just deltas. Compare all fields
+  // to the independent pair, build, live monitors and per-role SDK outputs.
+  check(
+    pairs.deltas.length === 9 &&
+      facts.modules.length === 9 &&
+      facts.memory.off.length === 18 &&
+      facts.memory.on.length === 18 &&
+      equal(report, { ...pairs, build, ...facts, executedPaths: "unknown", semanticEquivalence: "unverified" }),
+    "Independent raw trial replay failed",
+  );
+}
 export function validateMonitor(m, row) {
   check(
     m.exitCode === 0 &&
@@ -79,7 +104,7 @@ export function validateLive(trace,monitor,row){
       return s.seconds===v.seconds&&s.privateBytes===v.privateBytes&&s.freeBytes===v.freeBytes;
     }),"Live HYB trace mismatch");
 }
-function inspectTrials(flag, dir, build, collect, local) {
+function inspectTrials(flag, dir, build, collect, local, memory) {
   const result = json(join(dir, "result.json"));
   check(result.rows.length === 18 && result.layerHash === build.layer, "Incomplete HYB run");
   const seen = new Set();
@@ -98,6 +123,11 @@ function inspectTrials(flag, dir, build, collect, local) {
     const file = (f) => join(dir, name, f);
     const monitor = json(file("monitor.json"));
     validateMonitor(monitor, row);
+    memory.push({
+      series, side, phase, run, pid: monitor.pid,
+      peakPrivateBytes: Math.max(...monitor.samples.map((s) => s.privateBytes)),
+      minimumFreeBytes: Math.min(...monitor.samples.map((s) => s.freeBytes)),
+    });
     if(local){
       check(hashFile(file("live.json"))===row.liveHash && !existsSync(file("monitor-failure.json")),"Missing live HYB proof");
       validateLive(json(file("live.json")),monitor,row);
@@ -230,7 +260,7 @@ export function runHyb(options, key, assertLive, local = false) {
     );
     stage = "shadow";
     const shadow = validateShadow(src, build);
-    const cache = readFileSync(join(build, "CMakeCache.txt"), "utf8").replaceAll("\\", "/");
+    const cache = cacheIdentity(readFileSync(join(build, "CMakeCache.txt")));
     for (const [k, v] of Object.entries({
       CMAKE_GENERATOR: "Ninja",
       CMAKE_BUILD_TYPE: "Release",
@@ -239,7 +269,7 @@ export function runHyb(options, key, assertLive, local = false) {
       ASPIRIN3D_EXTERNALS: win(prefix),
       A3D_MATERIALX_LIBRARY_ROOT: win(materialX),
     })) {
-      const lines = cache.split(/\r?\n/).filter((line) => line.startsWith(k + ":"));
+      const lines = cache.text.split(/\r?\n/).filter((line) => line.startsWith(k + ":"));
       check(
         lines.length === 1 && lines[0].split("=").slice(1).join("=") === v.replaceAll("\\", "/"),
         "CMake identity mismatch: " + k,
@@ -257,14 +287,14 @@ export function runHyb(options, key, assertLive, local = false) {
       layer: hashFile(join(release, "hyb_evidence.dll")),
       shadow,
       closure,
-      cache: digest(cache),
+      cache: cache.sha256,
       compiler: hashFile(compiler),
       node22: hashFile(node22),
       control: controlHash,
       log: hashFile(join(logs, "build.txt")),
     };
     record("build.json", linked);
-    const summaries = {};
+    const summaries = {}, memory = { off: [], on: [] };
     for (const flag of ["off", "on"]) {
       stage = "hyb-" + flag;
       const out = join(work, flag);
@@ -277,7 +307,7 @@ export function runHyb(options, key, assertLive, local = false) {
       );
       // The pinned harness writes result.json BEFORE returning 1 for a missed
       // performance target. A missing result or any other failure is fatal.
-      summaries[flag] = inspectTrials(flag, out, linked, collect, local);
+      summaries[flag] = inspectTrials(flag, out, linked, collect, local, memory[flag]);
       check(code === (summaries[flag].targetMet ? 0 : 1), "HYB exit mismatch");
     }
     stage = "pair";
@@ -296,15 +326,29 @@ export function runHyb(options, key, assertLive, local = false) {
     const pairs = json(join(logs, "pair.txt"));
     check(pairs.deltas.length === 9, "Missing on/off pairs");
     record("pair.json", pairs);
-    if(local){
-      stage="audit";
-      check(invoke("audit",node22,[win(join(src,"scripts/scg_audit.mjs")),key.sha,win(join(evidence,"build.json")),
-        win(join(work,"off")),win(join(work,"on"))],120000)===0&&
-        JSON.stringify(json(join(logs,"audit.txt")))===JSON.stringify(pairs),"Independent raw trial replay failed");
-      record("audit.json",json(join(logs,"audit.txt")));
-      stage="spirv";
-      inspectShaders({win,work,src,build,linked,release,invoke,node22,collect,record});
-      verifyHarness(src,local,closure.harness);
+    if (local) {
+      stage = "audit";
+      const staged = closure.harness["scripts/hyb_compare.mjs"] === stagedDriver;
+      const args = [win(join(src, "scripts/scg_audit.mjs")), key.sha, win(join(evidence, "build.json")),
+        win(join(work, "off")), win(join(work, "on"))];
+      check(invoke("audit", node22, args, 120000) === 0, "Independent raw trial replay failed");
+      const report = json(join(logs, "audit.txt"));
+      const identity = staged ? {
+        source: linked.source, binary: linked.binary, layer: linked.layer,
+        manifestSha256: hashFile(join(release, "scg-build.json")),
+        resultSha256: hashFile(join(evidence, "on/result.json")),
+      } : undefined;
+      if (!staged) validateAudit(report, pairs, linked);
+      stage = "spirv";
+      const modules = inspectShaders({win, work, src, build, linked, release, invoke, node22, collect, record, identity});
+      if (staged) {
+        stage = "audit";
+        validateAudit(report, pairs, linked, {
+          identity, modules, memory, offResultSha256: hashFile(join(evidence, "off/result.json")),
+        });
+      }
+      record("audit.json", report);
+      verifyHarness(src, local, closure.harness);
     }
     assertLive();
     outcome.state = "measured";

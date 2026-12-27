@@ -43,8 +43,9 @@ const fixed = new Set([
 // pair. Git stores the PowerShell blob as LF, even for a CRLF checkout.
 const driver = "scripts/hyb_compare.mjs",
   sampler = "scripts/hyb_trial.ps1";
-// Driver and sampler form an indivisible pair. The second pair reports nonzero
-// Win32 exit codes before disconnecting; it does not grant a heartbeat or exit.
+// The staged driver uses the absolute observer DLL and accepts a bounded Start
+// marker only from its matching sampler. Neither that nor a PID renews a timer.
+export const stagedDriver = "91cb28a013c7ef7aa8d413f720462056d051acde972957ac8f07562a4ec617d7";
 const livePairs = new Map([
   [
     "88e59146de8bed4f4b863ad716985377f4b39edf998d3b04e1ad61e9efe14654",
@@ -54,6 +55,7 @@ const livePairs = new Map([
     "d8e2078758366c250c359a23ca084d97aafb46dd8d3aa1d9b4809eb62424081b",
     "ae82d585bfba8339af0024031f89e4bb052fff3982cf5ce2651cd90f41ab079b",
   ],
+  [stagedDriver, "6496fb9ffdc9551c57e810ca5c9af293a719d14d274bdba5235ab979d5b7a31e"],
 ]);
 export function livePair(driverHash, samplerHash) {
   return livePairs.has(driverHash) && livePairs.get(driverHash) === samplerHash;

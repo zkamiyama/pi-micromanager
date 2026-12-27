@@ -1,6 +1,7 @@
 /** Collect the same nine modules that the live layer observed, outside timed intervals. */
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual as equal } from "node:util";
 import { digest } from "../dist/security/windows-broker.js";
 import { check } from "./windows-source.mjs";
 const modules = {
@@ -37,7 +38,48 @@ export function moduleBytes(bytes, header) {
   );
   return result;
 }
-export function inspectShaders({ win, work, src, build, linked, release, invoke, node22, collect, record }) {
+// The independent inspector validates a fresh extraction, while the raw audit
+// validates the original generated sidecar. Check both bindings before comparing.
+export function auditModule(out, copy, identity) {
+  const { input, binding, graph, sizes, reflection, comparison, assemblySha256, abiSha256 } = out;
+  const args = ["--target-env", "vulkan1.4", "--scalar-block-layout"];
+  check(
+    Object.entries(identity).every(([key, value]) => binding[key] === value) &&
+      equal(out.validation, [...args, copy]) &&
+      abiSha256 === digest(JSON.stringify(out.abi)),
+    "Unbound SPIR-V inspection",
+  );
+  return {
+    role: input.role,
+    entry: input.entry,
+    stage: binding.stage,
+    bytes: input.bytes,
+    sha256: input.sha256,
+    recipeSha256: binding.recipeSha256,
+    validation: [...args, binding.path],
+    assemblySha256,
+    abiSha256,
+    graph,
+    sizes,
+    reflection,
+    comparison: comparison.status,
+    ...(comparison.differences ? { differenceCount: comparison.differences.length } : {}),
+    comparisonSha256: digest(JSON.stringify(comparison)),
+  };
+}
+export function inspectShaders({
+  win,
+  work,
+  src,
+  build,
+  linked,
+  release,
+  invoke,
+  node22,
+  collect,
+  record,
+  identity,
+}) {
   const folder = join(work, "spirv"),
     result = join(work, "on", "result.json"),
     exe = join(release, "render_cli.exe");
@@ -46,7 +88,8 @@ export function inspectShaders({ win, work, src, build, linked, release, invoke,
   check(rows.length === 9 && digest(image) === linked.binary, "Missing runtime samples or executable");
   mkdirSync(folder);
   const sdk = win("/mnt/c/VulkanSDK/1.4.341.1/Bin");
-  const jobs = [];
+  const jobs = [],
+    audit = [];
   for (const [role, file] of Object.entries(modules)) {
     const bytes = moduleBytes(readFileSync(join(build, "aspirin3d", "_autogen", file)), file.endsWith(".h"));
     const sha256 = digest(bytes);
@@ -102,6 +145,7 @@ export function inspectShaders({ win, work, src, build, linked, release, invoke,
         out.assemblySha256 === digest(readFileSync(prefix + ".spvasm")),
       "Incomplete SPIR-V evidence",
     );
+    if (identity) audit.push(auditModule(out, win(spv), identity));
     const reachableBytes = out.graph.functions.reduce((n, id) => n + out.sizes[id], 0);
     check(
       Number.isSafeInteger(reachableBytes) && reachableBytes > 0 && reachableBytes <= bytes.length,
@@ -128,4 +172,5 @@ export function inspectShaders({ win, work, src, build, linked, release, invoke,
     semanticEquivalence: "unverified",
     executedPaths: "unknown",
   });
+  return audit;
 }
