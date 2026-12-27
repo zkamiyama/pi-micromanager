@@ -151,8 +151,15 @@ it("dismisses nested confirmation first and returns to the node on Escape, Back 
 	page.render(<Node />);
 	const opener = await button("Open");
 	const returned = async () => {
-		await waitFor(() => assert.ok(document.activeElement === opener), { timeout: 2000 });
-		assert.equal(page.screen.queryByRole("dialog"), null);
+		// Back can restore focus one tick before the sheet unmounts. Check
+		// both together and never ask assert to format a whole React DOM tree.
+		await waitFor(
+			() => {
+				assert.ok(document.activeElement === opener);
+				assert.ok(!page.screen.queryByRole("dialog"), "The inspector should have closed");
+			},
+			{ timeout: 2000 },
+		);
 	};
 	await page.user.click(opener);
 	const dialog = await page.screen.findByRole("dialog", { name: "Read invoice" });
@@ -162,7 +169,7 @@ it("dismisses nested confirmation first and returns to the node on Escape, Back 
 	await page.screen.findByRole("dialog", { name: "Stop this run" });
 	await page.user.keyboard("{Escape}");
 	await page.screen.findByRole("dialog", { name: "Read invoice" });
-	assert.equal(page.screen.getByDisplayValue("Preserve decimals"), input);
+	assert.ok(page.screen.getByDisplayValue("Preserve decimals") === input, "The original editor should remain mounted");
 	await page.user.keyboard("{Escape}");
 	await returned();
 
