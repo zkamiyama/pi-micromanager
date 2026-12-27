@@ -134,6 +134,19 @@ test("concurrent and repeated Home answers confirm only the accepted text", asyn
   assert.equal(x.calls(), 1);
 });
 
+test("a relative evidence path survives owner validation, consumption and receipt reconciliation", async (t) => {
+  const x = await fixture(t);
+  const answer = "Windowsビルド・shadow同期に成功。検証証跡は `_tmp/mm/wb2/evidence/qualification.md` に提供済み。実機試験で判明した監視タイムアウトとSPIR-VのScalar Block Layout検証条件を修正し、同じStepで検証を続行してください。未検証の合格扱いは禁止。";
+  await assert.rejects(x.reply(answer + " Bearer abc"));
+  assert.equal(x.calls(), 0);
+  assert.equal((await x.reply("  " + answer + "  ")).recorded, true);
+  const packet = await x.restart();
+  assert.doesNotMatch(JSON.stringify(packet), /qualification/);
+  assert.equal((await x.reply(answer)).recorded, true);
+  await assert.rejects(x.reply(answer.replace("wb2", "wb3")), /recorded/);
+  assert.equal(x.calls(), 1);
+});
+
 test("a lost receipt is recovered from the consumed owner answer without replay or disclosure", async (t) => {
   const x = await fixture(t);
   x.db.exec(

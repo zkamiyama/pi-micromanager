@@ -73,23 +73,28 @@ export function reviseWords(slot: Words, requestId: string, current: string, tex
 
 // The host rejects stale or withheld answers before home.decide. Keep these
 // only on the open page. An uncertain write may already have been accepted.
-export type ReplyAttempt = { phase: "sending"; id: string } | { phase: "rejected"; text: string };
+export type ReplyAttempt =
+	| { phase: "sending"; id: string }
+	| { phase: "rejected"; text: string }
+	| { phase: "withheld"; text: string; reason: HomeReceipt["reason"] };
 export function settleReply(
 	current: ReplyAttempt | undefined,
 	id: string,
 	answer: string,
-	status: HomeReceipt["status"],
+	receipt: HomeReceipt,
 	fresh: string,
 ): ReplyAttempt | undefined {
 	if (current?.phase !== "sending" || current.id !== id) return current;
-	if (!fresh && (status === "withheld" || status === "stale")) return { phase: "rejected", text: answer };
+	if (!fresh && receipt.status === "withheld") return { phase: "withheld", text: answer, reason: receipt.reason };
+	if (!fresh && receipt.status === "stale") return { phase: "rejected", text: answer };
 	return undefined;
 }
 
 export function claimReply(slot: Words, attempt: ReplyAttempt | undefined, reviewed: string) {
 	if (!reviewed.trim() || attempt?.phase === "sending") return false;
 	if (slot.read()) return retireWords(slot, reviewed);
-	return attempt?.text === reviewed;
+	// Refreshing a stale question can help. A refused answer needs an edit.
+	return attempt?.phase === "rejected" && attempt.text === reviewed;
 }
 
 // A missing attachment and an editor that never had one require different

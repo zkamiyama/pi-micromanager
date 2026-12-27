@@ -821,14 +821,19 @@ test("owner question parks a proved turn, releases capacity and resumes the same
    assert.equal(await x.durable.reconnect(x.current(),x.project,"qc"),"running");
    assert.equal(x.durable.waiting(b).id,q.id);
    assert.throws(()=>x.durable.answer(b,"wrong","seconds"));
-   assert.throws(()=>x.durable.answer(b,q.id,"Bearer private"));
-   x.durable.answer(b,q.id,"seconds");
+   const answer="seconds; see `_tmp/mm/wb2/evidence/qualification.md`";
+   assert.throws(()=>x.durable.answer(b,q.id,answer+" Bearer private"));
+   assert.equal(x.durable.inputState(b),"waiting");
+   x.durable.answer(b,q.id,answer);
+   assert.equal(x.durable.inputState(b),"queued");
    assert.throws(()=>x.durable.answer(b,q.id,"minutes"));
    let transcript;
    x.faux.setResponses([ctx=>{transcript=JSON.stringify(ctx.messages);return fauxAssistantMessage("Rechecked");}]);
    await x.durable.resumeInput(x.current(),x.project,"qc",()=>{});
    await x.waitFor(()=>x.current().phase==="settled");
-   assert.match(transcript,/seconds/);assert.match(transcript,/What is the unit/);
+   assert.equal(transcript.split(answer).length,2);
+   assert.doesNotMatch(transcript,/Bearer private/);
+   assert.match(transcript,/What is the unit/);
    assert.equal(x.current().sessionId,b.sessionId);
    x.durable.assertProvedCompleted(x.current());
  }finally{await x.close();}

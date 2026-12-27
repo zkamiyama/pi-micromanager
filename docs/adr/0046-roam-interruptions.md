@@ -36,10 +36,11 @@ The question key identifies a draft across updates. Only the current post ID can
 | Host result | Action on this page | After reload |
 | --- | --- | --- |
 | Accepted | Release the claim and refresh the question | No draft |
-| Stale or withheld before dispatch | Offer a temporary correction if there is no newer text. Require review again. | No rejected text unless the owner edited it |
+| Stale before dispatch | Offer a temporary correction if there is no newer text. Require review again. | No rejected text unless the owner edited it |
+| Withheld before dispatch | Explain the refusal beside this answer without echoing the match. Keep the rejected text on this page only. Require an edit before a new review. | No rejected text unless the owner edited it |
 | Delivery uncertain | Show the uncertainty and refresh. Never repeat the command. | No automatic retry |
 
-[RoamContinuity.lean](../../formal/RoamContinuity.lean) proves that a pending reply cannot be claimed twice, an old reply cannot release a different attempt, and an accepted or uncertain receipt cannot revive input. It also proves that a matching destination and route are necessary for attachment. Its [adapter](../../formal/roam-continuity.mjs) compares 45 claims, 120 settlements and 32 attachment states to the production helpers. [CoreDiagnosis.lean](../../formal/CoreDiagnosis.lean) checks the independent gates for closure, rework and acceptance. The [second adapter](../../formal/core-diagnosis.mjs) compares 480 cases with the reducer and the Home projection.
+[RoamContinuity.lean](../../formal/RoamContinuity.lean) proves that a pending reply cannot be claimed twice, an old reply cannot release a different attempt, and an accepted or uncertain receipt cannot revive input. It also proves that a withheld response alone cannot authorize another send, and that a matching destination and route are necessary for attachment. Its [adapter](../../formal/roam-continuity.mjs) compares 63 claims, 168 settlements and 32 attachment states to the production helpers. [CoreDiagnosis.lean](../../formal/CoreDiagnosis.lean) checks the independent gates for closure, rework and acceptance. The [second adapter](../../formal/core-diagnosis.mjs) compares 480 cases with the reducer and the Home projection.
 
 Run `npm run check` and `npm run test:lean` at the root with the pinned Lean version. For the SDK, page and Chromium suites follow the [Roam development instructions](../../roam/README.md#development). The proofs apply to the models. Tests check concrete schedules and a finite set of phrases. Independent tabs do not share a lock. Scripted model responses and simulated phone viewports cannot establish behavior for every model, language, device or assistive technology.
 

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { digest } from "../dist/automation/quality.js";
 import { publicText } from "../dist/automation/public-evidence.js";
+import { boundedOwnerReply } from "../dist/security/clarification.js";
 
 const hash = (...parts) => digest(JSON.stringify(parts));
 const requireValue = (ok, message) => {
@@ -562,18 +563,20 @@ export function homeDesk({
       });
     }
     requireValue(op === "home.decide", "Unsupported Home action.");
-    const decision=await host.request("auto.report.answer", {
+    // Private, same-question recall must match the accepted text, never a redaction placeholder.
+    const answer = choice.id === "clarify" ? boundedOwnerReply(i.answer) : undefined;
+    const decision = await host.request("auto.report.answer", {
       workflowId,
       conversationId: scope,
       id,
       choice: choice.id,
-      ...(choice.id==="clarify"?{answer:i.answer}:{}),
+      ...(answer !== undefined && { answer }),
       revision: post.revision,
       generation: post.generation,
     });
-    if (choice.id === "clarify")
+    if (answer !== undefined)
       db.prepare("INSERT OR IGNORE INTO clarifications VALUES(?,?,?,?,?)")
-        .run(id, scope, post.question, publicText(i.answer.trim(), 700), Date.now());
+        .run(id, scope, post.question, answer, Date.now());
     return decision;
   }
   return {

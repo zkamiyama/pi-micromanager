@@ -6,7 +6,7 @@ import {
   type ReportVersion,
 } from "../core/report-routing.js";
 import { automationScope } from "./ledger.js";
-import { boundedInput } from "../security/clarification.js";
+import { boundedOwnerReply } from "../security/clarification.js";
 import { digest } from "./quality.js";
 import {
   questions,
@@ -440,7 +440,7 @@ export class WorkflowReports {
     const w = i.workflowId;
     return this.serial(w, async () => {
       this.reconcile(w);
-      const answerDigest = i.choice === "clarify" ? digest(boundedInput(i.answer)) : undefined;
+      const answerDigest = i.choice === "clarify" ? digest(boundedOwnerReply(i.answer)) : undefined;
       const previous = this.db
         .prepare(
           "SELECT label FROM report_answers WHERE scope=? AND workflow_id=? AND id=?",

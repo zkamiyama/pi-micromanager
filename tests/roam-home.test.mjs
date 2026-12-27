@@ -179,8 +179,11 @@ test("Clarifications follow a parked question, reject changed inputs and never e
   assert.equal(first.cards[0].question, q.question);
   assert.equal(first.cards[0].options[0].id, "clarify");
   const request = reply(first, "clarify", { answer: "minutes" });
-  for (const answer of [" ", "Bearer abc", "a ".repeat(351), 1])
-    assert.deepEqual(await send({ ...request, answer }), { status: "withheld" });
+  for (const answer of [" ", "a ".repeat(351), 1])
+    assert.deepEqual(await send({ ...request, answer }), { status: "withheld", reason: "length" });
+  const pathReply = "検証証跡は `_tmp/mm/wb2/evidence/qualification.md` に提供済み。";
+  for (const answer of ["Bearer abc", pathReply + " api_key=never-send", "x".repeat(32) + " " + pathReply])
+    assert.deepEqual(await send({ ...request, answer }), { status: "withheld", reason: "sensitive" });
   state.workflow.revision++;
   assert.equal((await read()).cards[0].key, first.cards[0].key);
   assert.deepEqual(await send(request), { status: "stale" });
@@ -190,8 +193,8 @@ test("Clarifications follow a parked question, reject changed inputs and never e
   assert.notEqual(next.cards[0].key, before.cards[0].key);
   assert.deepEqual(await send(reply(before, "clarify", { answer: "minutes" })), { status: "stale" });
   assert.equal(decisions.length, 0);
-  assert.deepEqual(await send(reply(next, "clarify", { answer: " seconds " })), { status: "accepted" });
-  assert.deepEqual(decisions, [{ ...scope, id: next.cards[0].id, choice: "clarify", answer: "seconds" }]);
+  assert.deepEqual(await send(reply(next, "clarify", { answer: ` ${pathReply} ` })), { status: "accepted" });
+  assert.deepEqual(decisions, [{ ...scope, id: next.cards[0].id, choice: "clarify", answer: pathReply }]);
   state.lost = true;
   assert.deepEqual(await send(reply(next, "clarify", { answer: "minutes" })), { status: "unconfirmed" });
   q.evidence = "api_key=never-send";

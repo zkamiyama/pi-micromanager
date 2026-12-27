@@ -3,7 +3,7 @@
 import { publicText } from "../dist/automation/public-evidence.js";
 import { digest } from "../dist/automation/quality.js";
 import { mayAnswer, mayComplete } from "../dist/core/report-routing.js";
-import { boundedInput } from "../dist/security/clarification.js";
+import { boundedInput, reviewOwnerReply } from "../dist/security/clarification.js";
 
 const id = (v) => typeof v === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(v);
 const hash = (v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
@@ -226,8 +226,9 @@ export function homeOperations(engine, instance, notify, projectFlow) {
     const { project, workflowId, id, choice } = input;
     let answer;
     if (choice === "clarify") {
-      try { answer = boundedInput(input.answer); }
-      catch { return { status: "withheld" }; }
+      const result = reviewOwnerReply(input.answer);
+      if (!result.ok) return { status: "withheld", reason: result.reason };
+      answer = result.answer;
     }
     const frame = await cards(input);
     const card = frame.cards.find((c) => c.id === id);

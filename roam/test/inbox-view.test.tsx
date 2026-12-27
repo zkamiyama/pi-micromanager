@@ -133,7 +133,8 @@ it("uses the original chat form to answer just the selected Inbox question throu
 										replies.push(JSON.parse(payload));
 										const status = results.shift();
 										if (status === "accepted") frame.cards.shift();
-										return { ok: true as const, value: JSON.stringify({ status }) };
+										const reason = status === "withheld" ? "sensitive" : undefined;
+										return { ok: true as const, value: JSON.stringify({ status, reason }) };
 									},
 								}),
 								{ admit: () => constant(allow({})) },
@@ -207,13 +208,18 @@ it("uses the original chat form to answer just the selected Inbox question throu
 			await user.click(await screen.findByRole("button", act));
 			await user.click(within(await screen.findByRole("dialog")).getByRole("button", act));
 		};
-		await screen.findByText(/Check your answer/);
-		await screen.findByDisplayValue(answer);
+		await screen.findByText(/Answer not sent.*credentials/);
+		const rejected = await screen.findByDisplayValue(answer);
 		assert.ok(!JSON.stringify(window.localStorage).includes(answer));
+		assert.ok(screen.getByRole("button", act).hasAttribute("disabled"));
 		assert.equal(replies.length, 1);
+		const corrected = "Read `_tmp/mm/wb2/evidence/qualification.md`";
+		await user.clear(rejected);
+		await user.type(rejected, corrected);
+		assert.equal(screen.queryByText(/Answer not sent/), null);
 		await again();
 		await screen.findByText(/request changed/);
-		await screen.findByDisplayValue(answer);
+		await screen.findByDisplayValue(corrected);
 		assert.equal(replies.length, 2);
 		await again();
 		await screen.findByText(/Unconfirmed/);
@@ -226,7 +232,7 @@ it("uses the original chat form to answer just the selected Inbox question throu
 		await screen.findByText("This request has closed.");
 		assert.deepEqual(
 			replies,
-			[answer, answer, answer, "Kyoto"].map((value) => ({
+			[answer, corrected, corrected, "Kyoto"].map((value) => ({
 				...target,
 				id: card.id,
 				choice: "clarify",

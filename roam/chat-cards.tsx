@@ -246,7 +246,7 @@ function LiveCard({
 			: cards.some((c) => c.id === selected?.card.id && c.options.some((o) => o.id === selected?.choice)));
 	const submit = async () => {
 		if (!current || !review || !valid || running.current) return;
-		let settle: ((status: HomeReceipt["status"]) => void) | undefined;
+		let settle: ((receipt: HomeReceipt) => void) | undefined;
 		if (review !== "pause" && review.answer !== undefined) {
 			const part = homePart("answer", instance, project, workflowId, link.binding, review.card.key);
 			const slot = slotOf(host, words, part);
@@ -259,7 +259,7 @@ function LiveCard({
 				return;
 			}
 			attempt.set({ phase: "sending", id });
-			settle = (status) => attempt.set((before) => settleReply(before, id, answer, status, slot.read()));
+			settle = (receipt) => attempt.set((before) => settleReply(before, id, answer, receipt, slot.read()));
 		}
 		running.current = true;
 		lock(true);
@@ -279,11 +279,11 @@ function LiveCard({
 					choice,
 					...(answer !== undefined && { answer }),
 				});
-				settle?.(receipt.status);
+				settle?.(receipt);
 				note(receipt.status);
 			}
 		} catch {
-			settle?.("unconfirmed");
+			settle?.({ status: "unconfirmed" });
 			note("unconfirmed");
 		} finally {
 			running.current = false;
@@ -296,7 +296,7 @@ function LiveCard({
 	const action = selected?.label ?? pause;
 	const feedback = {
 		accepted: ja ? "受け付けました" : "Decision recorded",
-		withheld: ja ? "回答を送信できません。内容を確認してください。" : "Check your answer before sending.",
+		withheld: undefined, // Show the reason beside the affected answer, not every question.
 		stale: ja
 			? "状況が変わりました。最新の依頼を確認してください。"
 			: "The request changed. Review the current state.",
@@ -368,7 +368,9 @@ function LiveCard({
 							{ja ? "作業中" : "Working on"} · {s.title}
 						</div>
 					))}
-			{status && (!current?.complete || status !== "accepted") && <output>{feedback[status]}</output>}
+			{status && feedback[status] && (!current?.complete || status !== "accepted") && (
+				<output>{feedback[status]}</output>
+			)}
 			{frame !== undefined && !current ? (
 				<>
 					<output>{ja ? "最新の依頼を確認できませんでした。" : "Could not verify the latest request."}</output>
@@ -542,7 +544,8 @@ function Question({
 	const part = homePart("answer", instance, frame.project, frame.workflowId, binding, c.key);
 	const { text, write, failed } = useWords(part);
 	const [attempt, setAttempt] = usePageSlot(replies, part);
-	const rejected = attempt?.phase === "rejected" && !text;
+	const rejected = !text && (attempt?.phase === "rejected" || attempt?.phase === "withheld");
+	const withheld = rejected && attempt.phase === "withheld";
 	const answer = rejected ? attempt.text : text;
 	const sending = attempt?.phase === "sending";
 	const clarify = c.options.some((o) => o.id === "clarify");
@@ -587,6 +590,17 @@ function Question({
 					}}
 				/>
 			)}
+			{clarify && withheld && (
+				<output role="alert">
+					{attempt.reason === "length"
+						? ja
+							? "未送信です。回答は1～700文字で入力してください。"
+							: "Answer not sent. Enter 1 to 700 characters."
+						: ja
+							? "未送信です。認証情報や長い識別子に見える文字列を除いてから、回答を確認してください。"
+							: "Answer not sent. Remove possible credentials or long identifiers, then review your reply."}
+				</output>
+			)}
 			{clarify && (failed || rejected) && <output>{draftWarning(ja)}</output>}
 			{sending && <output>{ja ? "回答を送信中…" : "Sending answer…"}</output>}
 			<div className={styles.actions}>
@@ -605,7 +619,7 @@ function Question({
 							hierarchy={o.id === "rejected" || o.id === "close_failed" ? "secondary" : "primary"}
 							density="compact"
 							data-mm-reply={o.id}
-							disabled={busy || sending || (o.id === "clarify" && !answer.trim())}
+							disabled={busy || sending || (o.id === "clarify" && (withheld || !answer.trim()))}
 							onClick={() => ask({ card: c, choice: o.id, label, ...(o.id === "clarify" && { answer }) })}
 						>
 							{label}

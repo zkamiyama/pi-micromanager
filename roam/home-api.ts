@@ -41,6 +41,8 @@ export interface HomeReply extends DagScope {
 }
 export interface HomeReceipt {
 	status: "accepted" | "stale" | "withheld" | "unconfirmed";
+	// Older hosts omit this. Never include the matched text in a receipt.
+	reason?: "length" | "sensitive";
 }
 export interface HomeAdviceRequest extends DagScope {
 	id: string;

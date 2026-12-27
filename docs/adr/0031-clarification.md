@@ -18,6 +18,12 @@ On restart, an idle turn can enter the waiting state only after the runtime veri
 
 Home confirms a repeated answer only when its text matches the accepted answer after trimming whitespace. A different answer for the same question is rejected. The reporting ledger stores the run ID, question ID and answer digest so it can recover an interrupted receipt from the runtime, even after the worker has consumed the answer. A receipt from an older installation without this binding cannot confirm a resubmission.
 
+## File references in owner replies
+
+A relative path can look like a single opaque value because `/` is also part of the base64 alphabet. For **owner clarification answers only**, screen the components of a delimited, slash-separated relative filename with an extension individually. Retain every component and the surrounding prose in the sensitivity check. Do not open files or interpret references as permissions. A long opaque component, a sensitive marker or an unrelated opaque string still blocks the entire reply. URLs, absolute paths and arbitrary slash-separated data do not get this exception. Generic public evidence, worker questions and Planner discussions retain the stricter filter.
+
+Roam checks before dispatch and returns only a reason code on refusal. Studio, report reconciliation and the run ledger use the same validation and trimmed original answer, not the screening representation. Only the private same-workflow, same-question review can offer the previous text; the report receipt still uses its digest. This changes neither the 700-character bound nor the conditions for resuming a run. See [the reply editor](0046-roam-interruptions.md).
+
 ## Verification limits
 
-Lean checks admission, retry and local investigation predicates. Tests cover storage, scope, restart and scheduling. These checks cannot prove that a search was exhaustive or that an agent correctly identified the missing fact. The public text filter is a precaution. Keep secrets out of questions and answers.
+Lean checks admission, retry and local investigation predicates. The reply model also checks the precedence of size and sensitive markers over the file exception; it takes lexical classification as input. Concrete tests cover file references, rejection, durable consumption and recovery. Tests cover storage, scope, restart and scheduling. These checks cannot prove that a search was exhaustive or that an agent correctly identified the missing fact. The public text filter is a precaution. Keep secrets out of questions and answers.

@@ -28,7 +28,22 @@ theorem noDeferral (access first advised : Bool) (h : maySuggest access first ad
     access = false ∧ first = true ∧ advised = true := by
   simpa [maySuggest, and_assoc] using h
 
+-- Classifier outputs are inputs to this model, not a proof of the file grammar.
+-- A long sequence is acceptable only when every such match comes from joining
+-- short path components. An explicit sensitive marker still vetoes the reply.
+def screenReply (boundedText marker longRun pathsOnly : Bool) : String :=
+  if !boundedText then "length"
+  else if marker || (longRun && !pathsOnly) then "sensitive"
+  else "allow"
+
+theorem replyBoundary (b m l p : Bool) :
+    screenReply b m l p = "allow" ↔ b ∧ ¬m ∧ (l → p) := by
+  cases b <;> cases m <;> cases l <;> cases p <;> decide
+
 def main : IO Unit := do
   for i in [0:32] do
     let b := fun (k : Nat) => i.testBit k
     IO.println s!"{i} {resumeInput (b 0) (b 1) (b 2) (b 3) (b 4)} {classify (i%4) ((i/4)%4) (b 4)} {maySuggest (b 0) (b 1) (b 2)}"
+  for i in [:16] do
+    let b := i.testBit
+    IO.println s!"reply {i} {screenReply (b 0) (b 1) (b 2) (b 3)}"

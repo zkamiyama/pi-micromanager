@@ -27,6 +27,31 @@ export function boundedInput(raw: unknown, size = 700) {
     );
   return raw.trim();
 }
+
+// In a reply, a relative file reference can look like one long base64 value.
+// Only split '/' for screening complete, delimited names with an extension.
+// Keep every component and the rest of the message subject to publicText.
+// This is text classification, not permission to resolve or open a file.
+const relativeFile = /(?:^|[\s`"'(<\[「（、。：])(?:\.\/)?(?:\w[\w.-]*\/)+\w[\w.-]*\.[a-z][a-z0-9]{0,9}(?=\.?(?:$|[\s`"')>\]」）、。,:;]))/gi;
+
+export function reviewOwnerReply(raw: unknown) {
+  if (typeof raw !== "string" || !raw.trim() || raw.length > 700)
+    return { ok: false, reason: "length" } as const;
+  const scan = raw.replace(relativeFile, (file) => file.replaceAll("/", "·"));
+  if (publicText(scan, 700) === "[withheld]" || raw.trim() === "[withheld]")
+    return { ok: false, reason: "sensitive" } as const;
+  return { ok: true, answer: raw.trim() } as const;
+}
+
+export function boundedOwnerReply(raw: unknown) {
+  const result = reviewOwnerReply(raw);
+  if (!result.ok)
+    throw Error(result.reason === "length"
+      ? "Answer not sent. Enter 1 to 700 characters."
+      : "Answer not sent. Remove possible credentials or long identifiers before submitting.");
+  return result.answer;
+}
+
 export function validatedInput(
   raw: Request,
   observations: Set<string>,
@@ -143,7 +168,7 @@ export class Clarifications {
         .prepare(
           "UPDATE owner_questions SET answer=?,source=? WHERE id=? AND run_key=? AND spent=0 AND parked IS NOT NULL AND answer IS NULL",
         )
-        .run(boundedInput(text), source, id, key).changes
+        .run(source === "owner" ? boundedOwnerReply(text) : boundedInput(text), source, id, key).changes
     )
       throw Error("Stale question");
   }

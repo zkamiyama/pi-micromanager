@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { reviewOwnerReply } from "../dist/security/clarification.js";
 import {
   canContinueInput,
   failureRoute,
@@ -11,8 +12,8 @@ const rows = execFileSync("lean", ["--run", "Clarification.lean"], {
 })
   .trim()
   .split("\n");
-assert.equal(rows.length, 32);
-for (const [i, row] of rows.entries()) {
+assert.equal(rows.length, 32 + 16);
+for (const [i, row] of rows.slice(0, 32).entries()) {
   const bits = Array.from({ length: 5 }, (_, k) => !!(i & (1 << k)));
   const kind = ["auth", "permission", "transient", "unknown"][i % 4];
   assert.equal(
@@ -25,7 +26,15 @@ for (const [i, row] of rows.entries()) {
     ].join(" "),
   );
 }
-console.log("Clarification and retry gates: 32 Lean rows");
+for (const [i, row] of rows.slice(32).entries()) {
+  const file = i & 4 ? "reports/renderer/inspection/qualification.md" : "logs/a.md";
+  const extra = i & 8 ? "" : " " + "x".repeat(i & 4 ? 32 : 31);
+  const raw = (i & 1 ? "" : "字".repeat(701)) + (i & 2 ? "Bearer " : "See ") + file + extra;
+  const result = reviewOwnerReply(raw);
+  assert.equal(row, `reply ${i} ${result.ok ? "allow" : result.reason}`);
+  if (result.ok) assert.equal(result.answer, raw);
+}
+console.log("Clarification and retry gates: 32 Lean rows, 16 owner reply checks");
 
 const { impact } = await import("../dist/core/clarification.js");
 const counts = execFileSync("lean", ["-DwarningAsError=true", "--run", "Blocked.lean"], {
