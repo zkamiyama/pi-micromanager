@@ -41,16 +41,40 @@ const fixed = new Set([
 ]);
 // A reviewed PID-bound watchdog and an independent live transcript are one
 // pair. Git stores the PowerShell blob as LF, even for a CRLF checkout.
-const livePins={
-  "scripts/hyb_trial.ps1":"022bbb58e2a4b385ca673143526f18c17db66856ea7816e0f453e4ee1c4c302c",
-  "scripts/hyb_compare.mjs":"88e59146de8bed4f4b863ad716985377f4b39edf998d3b04e1ad61e9efe14654"
-};
+const driver = "scripts/hyb_compare.mjs",
+  sampler = "scripts/hyb_trial.ps1";
+// Driver and sampler form an indivisible pair. The second pair reports nonzero
+// Win32 exit codes before disconnecting; it does not grant a heartbeat or exit.
+const livePairs = new Map([
+  [
+    "88e59146de8bed4f4b863ad716985377f4b39edf998d3b04e1ad61e9efe14654",
+    "022bbb58e2a4b385ca673143526f18c17db66856ea7816e0f453e4ee1c4c302c",
+  ],
+  [
+    "d8e2078758366c250c359a23ca084d97aafb46dd8d3aa1d9b4809eb62424081b",
+    "ae82d585bfba8339af0024031f89e4bb052fff3982cf5ce2651cd90f41ab079b",
+  ],
+]);
+export function livePair(driverHash, samplerHash) {
+  return livePairs.has(driverHash) && livePairs.get(driverHash) === samplerHash;
+}
+export class UnreviewedHarness extends Error {}
 export function verifyHarness(root, local = false, staged) {
   const pins = {};
-  const expected=local?{...harness,...livePins,"scripts/scg0_inspect.mjs":null,"scripts/scg_audit.mjs":null}:harness;
+  const expected = local
+    ? { ...harness, "scripts/scg0_inspect.mjs": null, "scripts/scg_audit.mjs": null }
+    : harness;
   for (const [name, hash] of Object.entries(expected)) {
     const actual = digest(readFileSync(join(root, name)));
-    if (!local || fixed.has(name)) check(actual === hash, "Unreviewed harness: " + name);
+    if (!local || fixed.has(name)) {
+      const allowed =
+        local && name === driver
+          ? livePairs.has(actual)
+          : local && name === sampler
+            ? livePair(pins[driver], actual)
+            : actual === hash;
+      if (!allowed) throw new UnreviewedHarness("Unreviewed harness: " + name);
+    }
     if (staged) check(staged[name] === actual, "Harness changed after staging: " + name);
     pins[name] = actual;
   }

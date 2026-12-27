@@ -4,7 +4,14 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { digest, importEvidence, putOnce, readRequest, ticketFor } from "../dist/security/windows-broker.js";
+import {
+  inbox,
+  digest,
+  importEvidence,
+  putOnce,
+  readRequest,
+  ticketFor,
+} from "../dist/security/windows-broker.js";
 import { loadWindowsTrust, bindTrust } from "./windows-trust.mjs";
 import { check } from "./windows-source.mjs";
 
@@ -89,7 +96,12 @@ export function windowsProjects(config, roots, excluded) {
         ].join("\n"),
         { flag: "wx" },
       );
-      check((await run(["stage", root, ticket, job])) === 0, "Source transfer failed; reconcile Windows job");
+      const staged = await run(["stage", root, ticket, job]);
+      if (staged === 3) {
+        recordStageRefusal(root, ticket, evidence, live);
+        return;
+      }
+      check(staged === 0, "Source transfer failed; reconcile Windows job");
       live();
       const sourceDigest = digest(readFileSync(join(packet, "source.json")));
       const request = job + ".local";
@@ -138,4 +150,35 @@ export function windowsProjects(config, roots, excluded) {
     });
   }
   return out;
+}
+
+// A nonzero process exit alone does not prove that a refusal was deliberate.
+export function recordStageRefusal(root, ticket, evidence, live) {
+  live();
+  const { key } = readRequest(root, ticket);
+  check(
+    readFileSync(join(inbox(root), ticket + ".refused"), "utf8") === ticket &&
+      !existsSync(join(root, ticket + ".claimed")),
+    "Unproved stage refusal",
+  );
+  const bound = { ticket, sha: key.sha, profile: key.profile, state: "failed" };
+  const data = Buffer.from(
+    JSON.stringify({
+      ...bound,
+      stage: "stage",
+      failure:
+        "Unreviewed harness pair or guarded entry script. No Windows launch. Retain the reservation for review.",
+    }),
+  );
+  const receipt = Buffer.from(
+    JSON.stringify({
+      ...bound,
+      files: [{ name: "outcome.json", bytes: data.length, sha256: digest(data) }],
+    }),
+  );
+  mkdirSync(evidence);
+  writeFileSync(join(evidence, "outcome.json"), data, { flag: "wx" });
+  writeFileSync(join(evidence, "receipt.json"), receipt, { flag: "wx" });
+  live();
+  importEvidence(root, ticket, evidence, digest(receipt));
 }

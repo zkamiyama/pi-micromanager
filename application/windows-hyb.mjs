@@ -11,6 +11,7 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
+import { failedTrial, watchdogFailure } from "./windows-failure.mjs";
 import { inspectShaders } from "./windows-inspect.mjs";
 import { dirname, join } from "node:path";
 import { check, copyPacket, verifyHarness } from "./windows-source.mjs";
@@ -154,6 +155,7 @@ export function runHyb(options, key, assertLive, local = false) {
     collect(name, file);
   }
   let stage = "preflight",
+    linked,
     failure;
   const outcome = {
     ticket: ticketFor(key),
@@ -250,7 +252,7 @@ export function runHyb(options, key, assertLive, local = false) {
       toolchain: "clang-cl/Ninja/Release",
     };
     save(join(release, "hyb-build.json"), receipt);
-    const linked = {
+    linked = {
       ...receipt,
       layer: hashFile(join(release, "hyb_evidence.dll")),
       shadow,
@@ -316,9 +318,19 @@ export function runHyb(options, key, assertLive, local = false) {
       const log = join(logs, flag + ".txt");
       if (existsSync(log) && lstatSync(log).isFile() && lstatSync(log).size < 1048576) {
         const text = readFileSync(log, "utf8");
-        const progress=/stage=(handshake|ram|launch|copy|private|free|logs|wait|exit) samples=(\d{1,6}) state=(armed|sampling|exited|waiting) pid=(unknown|\d{1,10}) lastTicks=(\d{1,16})/.exec(text);
-        if(progress)outcome.watchdog={stage:progress[1],samples:Number(progress[2]),state:progress[3],pid:progress[4],lastTicks:Number(progress[5])};
+        const progress = watchdogFailure(text);
+        if (progress) {
+          outcome.watchdog = progress;
+          if (local && linked && progress.stage === "exit") {
+            try {
+              outcome.renderer = failedTrial(join(work, flag), progress, linked, flag);
+            } catch {
+              outcome.diagnostic = "Failed trial details unavailable or inconsistent";
+            }
+          }
+        }
         for (const label of [
+          "Renderer failed",
           "Monitor heartbeat lost",
           "Late heartbeat",
           "Stale sample", "Stale exit", "Unmonitored exit", "Wrong PID or monitoring gap",

@@ -15,7 +15,7 @@ import {
 } from "../dist/security/windows-broker.js";
 import { localWindowsJob } from "./windows-trust.mjs";
 import { runHyb } from "./windows-hyb.mjs";
-import { check, stageSource } from "./windows-source.mjs";
+import { check, stageSource, UnreviewedHarness } from "./windows-source.mjs";
 
 export function permit(key, approval, used, now) {
   return (
@@ -69,7 +69,16 @@ async function main(args) {
   if (op === "stage") {
     check(ticketFor(await snapshot(key)) === ticket, "Workspace changed");
     check(digest(realpathSync(join(settings.repo, ".git"))) === key.repository, "Repository mismatch");
-    const packet = stageSource(settings.repo, key, settings.packet, settings.localProject === true);
+    let packet;
+    try {
+      packet = stageSource(settings.repo, key, settings.packet, settings.localProject === true);
+    } catch (error) {
+      if (!(error instanceof UnreviewedHarness) || settings.localProject !== true) throw error;
+      check(ticketFor(await snapshot(key)) === ticket, "Workspace changed during refusal");
+      putOnce(join(inbox(root), ticket + ".refused"), ticket);
+      process.exitCode = 3;
+      return;
+    }
     check(ticketFor(await snapshot(key)) === ticket, "Workspace changed while staging");
     console.log(packet);
     return;
