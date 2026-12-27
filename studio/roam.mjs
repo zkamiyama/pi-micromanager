@@ -68,12 +68,20 @@ function projectFlow(instance, project, data, workspace, questions) {
   const configured = version(generation) && typeof enabled === "boolean";
   const controls = configured && !starting && !declinedStep;
   const posts = data.home?.posts ?? [];
+  const outcome = posts.length === 1 && posts[0].kind === "exhausted" ? posts[0] : undefined;
+  const stopped = outcome && workflow.tasks[outcome.taskId];
+  const exhausted = workspace && outcome && configured && !enabled && !starting && !data.settling &&
+    !data.home.reconciling && !publication && !declinedStep && !data.approvals.some(a => a.state === "pending") &&
+    outcome.revision === revision && outcome.generation === generation && stopped?.status === "needs_human" &&
+    stopped.lastQc?.attempt === stopped.attempts && ["fail", "inconclusive"].includes(outcome.verdict) &&
+    stopped.lastQc.verdict === outcome.verdict && stopped.lastQc.runId === outcome.runId &&
+    stopped.lastQc.headSha === outcome.headSha && !(data.runs ?? []).some(r => r.phase !== "sealed");
   const flow = {
     project, id: definition.id, title: publicText(definition.title, 500), revision,
     generation: configured ? generation : null,
     scheduling: configured ? (enabled ? "running" : "paused") : "off",
     canPause: controls && enabled,
-    canResume: controls && !publication && schedulingState(data).canResume &&
+    canResume: controls && !outcome && !publication && schedulingState(data).canResume &&
       !posts.some((p) => p.kind === "complete" || p.kind === "review"),
     steps: [],
     approvals: [],
@@ -107,7 +115,7 @@ function projectFlow(instance, project, data, workspace, questions) {
       id, title, role: primary?.seat ?? spec.role, active: runs.length,
       ...(brief && subjects.has(id) && brief !== title && { brief: publicText(brief, 240) }),
       ...(current.has(id) ? { qcBudget: task.qcBudget ?? definition.maxQcRounds } : { qcEligible: false }),
-      status: pausedTasks.get(id) ?? task.status,
+      status: exhausted && id === outcome.taskId ? "exhausted" : pausedTasks.get(id) ?? task.status,
       dependsOn: spec.dependsOn.map((d) => d.taskId),
       attempts: task.attempts, qcRounds: task.qcRounds,
       ...(description && { description }),

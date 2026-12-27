@@ -23,6 +23,7 @@ import {
 } from "../security/policy.js";
 import { validateExecutionPlan } from "./admission.js";
 import { gitValue, requireCleanGit, type GitHost } from "./git.js";
+import { sealedExhaustion } from "./exhaustion.js";
 import { verifiedPasses } from "./recovery-outcomes.js";
 import type { AutopilotLedger, AutopilotRecord } from "./ledger.js";
 import type { ManagedWorktreeProvisioner } from "./worktree-provisioner.js";
@@ -354,6 +355,11 @@ export class Supervision {
     };
     if (record.enabled || approvals.some((a) => a.state === "pending"))
       return state;
+    if (workflow.rebuild?.phase === "applied" && state.canExtend && !record.settling &&
+        !inputs.length && !queuedInputs.length && !agents.hasUnsealedWorkflow(p, o, w)) {
+      const exhaustion = sealedExhaustion(workflow, record, agents.listWorkflow(p, o, w, "all"), ledger, store, durable);
+      if (exhaustion) return { ...state, exhaustion };
+    }
     const pending = workflow.contests?.some(
       (c) => !c.winner && settledComparison(workflow, c),
     );

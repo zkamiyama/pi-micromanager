@@ -142,6 +142,13 @@ function japanese(text: string) {
 }
 
 export function wording(c: HomeCard, ja: boolean, enabled: boolean) {
+	if (c.kind === "exhausted" && ja) {
+		return {
+			question: "再計画後に実装と QC の回数が上限に達しました。目標は未達です。",
+			advice:
+				"再試行はできません。後続工程は停止中です。続ける場合は最後の QC を確認し、新しい計画を作成してください。",
+		};
+	}
 	if (c.kind === "clarification") {
 		return {
 			question: c.question,

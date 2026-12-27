@@ -7,7 +7,16 @@ export type HomeScope = Pick<DagScope, "project" | "workflowId">;
 export interface HomeCard {
 	id: string;
 	key: string;
-	kind: "permission" | "clarification" | "intervention" | "recovery" | "paused" | "review" | "compare" | "complete";
+	kind:
+		| "permission"
+		| "clarification"
+		| "intervention"
+		| "recovery"
+		| "paused"
+		| "review"
+		| "compare"
+		| "complete"
+		| "exhausted";
 	taskId?: string;
 	title?: string;
 	planner?: string;

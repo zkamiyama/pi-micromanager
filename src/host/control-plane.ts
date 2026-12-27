@@ -1,4 +1,5 @@
 import {maySuggestSearch} from "../core/clarification.js";
+import {spentRebuild} from "../automation/exhaustion.js";
 import {declinedStep} from "../automation/report-projection.js";
 import {WorkflowReports,type ReportPort,reportCommand} from "../automation/workflow-reports.js";
 import {productionPolicy} from "../security/policy.js";
@@ -735,6 +736,14 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             assertStartCurrent(configured);
             const fresh=ledger.get(p,o,workflowId);
             if(fresh?.enabled)return fresh;
+            // Never spend a generation, prepare worktrees or start a model for
+            // a sealed dead end. A plan edit requires a fresh admission check.
+            if(plans && spentRebuild(workflow,configured)){
+              const snapshot=await plans.reportSnapshot(p,o,workflowId);
+              assertStartCurrent(configured);
+              if("exhaustion" in snapshot && snapshot.exhaustion)
+                throw new WorkflowError("budget_exhausted","No executable work remains after the last review. Use a new plan.");
+            }
             const manual=agents.listWorkflow(p,o,workflowId).some(b=>
               !b.requestId.startsWith("auto:")&&
               !["sealed","failed"].includes(b.phase));

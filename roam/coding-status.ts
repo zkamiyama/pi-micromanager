@@ -72,8 +72,9 @@ export async function codingStatus(home: string, principal: PiRoamPrincipal, q: 
 					complete: cards.complete,
 					passed: cards.passed,
 					total: cards.total,
+					...(cards.cards.some((c) => c.kind === "exhausted") && { outcome: "exhausted" }),
 					requests: cards.cards
-						.filter((c) => c.kind !== "complete" && !rebuildInProgress(f, cards, c))
+						.filter((c) => c.kind !== "complete" && c.kind !== "exhausted" && !rebuildInProgress(f, cards, c))
 						.slice(0, 4)
 						.map((c) => ({
 							kind: c.kind,

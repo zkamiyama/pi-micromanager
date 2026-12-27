@@ -61,3 +61,25 @@ exercise all four dependency gates and both orders of planning and review.
 The [Roam restart test](../../tests/roam-node.test.mjs) checks the inspector,
 host, Home receipt and SQLite state with simulated agent reports. The proof
 assumes the evidence flags and the limit are accurate.
+
+### Sealed exhaustion after a rebuild
+
+A completed Supervisor rebuild can consume the last implementation and QC
+slots and still return a non-pass. This is a stopped, **unverified** plan,
+not a request for a retry that cannot be admitted. Report `exhausted` only
+when both ceilings are spent, the rebuild and its prior rework are resolved,
+all runs are sealed, the last writer and independent review match their
+committed evidence, and every unstarted step is blocked by this non-pass.
+A `qc_finalized` edge from that step is not by itself a blocker. Manual
+pauses, reviews awaiting a decision, missing evidence, queued work, contests,
+publication and other runnable branches keep their ordinary handling.
+
+The host derives this outcome on report refresh and restart. Home replaces
+the superseded question with an informational result at the same workflow
+revision and scheduling generation. It is not a completion report or an
+owner reply. Studio retains its optional paused replanning marker. A no-op
+Start is rejected before preparing worktrees. No dependency opens, no
+hold is released and no run, permission, verdict, budget or source record
+is rewritten. The underlying task remains `needs_human`; the exhausted
+status describes the current plan, not a new way to pass QC. A changed
+plan must be checked again. No automatic summary or lesson is generated.

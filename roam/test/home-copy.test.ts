@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { HomeCard } from "../home-api.ts";
 import { criterion, requirements, wording } from "../home-copy.ts";
+import { actionable } from "../inbox-policy.ts";
+import { workSummary } from "../owner-state.ts";
 
 const card: HomeCard = {
 	id: "question",
@@ -76,4 +78,14 @@ it("rephrases recorded system advice without changing model-authored replies", (
 	assert.equal(wording(saved, false, false).advice, "All eligible steps can start. Other stopped steps stay paused.");
 	assert.match(wording(saved, true, false).advice, /実行可能な工程/);
 	assert.equal(wording({ ...saved, kind: "clarification" }, false, false).advice, advice);
+});
+
+it("reports exhaustion without presenting a retry or a success", () => {
+	const copy = wording({ ...card, kind: "exhausted" }, true, false);
+	assert.equal(actionable("exhausted"), false);
+	assert.equal(actionable("intervention"), true);
+	assert.deepEqual(workSummary([{ status: "exhausted", active: 0 }]), { running: 0, attention: false });
+	assert.equal(workSummary([{ status: "held", active: 0 }]).attention, true);
+	assert.match(copy.question, /未達/);
+	assert.match(copy.advice, /再試行はできません/);
 });

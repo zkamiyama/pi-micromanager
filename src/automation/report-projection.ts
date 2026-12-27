@@ -54,6 +54,7 @@ interface Question extends Details {
     | "complete"
     | "review"
     | "compare"
+    | "exhausted"
     | "intervention"
     | "paused"
     | "recovery";
@@ -242,6 +243,19 @@ export function questions(state: ReportSnapshot): Question[] {
     include("review", undefined, "Recovery evidence is incomplete.",
       "Inspect the attempt history and restore the missing records before starting again. If the records cannot be recovered, keep this assignment paused and make a new plan.",
       [], { status: publicText(auto.status, 500) });
+    return posts;
+  }
+  // A sealed non-pass after the final rebuild is a result, not an unanswered
+  // request. Preserve the optional owner-only replanning marker in Studio.
+  if ("exhaustion" in state && state.exhaustion && state.canExtend && !auto.enabled && !auto.settling &&
+      !queued && !posts.length && !approvals.some(a => a.state === "pending")) {
+    const { taskId, review } = state.exhaustion;
+    const t = g.tasks[taskId]!;
+    include("exhausted", taskId, "Attempt and QC limits reached after the rebuild. Goal not verified.",
+      "No retries remain. Dependent steps stay blocked. Review the last QC and use a new plan for further work.",
+      t.cascade?.rethink ? [] : [option("rethink", "Keep paused and reconsider the approach")],
+      { runId: review.runId, headSha: review.headSha, verdict: review.verdict,
+        status: `Exhausted: ${t.attempts} attempts, ${t.qcRounds} QC rounds, ${review.verdict}` });
     return posts;
   }
   const budget = (id: string) => {

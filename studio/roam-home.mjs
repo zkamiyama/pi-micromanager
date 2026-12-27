@@ -14,7 +14,7 @@ const exact = (i, keys) => Object.keys(i).length === keys.length && keys.every((
 const scope = ["project", "workflowId"];
 const diagnosis = ["accept_pass", "rework", "close_failed"];
 const retry = ["continue", "reset-qc", "reset-all", "rethink"];
-const kinds = new Set(["permission", "clarification", "intervention", "recovery", "paused", "review", "compare", "complete"]);
+const kinds = new Set(["permission", "clarification", "intervention", "recovery", "paused", "review", "compare", "complete", "exhausted"]);
 
 function valid(op, i) {
   if (!id(i.project) || !id(i.workflowId)) return false;
@@ -114,6 +114,9 @@ async function projectCard(engine, flow, questions, p, spec) {
     card.requirements = show(spec.description ?? "", 4000);
     card.criteria = (spec.acceptanceCriteria ?? []).map((c) => show(c, 500));
     allowed = retry;
+  } else if (kind === "exhausted") {
+    if (step?.status !== "exhausted" || flow.canResume || flow.scheduling !== "paused") throw Error("Stale exhaustion");
+    // This is informational. Never turn it into a permission or a retry.
   } else if (kind === "complete") {
     if (!flow.complete) throw Error("Home changed");
     const message = p.brief?.message;

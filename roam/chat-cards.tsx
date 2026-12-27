@@ -702,7 +702,7 @@ function Question({
 					disabled={busy}
 				/>
 			)}
-			{!proposal && !c.options.length && c.kind !== "complete" && (
+			{!proposal && !c.options.length && c.kind !== "complete" && c.kind !== "exhausted" && (
 				<small>
 					{ja ? "詳細な確認は Studio の Home で行ってください。" : "Open Studio Home for a full review."}
 				</small>

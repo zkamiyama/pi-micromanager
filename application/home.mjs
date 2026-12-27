@@ -282,7 +282,7 @@ export function homeDesk({
           automatic:
             planner.studioChat === true && !!route?.automatic &&
             !b &&
-            !["paused", "review"].includes(m.kind) &&
+            !["paused", "review", "exhausted"].includes(m.kind) &&
             (m.kind !== "permission" || auto.enabled) &&
             (m.kind !== "intervention" ||
               !!m.report ||
