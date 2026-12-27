@@ -400,6 +400,7 @@ test("Coding YOLO only grants local operations to this exact DAG and cannot chan
   const h=await open();
   t.after(()=>h.close());
   const before=h.engine.localModes();
+  let firstId;
   for(const codingMode of ["yolo","default"]){
     const input={...await h.goal("Check the invoice parser"),codingMode};
     delete input.memoryDigest;
@@ -415,6 +416,23 @@ test("Coding YOLO only grants local operations to this exact DAG and cannot chan
     assert.deepEqual(graph.definition.permissions,{default:"deny",actions:{"git.commit":decision,"git.integrate":decision}});
     assert.deepEqual(h.engine.localModes(),before);
     assert.equal((await h.rpc("goal.submit",{...input,codingMode:"review"})).ok,false);
+    if(codingMode==="yolo"){
+      // drain() only joins the launch. The unavailable faux worker then pauses
+      // its DAG. That generation change must fence Git in *other* DAGs too.
+      // Wait for the actual pause before testing a separate default launch.
+      firstId=status.results[0].workflowId;
+      const deadline=performance.now()+30_000;
+      for(;;){
+        const prior=await host.request("auto.status",{workflowId:firstId});
+        if(!prior.enabled&&!prior.settling)break;
+        assert.ok(performance.now()<deadline,"The first synthetic workflow did not pause");
+        await new Promise(resolve=>setTimeout(resolve,25));
+      }
+    }else{
+      assert.notEqual(status.results[0].workflowId,firstId);
+      const prior=await host.request("get",firstId);
+      assert.deepEqual(prior.definition.permissions,{default:"deny",actions:{"git.commit":"allow","git.integrate":"allow"}});
+    }
   }
   assert.equal(calls.length,2);
 });
