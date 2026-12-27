@@ -1,3 +1,5 @@
+import {inspectStoredGeneration,inspectGeneration,resumeGate,stopReceipt,treeSeal,type ReviewedStop} from "./generation-checkpoint.js";
+import {isDeepStrictEqual} from "node:util";
 import {modelOptions} from "./pi-cli-models.js";
 import {MissingCompletion} from "./completion.js";
 import {failureRoute} from "../core/clarification.js";
@@ -56,6 +58,7 @@ export interface FinalQcContract {
   taskId:string;title:string;description?:string;acceptanceCriteria?:string[];qcSha:string;
 }
 interface DurableCallbacks {
+  modelStop?(b:AgentBinding,cwd:string):void;
   localWindowsBuild?:import("./windows-tools.js").LocalWindowsBuild;
   ownerInput?:boolean;
   dataDirectory:string;agents:AgentRegistry;ledger:AutopilotLedger;
@@ -72,6 +75,7 @@ interface DurableCallbacks {
   wake(binding:AgentBinding):void;
 }
 type Active={
+  cwd:string;refreshTools:()=>Promise<void>;
   idle:IdleWatch;liveness:RunLiveness;kind:DurableKind;stopWatch?:()=>void;workflowBudget:WorkflowBudget;
   harness:Awaited<ReturnType<typeof Harness.open>>;root:Conversation;stream:AgentEventStream;
   progress:ToolProgress;binding:AgentBinding;closed:boolean;verified:boolean;finishing:boolean;seq:number;text:string;
@@ -131,6 +135,7 @@ export class DurableRunHost {
   private readonly safety:RunSafetyLedger;
   private closing=false;
   private readonly stopSignal=new AbortController();
+  private readonly hostStops:{binding:AgentBinding;cwd:string}[]=[];
   private latchInterruptedOutcomes():void{
     // Explicit dispose and owner loss have identical uncertainty semantics:
     // an unfinished input must never become a successful or replayable Run.
@@ -139,9 +144,14 @@ export class DurableRunHost {
         const current=this.current(live.binding),key=sessionHash(this.reservation(live.binding));
         if(!current||["settled","sealed","failed"].includes(current.phase)||!this.safety.inputs(key).length)continue;
         if(this.safety.questions.current(key)?.parked)continue;
+        const eligible=this.options.modelStop&&current.phase==="running"&&live.kind==="implementation"&&
+          !current.abortRequested&&!live.abortRequested&&live.verified&&!live.finishing&&!live.closed&&
+          !this.safety.get(key)?.outcome&&!this.safety.hasSegment(key);
         if(!this.safety.get(key)?.outcome)this.safety.finish(key,"uncertain");
         const stopped=this.options.agents.requestAbort(current);
-        this.options.changed(this.options.agents.update(stopped,"uncertain"));
+        const latched=this.options.agents.update(stopped,"uncertain");
+        this.options.changed(latched);
+        if(eligible)this.hostStops.push({binding:latched,cwd:live.cwd});
       }catch(error){
         // Preserve the failure for close(); workers still receive abort, but
         // ownership must not be transferred if uncertainty was not persisted.
@@ -528,7 +538,9 @@ export class DurableRunHost {
           await root.configure({...agent,thinkingLevel:agent.thinkingLevel??"off"},BACKGROUND_CONTEXT);
         }
         const stream=await watchEvents(harness,root.id,BACKGROUND_CONTEXT);
-        const live:Active={idle,liveness,kind,workflowBudget,harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
+        const live:Active={cwd:canonical,refreshTools:async()=>{
+          await root.configure({tools,modelTools:tools},BACKGROUND_CONTEXT);
+        },idle,liveness,kind,workflowBudget,harness,root,stream,binding,progress,closed:false,verified:false,finishing:false,
           seq:0,text:"",abortRequested:false,completion:undefined,timer:undefined};
         // Correlate only committed calls. Never emit arguments or fingerprints to viewers.
         const calls=new Map<string,string>();
@@ -845,6 +857,61 @@ export class DurableRunHost {
     live.verified=true;
     void this.supervise(live);
   }
+  /** Startup only. Restore a placed input, never the prompt or a tool call. */
+  async continueModel(b:AgentBinding,cwd:string,stop:ReviewedStop,priorProof:string|undefined,
+    activate:()=>()=>void){
+    this.assertLive();
+    const {ledger,agents,dataDirectory}=this.options,policy=productionPolicy(dataDirectory);
+    const key=sessionHash(b),state=this.safety.get(key),job=ledger.launchFor(b),inputs=this.safety.inputs(key);
+    if(policy?.mode!=="local-owner"||!state||!b.provider||!b.model||b.provider==="agy"||
+      b.sessionId!==identity(b)||b.phase!=="uncertain"||b.abortRequested!==1||b.seat!=="implementer"||
+      !b.requestId.startsWith("auto:")||!job.dialogue?.native||job.kind!=="implementation"||job.allowedMergeShas||
+      job.model.provider!==b.provider||job.model.model!==b.model||(job.model.effort??null)!==b.effort||
+      (["projectId","orchestraWorkspaceId","workflowId","runId","taskId","seat","workspaceId"] as const).some(k=>job[k]!==b[k])||
+      ledger.qualityReceipt(b,"pi-authority")!==hash(cwd)||!ledger.qualityReceipt(b,"pi-root")||
+      state.outcome!=="uncertain"||this.safety.hasSegment(key)||this.safety.retirement(key)||this.connected(b.sessionId)||
+      inputs.length!==1||inputs[0]!=="mm:"+key||this.safety.questions.current(key)||ledger.report(b)||ledger.preparedTransition(b)||
+      state.fingerprint!==this.safetyContract(b,cwd,"implementation",job.model,Date.parse(b.createdAt)).fingerprint||
+      !isDeepStrictEqual(state.limits,policy.limits))throw Error("Stopped Run is not eligible for model continuation");
+    const checkStop=()=>{
+      this.assertLive();
+      const current=this.current(b);
+      if(!current||!isDeepStrictEqual(current,b)||!isDeepStrictEqual(stop,
+        stopReceipt(current,stop.generation,stop.revision,treeSeal(cwd,b,policy.maxWorkspaceBytes))))
+        throw Error("Stopped session or worktree changed");
+    };
+    checkStop();
+    await this.checkSandbox(cwd,policy);
+    await this.validatedModels(job.model,"implementation");
+    assertStorageAdmission(dataDirectory,policy.storage);
+    const spec={key,provider:b.provider,model:b.model,requests:state.requests,tools:state.tools};
+    const proof=await inspectStoredGeneration(this.path(b),spec);
+    checkStop();
+    const source=ledger.qualityReceipt(b,"host-stop");
+    if(!resumeGate(b.runId===stop.runId&&b.sessionId===stop.sessionId,
+      source===JSON.stringify(stop)||(!source&&priorProof===proof),!!proof,
+      !!ledger.qualityReceipt(b,"model-segment"),!!ledger.report(b)||!!this.safety.questions.current(key)))
+      throw Error("Model continuation lacks matching stop provenance");
+    const receipt=hash(JSON.stringify([stop,proof,state]));
+    // Claim before enabling the scheduler. A crash in any later gap is fenced.
+    ledger.recordQuality(b,"model-segment",receipt);
+    const assertControl=activate();
+    this.safety.continueGeneration(key,receipt,Date.parse(b.updatedAt));
+    try{
+      const live=await this.open(b,cwd,"implementation",job.model);
+      if(await inspectGeneration(live.harness,spec)!==proof)throw Error("Pi checkpoint changed during admission");
+      await live.refreshTools();
+      checkStop();assertControl();this.safety.assertActive(key);
+      const current=agents.resumeHostStop(b,receipt);
+      live.binding=current;live.verified=true;
+      this.options.changed(current);
+      this.options.activity(current,{kind:"agent_started",at:Date.now(),sequence:++live.seq,
+        text:"Continuing the interrupted model turn from the verified checkpoint. No tool replay."});
+      live.harness.resume();void this.supervise(live);
+    }catch(error){
+      this.safety.finish(key,"uncertain");await this.stopRun(b);throw error;
+    }
+  }
   async reconnect(binding:AgentBinding,cwd:string,kind:DurableKind):Promise<"running"|"settled"|"uncertain">{
     this.assertLive();
     if(!isDurableSession(binding.sessionId))throw new Error("Not a Pi Durable Run");
@@ -876,6 +943,7 @@ export class DurableRunHost {
       if(uncertain)throw new Error("Interrupted non-replay-safe Durable Tool requires human reconciliation");
       if(!this.safety.inputs(key).includes("mm:"+key))throw new Error("Legacy input inventory is unproved; no automatic replay");
       const pending=inspection.tasks.length>0||inspection.submissions.length>0;
+      if(pending&&this.safety.hasSegment(key))throw Error("Model continuation interrupted twice; manual reconciliation required");
       if(pending){
         const policy=productionPolicy(this.options.dataDirectory);
         if(policy)await this.checkSandbox(cwd,policy);
@@ -1041,6 +1109,8 @@ export class DurableRunHost {
       // Never mask an unjoined Harness/tool and release the state owner lock.
       if(this.latchFailure||this.stopFailure||results.some(result=>result.status==="rejected"))
         throw new Error("Durable worker shutdown could not be proved; retain state ownership");
+      // Do not attest a stop before every worker and tool has joined.
+      for(const {binding,cwd} of this.hostStops)this.options.modelStop?.(binding,cwd);
       this.active.clear();this.safety.close();
     })();
     return this.closeFlight;

@@ -130,3 +130,4 @@ for (const row of events) {
 }
 
 await import("./windows-build.mjs");
+await import("./model-continuation.mjs");

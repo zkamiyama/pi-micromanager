@@ -11,6 +11,7 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
+import { inspectShaders } from "./windows-inspect.mjs";
 import { dirname, join } from "node:path";
 import { check, copyPacket, verifyHarness } from "./windows-source.mjs";
 import { digest, parseReceipt, ticketFor } from "../dist/security/windows-broker.js";
@@ -50,13 +51,13 @@ export function validateMonitor(m, row) {
         freeBytes > 12 * 2 ** 30 &&
         Number.isFinite(seconds) &&
         seconds > time &&
-        seconds - time <= 0.5,
+        seconds - time < 0.5,
       "Unsafe HYB sample",
     );
     time = seconds;
   }
   check(
-    Number.isFinite(m.seconds) && m.seconds >= time && m.seconds - time <= 0.5 && m.seconds < 600,
+    Number.isFinite(m.seconds) && m.seconds >= time && m.seconds - time < 0.5 && m.seconds < 600,
     "Incomplete HYB monitoring",
   );
 }
@@ -70,7 +71,14 @@ export function validateShadow(source, build) {
   }
   return files;
 }
-function inspectTrials(flag, dir, build, collect) {
+export function validateLive(trace,monitor,row){
+  check(trace.pid===row.pid && trace.seconds===row.seconds && trace.samples.length===monitor.samples.length &&
+    trace.lastTicks/1e7===trace.samples.at(-1)?.seconds && trace.samples.every((v,i)=>{
+      const s=monitor.samples[i];
+      return s.seconds===v.seconds&&s.privateBytes===v.privateBytes&&s.freeBytes===v.freeBytes;
+    }),"Live HYB trace mismatch");
+}
+function inspectTrials(flag, dir, build, collect, local) {
   const result = json(join(dir, "result.json"));
   check(result.rows.length === 18 && result.layerHash === build.layer, "Incomplete HYB run");
   const seen = new Set();
@@ -89,6 +97,11 @@ function inspectTrials(flag, dir, build, collect) {
     const file = (f) => join(dir, name, f);
     const monitor = json(file("monitor.json"));
     validateMonitor(monitor, row);
+    if(local){
+      check(hashFile(file("live.json"))===row.liveHash && !existsSync(file("monitor-failure.json")),"Missing live HYB proof");
+      validateLive(json(file("live.json")),monitor,row);
+      collect(`${flag}/${name}/live.json`,file("live.json"));
+    }
     const request = json(file("request.json"));
     const traced = side === "candidate" && flag === "on";
     check(
@@ -110,6 +123,7 @@ function inspectTrials(flag, dir, build, collect) {
     for (const f of ["monitor.json", "request.json", "image.png", "out.txt", "err.txt"])
       collect(`${flag}/${name}/${f}`, file(f));
   }
+  if(local)collect(`${flag}/trials.json`,join(dir,"trials.json"));
   collect(`${flag}/result.json`, join(dir, "result.json"));
   return result.summary.candidate;
 }
@@ -261,7 +275,7 @@ export function runHyb(options, key, assertLive, local = false) {
       );
       // The pinned harness writes result.json BEFORE returning 1 for a missed
       // performance target. A missing result or any other failure is fatal.
-      summaries[flag] = inspectTrials(flag, out, linked, collect);
+      summaries[flag] = inspectTrials(flag, out, linked, collect, local);
       check(code === (summaries[flag].targetMet ? 0 : 1), "HYB exit mismatch");
     }
     stage = "pair";
@@ -280,6 +294,16 @@ export function runHyb(options, key, assertLive, local = false) {
     const pairs = json(join(logs, "pair.txt"));
     check(pairs.deltas.length === 9, "Missing on/off pairs");
     record("pair.json", pairs);
+    if(local){
+      stage="audit";
+      check(invoke("audit",node22,[win(join(src,"scripts/scg_audit.mjs")),key.sha,win(join(evidence,"build.json")),
+        win(join(work,"off")),win(join(work,"on"))],120000)===0&&
+        JSON.stringify(json(join(logs,"audit.txt")))===JSON.stringify(pairs),"Independent raw trial replay failed");
+      record("audit.json",json(join(logs,"audit.txt")));
+      stage="spirv";
+      inspectShaders({win,work,src,build,linked,release,invoke,node22,collect,record});
+      verifyHarness(src,local,closure.harness);
+    }
     assertLive();
     outcome.state = "measured";
     outcome.targetMet = summaries.off.targetMet;
@@ -292,9 +316,13 @@ export function runHyb(options, key, assertLive, local = false) {
       const log = join(logs, flag + ".txt");
       if (existsSync(log) && lstatSync(log).isFile() && lstatSync(log).size < 1048576) {
         const text = readFileSync(log, "utf8");
+        const progress=/stage=(handshake|ram|launch|copy|private|free|logs|wait|exit) samples=(\d{1,6}) state=(armed|sampling|exited|waiting) pid=(unknown|\d{1,10}) lastTicks=(\d{1,16})/.exec(text);
+        if(progress)outcome.watchdog={stage:progress[1],samples:Number(progress[2]),state:progress[3],pid:progress[4],lastTicks:Number(progress[5])};
         for (const label of [
           "Monitor heartbeat lost",
           "Late heartbeat",
+          "Stale sample", "Stale exit", "Unmonitored exit", "Wrong PID or monitoring gap",
+          "Invalid monitor protocol", "Live monitor mismatch", "missing or ambiguous scalarBlockLayout enablement",
           "Monitor disconnected",
           "Monitoring interrupted",
           "Resource guard tripped",

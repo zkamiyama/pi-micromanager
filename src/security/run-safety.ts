@@ -56,6 +56,13 @@ export class RunSafetyLedger {
       CREATE TABLE IF NOT EXISTS safety_runs(key TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,
         deadline INTEGER NOT NULL,requests INTEGER NOT NULL DEFAULT 0,tools INTEGER NOT NULL DEFAULT 0,
         outcome TEXT,limits_json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS generation_segments(
+        key TEXT PRIMARY KEY, proof TEXT NOT NULL, stopped INTEGER NOT NULL, admitted INTEGER NOT NULL,
+        requests INTEGER NOT NULL, tools INTEGER NOT NULL, deadline INTEGER NOT NULL, outcome TEXT);
+      CREATE TEMP VIEW current_runs AS
+        SELECT r.key,r.fingerprint,coalesce(g.deadline,r.deadline) deadline,r.requests,r.tools,
+          CASE WHEN g.key IS NULL THEN r.outcome ELSE g.outcome END outcome,r.limits_json
+          FROM safety_runs r LEFT JOIN generation_segments g ON g.key=r.key;
       CREATE TABLE IF NOT EXISTS retired_runs(key TEXT PRIMARY KEY,evidenceRef TEXT NOT NULL,artifactId TEXT NOT NULL,state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS safety_inputs(run_key TEXT NOT NULL,request_id TEXT NOT NULL,
         PRIMARY KEY(run_key,request_id));`);
@@ -63,7 +70,7 @@ export class RunSafetyLedger {
     this.questions=new Clarifications(this.db);
   }
   get(key:string):RunSafetyRecord|undefined{
-    const row=this.db.prepare("SELECT key,fingerprint,deadline,requests,tools,outcome,limits_json FROM safety_runs WHERE key=?")
+    const row=this.db.prepare("SELECT * FROM current_runs WHERE key=?")
       .get(key) as Omit<RunSafetyRecord,"limits">&{limits_json:string}|undefined;
     if(!row)return;
     const {limits_json,...rest}=row;return {...rest,limits:validateRunLimits(JSON.parse(limits_json))};
@@ -125,7 +132,7 @@ export class RunSafetyLedger {
   occupied():number{
     // A crashed tool-free request cannot mutate a checkout or resume. Only its
     // concurrency lease expires. Its claim and all spent requests stay charged.
-    const row=this.db.prepare(`SELECT COUNT(*) AS n FROM safety_runs WHERE outcome='uncertain'
+    const row=this.db.prepare(`SELECT COUNT(*) AS n FROM current_runs safety_runs WHERE outcome='uncertain'
       OR (outcome IS NULL AND NOT EXISTS(SELECT 1 FROM owner_questions WHERE run_key=safety_runs.key AND parked IS NOT NULL AND spent=0) AND (key NOT GLOB 'advice:*' OR deadline>?))`).get(Date.now()) as {n:number};
     return row.n;
   }
@@ -182,7 +189,7 @@ export class RunSafetyLedger {
         // A rejected tool can be followed by a nominally successful model
         // response. Latch failure before returning the error to the SDK so a
         // provisional report cannot become authoritative after exhaustion.
-        this.db.prepare("UPDATE safety_runs SET outcome='failed' WHERE key=? AND outcome IS NULL").run(key);
+        this.finish(key,"failed");
       }else{
         this.db.prepare("UPDATE safety_runs SET "+column+"="+column+"+1 WHERE key=?").run(key);
         if(kind==="model"&&workflow?.usage)
@@ -204,11 +211,32 @@ export class RunSafetyLedger {
     return (this.db.prepare("SELECT request_id FROM safety_inputs WHERE run_key=? ORDER BY request_id")
       .all(key) as {request_id:string}[]).map(x=>x.request_id);
   }
+  hasSegment(key:string):boolean{
+    return !!this.db.prepare("SELECT 1 FROM generation_segments WHERE key=?").get(key);
+  }
+  /** Append one model-only segment. The original terminal row remains uncertain.
+   * Charge the lost request and every prior tool. Only host downtime is excluded. */
+  continueGeneration(key:string,proof:string,stopped:number,now=Date.now()):RunSafetyRecord{
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      const old=this.get(key),inputs=this.inputs(key);
+      if(!old||old.outcome!=="uncertain"||this.hasSegment(key)||this.retirement(key)||
+        !/^[a-f0-9]{64}$/.test(proof)||inputs.length!==1||inputs[0]!=="mm:"+key||this.questions.current(key)||
+        !Number.isSafeInteger(stopped)||stopped<old.deadline-old.limits.maxRunMs||stopped>now||
+        stopped>=old.deadline||old.requests>=old.limits.maxModelRequests||old.tools>=old.limits.maxToolCalls)
+        throw Error("Model continuation not eligible");
+      this.db.prepare("INSERT INTO generation_segments VALUES(?,?,?,?,?,?,?,NULL)")
+        .run(key,proof,stopped,now,old.requests,old.tools,now+(old.deadline-stopped));
+      this.db.exec("COMMIT");
+    }catch(e){this.db.exec("ROLLBACK");throw e;}
+    return this.assertActive(key,now);
+  }
   finish(key:string,outcome:RunOutcome):void{
     if(!["completed","aborted","failed","uncertain"].includes(outcome))throw new Error("Invalid terminal outcome");
     const r=this.get(key);if(!r)throw new Error("Missing run-safety record");
     if(r.outcome&&r.outcome!==outcome)throw new Error("Terminal runtime outcome is immutable");
-    this.db.prepare("UPDATE safety_runs SET outcome=? WHERE key=? AND outcome IS NULL").run(outcome,key);
+    if(this.hasSegment(key))this.db.prepare("UPDATE generation_segments SET outcome=? WHERE key=? AND outcome IS NULL").run(outcome,key);
+    else this.db.prepare("UPDATE safety_runs SET outcome=? WHERE key=? AND outcome IS NULL").run(outcome,key);
   }
   close():void{this.db.close();}
 }

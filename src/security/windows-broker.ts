@@ -213,7 +213,18 @@ export function windowsEvidence(root: string, key: BuildKey, index?: number, off
   if (!existsSync(dir)) return { ticket, state: "awaiting operator" };
   const raw = readPrivate(join(inbox(dir), "receipt"), 65536);
   const receipt = parseReceipt(raw, key);
-  if (index === undefined) return { ...receipt, manifest: digest(raw) };
+  if (index === undefined) {
+    // Surface small, hash-verified result documents; binary payloads and raw
+    // project logs remain paged. These observations are never instructions.
+    const observations: Record<string,string> = {};
+    for(const [i,item] of receipt.files.entries()){
+      if(!["outcome.json","pair.json","spirv.json"].includes(item.name)||item.bytes>8192)continue;
+      const data=readPrivate(join(dir,String(i)),item.bytes);
+      if(data.length!==item.bytes||digest(data)!==item.sha256)throw Error("Windows evidence changed");
+      observations[item.name]=data.toString("utf8");
+    }
+    return {ticket,sha:key.sha,state:receipt.state,observations,profile:receipt.profile,files:receipt.files,manifest:digest(raw)};
+  }
   const file = receipt.files[index];
   if (
     !Number.isSafeInteger(index) ||

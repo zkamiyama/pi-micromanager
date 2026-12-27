@@ -1,3 +1,4 @@
+import {useCliModels} from "../runtime/pi-cli-models.js";
 import {validateAgyWorker} from "./agy-worker.js";
 /** Host-owned settings: never accept a Workflow's assertion of isolation. */
 import {realpathSync} from "node:fs";
@@ -42,7 +43,8 @@ export function parseProductionPolicy(value:unknown):ProductionPolicy|undefined{
     const s=text(p,1024);if(!isAbsolute(s)||resolve(s)===sep)throw new Error("Filesystem root cannot be a project allowlist");return realpathSync(s);
   });
   if(new Set(projectRoots).size!==projectRoots.length)throw new Error("Duplicate project root");
-  if(!Array.isArray(value.models)||!value.models.length||value.models.length>32)throw new Error("Explicit model allowlist required");
+  const catalog=value.mode==="local-owner"&&typeof value.modelAuthFile==="string"&&useCliModels(value.modelAuthFile);
+  if(!Array.isArray(value.models)||!value.models.length||value.models.length>(catalog?2048:32))throw new Error("Explicit model allowlist required");
   const models=value.models.map(m=>{
     if(!object(m)||Object.keys(m).some(k=>k!=="provider"&&k!=="model"))throw new Error("Invalid model allowlist entry");
     return {provider:text(m.provider,120),model:text(m.model,160)};

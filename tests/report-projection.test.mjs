@@ -237,3 +237,10 @@ test("Home counts work held by any undecided comparison candidate, not completed
   delete s.workflow.contests;
   assert.equal(questions(s)[0].blockedCount,0);
 });
+
+test("A restart with unproved work is not an unanswered clarification",()=>{
+  const state=snapshot();
+  state.auto.status="Paused on restart: Error: Run impl-writer-1 requires manual reconciliation (uncertain)";
+  const [post]=questions(state);
+  assert.equal(post.kind,"recovery");assert.match(post.advice,/Do not resend/);assert.deepEqual(post.options,[]);
+});

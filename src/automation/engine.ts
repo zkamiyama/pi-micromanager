@@ -97,8 +97,13 @@ function expectedRunId(task:TaskState):string {
 /** Identify the current writer or review, including the single read-only
  * replacement that can run when the original QC returned no report. */
 export function currentWorkerRun(g:WorkflowInstance,b:AgentBinding):"implementation"|"qc"|"recheck"|undefined {
+  if(b.phase!=="running" || b.abortRequested)return;
+  return workerAttempt(g,b);
+}
+/** Match graph identity alone. Does not grant liveness, command or startup authority. */
+export function workerAttempt(g:WorkflowInstance,b:AgentBinding):"implementation"|"qc"|"recheck"|undefined {
   const t=g.tasks[b.taskId];
-  if(b.workflowId!==g.definition.id || b.phase!=="running" || b.abortRequested ||
+  if(b.workflowId!==g.definition.id ||
     !b.requestId.startsWith("auto:") || t?.spec.kind!=="implementation" || t.spec.systemPurpose ||
     sidelined(g,b.taskId) || g.amendments.some(a=>a.targetTaskId===b.taskId&&a.status==="activated"))return;
   if(t.status==="running"&&b.seat==="implementer"&&expectedRunId(t)===b.runId)return "implementation";

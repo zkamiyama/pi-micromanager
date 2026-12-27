@@ -64,7 +64,7 @@ function execute({
   });
 }
 export async function localHost(
-  { project, state, repository, studioPlans, reporting, pool, localWindowsBuild, ...settings },
+  { project, state, repository, studioPlans, reporting, pool, modelRecovery, localWindowsBuild, ...settings },
   notify,
   record,
 ) {
@@ -253,6 +253,7 @@ export async function localHost(
   privateStateRoot(dataDirectory);
   assertWorkspaceBoundary(policy, root, root, dataDirectory, packageRoot);
   const runtime = await openControlPlane(host, {
+    ...(modelRecovery ? {modelRecovery:{projectId:id,...(modelRecovery===true?{}:{reviewed:modelRecovery})}} : {}),
     ...(localWindowsBuild ? {localWindowsBuild} : {}),
     workspaces: { resolve: lookup },
     ...(repository && {

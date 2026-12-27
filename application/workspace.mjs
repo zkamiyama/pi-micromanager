@@ -1,3 +1,4 @@
+import {withCliModels} from "./cli-catalog.mjs";
 import { windowsProjects } from "./windows-auto.mjs";
 import { repositorySettings } from "./repository.mjs";
 import {useCliModels,modelOptions} from "../dist/runtime/pi-cli-models.js";
@@ -343,6 +344,12 @@ export function createWorkspaceService({
       roots.size || base,
       "Configure at least one project or a creation root",
     );
+    const recovery = config.recoverModelTurns === undefined ? {} : config.recoverModelTurns;
+    check(recovery && typeof recovery === "object" && !Array.isArray(recovery) &&
+      Object.entries(recovery).every(([id, v]) => roots.has(id) && (v === true || (v &&
+        typeof v.workflowId === "string" && typeof v.runId === "string" && typeof v.sessionId === "string" &&
+        typeof v.updatedAt === "string" && Number.isSafeInteger(v.generation) && Number.isSafeInteger(v.revision) &&
+        /^[0-9a-f]{64}$/.test(v.tree) && /^[0-9a-f]{64}$/.test(v.proof)))), "Invalid model recovery scope");
     const windowsLocal = windowsProjects(config.trustedWindowsProjects,roots,paths);
     const windowsBuildProjects = config.windowsBuildProjects === undefined ? [] : config.windowsBuildProjects;
     check(Array.isArray(windowsBuildProjects) && windowsBuildProjects.every(id => roots.has(id)),
@@ -352,11 +359,13 @@ export function createWorkspaceService({
         ? undefined
         : validateAgyWorker(config.agyWorker, paths);
     if (config.modelAuthFile) validateModelAuthFile(config.modelAuthFile, paths);
+    const catalog = useCliModels(config.modelAuthFile) ? () => ModelRuntime.create(modelOptions(config.modelAuthFile)) : undefined;
+    if (catalog) config = withCliModels(config, await (await catalog()).getAvailable());
     const choices = modelChoices(
       config,
       state,
       (id) => roots.has(id) || Object.hasOwn(config.profiles ?? {}, id),
-      useCliModels(config.modelAuthFile) ? () => ModelRuntime.create(modelOptions(config.modelAuthFile)) : undefined,
+      catalog,
     );
     const modes = localMode(state, roots, choices.config);
     config = modes.apply(choices.config);
@@ -375,6 +384,7 @@ export function createWorkspaceService({
           models: config.models,
           ...(worker ? { agyWorker: worker } : {}),
           ...(windowsBuildProjects.includes(id) || windowsLocal.has(id) ? { windowsBuild: true } : {}),
+          ...(Object.hasOwn(recovery,id) ? { modelRecovery: recovery[id] } : {}),
           ...(windowsLocal.has(id) ? { localWindowsBuild: windowsLocal.get(id) } : {}),
           limits,
           publication: [],

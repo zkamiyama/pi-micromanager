@@ -39,9 +39,16 @@ const fixed = new Set([
   "scripts/hyb_trial.ps1",
   "scripts/hyb_compare.mjs",
 ]);
+// A reviewed PID-bound watchdog and an independent live transcript are one
+// pair. Git stores the PowerShell blob as LF, even for a CRLF checkout.
+const livePins={
+  "scripts/hyb_trial.ps1":"022bbb58e2a4b385ca673143526f18c17db66856ea7816e0f453e4ee1c4c302c",
+  "scripts/hyb_compare.mjs":"88e59146de8bed4f4b863ad716985377f4b39edf998d3b04e1ad61e9efe14654"
+};
 export function verifyHarness(root, local = false, staged) {
   const pins = {};
-  for (const [name, hash] of Object.entries(harness)) {
+  const expected=local?{...harness,...livePins,"scripts/scg0_inspect.mjs":null,"scripts/scg_audit.mjs":null}:harness;
+  for (const [name, hash] of Object.entries(expected)) {
     const actual = digest(readFileSync(join(root, name)));
     if (!local || fixed.has(name)) check(actual === hash, "Unreviewed harness: " + name);
     if (staged) check(staged[name] === actual, "Harness changed after staging: " + name);

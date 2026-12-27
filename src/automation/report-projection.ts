@@ -425,6 +425,11 @@ export function questions(state: ReportSnapshot): Question[] {
         "Restore the provider login in model settings, then resume. Never paste credentials into Home.",[resume]);
       return posts;
     }
+    if(!canResume && /^Paused on restart: Error: Run [a-z0-9-]+ requires manual reconciliation \(uncertain\)$/.test(auto.status)){
+      include("recovery",undefined,"A worker stopped before its result could be verified.",
+        "Do not resend an answer. Check the saved run and tool outcomes before continuing.",[],{status:publicText(auto.status,500)});
+      return posts;
+    }
     const human = auto.status.startsWith("Paused by operator");
     const step =
       last?.taskId ??

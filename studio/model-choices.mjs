@@ -1,3 +1,4 @@
+import {cliBase} from "../application/cli-catalog.mjs";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -30,11 +31,27 @@ const check = (ok) => {
 export function modelChoices(initial, state, hasProject, catalog = localRuntime) {
   const { models, defaults, profiles } = initial;
   const source = hash([models, defaults, profiles]);
+  const base = initial[cliBase] && hash([initial[cliBase], defaults, profiles]);
   const file = join(state, "role-models.json");
   const saved = existsSync(file)
     ? JSON.parse(readFileSync(file, "utf8"))
     : null;
-  let choices = new Map(saved?.source === source ? saved.entries : []);
+  function restore() {
+    if (!saved) return [];
+    if (saved.source === source || (base && saved.source === base)) return saved.entries;
+    if (!base || saved.base !== base || !Array.isArray(saved.catalog)) return [];
+    // A new provider can change the order. Never silently switch a saved role.
+    return saved.entries.map(([project, roles]) => [project, Object.fromEntries(
+      Object.entries(roles).map(([role, index]) => {
+        if (index === null) return [role,null];
+        const old = saved.catalog[index];
+        const current = models.findIndex(m => m.provider === old?.provider && m.model === old.model);
+        if (current < 0) throw Error("Saved role model unavailable. Restore the Pi model before restarting.");
+        return [role,current];
+      })
+    )]);
+  }
+  let choices = new Map(restore());
   let overrides = new Map((saved?.efforts ?? []).filter(([id]) => choices.has(id)));
   for (const selection of [...choices.values(), ...overrides.values()]) delete selection.home;
   let levels;
@@ -178,7 +195,7 @@ export function modelChoices(initial, state, hasProject, catalog = localRuntime)
     const updated = settings(next, nextOverrides);
     const tmp = file + "." + randomUUID();
     try {
-      writeFileSync(tmp, JSON.stringify({ source, efforts: [...nextOverrides], entries: [...next] }), {
+      writeFileSync(tmp, JSON.stringify({ source, efforts: [...nextOverrides], entries: [...next], ...(base && {base,catalog:models.map(({provider,model})=>({provider,model}))}) }), {
         flag: "wx",
         mode: 0o600,
       });

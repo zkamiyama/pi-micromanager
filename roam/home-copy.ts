@@ -85,6 +85,11 @@ const prompts = new Map<string, string>([
 		"No new steps will start. Check the results before resuming.",
 		"新しい工程は始まりません。再開前に結果を確認してください。",
 	],
+	["A worker stopped before its result could be verified.", "実行結果を確認できないまま作業が中断しました。"],
+	[
+		"Do not resend an answer. Check the saved run and tool outcomes before continuing.",
+		"回答の再送は不要です。続行前に、保存された実行記録とツールの結果を確認してください。",
+	],
 	["The workflow needs your attention.", "対応が必要です。"],
 	["Address the reported issue before continuing.", "報告された問題を解決してから続行してください。"],
 	[

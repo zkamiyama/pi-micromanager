@@ -63,7 +63,7 @@ export function windowsTools(
         name: "mm_windows_build",
         replay: "unsafe",
         description: local
-          ? "Build and run this committed HEAD on the trusted Windows account. Project code runs with owner authority. Guarded clang-cl Release, monitored HYB only. Wait for evidence; not QC or publication."
+          ? "On the trusted Windows account run the current clean commit with owner privileges. Guarded clang-cl Release, monitored HYB only, off/on, raw replay and SPIR-V inspection. Requires reviewed hyb_compare.mjs and hyb_trial.ps1 plus scg_audit.mjs and scg0_inspect.mjs. Wait for evidence; not QC or publication."
           : "Request one operator-reviewed Windows clang-cl Release guarded build + monitored HYB SCG-0 comparison for this exact committed HEAD. Does not run a shell. Ask the owner for the evidence and end the turn; do not poll.",
         parameters: Type.Object({}, { additionalProperties: false }),
         async execute(args, _api, ctx) {

@@ -47,6 +47,10 @@ export function capabilities(context: Context, state: Conditions) {
     deny("mm_check_proof", "No writer proof tool for this role and profile");
   if (state.isolated && tools.has("bash"))
     limited.bash = "Sandbox only, no network or Git metadata";
+  if (tools.has("mm_windows_build"))
+    limited.mm_windows_build = "For requested Windows HYB evidence, use this broker after the reproduction gate and a clean local commit. The sandbox itself has no Windows. Respect the tool's review mode. Never change the pinned driver, sampler or guarded entry scripts; never invoke PT. Inspect failed evidence before making a fix. Do not retry an uncertain operation.";
+  if (tools.has("mm_windows_evidence"))
+    limited.mm_windows_evidence = "Read the current committed SHA's result, not historical offline trials. A build, missed target or incomplete run is not a QC verdict.";
   if (state.writeTestOnly) {
     for (const name of ["write", "edit"])
       if (tools.has(name))

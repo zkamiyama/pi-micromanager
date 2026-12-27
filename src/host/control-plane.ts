@@ -26,7 +26,8 @@ import { QuickLaunchLedger, quickProfileVersion, type QuickGoal } from "../autom
 import {linearizeImplementationDag} from "../automation/dag-linearization.js";
 import {assertFinalizationCapacity,validateExecutionPlan} from "../automation/admission.js";
 import {newWorkflow} from "../core/workflow.js";
-import { AutopilotEngine } from "../automation/engine.js";
+import {stopReceipt,treeSeal,type ReviewedStop} from "../runtime/generation-checkpoint.js";
+import { AutopilotEngine,workerAttempt } from "../automation/engine.js";
 import { createHostExecutor } from "../automation/host-port.js";
 import { DurableRunHost,isDurableSession,type DurableKind } from "../runtime/durable-runner.js";
 import type { AgentRuntime } from "../automation/ledger.js";
@@ -96,6 +97,7 @@ function plannedRunId(task:TaskState,seat:Seat):string {
 }
 type Fanout={scope:string;send:(payload:JsonValue)=>void;close:()=>void};
 export interface ControlOptions {
+  modelRecovery?:{projectId:string;reviewed?:ReviewedStop&{proof:string}};
   localWindowsBuild?:import("../runtime/windows-tools.js").LocalWindowsBuild;
   repositoryFor?:(workflowId:string)=>string;
   workspaces:WorkspaceResolver;
@@ -162,6 +164,16 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   const startFlights=new Map<string,Promise<AutopilotRecord>>();
   const durable=new DurableRunHost({
     ownerInput:!!(options.reporting&&options.studioPlans),
+    ...(options.modelRecovery?{modelStop:(b:AgentBinding,cwd:string)=>{
+      try{
+        const policy=productionPolicy(host.dataDirectory),r=ledger.get(b.projectId,b.orchestraWorkspaceId,b.workflowId);
+        if(policy?.mode!=="local-owner"||!r?.enabled||!r.config.recovery||b.projectId!==options.modelRecovery?.projectId||
+          !b.requestId.startsWith("auto:")||b.seat!=="implementer"||ledger.report(b))return;
+        const g=store.get(b.projectId,b.orchestraWorkspaceId,b.workflowId);
+        const receipt=stopReceipt(b,r.generation,g.revision,treeSeal(cwd,b,policy.maxWorkspaceBytes));
+        ledger.recordQuality(b,"host-stop",JSON.stringify(receipt));
+      }catch{host.logger.warn("No shutdown proof. Automatic model recovery withheld.");}
+    }}:{}),
     ...(options.localWindowsBuild?{localWindowsBuild:options.localWindowsBuild}:{}),
     dataDirectory:host.dataDirectory,lifetimeSignal:host.lifetimeSignal,agents,ledger,
     canNudge:binding=>automationReady&&supervisor.canNudge(binding),
@@ -461,9 +473,52 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       .catch(()=>{/* Awaited caller handles failures. */});
     return flight;
   }
+  async function restoreStoppedModel(cfg:AutopilotRecord){
+    const opt=options.modelRecovery;
+    if(!opt||cfg.projectId!==opt.projectId||cfg.orchestraWorkspaceId!=="main"||cfg.settling||
+      productionPolicy(host.dataDirectory)?.mode!=="local-owner")return false;
+    const scope=[cfg.projectId,cfg.orchestraWorkspaceId,cfg.workflowId] as const;
+    const active=agents.listWorkflow(...scope,"active"),b=active[0];
+    if(active.length!==1||!b||b.phase!=="uncertain"||b.abortRequested!==1||!isDurableSession(b.sessionId))return false;
+    const stored=ledger.qualityReceipt(b,"host-stop");
+    const review=opt.reviewed;
+    // Legacy stops lack provenance: only an exact externally reviewed checkpoint,
+    // never a blanket opt-in or a clicked Resume, can resolve this specific pause.
+    if(cfg.enabled?!stored:(!review||stored||review.generation!==cfg.generation||review.workflowId!==cfg.workflowId||
+      review.runId!==b.runId||review.sessionId!==b.sessionId||review.updatedAt!==b.updatedAt||
+      !/^[0-9a-f]{64}$/.test(review.proof)||cfg.status!=="Paused on restart: Error: Run "+b.runId+" requires manual reconciliation (uncertain)"))return false;
+    const {proof,...stop}=cfg.enabled?JSON.parse(stored!):review!;
+    const check=(control:AutopilotRecord)=>{
+      host.lifetimeSignal.throwIfAborted();ledger.assertCurrent(control,control.enabled);
+      const g=store.get(...scope),c=control.config;
+      if(stop.generation!==cfg.generation||g.revision!==stop.revision||!c.managedWorktrees||!c.recovery||c.publication||
+        c.runtime!=="durable"||c.test.execution!=="sandbox"||c.workspaces[b.taskId]!==b.workspaceId||
+        workerAttempt(g,b)!=="implementation"||
+        g.amendments.some(a=>!["completed","cancelled"].includes(a.status))||
+        permissions.hasPending(...scope)||declinedStep(control,permissions.list(...scope,true))||
+        ledger.recovery.interrupted(control)||publisher.hasIncomplete(...scope)||
+        agents.listWorkflow(...scope,"active").length!==1)throw Error("Model recovery blocked by current workflow state");
+      validateExecutionPlan(g,c);
+    };
+    check(cfg);
+    const cwd=await durablePath(b);
+    await durable.continueModel(b,cwd,stop,cfg.enabled?undefined:proof,()=>{
+      check(cfg);
+      if(!ledger.setProgress(cfg,true,"Continuing a verified interrupted model request; no tool replay"))throw Error("Stale recovery");
+      const running=ledger.get(...scope)!;
+      return ()=>check(running);
+    });
+    return true;
+  }
   async function restoreEnabledAutopilots():Promise<void>{
-    for(const cfg of ledger.listEnabled(true)){
+    const list=ledger.listEnabled(true),opt=options.modelRecovery;
+    if(opt?.reviewed){
+      const legacy=ledger.get(opt.projectId,"main",opt.reviewed.workflowId);
+      if(legacy&&!legacy.enabled&&!legacy.settling&&legacy.generation===opt.reviewed.generation)list.push(legacy);
+    }
+    for(const cfg of list){
       try{
+        if(await restoreStoppedModel(cfg)||(!cfg.enabled&&!cfg.settling))continue;
         await reconcileWorkflow(cfg);
         if(cfg.enabled&&cfg.config.recovery&&ledger.recovery.interrupted(cfg))
           ledger.setProgress(cfg,false,"Paused after interrupted recovery review. Inspect the original incident before resuming.");

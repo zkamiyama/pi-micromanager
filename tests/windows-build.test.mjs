@@ -27,7 +27,8 @@ import { windowsTools } from "../dist/runtime/windows-tools.js";
 import { parseProductionPolicy } from "../dist/security/policy.js";
 import { copyPacket, inventory, exportTree, validateName } from "../application/windows-source.mjs";
 import { claim, permit } from "../application/windows-worker.mjs";
-import { validateMonitor, validateShadow } from "../application/windows-hyb.mjs";
+import {moduleBytes} from "../application/windows-inspect.mjs";
+import { validateLive, validateMonitor, validateShadow } from "../application/windows-hyb.mjs";
 
 const scope = {
   projectId: "p",
@@ -207,12 +208,14 @@ test("QC cannot read partial, symlinked, changed, wrong-ticket or incomplete evi
   assert.throws(() => importEvidence(root, ticket, evidence, "x"), /digest/);
   importEvidence(root, ticket, evidence, digest(manifest));
   assert.equal(windowsEvidence(root, key).state, "failed");
+  assert.equal(windowsEvidence(root,key).observations["outcome.json"],body);
   assert.equal(windowsEvidence(root, key, 0).base64, Buffer.from(body).toString("base64"));
   assert.throws(() => windowsEvidence(root, key, 0, -1));
   assert.throws(() => windowsEvidence(root, key, "../x"));
   assert.throws(() => windowsEvidence(root, { ...key, generation: 2 }));
   writeFileSync(join(root, ticket, "0"), "xx");
   assert.throws(() => windowsEvidence(root, key, 0), /changed/);
+  assert.throws(() => windowsEvidence(root, key), /changed/);
   const other = temp(t);
   symlinkSync(join(root, ticket + ".request"), join(other, ticket + ".request"));
   assert.throws(() => readRequest(other, ticket));
@@ -227,6 +230,11 @@ test("HYB supervision is strict at all limits, wrong mode, gaps and missing proc
     samples: [sample],
   };
   validateMonitor(m, row);
+  const trace={...row,samples:[sample],lastTicks:1000000};
+  validateLive(trace,m,row);
+  for(const diff of [{pid:11},{lastTicks:1},{samples:[{...sample,privateBytes:1}]}])
+    assert.throws(()=>validateLive({...trace,...diff},m,row));
+  assert.throws(()=>validateMonitor({...m,seconds:0.6},{...row,seconds:0.6}));
   for (const x of [
     { pid: 1 },
     { exitCode: 1 },
@@ -363,4 +371,11 @@ test("local cancellation does not deliver evidence or run another operation", as
   );
   await assert.rejects(tools[1].execute({}, null, { abortSignal: ac.signal }), /abort/i);
   assert.equal(calls, 1);
+});
+
+test("Slang header extraction keeps exact little-endian word bytes",()=>{
+ const header="const uint32_t a[] = { 0x07230203, 0x00000001, }; const size_t a_sizeInBytes = 8;";
+ assert.equal(moduleBytes(Buffer.from(header),true).toString("hex"),"0302230701000000");
+ for(const h of [header.replace("= 8","= 4"),header.replace("07230203","00000000"),header.replace("a_size","x_size")])
+   assert.throws(()=>moduleBytes(Buffer.from(h),true));
 });

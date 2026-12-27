@@ -113,7 +113,7 @@ export class Clarifications {
     if (
       !this.db
         .prepare(
-          "UPDATE owner_questions SET parked=? WHERE run_key=? AND spent=0 AND parked IS NULL AND EXISTS(SELECT 1 FROM safety_runs WHERE key=? AND outcome IS NULL AND deadline>?)",
+          "UPDATE owner_questions SET parked=? WHERE run_key=? AND spent=0 AND parked IS NULL AND EXISTS(SELECT 1 FROM current_runs WHERE key=? AND outcome IS NULL AND deadline>?)",
         )
         .run(now, key, key, now).changes
     )
@@ -124,7 +124,7 @@ export class Clarifications {
       .prepare(
         `SELECT json_extract(body,'$.question') AS question,
       json_extract(body,'$.criterion') AS criterion, answer FROM owner_questions
-      JOIN safety_runs ON safety_runs.key=run_key WHERE spent=1 AND source='owner'
+      JOIN current_runs ON current_runs.key=run_key WHERE spent=1 AND source='owner'
       AND outcome='completed' AND run_key IN (SELECT value FROM json_each(?))
       ORDER BY owner_questions.rowid DESC LIMIT 3`,
       )
@@ -182,7 +182,9 @@ export class Clarifications {
       if (
         !this.db
           .prepare(
-            "UPDATE safety_runs SET deadline=deadline+? WHERE key=? AND outcome IS NULL AND deadline>?",
+            this.db.prepare("SELECT 1 FROM generation_segments WHERE key=?").get(key)
+              ? "UPDATE generation_segments SET deadline=deadline+? WHERE key=? AND outcome IS NULL AND deadline>?"
+              : "UPDATE safety_runs SET deadline=deadline+? WHERE key=? AND outcome IS NULL AND deadline>?",
           )
           .run(Math.max(0, Date.now() - row.parked), key, row.parked).changes
       )

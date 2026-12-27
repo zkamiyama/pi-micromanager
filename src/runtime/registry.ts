@@ -88,6 +88,7 @@ export class AgentRegistry {
       "CREATE TABLE IF NOT EXISTS workspace_authority(project_id TEXT NOT NULL,workspace_id TEXT NOT NULL,",
       "physical_key TEXT NOT NULL,PRIMARY KEY(project_id,workspace_id));",
       "CREATE TABLE IF NOT EXISTS workspace_operations(physical_key TEXT PRIMARY KEY,owner TEXT NOT NULL,created_at TEXT NOT NULL);",
+      "CREATE TABLE IF NOT EXISTS generation_resumptions(session_id TEXT PRIMARY KEY,stopped_at TEXT NOT NULL,proof TEXT NOT NULL,resumed_at TEXT NOT NULL);",
       "CREATE TABLE IF NOT EXISTS execution_runs(",
       "project_id TEXT NOT NULL,orchestra_workspace_id TEXT NOT NULL,workspace_id TEXT NOT NULL,",
       "workflow_id TEXT NOT NULL,task_id TEXT NOT NULL,run_id TEXT NOT NULL,",
@@ -307,6 +308,25 @@ export class AgentRegistry {
       .run(phase,detail?.provider??null,detail?.model??null,detail?.effort??null,
         new Date().toISOString(),binding.sessionId);
     return this.get(binding.projectId,binding.orchestraWorkspaceId,binding.sessionId);
+  }
+  /** Only the bootstrap reconciler can replace the host shutdown marker. Archive
+   * its exact preimage, then CAS. Never reuse this path for an operator abort. */
+  resumeHostStop(b:AgentBinding,proof:string):AgentBinding{
+    if(!b.sessionId||b.abortRequested!==1||b.phase!=="uncertain"||b.seat!=="implementer"||
+      !b.requestId.startsWith("auto:")||!/^durable:[a-f0-9]{64}$/.test(b.sessionId)||!/^[a-f0-9]{64}$/.test(proof))
+      throw Error("Not a verified host stop");
+    const now=new Date().toISOString();
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      this.db.prepare("INSERT INTO generation_resumptions VALUES(?,?,?,?)").run(b.sessionId,b.updatedAt,proof,now);
+      const changed=this.db.prepare(`UPDATE execution_runs SET phase='running',abort_requested=0,updated_at=?
+        WHERE session_id=? AND project_id=? AND orchestra_workspace_id=? AND workflow_id=? AND run_id=? AND request_id=?
+        AND updated_at=? AND phase='uncertain' AND abort_requested=1 AND evidence_ref IS NULL`)
+        .run(now,b.sessionId,b.projectId,b.orchestraWorkspaceId,b.workflowId,b.runId,b.requestId,b.updatedAt);
+      if(changed.changes!==1)throw Error("Stopped binding changed");
+      this.db.exec("COMMIT");
+    }catch(e){this.db.exec("ROLLBACK");throw e;}
+    return this.get(b.projectId,b.orchestraWorkspaceId,b.sessionId);
   }
   /** Record a durable, fail-closed abort intent BEFORE asking the agent to abort.
    * It must survive a lost settlement event and a server restart. */
