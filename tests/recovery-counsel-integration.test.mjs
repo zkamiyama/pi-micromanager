@@ -622,8 +622,18 @@ for(const decision of ["accept","decline","automatic"])test("QC cascade rebuild 
     }};
     const node=nodeOperations(new Map([[ids[0],host]]),{},()=>false,()=>{});
     await assert.rejects(node("node.rebuild",{...scope,revision:scope.revision-1}));
+    await assert.rejects(node("node.rebuild",{...scope,generation:scope.generation+1}));
+    await assert.rejects(node("node.rebuild",{...scope,taskId:"other"}));
     await assert.rejects(node("node.rebuild",{...scope,approve:"yes"}));
+    const jobs=x.jobs.length;
     assert.deepEqual(await node("node.rebuild",scope),{approved:scope.approve});
+    assert.equal(x.status().enabled,false);
+    await x.restart();
+    assert.equal(x.graph().revision,scope.revision+1);
+    assert.equal(x.status().generation,scope.generation);
+    assert.equal(x.status().enabled,false);
+    assert.equal(x.graph().rebuild.phase,scope.approve?"applied":"declined");
+    assert.equal(x.jobs.length,jobs);
     await assert.rejects(node("node.rebuild",scope));
     assert.throws(()=>act(decision!=="accept"));
     x.resume();

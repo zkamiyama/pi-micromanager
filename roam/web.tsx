@@ -3,7 +3,7 @@ import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import { appView, CallSplitIcon, Components, componentOf, pageHold } from "@earendil-works/pi-roam/v1/web";
 import { AnswerFoot, composerPart, entryRenderer } from "@earendil-works/pi-roam/v1/web/transcript";
 import { Dashboard } from "./app.tsx";
-import { ChatCard, ChatEntry, Monitor, ReturnBar } from "./chat-cards.tsx";
+import { ChatCard, ChatEntry, Monitor, RebuildEntry, ReturnBar } from "./chat-cards.tsx";
 import { ComposerGoal, Foot, LaunchHold } from "./chat-goal.tsx";
 import { DagEntry } from "./dag-event.ts";
 import { useDashboard } from "./hook.ts";
@@ -17,7 +17,7 @@ export default defineFacet((_host, self) => {
 	pageHold(self, LaunchHold);
 	pageHold(self, Monitor);
 	entryRenderer(self, HomeEntry, ChatEntry);
-	entryRenderer(self, DagEntry, () => null);
+	entryRenderer(self, DagEntry, RebuildEntry);
 	inboxForm(self, ChatCard);
 	composerPart(self, { slot: "below", part: "micromanager.studio.returns", component: ReturnBar });
 	composerPart(self, { slot: "controls", part: "micromanager.studio.goal", component: ComposerGoal });

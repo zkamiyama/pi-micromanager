@@ -11,9 +11,10 @@ import {
 	useSheet,
 } from "@earendil-works/pi-roam/v1/web";
 import type { ComposerButtonProps, EntryRendererProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import styles from "./chat-cards.module.css";
 import { originOf, ReturnSource } from "./chat-goal.tsx";
+import type { DagNotification } from "./dag-event.ts";
 import { Discussion } from "./discussion.tsx";
 import { claimReply, homePart, type ReplyAttempt, settleReply } from "./draft-state.ts";
 import { draftWarning, useWords, words } from "./drafts.ts";
@@ -24,6 +25,8 @@ import toast from "./launch.module.css";
 import { activity, destination, openCard, openWorkspace, scope, selection, view } from "./launch.tsx";
 import { useUiMessages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
+import { ChatProposal } from "./proposal.tsx";
+import { pendingRebuild } from "./rebuild.ts";
 import type { ReturnLink } from "./return-link.ts";
 import { ReworkNote } from "./rework-note.tsx";
 import type { DashboardProps, Flow } from "./wire.ts";
@@ -62,6 +65,30 @@ export function ChatEntry({
 	);
 }
 
+// Old notifications carry only the event digest. Resolve it against the
+// current owner route, not the event text, including after a page reload.
+export function RebuildEntry({ entry, committed, session, conversation }: EntryRendererProps<DagNotification>) {
+	const { links } = useDashboard();
+	const data = entry.data;
+	if (!committed || data?.kind !== "intervention") return null;
+	const link = links?.find(
+		(l) =>
+			l.rebuild &&
+			l.rebuild.event === data.event &&
+			l.receipt === data.receipt &&
+			l.project === data.project &&
+			l.workflowId === data.workflowId &&
+			l.origin.session === session &&
+			l.origin.workspace === session &&
+			l.origin.conversation === conversation,
+	);
+	return link?.rebuild ? (
+		<div data-mm-home="notification">
+			<ChatCard key={link.binding} binding={link.binding} decision={link.rebuild.key} />
+		</div>
+	) : null;
+}
+
 export function ReturnBar(props: ComposerButtonProps) {
 	const origin = originOf(props.where);
 	const { links } = useDashboard();
@@ -75,9 +102,23 @@ export function ReturnBar(props: ComposerButtonProps) {
 		) ?? [];
 	const count = targets.reduce((n, l) => n + l.attention, 0);
 	const label = ja ? "この会話の案件" : "Conversation goals";
+	const proposals = targets.filter((l) => l.rebuild);
+	const [, select] = usePageSlot(openCard);
 	return (
 		<>
 			<ReturnSource {...props} />
+			{proposals.map((l) => (
+				<Button
+					key={l.binding}
+					type="button"
+					density="compact"
+					data-mm-home="open-proposal"
+					aria-haspopup="dialog"
+					onClick={() => select(l.binding)}
+				>
+					{ja ? "Supervisor の提案を確認" : "Review Supervisor proposal"} · {l.project} / {l.rebuild?.taskId}
+				</Button>
+			))}
 			{targets.length > 0 && (
 				<>
 					<Button
@@ -174,7 +215,7 @@ export function ChatCard(props: CardProps) {
 	if (!link || !snapshot || !flow || !call) return null;
 	return (
 		<LiveCard
-			key={JSON.stringify([snapshot.instance, link.binding])}
+			key={JSON.stringify([snapshot.instance, link.binding, link.project, link.workflowId])}
 			{...props}
 			instance={snapshot.instance}
 			link={link}
@@ -234,6 +275,8 @@ function LiveCard({
 	const current =
 		frame && frame.revision === flow.revision && frame.generation === flow.generation ? frame : undefined;
 	const cards = current?.cards.filter((c) => !decision || c.key === decision) ?? [];
+	const proposal = current && flow.scheduling === "paused" ? pendingRebuild(current) : undefined;
+	const step = proposal && flow.steps.find((s) => s.id === proposal.taskId);
 	const report =
 		!decision && !onNavigate && link.complete && current?.complete
 			? cards.find((c) => c.kind === "complete")
@@ -388,6 +431,24 @@ function LiveCard({
 					.map((card) => (
 						<Question
 							key={card.key}
+							proposal={
+								step &&
+								!busy &&
+								proposal === card &&
+								link.rebuild?.id === card.id &&
+								link.rebuild.key === card.key &&
+								link.rebuild.taskId === step.id ? (
+									<ChatProposal
+										key={JSON.stringify([token, card.id, step])}
+										frame={current}
+										step={step}
+										card={proposal}
+										call={call}
+										ja={ja}
+										instance={instance}
+									/>
+								) : null
+							}
 							call={call}
 							frame={current}
 							card={card}
@@ -523,6 +584,7 @@ function Facts({ card: c, ja, title }: { card: HomeCard; ja: boolean; title: str
 	);
 }
 function Question({
+	proposal,
 	card: c,
 	call,
 	frame,
@@ -532,6 +594,7 @@ function Question({
 	ja,
 	ask,
 }: {
+	proposal: ReactNode;
 	card: HomeCard;
 	call: WorkspaceCall;
 	frame: HomeCards;
@@ -567,9 +630,9 @@ function Question({
 	return (
 		<div className={styles.content} data-mm-kind={c.kind}>
 			{c.title && <strong>{c.title}</strong>}
-			<div>{question}</div>
-			<Facts card={c} ja={ja} title={frame.title} />
-			{advice && <div className={styles.meta}>{advice}</div>}
+			{proposal || <div>{question}</div>}
+			{!proposal && <Facts card={c} ja={ja} title={frame.title} />}
+			{!proposal && advice && <div className={styles.meta}>{advice}</div>}
 			{c.blockedCount ? (
 				<div>
 					{ja ? "回答待ちの後続工程" : "Steps waiting for this reply"} · {c.blockedCount}
@@ -638,7 +701,7 @@ function Question({
 					disabled={busy}
 				/>
 			)}
-			{!c.options.length && c.kind !== "complete" && (
+			{!proposal && !c.options.length && c.kind !== "complete" && (
 				<small>
 					{ja ? "詳細な確認は Studio の Home で行ってください。" : "Open Studio Home for a full review."}
 				</small>

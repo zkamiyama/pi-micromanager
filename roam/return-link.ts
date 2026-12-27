@@ -13,6 +13,7 @@ export const ReturnLink = obj({
 	placed: bool(),
 	stamp: part,
 	attention: int({ min: 0 }),
+	rebuild: opt(obj({ event: part, id: part, key: part, taskId: part })),
 	complete: bool(),
 	summary: opt(str({ max: 700 })),
 });

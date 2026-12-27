@@ -1,14 +1,16 @@
 import type { HomeCard, HomeCards } from "./home-api.ts";
 import { actionable } from "./inbox-policy.ts";
 import { mmPlugin } from "./plugin.ts";
+import { isRebuild } from "./rebuild.ts";
 
-export const DagEntry = mmPlugin.entry<{
+export type DagNotification = {
 	receipt: string;
 	workflowId: string;
 	project: string;
 	event: string;
 	kind: string;
-}>("dag-event");
+};
+export const DagEntry = mmPlugin.entry<DagNotification>("dag-event");
 export function eventFacts(frame: HomeCards, card: HomeCard) {
 	if (!frame.notifyChat || frame.truncated) return;
 	const common = { project: frame.project, workflowId: frame.workflowId, kind: card.kind };
@@ -30,7 +32,9 @@ export function eventFacts(frame: HomeCards, card: HomeCard) {
 		step: card.taskId,
 		title: card.title,
 		question: card.question,
-		advice: card.advice.slice(0, 600),
+		advice: isRebuild(card)
+			? "Review the Supervisor proposal on the live card in this chat. Only the owner can approve or decline. Resuming is separate."
+			: card.advice.slice(0, 600),
 		report: card.report?.slice(0, 500),
 		action: card.approval?.action,
 		choices: card.options.map((o) => o.label),

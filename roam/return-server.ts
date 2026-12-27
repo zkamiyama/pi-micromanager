@@ -23,6 +23,7 @@ import type { HomeCards } from "./home-api.ts";
 import { actionable } from "./inbox-policy.ts";
 import { syncInbox } from "./inbox-server.ts";
 import { mmPlugin } from "./plugin.ts";
+import { pendingRebuild } from "./rebuild.ts";
 import { EntryRoute } from "./return-entry.ts";
 import { placeReturnEntry } from "./return-entry-server.ts";
 import { Origin, type ReturnLink } from "./return-link.ts";
@@ -118,6 +119,10 @@ export async function routeGoal(command: Work, person: PersonId, ctx: Caller): P
 
 function digest(data: string) {
 	return createHash("sha256").update(data).digest("hex");
+}
+
+export function eventKey(receipt: string, project: string, workflow: string, identity: string) {
+	return digest(JSON.stringify([receipt, project, workflow, identity]));
 }
 
 // A sleeping worker must not stall other conversations or Inbox. The durable
@@ -219,7 +224,16 @@ export function returnIndex(runtime: ServerRuntime, principal: PiRoamPrincipal) 
 				return;
 			const pending = frame.cards.filter((c) => actionable(c.kind)).map((c) => ({ id: c.key, kind: c.kind }));
 			const summary = frame.complete && frame.cards.find((c) => c.kind === "complete")?.summary;
+			const proposal = pendingRebuild(frame);
 			const link = {
+				...(proposal && {
+					rebuild: {
+						event: eventKey(receipt, project, workflowId, proposal.key),
+						key: proposal.key,
+						id: proposal.id,
+						taskId: proposal.taskId,
+					},
+				}),
 				...(summary && { summary }),
 				binding,
 				receipt,

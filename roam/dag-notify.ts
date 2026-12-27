@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
 	type Ctx,
@@ -16,15 +15,10 @@ import type { HomeCards } from "./home-api.ts";
 import { eligible } from "./notify-policy.ts";
 import { mmPlugin } from "./plugin.ts";
 import { EntryRoute } from "./return-entry.ts";
-import { Routes, visibleReceipts } from "./return-server.ts";
+import { eventKey, Routes, visibleReceipts } from "./return-server.ts";
 import type { Progress } from "./workspace-api.ts";
 
 type Caller = Ctx<PiRoamPrincipal>;
-function eventKey(receipt: string, project: string, workflow: string, identity: string) {
-	return createHash("sha256")
-		.update(JSON.stringify([receipt, project, workflow, identity]))
-		.digest("hex");
-}
 async function authorized(person: Parameters<typeof callerKeyOf>[0] & { kind: "person" }, ctx: Caller) {
 	return (await ctx.get(OwnerAccess, { callerKey: callerKeyOf(person) })).owner;
 }
