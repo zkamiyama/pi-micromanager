@@ -13,7 +13,7 @@ import { routeGoal } from "../return-server.ts";
 import { codingSession } from "./coding-session.mjs";
 import { installedPlugin } from "./installed.ts";
 
-test("a delivered Supervisor request reopens in Coding and sends only the confirmed decision", async (t) => {
+test("a delivered Supervisor request reopens in Coding and one tap approves it without a second dialog", async (t) => {
 	const plugin = await installedPlugin(t);
 	const page = await openPage({ plugins: [plugin, TEST_MODEL_PROVIDER], as: owner, viewport: PHONE }, context);
 	const { server, browser: b } = page;
@@ -168,10 +168,9 @@ test("a delivered Supervisor request reopens in Coding and sends only the confir
 		await has(sheet);
 		for (const field of [plan.direction, ...plan.investigations, plan.profile])
 			assert.ok((await b.text(sheet)).includes(field));
-		await click(`${sheet} [data-mm-rebuild=approve]`);
-		await has(confirm);
 		assert.deepEqual(writes, []);
-		await click(confirm);
+		await click(`${sheet} [data-mm-rebuild=approve]`);
+		assert.equal(await b.evaluate(`!!document.querySelector(${JSON.stringify(confirm)})`), false);
 		await b.wait(
 			`!document.querySelector(${JSON.stringify(open)}) && !document.querySelector(${JSON.stringify(inline)})`,
 		);

@@ -481,39 +481,44 @@ for (const approve of [true, false])
 			</>,
 		);
 		const name = approve ? "Approve rebuild" : "Decline and stay paused";
-		await user.click(await screen.findByRole("button", { name }));
-		const dialog = within(await screen.findByRole("dialog"));
-		for (const text of [plan.direction, plan.profile, ...plan.investigations]) assert.ok(dialog.getByText(text));
+		let action = await screen.findByRole("button", { name });
+		assert.ok(screen.getByText(/site \/ api/));
+		for (const text of [plan.direction, plan.profile, ...plan.investigations]) assert.ok(screen.getByText(text));
+		if (!approve) {
+			await user.click(action);
+			const dialog = within(await screen.findByRole("dialog"));
+			for (const text of [plan.direction, plan.profile, ...plan.investigations]) assert.ok(dialog.getByText(text));
+			action = dialog.getByRole("button", { name });
+		}
 		assert.deepEqual(writes, []);
-		const confirm = dialog.getByRole("button", { name });
-		// React may repeat mount reads. The only calls after confirmation must
-		// be the two freshness checks and one scoped node command.
+		// Mount reads can repeat. One explicit approval must recheck both
+		// sources and dispatch once, with no second dialog or extra click.
 		assert.deepEqual([...new Set(operations)], ["home.cards", "node.info"]);
 		operations.length = 0;
-		await user.dblClick(confirm);
+		await user.click(action);
+		if (approve) assert.equal(!!screen.queryByRole("dialog"), false, "Approval must not open a second dialog");
 		await screen.findByText(approve ? /Approved\. Scheduling/ : /Declined\. Scheduling/);
 		assert.deepEqual(writes, [{ ...target, approve }]);
 		assert.deepEqual(operations, ["home.cards", "node.info", "node.rebuild"]);
 		assert.deepEqual(page.errors, []);
 	});
 
-it("withdraws stale confirmations, checks the full plan again and never sends for a changed or withheld proposal", async (t) => {
+it("withdraws stale decline reviews and checks the plan again before one-click approval", async (t) => {
 	const { page, props, frame, publish, writes, data } = await reviewFixture();
 	t.after(() => page.close(context));
 	const { screen, user } = page;
 	const name = "Approve rebuild";
 	page.render(<ChatEntry {...props} />);
-	await user.click(await screen.findByRole("button", { name }));
+	await user.click(await screen.findByRole("button", { name: "Decline and stay paused" }));
 	await screen.findByRole("dialog");
 	frame.generation++;
 	publish("new");
 	await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
 	frame.generation--;
 	publish("ready");
-	await user.click(await screen.findByRole("button", { name }));
-	const dialog = within(await screen.findByRole("dialog"));
+	const approve = await screen.findByRole("button", { name });
 	data.rebuild = { ...plan, investigations: ["Changed"] };
-	await user.click(dialog.getByRole("button", { name }));
+	await user.click(approve);
 	await screen.findByText(/could not be verified/);
 	data.rebuild = { ...plan, profile: "[withheld]" };
 	publish("masked");
@@ -536,9 +541,7 @@ it("shares an unconfirmed decision with the Inbox card and never silently sends 
 		</>,
 	);
 	await waitFor(() => assert.equal(screen.getAllByRole("button", { name }).length, 2));
-	await user.click(screen.getAllByRole("button", { name })[0]);
-	const dialog = within(await screen.findByRole("dialog"));
-	await user.click(dialog.getByRole("button", { name }));
+	await user.dblClick(screen.getAllByRole("button", { name })[0]);
 	await waitFor(() => assert.equal(screen.getAllByText(/Unconfirmed/).length, 2));
 	publish("again");
 	await waitFor(() => assert.equal(screen.getAllByText(/Unconfirmed/).length, 2));
@@ -565,11 +568,10 @@ it("does not dispatch when the conversation loses its live card during the final
 	page.render(<ChatEntry {...props} />);
 	const { user, screen } = page;
 	const name = "Approve rebuild";
-	await user.click(await screen.findByRole("button", { name }));
-	const dialog = within(await screen.findByRole("dialog"));
+	const approve = await screen.findByRole("button", { name });
 	verifying = true;
 	operations.length = 0;
-	await user.click(dialog.getByRole("button", { name }));
+	await user.click(approve);
 	await waitFor(() => assert.deepEqual(operations, ["home.cards", "node.info"]));
 	feed.set({ status: "offline" });
 	await waitFor(() => assert.ok(!screen.queryByText(plan.direction)));

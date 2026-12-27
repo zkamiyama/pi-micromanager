@@ -123,7 +123,7 @@ export function Proposal({
 	const part = JSON.stringify([instance, project, workflowId, taskId, revision, generation]);
 	const [status] = usePageSlot(attempts, part);
 	const host = useHost();
-	const [choice, ask] = useState<boolean>();
+	const [confirmingDecline, confirmDecline] = useState(false);
 	const [stale, invalidate] = useState(false);
 	const current = useRef(false);
 	useLayoutEffect(() => {
@@ -135,7 +135,6 @@ export function Proposal({
 	if (!readablePlan(plan) || stale || !title || title.includes("[withheld]")) return <Unavailable ja={ja} />;
 	const approve = ja ? "承認して組み直す" : "Approve rebuild";
 	const decline = ja ? "却下して停止を維持" : "Decline and stay paused";
-	const label = choice ? approve : decline;
 	const messages = {
 		checking: ja ? "提案を再確認中…" : "Rechecking proposal…",
 		sending: ja ? "送信中…" : "Sending…",
@@ -145,10 +144,11 @@ export function Proposal({
 			? "結果を確認できません。再送せず、最新のタスクグラフを確認してください。"
 			: "Unconfirmed. Check the current graph before retrying.",
 	};
-	async function decide() {
+	// The visible card is the approval review. Only declining needs a second step.
+	async function decide(choice: boolean) {
 		const attempt = slotOf(host, attempts, part);
-		if (choice === undefined || !current.current || attempt.read() || !attempt.set("checking")) return;
-		ask(undefined);
+		if (!current.current || attempt.read() || !attempt.set("checking")) return;
+		confirmDecline(false);
 		try {
 			if (source && !sameRequest(await call("home.cards", { project, workflowId }), scope, source.card))
 				throw Error("Changed request");
@@ -176,7 +176,7 @@ export function Proposal({
 	return (
 		<div className={styles.content} data-mm-home="proposal">
 			<strong>
-				{ja ? "Supervisor の提案" : "Supervisor proposal"} · {taskId}
+				{ja ? "Supervisor の提案" : "Supervisor proposal"} · {project} / {taskId}
 			</strong>
 			{source && (
 				<span className={styles.meta}>
@@ -189,22 +189,27 @@ export function Proposal({
 				<output>{messages[status]}</output>
 			) : (
 				<div className={styles.actions}>
-					<Button type="button" data-mm-rebuild="approve" onClick={() => ask(true)}>
+					<Button type="button" data-mm-rebuild="approve" onClick={() => void decide(true)}>
 						{approve}
 					</Button>
-					<Button type="button" hierarchy="secondary" data-mm-rebuild="decline" onClick={() => ask(false)}>
+					<Button
+						type="button"
+						hierarchy="secondary"
+						data-mm-rebuild="decline"
+						onClick={() => confirmDecline(true)}
+					>
 						{decline}
 					</Button>
 				</div>
 			)}
-			{!status && choice !== undefined && (
+			{!status && confirmingDecline && (
 				<ConfirmSheet
-					title={label}
-					act={label}
-					danger={!choice}
+					title={decline}
+					act={decline}
+					danger
 					text={`${project} · ${taskId} · ${title}`}
-					onClose={() => ask(undefined)}
-					onConfirm={decide}
+					onClose={() => confirmDecline(false)}
+					onConfirm={() => decide(false)}
 				>
 					<div className={styles.content}>
 						<small>
