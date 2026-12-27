@@ -14,7 +14,7 @@ import type { NodeInfo } from "../node-api.ts";
 import { Proposal } from "../proposal.tsx";
 import { pendingRebuild, readablePlan, reviewed, sameRequest } from "../rebuild.ts";
 import web from "../web.tsx";
-import type { Step } from "../wire.ts";
+import type { Flow, Step } from "../wire.ts";
 
 async function setup(onNode?: (op: string, payload: string) => unknown) {
 	const session = ids.session("coding");
@@ -425,7 +425,63 @@ it("distinguishes a reviewable rebuild from a generic intervention, private prop
 	assert.doesNotMatch(facts, /Trace each|writer|Inspect input/);
 });
 
-async function reviewFixture(mode: "ok" | "unknown" = "ok") {
+it("shows active Supervisor investigations as progress, without hiding an owner decision or a stopped graph", async (t) => {
+	const { page, props, frame, feed, state } = await setup();
+	t.after(() => page.close(context));
+	const hold: HomeCard = {
+		id: "held",
+		key: "decision",
+		kind: "intervention",
+		taskId: step.id,
+		question: "This step is on hold.",
+		advice: "Review the findings first.",
+		options: [],
+	};
+	frame.cards = [hold];
+	frame.notifyChat = true;
+	const live = state("investigating");
+	if (live.status !== "ready" || !live.links) throw Error();
+	live.links[0].attention = 0;
+	const f: Flow = live.snapshot.flows[0];
+	const investigation: Step = {
+		...step,
+		id: "diag-supervisor-rebuild-review-0",
+		status: "running",
+		active: 1,
+		dependsOn: [step.id],
+		title: "Inspect build output",
+	};
+	const synthesis: Step = {
+		...step,
+		id: "synthesis-supervisor-rebuild",
+		status: "blocked",
+		dependsOn: [investigation.id],
+	};
+	f.steps = [{ ...step, status: "held" }, investigation, synthesis];
+	assert.equal(eventFacts(frame, hold, f), undefined);
+	for (const c of [
+		{ ...hold, options: [{ id: "resume", label: "Resume" }] },
+		{ ...hold, report: "Check first" },
+		{ ...hold, question: "Different intervention" },
+		rebuild,
+	])
+		assert.ok(eventFacts(frame, c, f));
+	assert.ok(eventFacts({ ...frame, enabled: false }, hold, { ...f, scheduling: "paused" }));
+	assert.ok(eventFacts(frame, hold, { ...f, generation: 2 }));
+	assert.ok(
+		eventFacts(frame, hold, { ...f, steps: [f.steps[0], { ...investigation, dependsOn: ["other"] }, synthesis] }),
+	);
+	assert.ok(eventFacts(frame, hold, { ...f, steps: [f.steps[0], investigation, { ...synthesis, status: "done" }] }));
+	feed.set(live);
+	page.render(<ChatEntry {...props} />);
+	await page.screen.findByText(/Working on.*Inspect build output/);
+	await waitFor(() => assert.ok(!page.screen.queryByText("Updating…")));
+	assert.ok(page.screen.getByText(/In progress/));
+	assert.ok(!page.screen.queryByText(hold.question));
+	assert.deepEqual(page.errors, []);
+});
+
+async function reviewFixture(mode: "ok" | "unknown" | "stale" | "lost" = "ok") {
 	const data = structuredClone(info);
 	const writes: unknown[] = [];
 	const fixture = await setup((op, payload) => {
@@ -434,9 +490,10 @@ async function reviewFixture(mode: "ok" | "unknown" = "ok") {
 			assert.deepEqual(request, target);
 			return data;
 		}
-		assert.equal(op, "node.rebuild");
 		writes.push(request);
-		return { approved: mode === "ok" ? request.approve : !request.approve };
+		if (op === "node.approveAndResume") return { approved: mode !== "lost", resume: mode };
+		assert.equal(op, "node.rebuild");
+		return { approved: request.approve };
 	});
 	const { frame, feed, state, receipt, props } = fixture;
 	frame.enabled = false;
@@ -460,7 +517,7 @@ async function reviewFixture(mode: "ok" | "unknown" = "ok") {
 }
 
 for (const approve of [true, false])
-	it(`confirms a Supervisor ${approve ? "approval" : "decline"} from the matching notification once without resuming`, async (t) => {
+	it(`sends one Supervisor ${approve ? "approval with Resume" : "decline without Resume"} from the matching notification`, async (t) => {
 		const { page, notification, writes, operations } = await reviewFixture();
 		t.after(() => page.close(context));
 		const { screen, user } = page;
@@ -480,7 +537,7 @@ for (const approve of [true, false])
 				<RebuildEntry {...notification} />
 			</>,
 		);
-		const name = approve ? "Approve rebuild" : "Decline and stay paused";
+		const name = approve ? "Approve and resume" : "Decline and stay paused";
 		let action = await screen.findByRole("button", { name });
 		assert.ok(screen.getByText(/site \/ api/));
 		for (const text of [plan.direction, plan.profile, ...plan.investigations]) assert.ok(screen.getByText(text));
@@ -497,9 +554,9 @@ for (const approve of [true, false])
 		operations.length = 0;
 		await user.click(action);
 		if (approve) assert.equal(!!screen.queryByRole("dialog"), false, "Approval must not open a second dialog");
-		await screen.findByText(approve ? /Approved\. Scheduling/ : /Declined\. Scheduling/);
-		assert.deepEqual(writes, [{ ...target, approve }]);
-		assert.deepEqual(operations, ["home.cards", "node.info", "node.rebuild"]);
+		await screen.findByText(approve ? /Approved and resumed/ : /Declined\. Scheduling/);
+		assert.deepEqual(writes, [approve ? target : { ...target, approve }]);
+		assert.deepEqual(operations, ["home.cards", "node.info", approve ? "node.approveAndResume" : "node.rebuild"]);
 		assert.deepEqual(page.errors, []);
 	});
 
@@ -507,7 +564,7 @@ it("withdraws stale decline reviews and checks the plan again before one-click a
 	const { page, props, frame, publish, writes, data } = await reviewFixture();
 	t.after(() => page.close(context));
 	const { screen, user } = page;
-	const name = "Approve rebuild";
+	const name = "Approve and resume";
 	page.render(<ChatEntry {...props} />);
 	await user.click(await screen.findByRole("button", { name: "Decline and stay paused" }));
 	await screen.findByRole("dialog");
@@ -530,10 +587,10 @@ it("withdraws stale decline reviews and checks the plan again before one-click a
 });
 
 it("shares an unconfirmed decision with the Inbox card and never silently sends it again", async (t) => {
-	const { page, props, writes, publish } = await reviewFixture("unknown");
+	const { page, props, writes, publish } = await reviewFixture("lost");
 	t.after(() => page.close(context));
 	const { screen, user } = page;
-	const name = "Approve rebuild";
+	const name = "Approve and resume";
 	page.render(
 		<>
 			<ChatEntry {...props} />
@@ -546,7 +603,7 @@ it("shares an unconfirmed decision with the Inbox card and never silently sends 
 	publish("again");
 	await waitFor(() => assert.equal(screen.getAllByText(/Unconfirmed/).length, 2));
 	assert.ok(!screen.queryByRole("button", { name }));
-	assert.deepEqual(writes, [{ ...target, approve: true }]);
+	assert.deepEqual(writes, [target]);
 	assert.deepEqual(page.errors, []);
 });
 
@@ -567,7 +624,7 @@ it("does not dispatch when the conversation loses its live card during the final
 	feed.set(live);
 	page.render(<ChatEntry {...props} />);
 	const { user, screen } = page;
-	const name = "Approve rebuild";
+	const name = "Approve and resume";
 	const approve = await screen.findByRole("button", { name });
 	verifying = true;
 	operations.length = 0;
@@ -579,11 +636,11 @@ it("does not dispatch when the conversation loses its live card during the final
 	verifying = false;
 	feed.set(live);
 	await screen.findByRole("button", { name });
-	assert.ok(!operations.includes("node.rebuild"));
+	assert.ok(!operations.includes("node.rebuild") && !operations.includes("node.approveAndResume"));
 	assert.deepEqual(page.errors, []);
 });
 
-it("shares the inspector's pending send with chat without treating a decision as Resume", async (t) => {
+it("shares the inspector's decline with chat without resuming", async (t) => {
 	const { page, props, writes } = await reviewFixture();
 	t.after(() => page.close(context));
 	const { screen, user } = page;
@@ -605,14 +662,27 @@ it("shares the inspector's pending send with chat without treating a decision as
 			/>
 		</>,
 	);
-	await screen.findByRole("button", { name: "Approve rebuild" });
+	await screen.findByRole("button", { name: "Approve and resume" });
 	const name = "却下して停止を維持";
 	await user.click(screen.getByRole("button", { name }));
 	const dialog = within(await screen.findByRole("dialog"));
 	await user.click(dialog.getByRole("button", { name }));
 	await screen.findByText(/Declined\. Scheduling/);
-	assert.ok(!screen.queryByRole("button", { name: "Approve rebuild" }));
+	assert.ok(!screen.queryByRole("button", { name: "Approve and resume" }));
 	assert.deepEqual(writes, []);
 	assert.deepEqual(sent, ["node.info", "node.rebuild"]);
 	assert.deepEqual(page.errors, []);
 });
+
+for (const mode of ["stale", "unknown"] as const)
+	it(`does not misreport a saved approval when Resume is ${mode}`, async (t) => {
+		const { page, props, writes } = await reviewFixture(mode);
+		t.after(() => page.close(context));
+		const { screen, user } = page;
+		page.render(<ChatEntry {...props} />);
+		await user.click(await screen.findByRole("button", { name: "Approve and resume" }));
+		await screen.findByText(mode === "stale" ? /Approved, but not resumed/ : /Approved. Resume unconfirmed/);
+		assert.equal(screen.queryByText(/Approved and resumed/), null);
+		assert.deepEqual(writes, [target]);
+		assert.deepEqual(page.errors, []);
+	});

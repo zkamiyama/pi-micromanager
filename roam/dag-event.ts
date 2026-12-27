@@ -1,7 +1,8 @@
 import type { HomeCard, HomeCards } from "./home-api.ts";
 import { actionable } from "./inbox-policy.ts";
 import { mmPlugin } from "./plugin.ts";
-import { isRebuild } from "./rebuild.ts";
+import { isRebuild, rebuildInProgress } from "./rebuild.ts";
+import type { Flow } from "./wire.ts";
 
 export type DagNotification = {
 	receipt: string;
@@ -11,7 +12,7 @@ export type DagNotification = {
 	kind: string;
 };
 export const DagEntry = mmPlugin.entry<DagNotification>("dag-event");
-export function eventFacts(frame: HomeCards, card: HomeCard) {
+export function eventFacts(frame: HomeCards, card: HomeCard, flow?: Flow) {
 	if (!frame.notifyChat || frame.truncated) return;
 	const common = { project: frame.project, workflowId: frame.workflowId, kind: card.kind };
 	if (card.kind === "complete") {
@@ -26,14 +27,14 @@ export function eventFacts(frame: HomeCards, card: HomeCard) {
 			partial: card.results.length > 12,
 		};
 	}
-	if (!actionable(card.kind) || frame.complete) return;
+	if (!actionable(card.kind) || frame.complete || (flow && rebuildInProgress(flow, frame, card))) return;
 	return {
 		...common,
 		step: card.taskId,
 		title: card.title,
 		question: card.question,
 		advice: isRebuild(card)
-			? "Review the Supervisor proposal on the live card in this chat. Only the owner can approve or decline. Resuming is separate."
+			? "Review the Supervisor proposal on the live card in this chat. Only the owner can approve and resume or decline and remain paused."
 			: card.advice.slice(0, 600),
 		report: card.report?.slice(0, 500),
 		action: card.approval?.action,

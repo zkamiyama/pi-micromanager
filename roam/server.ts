@@ -12,6 +12,7 @@ import type { HomeCards } from "./home-api.ts";
 import { serveInbox, syncInbox } from "./inbox-server.ts";
 import { serveOrders } from "./order-server.ts";
 import { mmPlugin } from "./plugin.ts";
+import { approveAndResume } from "./rebuild-server.ts";
 import { returnIndex, routeGoal, serveRoutes } from "./return-server.ts";
 import { spatialEnabled } from "./voice-config.ts";
 import type { Outcome } from "./wire.ts";
@@ -125,6 +126,17 @@ export default defineFacet((host, facet) => {
 					if (command.op === "home.lesson") return { ok: false as const, error: "Worker only." };
 					if ((command.op === "repository.set" || command.op === "repository.get") && principal.kind !== "person")
 						return { ok: false as const, error: "Owner only." };
+					if (command.op === "node.approveAndResume") {
+						if (principal.kind !== "person" || writing)
+							return { ok: false as const, error: "Owner review unavailable." };
+						writing = true;
+						try {
+							await reading;
+							return await approveAndResume(home, command, signal);
+						} finally {
+							writing = false;
+						}
+					}
 					if (command.op === "goal.destination") {
 						const lookup = await ctx.get(LocationLookup, {});
 						let folder = "";

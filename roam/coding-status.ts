@@ -2,6 +2,7 @@ import type { Ctx, PersonId, PiRoamPrincipal } from "@earendil-works/pi-roam/v1"
 import { callerKeyOf } from "@earendil-works/pi-roam/v1";
 import { OwnerAccess } from "@earendil-works/pi-roam/v1/server";
 import { snapshot, work } from "./bridge.ts";
+import { rebuildInProgress } from "./rebuild.ts";
 import { Routes, visibleReceipts } from "./return-server.ts";
 import type { WorkspaceApi } from "./workspace-api.ts";
 
@@ -72,7 +73,7 @@ export async function codingStatus(home: string, principal: PiRoamPrincipal, q: 
 					passed: cards.passed,
 					total: cards.total,
 					requests: cards.cards
-						.filter((c) => c.kind !== "complete")
+						.filter((c) => c.kind !== "complete" && !rebuildInProgress(f, cards, c))
 						.slice(0, 4)
 						.map((c) => ({
 							kind: c.kind,

@@ -83,7 +83,7 @@ export function serveNotifications(host: FacetHost<PiRoamPrincipal>) {
 									if (!exact) continue;
 									const owner = await authorized({ kind: "person", person }, ctx);
 									for (const card of frame.cards) {
-										if (!eventFacts(frame, card)) continue;
+										if (!eventFacts(frame, card, flow)) continue;
 										const event =
 											card.kind === "complete" ? key : eventKey(receipt, project, workflowId, card.key);
 										const delivered = await routes.delivered({ key: event }, ctx);
@@ -102,7 +102,7 @@ export function serveNotifications(host: FacetHost<PiRoamPrincipal>) {
 										const item = live.cards.find(
 											(x) => x.id === card.id && x.kind === card.kind && x.key === card.key,
 										);
-										const facts = item && eventFacts(live, item);
+										const facts = item && eventFacts(live, item, flow);
 										if (!facts || !eligible(owner.value, exact, same, live.notifyChat === true, delivered))
 											continue;
 										await worker.send(

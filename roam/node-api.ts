@@ -1,5 +1,6 @@
 // A live target is an opaque binding to one run and session, never a role name.
 import type { DagScope } from "./dag-api.ts";
+import type { Outcome } from "./wire.ts";
 
 export type NodeScope = DagScope & { taskId: string };
 export type NodeAction =
@@ -71,6 +72,7 @@ export interface NodeApi {
 		{ items: Chain[]; more: boolean },
 	];
 	"node.errors": [NodeScope & { before: number }, Incident[]];
+	"node.approveAndResume": [NodeScope, { approved: true; resume: Outcome }];
 	"node.rebuild": [NodeScope & { approve: boolean }, { approved: boolean }];
 	"node.attempt": [NodeScope & { change: AttemptChange | null }, AttemptSettings];
 	"node.info": [NodeScope, NodeInfo];

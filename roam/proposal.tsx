@@ -14,7 +14,7 @@ import type { WorkspaceCall } from "./workspace-api.ts";
 
 type Shared = { instance: string; call: WorkspaceCall; ja: boolean };
 type Source = { card: Request; step: Step };
-type Status = "checking" | "sending" | "approved" | "declined" | "unconfirmed";
+type Status = "checking" | "sending" | "resumed" | "notStarted" | "resumeUnknown" | "declined" | "unconfirmed";
 const attempts = plugin(mmPlugin.name).pageSlot<Status | undefined>("supervisor-review", { initial: undefined });
 
 function Unavailable({ ja }: { ja: boolean }) {
@@ -98,8 +98,8 @@ function Details({ plan, ja, source }: { plan: Plan; ja: boolean; source: Source
 			)}
 			<div>
 				{ja
-					? "承認すると調査と結果の統合を追加します。再開後に調査し、残りの試行枠で実装と独立 QC を行います。却下すると計画は変わりません。どちらも自動実行は停止したままです。"
-					: "Approval adds the investigations and a synthesis. After you resume, findings guide a retry and independent QC within the remaining budget. Declining leaves the plan unchanged. Both choices keep scheduling paused."}
+					? "承認すると調査と結果の統合を追加し、このタスクグラフを自動で再開します。ほかの実行可能な工程も始まります。調査後の実装と独立 QC は残りの試行枠内で行います。却下すると停止したままです。"
+					: "Approval adds the investigations and a synthesis, then resumes this graph. Other eligible steps may also start. Retry and independent QC still use the remaining budget. Declining keeps scheduling paused."}
 			</div>
 		</Stack>
 	);
@@ -133,12 +133,18 @@ export function Proposal({
 		};
 	}, []);
 	if (!readablePlan(plan) || stale || !title || title.includes("[withheld]")) return <Unavailable ja={ja} />;
-	const approve = ja ? "承認して組み直す" : "Approve rebuild";
+	const approve = ja ? "承認して再開" : "Approve and resume";
 	const decline = ja ? "却下して停止を維持" : "Decline and stay paused";
 	const messages = {
 		checking: ja ? "提案を再確認中…" : "Rechecking proposal…",
 		sending: ja ? "送信中…" : "Sending…",
-		approved: ja ? "承認しました。実行は一時停止中です。" : "Approved. Scheduling remains paused.",
+		resumed: ja ? "承認して再開しました。" : "Approved and resumed.",
+		notStarted: ja
+			? "承認済みです。再開できませんでした。タスクグラフを確認してください。"
+			: "Approved, but not resumed. Check the current graph.",
+		resumeUnknown: ja
+			? "承認済みです。再開結果は未確認です。タスクグラフを確認してください。"
+			: "Approved. Resume unconfirmed. Check the graph before retrying.",
 		declined: ja ? "却下しました。実行は一時停止中です。" : "Declined. Scheduling remains paused.",
 		unconfirmed: ja
 			? "結果を確認できません。再送せず、最新のタスクグラフを確認してください。"
@@ -166,9 +172,21 @@ export function Proposal({
 		}
 		if (!attempt.set("sending")) return;
 		try {
-			const receipt = await call("node.rebuild", { ...scope, approve: choice });
-			if (receipt.approved !== choice) throw Error("Unexpected response");
-			attempt.set(choice ? "approved" : "declined");
+			if (choice) {
+				const receipt = await call("node.approveAndResume", scope);
+				if (receipt.approved !== true) throw Error("Unexpected response");
+				attempt.set(
+					receipt.resume === "ok"
+						? "resumed"
+						: receipt.resume === "denied" || receipt.resume === "stale"
+							? "notStarted"
+							: "resumeUnknown",
+				);
+			} else {
+				const receipt = await call("node.rebuild", { ...scope, approve: false });
+				if (receipt.approved !== false) throw Error("Unexpected response");
+				attempt.set("declined");
+			}
 		} catch {
 			attempt.set("unconfirmed");
 		}

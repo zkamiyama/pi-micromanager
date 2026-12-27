@@ -26,7 +26,7 @@ import { activity, destination, openCard, openWorkspace, scope, selection, view 
 import { useUiMessages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
 import { ChatProposal } from "./proposal.tsx";
-import { pendingRebuild } from "./rebuild.ts";
+import { pendingRebuild, rebuildInProgress } from "./rebuild.ts";
 import type { ReturnLink } from "./return-link.ts";
 import { ReworkNote } from "./rework-note.tsx";
 import type { DashboardProps, Flow } from "./wire.ts";
@@ -274,7 +274,8 @@ function LiveCard({
 	const frame = result?.stamp === token ? result.frame : undefined;
 	const current =
 		frame && frame.revision === flow.revision && frame.generation === flow.generation ? frame : undefined;
-	const cards = current?.cards.filter((c) => !decision || c.key === decision) ?? [];
+	const cards =
+		current?.cards.filter((c) => (!decision || c.key === decision) && !rebuildInProgress(flow, current, c)) ?? [];
 	const proposal = current && flow.scheduling === "paused" ? pendingRebuild(current) : undefined;
 	const step = proposal && flow.steps.find((s) => s.id === proposal.taskId);
 	const report =

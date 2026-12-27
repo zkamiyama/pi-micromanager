@@ -13,7 +13,7 @@ import { routeGoal } from "../return-server.ts";
 import { codingSession } from "./coding-session.mjs";
 import { installedPlugin } from "./installed.ts";
 
-test("a delivered Supervisor request reopens in Coding and one tap approves it without a second dialog", async (t) => {
+test("a delivered Supervisor request reopens in Coding and one tap records approval before resuming once", async (t) => {
 	const plugin = await installedPlugin(t);
 	const page = await openPage({ plugins: [plugin, TEST_MODEL_PROVIDER], as: owner, viewport: PHONE }, context);
 	const { server, browser: b } = page;
@@ -55,14 +55,15 @@ test("a delivered Supervisor request reopens in Coding and one tap approves it w
 	const writes = [];
 	const studio = createServer(async (req, res) => {
 		const revision = writes.length ? 31 : 30;
-		const scope = { project, title: "計測の確認", revision, generation: 5 };
+		const running = writes.length === 2;
+		const scope = { project, title: "計測の確認", revision, generation: running ? 6 : 5 };
 		const flow = {
 			...scope,
 			id: workflowId,
-			scheduling: "paused",
-			canPause: false,
-			canResume: false,
-			steps: [step],
+			scheduling: running ? "running" : "paused",
+			canPause: running,
+			canResume: !running,
+			steps: [writes.length ? { ...step, status: "held" } : step],
 			approvals: [],
 		};
 		if (req.url === "/v1/snapshot")
@@ -78,6 +79,10 @@ test("a delivered Supervisor request reopens in Coding and one tap approves it w
 			);
 		let body = "";
 		for await (const chunk of req) body += chunk;
+		if (req.url === "/v1/command") {
+			writes.push(JSON.parse(body));
+			return res.end(JSON.stringify({ outcome: "ok" }));
+		}
 		const { op, payload } = JSON.parse(body);
 		const reply = (value) => res.end(JSON.stringify({ ok: true, value: JSON.stringify(value) }));
 		switch (op) {
@@ -87,7 +92,7 @@ test("a delivered Supervisor request reopens in Coding and one tap approves it w
 				return reply({
 					...scope,
 					workflowId,
-					enabled: false,
+					enabled: running,
 					complete: false,
 					running: 0,
 					truncated: false,
@@ -100,7 +105,9 @@ test("a delivered Supervisor request reopens in Coding and one tap approves it w
 				return reply({
 					criteria: card.criteria,
 					qcBudget: 6,
-					rebuild: plan,
+					...(writes.length
+						? { amendment: { id: "supervisor-rebuild", status: "activated" } }
+						: { rebuild: plan }),
 					runs: [{ ...qc, seat: "qc", phase: "sealed" }],
 				});
 			case "node.rebuild":
@@ -159,7 +166,7 @@ test("a delivered Supervisor request reopens in Coding and one tap approves it w
 		await page.open(chat);
 		await has(open);
 		await has(inline);
-		assert.match(await b.text(inline), /承認して組み直す/);
+		assert.match(await b.text(inline), /承認して再開/);
 		assert.match(await b.text(inline), /却下して停止を維持/);
 		await page.open(chat);
 		await has(inline);
@@ -174,7 +181,12 @@ test("a delivered Supervisor request reopens in Coding and one tap approves it w
 		await b.wait(
 			`!document.querySelector(${JSON.stringify(open)}) && !document.querySelector(${JSON.stringify(inline)})`,
 		);
-		assert.deepEqual(writes, [{ ...target, approve: true }]);
+		await page.open(chat);
+		await has("[data-mm-home=transcript]");
+		assert.deepEqual(writes, [
+			{ ...target, approve: true },
+			{ instance: "demo", project, workflowId, revision: 31, generation: 5, action: "resume" },
+		]);
 		assert.deepEqual(server.pageErrors, []);
 		assert.deepEqual(server.errors, []);
 		assert.deepEqual(b.errors, []);

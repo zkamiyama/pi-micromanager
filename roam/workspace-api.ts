@@ -90,6 +90,7 @@ export const Work = obj({
 		"dag.preview",
 		"dag.apply",
 		"node.rebuild",
+		"node.approveAndResume",
 		"node.attempt",
 		"node.info",
 		"node.errors",

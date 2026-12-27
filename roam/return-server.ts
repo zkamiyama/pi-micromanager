@@ -23,7 +23,7 @@ import type { HomeCards } from "./home-api.ts";
 import { actionable } from "./inbox-policy.ts";
 import { syncInbox } from "./inbox-server.ts";
 import { mmPlugin } from "./plugin.ts";
-import { pendingRebuild } from "./rebuild.ts";
+import { pendingRebuild, rebuildInProgress } from "./rebuild.ts";
 import { EntryRoute } from "./return-entry.ts";
 import { placeReturnEntry } from "./return-entry-server.ts";
 import { Origin, type ReturnLink } from "./return-link.ts";
@@ -222,7 +222,9 @@ export function returnIndex(runtime: ServerRuntime, principal: PiRoamPrincipal) 
 				frame.generation !== flow.generation
 			)
 				return;
-			const pending = frame.cards.filter((c) => actionable(c.kind)).map((c) => ({ id: c.key, kind: c.kind }));
+			const pending = frame.cards
+				.filter((c) => actionable(c.kind) && !rebuildInProgress(flow, frame, c))
+				.map((c) => ({ id: c.key, kind: c.kind }));
 			const summary = frame.complete && frame.cards.find((c) => c.kind === "complete")?.summary;
 			const proposal = pendingRebuild(frame);
 			const link = {
