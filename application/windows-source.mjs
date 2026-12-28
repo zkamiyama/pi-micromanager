@@ -69,6 +69,15 @@ const stageCPins = {
   "tests/engine_lifecycle_test_adapter.cpp": "05b248d1bac3b1eb269477cc4a29f951bd6680cb13625add21b8003641a6500e",
   "tests/engine_lifecycle_fake_backend.cpp": "be25aed3d6377d7d4399ebfe159c80791c18b61be1f886bbd0533d0c0d74ebe4",
 };
+// Diagnose the reviewed Git blobs, not the checkout (which may use CRLF).
+// Only report the names of fixed inputs; do not read paths from a question.
+export function cpuPinDifferences(repo, sha) {
+  check(/^[a-f0-9]{40}$/.test(sha), "Exact CPU commit required");
+  assertPassiveRepositoryConfig(git(repo, ["config", "--local", "--no-includes", "--name-only", "--list"]).toString());
+  return Object.entries(stageCPins)
+    .filter(([name, pin]) => digest(git(repo, ["cat-file", "blob", sha + ":" + name])) !== pin)
+    .map(([name]) => name);
+}
 export function verifyHarness(root, local = false, staged, profile = windowsProfile) {
   if (profile === stageCProfile) {
     check(local === true, "Stage C requires trusted local execution");

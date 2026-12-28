@@ -1,3 +1,4 @@
+import {asksHostEligibility,explainCpuRefusal} from "../automation/host-eligibility.js";
 import {cpuContract,reviewedNotice} from "../automation/stage-c-notice.js";
 import {sealedFailure} from "../automation/approval-rework.js";
 import {windowsSnapshot,stageCProfile} from "../security/windows-broker.js";
@@ -566,16 +567,16 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       if(!q||!r.config.recovery)return;
       const access=q.category==="access",first=durable.firstQuestion(b);
       const broker=options.localWindowsBuild,notice=broker?.stageCNotice;
+      const scope=[b.projectId,b.orchestraWorkspaceId,b.workflowId] as const;
+      const ready=()=>automationReady&&!host.lifetimeSignal.aborted&&!!options.studioPlans&&
+        reports?.owns(b.projectId,b.orchestraWorkspaceId)&&!reports.hasOwnerIntent(b.workflowId)&&
+        r.config.managedWorktrees&&!r.config.publication&&r.config.workspaces[b.taskId]===b.workspaceId&&
+        b.provider!=="agy"&&currentInputRun(g,b)&&supervisor.canNudge(b)&&
+        store.get(...scope).revision===g.revision&&durable.inputState(b)==="waiting"&&
+        durable.firstQuestion(b)&&durable.soleParkedId(b)===q.id&&!!ledger.qualityReceipt(b,"red")&&
+        !ledger.qualityReceipt(b,"technical-reply")&&!ledger.preparedTransition(b);
       if(access&&first&&!noticeChecked&&broker?.stageC&&notice?.id===q.id&&b.seat==="implementer"&&
         cpuContract(g.tasks[b.taskId]?.spec)==="required"&&q.impact.includes("wslpath")){
-        const scope=[b.projectId,b.orchestraWorkspaceId,b.workflowId] as const;
-        const ready=()=>automationReady&&!host.lifetimeSignal.aborted&&!!options.studioPlans&&
-          reports?.owns(b.projectId,b.orchestraWorkspaceId)&&!reports.hasOwnerIntent(b.workflowId)&&
-          r.config.managedWorktrees&&!r.config.publication&&r.config.workspaces[b.taskId]===b.workspaceId&&
-          b.provider!=="agy"&&currentInputRun(g,b)&&supervisor.canNudge(b)&&
-          store.get(...scope).revision===g.revision&&durable.inputState(b)==="waiting"&&
-          durable.firstQuestion(b)&&durable.soleParkedId(b)===q.id&&!!ledger.qualityReceipt(b,"red")&&
-          !ledger.qualityReceipt(b,"technical-reply")&&!ledger.preparedTransition(b);
         try{
           const policy=productionPolicy(host.dataDirectory),task=g.tasks[b.taskId]!,qc=task.lastQc;
           if(!ready()||policy?.mode!=="local-owner"||!policy.windowsBuild||qc?.verdict!=="fail"||
@@ -592,6 +593,26 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
           durable.answer(b,live.id,answer.answer,answer.source);
           reportChange(...scope);
         }catch{noticeChecked=true;host.logger.warn("Stage C notice withheld; check the parked writer and current authority.");}
+        return;
+      }
+      // A pre-launch refusal is a concrete local fact, not a request to
+      // authorize a different host. Reconcile an already parked inquiry too.
+      if(first&&broker?.stageC&&broker.stageCRefusal&&asksHostEligibility(q)&&
+        b.seat==="implementer"&&cpuContract(g.tasks[b.taskId]?.spec)){
+        if(!ready()||!durable.claimScreen(b))return;
+        try{
+          const policy=productionPolicy(host.dataDirectory);
+          if(policy?.mode!=="local-owner"||!policy.windowsBuild)return;
+          const cwd=await durablePath(b);
+          const key=await windowsSnapshot(cwd,{...b,generation:r.generation},policy,host.lifetimeSignal,stageCProfile);
+          ledger.assertCurrent(r);
+          if(!ready())return;
+          const pins=broker.stageCRefusal(join(host.dataDirectory,"windows-builds"),key,b.runId,cwd);
+          const live=durable.waiting(b)!;
+          const result=explainCpuRefusal(live,durable.firstQuestion(b),b.seat==="implementer",!!ready(),pins);
+          if(result&&live.id===q.id)durable.answer(b,q.id,result.answer,result.source);
+        }catch{host.logger.warn("No verified CPU refusal diagnosis. Keep the owner request open.");}
+        finally{durable.finishScreen(q.id);reportChange(...scope);}
         return;
       }
       if(!first||q.category!=="missing"||!durable.reviewingInput(b)||!durable.claimScreen(b))return;

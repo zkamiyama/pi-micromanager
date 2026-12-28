@@ -20,6 +20,7 @@ export type LocalWindowsBuild = ((job: {
   assertCurrent: () => void;
 }) => Promise<void>) & {
   readonly stageC?: true;
+  readonly stageCRefusal?: (root:string,key:BuildKey,run:string,cwd:string)=>string[]|undefined;
   readonly stageCNotice?: { id: string; pin: string; check(key: BuildKey): void };
 };
 
@@ -112,7 +113,14 @@ export function windowsTools(
           const current = await snapshot(ctx.abortSignal);
           if (JSON.stringify(key) !== JSON.stringify(current))
             throw Error("Windows HEAD changed during execution");
-          return output(windowsEvidence(root, key));
+          const result=windowsEvidence(root,key);
+          if(stageC && result.state==="failed" && local.stageCRefusal){
+            const pins=local.stageCRefusal(root,key,run,cwd);
+            assertCurrent();
+            if(pins)return output({...result,rejectedFixedInputs:pins,
+              diagnostic:"No Windows launch. The committed inputs differ from the reviewed pins. Preserve the refusal. Keep reviewed files unchanged; put additional checks in separate tests without weakening coverage. Do not seek a different host or replay this SHA. Only a new corrected commit can request fresh evidence under normal gates."});
+          }
+          return output(result);
         },
       }),
     );

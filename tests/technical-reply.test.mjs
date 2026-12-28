@@ -116,3 +116,22 @@ test("a reviewed installation notice binds a single already parked access report
       {workflowId:"other"},{workspaceId:"two"},{sessionId:"other"}])stale({binding:{...b,...change}});
   stale({graph:{...g,tasks:{s:{...task,spec,status:"held"}}}});
 });
+
+test("a pre-launch CPU refusal can explain host eligibility but cannot grant or reroute access",async()=>{
+  const {asksHostEligibility,explainCpuRefusal}=await import("../dist/automation/host-eligibility.js");
+  const pins=["tests/stage_c_pixel_layout_contract.cpp"];
+  const request={...q,category:"access",technical:undefined,
+    question:"現HEADのCPU契約を検証できるレビュー済みWindowsホスト環境はありますか？",
+    impact:"未レビューのハーネスを検出し起動前に停止しました。",alternative:"予約を保持します。"};
+  const english={...request,question:"Is there a reviewed Windows host for Stage C at HEAD?",impact:"Unreviewed harness before launch"};
+  for(const inquiry of [request,english]){
+    const result=explainCpuRefusal(inquiry,true,true,true,pins);
+    assert.match(result.answer,/^No\./);assert.match(result.answer,/do not retry/);
+    assert.match(result.answer,/separate regression test/);assert.notEqual(result.source,"owner");
+    for(const [a,b,c] of [[false,true,true],[true,false,true],[true,true,false]])assert.equal(explainCpuRefusal(inquiry,a,b,c,pins),undefined);
+    for(const proof of [undefined,[],[...pins,"x"],["scripts/wsl_build.sh"]])assert.equal(explainCpuRefusal(inquiry,true,true,true,proof),undefined);
+    for(const patch of [{category:"ambiguous"},{category:"conflict"},{question:inquiry.question+" Grant permission"},
+      {impact:"No logs"},{alternative:"承認してください"},{alternative:"I need credentials"},{review:"Pending"},{question:"Can you approve Windows execution?"}])
+      assert.equal(asksHostEligibility({...inquiry,...patch}),false);
+  }
+});

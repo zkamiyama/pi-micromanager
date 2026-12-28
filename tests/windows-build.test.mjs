@@ -576,3 +576,25 @@ test("missing CPU evidence is not an operator handoff, source replay or an obser
   }
   assert.notEqual(requestWindowsBuild(root,{...k,sha:"c".repeat(40)},"new").ticket,ticket);
 });
+
+test("only this producer's exact immutable pre-claim local CPU rejection supports a diagnosis",async t=>{
+  const {provedStageRefusal}=await import("../dist/security/windows-broker.js");
+  const {recordStageRefusal}=await import("../application/windows-auto.mjs");
+  for(const extra of [".claimed",".job.local",".busy",".stop","tamper"]){
+    const {root,repo,cwd,head}=linked(t);
+    const k=buildKey({...scope,orchestraWorkspaceId:"main"},digest(join(repo,".git")),head,stageCProfile);
+    const {ticket}=requestWindowsBuild(root,k,"writer"),prefix=join(root,ticket);
+    const proof=()=>provedStageRefusal(root,k,"writer",cwd,repo);
+    assert.equal(proof(),false);
+    writeFileSync(prefix+".job",JSON.stringify({repo,workspace:cwd,packet:join(repo,"_tmp","mm","w"+ticket.slice(0,12),"cache"),localProject:true}));
+    writeFileSync(prefix+".refused",ticket);
+    recordStageRefusal(root,ticket,join(root,"evidence"),()=>{});
+    assert.equal(proof(),true);
+    assert.equal(provedStageRefusal(root,k,"other",cwd,repo),false);
+    assert.equal(provedStageRefusal(root,k,"writer",cwd+"2",repo),false);
+    assert.throws(()=>provedStageRefusal(root,{...k,generation:2},"writer",cwd,repo));
+    if(extra==="tamper"){
+      writeFileSync(join(prefix,"0"),"not a receipt");assert.throws(proof);
+    }else{writeFileSync(prefix+extra,ticket);assert.equal(proof(),false);}
+  }
+});

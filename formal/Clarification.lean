@@ -69,6 +69,14 @@ theorem advisoryRequiresProof (e r f b h p : Bool) (ok : mayReviewGap e r f b h 
     e = true ∧ r = true ∧ f = true ∧ b = true ∧ h = false ∧ p = true := by
   simpa [mayReviewGap, and_assoc] using ok
 
+-- No account, trust, retry or approval transition is in this action set.
+def explainRefusal (first factual writer live denied pixelOnly : Bool) : Bool :=
+  first && factual && writer && live && denied && pixelOnly
+
+theorem requiresRefusal (f q w l d p : Bool) (h : explainRefusal f q w l d p = true) :
+    f = true ∧ q = true ∧ w = true ∧ l = true ∧ d = true ∧ p = true := by
+  simpa [explainRefusal, and_assoc] using h
+
 def main : IO Unit := do
   for i in [0:32] do
     let b := fun (k : Nat) => i.testBit k
@@ -82,3 +90,6 @@ def main : IO Unit := do
   for i in [:64] do
     let b := i.testBit
     IO.println s!"screen {i} {screenBeforeHome (b 0) (b 1) (b 2) (b 3) (b 4) (b 5)} {mayReviewGap (b 0) (b 1) (b 2) (b 3) (b 4) (b 5)}"
+  for i in [:64] do
+    let b := i.testBit
+    IO.println s!"deny {i} {explainRefusal (b 0) (b 1) (b 2) (b 3) (b 4) (b 5)}"

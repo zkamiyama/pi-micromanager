@@ -2,6 +2,7 @@ import {inspectStoredGeneration,inspectGeneration,resumeGate,stopReceipt,treeSea
 import {isDeepStrictEqual} from "node:util";
 import {modelOptions} from "./pi-cli-models.js";
 import {MissingCompletion} from "./completion.js";
+import {asksHostEligibility} from "../automation/host-eligibility.js";
 import {stageCReply} from "../automation/technical-reply.js";
 import {screenBeforeHome,failureRoute} from "../core/clarification.js";
 import {validatedInput,type Question} from "../security/clarification.js";
@@ -849,8 +850,11 @@ export class DurableRunHost {
     if(!row?.parked||row.answer!==null)return false;
     const control=this.options.ledger.get(b.projectId,b.orchestraWorkspaceId,b.workflowId);
     const elapsed=Date.now()-row.parked;
+    const q=this.waiting(b)!;
+    const diagnostic=!!this.options.localWindowsBuild?.stageCRefusal && b.seat==="implementer" &&
+      !!this.options.stageCTask?.(b) && asksHostEligibility(q);
     return screenBeforeHome(!!(control?.enabled&&control.config.recovery&&control.config.runtime==="durable"),
-      this.firstQuestion(b),this.waiting(b)?.category==="missing",!!row.screened,
+      this.firstQuestion(b),q.category==="missing"||diagnostic,!!row.screened,
       this.activeScreens.has(row.id)&&elapsed>=0&&elapsed<125000,elapsed>=0&&elapsed<30000);
   }
   claimScreen(b:AgentBinding){

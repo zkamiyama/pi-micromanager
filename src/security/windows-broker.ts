@@ -283,6 +283,24 @@ export function windowsEvidence(root: string, key: BuildKey, index?: number, off
   };
 }
 
+export const stageRefusalReason = "Unreviewed harness or guarded entry script. No Windows launch. Retain the reservation for review.";
+
+/** A failed observation alone cannot identify a guard refusal. In particular,
+ * never turn an interrupted/claimed build or somebody else's packet into advice. */
+export function provedStageRefusal(root:string, key:BuildKey, run:string, cwd:string, repo:string) {
+  if (key.profile!==stageCProfile || key.orchestraWorkspaceId!=="main" || key.generation<1 ||
+      digest(realpathSync(join(repo,".git")))!==key.repository) return false;
+  const ticket=ticketFor(key), prefix=join(inbox(root),ticket);
+  if (readRequest(root,ticket).run!==run || [".job.local",".busy",".stop",".claimed"].some(ext=>existsSync(prefix+ext)) ||
+      !existsSync(prefix+".refused") || readPrivate(prefix+".refused",64).toString()!==ticket) return false;
+  const job={repo, workspace:cwd, packet:join(repo,"_tmp","mm","w"+ticket.slice(0,12),"cache"),localProject:true};
+  if (readPrivate(prefix+".job",8192).toString()!==JSON.stringify(job)) return false;
+  const proof=windowsEvidence(root,key);
+  return proof.state==="failed" && "observations" in proof && proof.files?.length===1 &&
+    proof.observations["outcome.json"]===JSON.stringify({ticket,sha:key.sha,profile:key.profile,state:"failed",
+      stage:"stage",failure:stageRefusalReason});
+}
+
 export async function windowsSnapshot(
   cwd: string,
   scope: WindowsScope,

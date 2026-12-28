@@ -85,3 +85,9 @@ export function mayReviewGap(enabled:boolean, ready:boolean, first:boolean, budg
   blocked:boolean, proved:boolean) {
   return enabled && ready && first && budget && !blocked && proved;
 }
+
+/** A negative eligibility diagnosis never grants access. */
+export function mayExplainRefusal(first:boolean, eligibilityOnly:boolean, writer:boolean, live:boolean,
+  refusedBeforeClaim:boolean, pixelOnly:boolean) {
+  return first && eligibilityOnly && writer && live && refusedBeforeClaim && pixelOnly;
+}

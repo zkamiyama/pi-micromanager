@@ -10,11 +10,11 @@ import {
   importEvidence,
   putOnce,
   readRequest,
-  stageCProfile,
+  stageCProfile, provedStageRefusal, stageRefusalReason,
   ticketFor,
 } from "../dist/security/windows-broker.js";
 import { loadWindowsTrust, bindTrust } from "./windows-trust.mjs";
-import { check } from "./windows-source.mjs";
+import { check, cpuPinDifferences } from "./windows-source.mjs";
 
 function run(args) {
   const cli = fileURLToPath(new URL("./windows-worker.mjs", import.meta.url));
@@ -201,6 +201,16 @@ export function windowsProjects(config, roots, excluded) {
     // Only a standing code-trust binding, never an offline allowlist or YOLO.
     if (id === "aspirin3d") {
       Object.defineProperty(execute, "stageC", { value: true });
+      Object.defineProperty(execute, "stageCRefusal", { value(root,key,run,cwd) {
+        check(key.profile === stageCProfile && key.projectId === digest(projectRoot).slice(0,16), "Wrong CPU scope");
+        const trust=bindTrust(path,key,id);
+        check(trust.pin===initial.pin,"Windows trust changed");
+        const {repo}=trust.profile;
+        if (!provedStageRefusal(root,key,run,cwd,repo)) return;
+        const names=cpuPinDifferences(repo,key.sha);
+        trust.assertCurrent();
+        return names.length ? names : undefined;
+      } });
       const notice = /^([a-f0-9-]{36}):([a-f0-9]{64})$/.exec(process.env.MM_STAGE_C_NOTICE ?? "");
       if (notice) {
         Object.defineProperty(execute, "stageCNotice", { value: Object.freeze({
@@ -233,7 +243,7 @@ export function recordStageRefusal(root, ticket, evidence, live) {
       ...bound,
       stage: "stage",
       failure:
-        "Unreviewed harness or guarded entry script. No Windows launch. Retain the reservation for review.",
+        stageRefusalReason,
     }),
   );
   const receipt = Buffer.from(
