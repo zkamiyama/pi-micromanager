@@ -62,7 +62,7 @@ interface DurableCallbacks {
   modelStop?(b:AgentBinding,cwd:string):void;
   localWindowsBuild?:import("./windows-tools.js").LocalWindowsBuild;
   ownerInput?:boolean;
-  stageCTask?(b:AgentBinding):boolean;
+  stageCTask?(b:AgentBinding):"required"|"available"|undefined;
   dataDirectory:string;agents:AgentRegistry;ledger:AutopilotLedger;
   finalContracts?(binding:AgentBinding):FinalQcContract[];
   canNudge?(binding:AgentBinding):boolean;
@@ -448,11 +448,14 @@ export class DurableRunHost {
       const ask=this.options.ownerInput && binding.requestId.startsWith("auto:") && !binding.runId.startsWith("recheck-") &&
         (kind==="qc"||kind==="implementation")&&!finalQc&&binding.taskId!=="mm-final-integration"&&model.provider!=="agy";
       const questions=this.safety.questions;
-      if(ask&&production?.mode==="local-owner"&&production.windowsBuild&&job&&
+      const stageC=production?.mode==="local-owner"&&production.windowsBuild&&job&&
+        (kind==="implementation"||kind==="qc")?this.options.stageCTask?.(binding):undefined;
+      cpuReview=stageC==="required"&&kind==="qc"&&this.options.localWindowsBuild?.stageC===true;
+      // A read-only QC replacement has no clarification tool but still has to
+      // read the same frozen evidence. It must never inherit a writer tool.
+      if((ask||cpuReview)&&production?.mode==="local-owner"&&production.windowsBuild&&job&&
         (kind==="implementation"||kind==="qc"&&job.headSha)){
         const control=ledger.get(binding.projectId,binding.orchestraWorkspaceId,binding.workflowId);
-        const stageC=this.options.stageCTask?.(binding)??false;
-        cpuReview=stageC&&kind==="qc"&&this.options.localWindowsBuild?.stageC===true;
         if(control) coding.push(...windowsTools(this.options.dataDirectory,canonical,
           {...binding,generation:control.generation},binding.runId,production,
           kind==="qc"?{kind:"qc",headSha:job.headSha!}:{kind:"implementation",locked:()=>!!restrictedTest(environment)},()=>{
@@ -460,7 +463,7 @@ export class DurableRunHost {
             const current=this.current(binding);
             if(!current||current.phase!=="running"||current.sessionId!==sid||current.abortRequested||
               questions.current(key)||ledger.report(contractBinding))throw Error("Inactive Windows build scope");
-          },this.options.localWindowsBuild,stageC,check=>{cpuSaved=check;}));
+          },this.options.localWindowsBuild,!!stageC,check=>{cpuSaved=check;}));
       }
       const declared=new Set(coding.map(t=>t.name));
       let attemptedStageC=false;

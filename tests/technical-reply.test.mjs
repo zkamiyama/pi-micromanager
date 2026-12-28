@@ -79,3 +79,40 @@ test("QC facts require the sealed and applied matching review, not just a model 
   for (const patch of [{phase:"running"},{sessionId:"stale"},{evidenceRef:"wrong"},{abortRequested:1}])
     assert.equal(read({},true,{...binding,...patch}),undefined);
 });
+
+import {cpuContract, noticeDigest, reviewedNotice} from "../dist/automation/stage-c-notice.js";
+import {buildKey,stageCProfile} from "../dist/security/windows-broker.js";
+import {pixelTest} from "../dist/security/stage-c.js";
+
+test("a shared preamble is not a new per-task QC requirement",()=>{
+  const spec={...task.spec,title:"Next",description:pixelTest};
+  assert.equal(cpuContract(spec),"available");
+  assert.equal(cpuContract({...spec,description:"no contract"}),undefined);
+  assert.equal(cpuContract({...spec,acceptanceCriteria:[pixelTest]}),"required");
+  assert.equal(cpuContract({...spec,systemPurpose:"final-integration"}),undefined);
+});
+
+test("a reviewed installation notice binds a single already parked access report to a clean CPU key and run",()=>{
+  const b={...writer,projectId:"p",orchestraWorkspaceId:"main",sessionId:"durable:1",workspaceId:"one",
+    requestId:"auto:writer",runId:"impl-s-2",phase:"running"};
+  const question={...q,technical:undefined,category:"access",id:"prior",evidence:"read scripts/wsl_build.sh"};
+  const spec={...task.spec,title:"CPU",acceptanceCriteria:["A",pixelTest]};
+  const g={definition:{id:"w"},revision:4,tasks:{s:{...task,spec}}};
+  const key=buildKey({...b,generation:2},"a".repeat(64),"b".repeat(40),stageCProfile);
+  const pin=noticeDigest(key,g.revision,b,question);
+  const answer=reviewedNotice(pin,key,g,b,question);
+  assert.match(answer.answer,/mm_windows_stage_c_evidence/);
+  assert.match(answer.source,/^Technical proxy: reviewed/);
+  assert.doesNotMatch(answer.answer,/PASSED|approved by/i);
+  const stale=({hash=pin,k=key,graph=g,binding=b,request=question})=>
+    assert.equal(reviewedNotice(hash,k,graph,binding,request),undefined);
+  stale({hash:""});stale({hash:"anything"});stale({graph:{...g,revision:5}});
+  for(const change of [{id:"second"},{impact:"grant access"},{criterion:1},{review:"owner"},{category:"conflict"},
+      {alternative:"different"},{evidence:"read another file"},{technical:true},{question:question.question+" Approve this."}])
+    stale({request:{...question,...change}});
+  for(const change of [{sha:"e".repeat(40)},{generation:1},{profile:"aspirin3d-hyb-scg0-v1"},{repository:"c".repeat(64)},
+      {orchestraWorkspaceId:"offline"},{taskId:"other"},{projectId:"other"},{workflowId:"other"}])stale({k:{...key,...change}});
+  for(const change of [{seat:"qc"},{abortRequested:1},{phase:"sealed"},{runId:"impl-s-3"},{requestId:"auto:new"},
+      {workflowId:"other"},{workspaceId:"two"},{sessionId:"other"}])stale({binding:{...b,...change}});
+  stale({graph:{...g,tasks:{s:{...task,spec,status:"held"}}}});
+});

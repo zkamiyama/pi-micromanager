@@ -9,6 +9,7 @@ import {
   windowsEvidence,
   windowsSnapshot,
   type WindowsScope,
+  type BuildKey,
 } from "../security/windows-broker.js";
 import type { SandboxLimits } from "../security/sandbox.js";
 
@@ -17,7 +18,10 @@ export type LocalWindowsBuild = ((job: {
   cwd: string;
   ticket: string;
   assertCurrent: () => void;
-}) => Promise<void>) & { readonly stageC?: true };
+}) => Promise<void>) & {
+  readonly stageC?: true;
+  readonly stageCNotice?: { id: string; pin: string; check(key: BuildKey): void };
+};
 
 // CPU requests must not fall back to the renderer or the offline queue.
 export function stageCAccess(trusted: boolean, writer: boolean, frozen: boolean) {

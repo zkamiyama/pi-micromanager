@@ -157,7 +157,20 @@ export function windowsProjects(config, roots, excluded) {
       }
     };
     // Only a standing code-trust binding, never an offline allowlist or YOLO.
-    if (id === "aspirin3d") Object.defineProperty(execute, "stageC", { value: true });
+    if (id === "aspirin3d") {
+      Object.defineProperty(execute, "stageC", { value: true });
+      const notice = /^([a-f0-9-]{36}):([a-f0-9]{64})$/.exec(process.env.MM_STAGE_C_NOTICE ?? "");
+      if (notice) {
+        Object.defineProperty(execute, "stageCNotice", { value: Object.freeze({
+          id: notice[1], pin: notice[2],
+          check(key) {
+            check(key.profile === stageCProfile && key.orchestraWorkspaceId === "main" &&
+              key.projectId === digest(projectRoot).slice(0, 16), "Notice binding changed");
+            check(initial.pin === bindTrust(path, key, id).pin, "Windows trust changed");
+          },
+        }) });
+      }
+    }
     out.set(id, execute);
   }
   return out;

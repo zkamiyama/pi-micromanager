@@ -1,4 +1,6 @@
-import {pixelTest} from "../security/stage-c.js";
+import {cpuContract,reviewedNotice} from "../automation/stage-c-notice.js";
+import {sealedFailure} from "../automation/approval-rework.js";
+import {windowsSnapshot,stageCProfile} from "../security/windows-broker.js";
 import {mayRelayFact,maySuggestSearch} from "../core/clarification.js";
 import {spentRebuild} from "../automation/exhaustion.js";
 import {declinedStep} from "../automation/report-projection.js";
@@ -29,7 +31,7 @@ import {linearizeImplementationDag} from "../automation/dag-linearization.js";
 import {assertFinalizationCapacity,validateExecutionPlan} from "../automation/admission.js";
 import {newWorkflow} from "../core/workflow.js";
 import {stopReceipt,treeSeal,type ReviewedStop} from "../runtime/generation-checkpoint.js";
-import { AutopilotEngine,workerAttempt } from "../automation/engine.js";
+import { AutopilotEngine,workerAttempt,currentInputRun } from "../automation/engine.js";
 import { createHostExecutor } from "../automation/host-port.js";
 import { DurableRunHost,isDurableSession,type DurableKind } from "../runtime/durable-runner.js";
 import type { AgentRuntime } from "../automation/ledger.js";
@@ -168,7 +170,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
     ownerInput:!!(options.reporting&&options.studioPlans),
     stageCTask:b=>{
       const spec=store.get(b.projectId,b.orchestraWorkspaceId,b.workflowId).tasks[b.taskId]?.spec;
-      return !!spec && [spec.title,spec.description,...(spec.acceptanceCriteria??[])].some(text=>text?.includes(pixelTest));
+      return cpuContract(spec);
     },
     ...(options.modelRecovery?{modelStop:(b:AgentBinding,cwd:string)=>{
       try{
@@ -549,12 +551,44 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
     });
   let plans:Supervision|undefined;
   options.pool?.register(()=>durable.occupied(),host.lifetimeSignal);
+  // One reviewed installation notice may wake an already parked writer. A
+  // question by itself cannot opt in, obtain access, or submit a build.
+  let noticeChecked=false;
   autopilot=new AutopilotEngine(store,agents,ledger,{
     ...executor,
     async screenInput(b,r,g){
       const q=durable.waiting(b);
       if(!q||!r.config.recovery)return;
       const access=q.category==="access",first=durable.firstQuestion(b);
+      const broker=options.localWindowsBuild,notice=broker?.stageCNotice;
+      if(access&&first&&!noticeChecked&&broker?.stageC&&notice?.id===q.id&&b.seat==="implementer"&&
+        cpuContract(g.tasks[b.taskId]?.spec)==="required"&&q.impact.includes("wslpath")){
+        const scope=[b.projectId,b.orchestraWorkspaceId,b.workflowId] as const;
+        const ready=()=>automationReady&&!host.lifetimeSignal.aborted&&!!options.studioPlans&&
+          reports?.owns(b.projectId,b.orchestraWorkspaceId)&&!reports.hasOwnerIntent(b.workflowId)&&
+          r.config.managedWorktrees&&!r.config.publication&&r.config.workspaces[b.taskId]===b.workspaceId&&
+          b.provider!=="agy"&&currentInputRun(g,b)&&supervisor.canNudge(b)&&
+          store.get(...scope).revision===g.revision&&durable.inputState(b)==="waiting"&&
+          durable.firstQuestion(b)&&durable.soleParkedId(b)===q.id&&!!ledger.qualityReceipt(b,"red")&&
+          !ledger.qualityReceipt(b,"technical-reply")&&!ledger.preparedTransition(b);
+        try{
+          const policy=productionPolicy(host.dataDirectory),task=g.tasks[b.taskId]!,qc=task.lastQc;
+          if(!ready()||policy?.mode!=="local-owner"||!policy.windowsBuild||qc?.verdict!=="fail"||
+            qc.attempt!==task.attempts-1||!sealedFailure(scope[0],scope[1],b,qc,agents,ledger,store))return;
+          const key=await windowsSnapshot(await durablePath(b),{...b,generation:r.generation},policy,
+            host.lifetimeSignal,stageCProfile);
+          ledger.assertCurrent(r);
+          if(!ready())return;
+          const live=durable.waiting(b)!;
+          const answer=reviewedNotice(notice.pin,key,g,b,live);
+          noticeChecked=true;
+          if(!answer)return;
+          notice.check(key);
+          durable.answer(b,live.id,answer.answer,answer.source);
+          reportChange(...scope);
+        }catch{noticeChecked=true;host.logger.warn("Stage C notice withheld; check the parked writer and current authority.");}
+        return;
+      }
       if(access||!first||!durable.claimScreen(b))return;
       try{
         const result=await supervisor.assessInput(r,g,b,q);

@@ -14,6 +14,38 @@ function read(file, max = 16 * 1024 * 1024) {
   return readFileSync(file);
 }
 const hash = (file) => digest(read(file, 512 * 1024 * 1024));
+// Keep the identity of the actual MaterialX include root separate from the
+// prefix manifest. The latter alone is not proof of which SDK was selected.
+export function stageCPlatform(src, build, prefix, materialX) {
+  const load = name => JSON.parse(read(name).toString().replace(/^\uFEFF/, ""));
+  const lock = join(src, "contracts/native_dependencies.lock.json"), manifest = join(prefix, "revision-manifest.json");
+  const expected = load(lock).source_identity, installed = load(manifest);
+  for (const [name, version] of [["materialx", "1.39.5"], ["openusd", "26.08"]]) {
+    check(expected[name].version === version && /^[0-9a-f]{40}$/.test(expected[name].ref) &&
+      installed[name].revision === expected[name].ref && installed[name].version.replace(/^v/, "") === version,
+      "Stage C SDK manifest mismatch");
+  }
+  const mx = join(materialX, "include/MaterialXCore/Generated.h"), usd = join(prefix, "usd/include/pxr/pxr.h");
+  for (const [file, macros] of [[mx, { MATERIALX_MAJOR_VERSION: 1, MATERIALX_MINOR_VERSION: 39, MATERIALX_BUILD_VERSION: 5 }],
+    [usd, { PXR_VERSION: 2608 }]]) {
+    const lines = read(file).toString().split(/\r?\n/);
+    for (const [name, number] of Object.entries(macros)) {
+      const found = lines.filter(line => line.startsWith("#define " + name + " "));
+      check(found.length === 1 && found[0].trim() === `#define ${name} ${number}`, "SDK header version");
+    }
+  }
+  const rules = read(join(build, "build.ninja"));
+  const prefixRule = `build CMakeFiles\\${pixelTest}.dir\\tests\\${pixelTest}.cpp.obj: `;
+  const rule = rules.toString().split(/\r?\n\r?\n/).filter(b => b.startsWith(prefixRule));
+  const flags = rule.length === 1 && rule[0].split(/\r?\n/).find(line => line.startsWith("  FLAGS = "));
+  check(flags && flags.match(/\/arch:\S+/gi)?.join(" ") === "/arch:AVX2", "Stage C pixel test AVX2 rule");
+  const exe = read(join(build, "output/_bin/Release", pixelTest + ".exe"));
+  const pe = exe.readUInt32LE(60);
+  check(exe.readUInt16LE(0) === 0x5a4d && exe.readUInt32LE(pe) === 0x4550 && exe.readUInt16LE(pe + 4) === 0x8664,
+    "Stage C requires a Windows x64 test");
+  return { target: "Windows x64 /arch:AVX2", materialX: "1.39.5", openUSD: "26.08",
+    lock: hash(lock), manifest: hash(manifest), mxHeader: hash(mx), usdHeader: hash(usd), ninja: digest(rules) };
+}
 export function runStageC(options, key, live) {
   check(key.profile === stageCProfile && options.project === "aspirin3d", "Wrong Stage C profile");
   live();
@@ -72,6 +104,7 @@ export function runStageC(options, key, live) {
     for (const [k, v] of Object.entries({
       CMAKE_GENERATOR: "Ninja", CMAKE_BUILD_TYPE: "Release", CMAKE_CXX_COMPILER: cc,
       CMAKE_HOME_DIRECTORY: win(src), CMAKE_CTEST_COMMAND: runner, ASPIRIN3D_EXTERNALS: win(prefix),
+      MaterialX_DIR: win(materialX) + "/lib/cmake/MaterialX", pxr_DIR: win(prefix) + "/usd",
       A3D_MATERIALX_LIBRARY_ROOT: win(materialX), ASPIRIN3D_BUILD_STAGE_C_CONTRACT_TESTS: "ON",
       ASPIRIN3D_BUILD_CABI_LIFECYCLE_TESTS: "ON",
     })) {
@@ -89,6 +122,7 @@ export function runStageC(options, key, live) {
     }
     const executable = join(build, "output", "_bin", "Release", pixelTest + ".exe");
     const binary = hash(executable), testRunner = hash(ctest);
+    const platform = stageCPlatform(src, build, prefix, materialX);
     const filter = ["--test-dir", dir, "-C", "Release", "--no-tests=error", "-R", "^" + pixelTest + "$", "-FA", ".*"];
     const plan = invoke("plan", ctest, [...filter, "--show-only=json-v1"], 30000);
     checkCpuPlan(plan, dir);
@@ -99,7 +133,7 @@ export function runStageC(options, key, live) {
     // Retain the complete build log locally; avoid forwarding arbitrary compiler diagnostics.
     const guard = Buffer.from(log.toString().split(/\r?\n/).filter(l => l.startsWith("[Guardrail]")).join("\n"));
     const proof = { "build.txt": guard, "plan.json": plan, "ctest.txt": result };
-    const info = { ...scope, source: key.sha, build: dir, sourceDigest, binary, compiler: hash(compiler),
+    const info = { ...scope, platform, source: key.sha, build: dir, sourceDigest, binary, compiler: hash(compiler),
       toolchain: "clang-cl/Ninja/Release", ctest: testRunner, cache: cache.sha256,
       shadow: digest(JSON.stringify(patches)), patchCount: patches.length, fullBuildLog: digest(log),
       logs: Object.fromEntries(Object.entries(proof).map(([n, b]) => [n, digest(b)])) };

@@ -407,7 +407,9 @@ Total Test time (real) =   0.01 sec
 function cpuReceipt(dir,k,modify = () => {}) {
   const binding = {ticket:ticketFor(k),sha:k.sha,profile:k.profile};
   const docs = {"build.txt":guardLog,"plan.json":planDoc(),"ctest.txt":rawCtest};
-  const info = {...binding,build:buildDir,source:k.sha,toolchain:"clang-cl/Ninja/Release",compiler:digest("cc"),
+  const platform = {target:"Windows x64 /arch:AVX2",materialX:"1.39.5",openUSD:"26.08",
+    lock:digest("lock"),manifest:digest("manifest"),mxHeader:digest("mx"),usdHeader:digest("usd"),ninja:digest("ninja")};
+  const info = {...binding,platform,build:buildDir,source:k.sha,toolchain:"clang-cl/Ninja/Release",compiler:digest("cc"),
     binary:digest("exe"),cache:digest("cache"),ctest:digest("ctest"),shadow:digest("patches"),sourceDigest:digest("source"),
     patchCount:3,fullBuildLog:digest(guardLog),logs:Object.fromEntries(Object.entries(docs).map(([n,b])=>[n,digest(b)]))};
   const out = {...binding,test:pixelTest,state:"measured",targetMet:true,stage:"ctest",buildExit:0,ctestExit:0,planExit:0,binary:info.binary};
@@ -472,6 +474,8 @@ test("guarded CPU: only the trusted clean writer can launch; QC re-reads every f
   const ask = tool=>tool.execute({},null,context).then(r=>JSON.parse(r.output[0].text));
   const a = await ask(writer[1]);
   assert.equal(a.state,"measured");
+  assert.equal(JSON.parse(a.observations["build.json"]).platform.openUSD,"26.08");
+  assert.match(a.observations["ctest.txt"], /1\/1 Test/);
   assert.equal(recheck,undefined);
   assert.deepEqual(await ask(qc[0]),a);
   assert.equal(recheck(),true);
@@ -488,7 +492,8 @@ test("guarded CPU: only the trusted clean writer can launch; QC re-reads every f
 
 test("CPU result cannot be published from torn, contradictory, wrong SHA or nonzero observations",t=>{
   const k=buildKey(scope,key.repository,key.sha,stageCProfile);
-  for(const change of [info=>info.source="e".repeat(40),(_,out)=>out.ctestExit=1,(_,out)=>out.buildExit=1,
+  for(const change of [info=>info.platform.openUSD="26.03",info=>info.platform.target="x86",info=>delete info.platform.ninja,
+    info=>info.source="e".repeat(40),(_,out)=>out.ctestExit=1,(_,out)=>out.buildExit=1,
     (_,out)=>out.planExit=1,(_,out)=>out.targetMet=false,(_,out)=>out.binary=digest("other"),
     (_,out)=>out.profile=key.profile,(_,out)=>out.sha=key.repository,(_,out,docs)=>delete docs["ctest.txt"],
     (_,out,docs)=>docs["plan.json"]=planDoc([]),(_,out,docs)=>docs["build.txt"]=""]){
@@ -497,5 +502,34 @@ test("CPU result cannot be published from torn, contradictory, wrong SHA or nonz
     const pin=cpuReceipt(dir,k,change);
     assert.throws(()=>importEvidence(root,ticket,dir,pin));
     assert.equal(existsSync(join(root,ticket,"receipt")),false);
+  }
+});
+
+import {stageCPlatform} from "../application/windows-stage-c.mjs";
+test("the CPU worker verifies the installed header versions, lock, Release object flags and actual PE target", t=>{
+  const dir=temp(t);
+  const put=(name,data)=>{const path=join(dir,name);mkdirSync(join(path,".."),{recursive:true});writeFileSync(path,data);};
+  const mx="include/MaterialXCore/Generated.h",usd="usd/include/pxr/pxr.h";
+  const rule=`build CMakeFiles\\${pixelTest}.dir\\tests\\${pixelTest}.cpp.obj: CC input\n  FLAGS = /EHsc /arch:AVX2\n`;
+  const image=Buffer.alloc(120);
+  image.writeUInt16LE(0x5a4d);image.writeUInt32LE(64,60);image.writeUInt32LE(0x4550,64);image.writeUInt16LE(0x8664,68);
+  const versions={materialx:{version:"1.39.5",ref:"7".repeat(40)},openusd:{version:"26.08",ref:"e".repeat(40)}};
+  const inputs={
+    [mx]:"#define MATERIALX_MAJOR_VERSION 1\n#define MATERIALX_MINOR_VERSION 39\n#define MATERIALX_BUILD_VERSION 5",
+    [usd]:"#define PXR_VERSION 2608\n",
+    "build.ninja":rule,
+    "contracts/native_dependencies.lock.json":JSON.stringify({source_identity:versions}),
+    "revision-manifest.json":"\ufeff"+JSON.stringify({materialx:{version:"v1.39.5",revision:versions.materialx.ref},
+      openusd:{version:"26.08",revision:versions.openusd.ref}}),
+    [`output/_bin/Release/${pixelTest}.exe`]:image,
+  };
+  for(const [name,data] of Object.entries(inputs))put(name,data);
+  const verify=()=>stageCPlatform(dir,dir,dir,dir);
+  assert.equal(verify().ninja,digest(rule));
+  for (const [name,bad] of [[mx,inputs[mx].replace("VERSION 5","VERSION 4")],[usd,"#define PXR_VERSION 2603"],
+    ["build.ninja",rule.replace("AVX2","AVX")],["build.ninja",rule.replace("AVX2","AVX2 /arch:AVX")],
+    ["revision-manifest.json",inputs["revision-manifest.json"].replace(versions.openusd.ref,"d".repeat(40))],
+    [`output/_bin/Release/${pixelTest}.exe`,Buffer.alloc(120)]]){
+    put(name,bad);assert.throws(verify);put(name,inputs[name]);
   }
 });

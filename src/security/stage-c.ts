@@ -68,6 +68,9 @@ export function checkStageCEvidence(r: Receipt, load: (index: number) => Buffer)
     out.planExit === 0 && info.source === r.sha && info.ticket === r.ticket && info.profile === r.profile &&
     info.toolchain === "clang-cl/Ninja/Release" && typeof info.build === "string" && /^[A-Z]:\\/i.test(info.build) &&
     out.buildHash === sha(files.get("build.json")!) && out.binary === info.binary &&
+    info.platform?.target === "Windows x64 /arch:AVX2" && info.platform.materialX === "1.39.5" &&
+    info.platform.openUSD === "26.08" && ["lock", "manifest", "mxHeader", "usdHeader", "ninja"].every(
+      k => typeof info.platform[k] === "string" && /^[a-f0-9]{64}$/.test(info.platform[k])) &&
     Number.isSafeInteger(info.patchCount) && info.patchCount > 0 &&
     [info.compiler, info.binary, info.ctest, info.cache, info.sourceDigest, info.shadow, info.fullBuildLog].every(
       (h) => typeof h === "string" && /^[a-f0-9]{64}$/.test(h)), "build binding");

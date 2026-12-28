@@ -229,7 +229,8 @@ export function windowsEvidence(root: string, key: BuildKey, index?: number, off
     // project logs remain paged. These observations are never instructions.
     const observations: Record<string,string> = {};
     for(const [i,item] of receipt.files.entries()){
-      if(!["outcome.json","pair.json","spirv.json"].includes(item.name)||item.bytes>8192)continue;
+      const cpuLog = key.profile === stageCProfile && (item.name === "ctest.txt" || item.name === "build.json");
+      if((!cpuLog && !["outcome.json","pair.json","spirv.json"].includes(item.name))||item.bytes>8192)continue;
       const data=readPrivate(join(dir,String(i)),item.bytes);
       if(data.length!==item.bytes||digest(data)!==item.sha256)throw Error("Windows evidence changed");
       observations[item.name]=data.toString("utf8");

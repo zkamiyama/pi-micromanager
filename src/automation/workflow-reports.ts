@@ -147,6 +147,9 @@ export class WorkflowReports {
       project === this.port.projectId && workspace === this.port.workspaceId
     );
   }
+  hasOwnerIntent(w: string) {
+    return !!this.db.prepare("SELECT 1 FROM report_intents WHERE scope=? AND workflow_id=?").get(this.scope,w);
+  }
   private row(w: string) {
     return this.db
       .prepare("SELECT * FROM report_routes WHERE scope=? AND workflow_id=?")
