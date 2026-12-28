@@ -1,3 +1,4 @@
+import {verificationFinding} from "./verification-issue.js";
 import {sealedFailure} from "./approval-rework.js";
 import {technicalBasis,selectTechnicalFact} from "./technical-reply.js";
 import {profiles,parseRebuild} from "./rebuild.js";
@@ -77,7 +78,7 @@ export class RecoverySupervisor {
     const qc=internalRunId("qc",b.taskId,task.attempts);
     return b.runId===qc||b.runId===recoveryRunId(qc);
   }
-  private async decide(r:AutopilotRecord,g:WorkflowInstance,i:Incident,live?:()=>boolean,audit?:{previous:string;independent:string;returning:string;stop:boolean}) {
+  private async decide(r:AutopilotRecord,g:WorkflowInstance,i:Incident,live?:()=>boolean,audit?:{previous:string;independent:string;returning:string;stop:boolean},finding?:string) {
     const {ledger,agents,dataDirectory}=this.deps;
     const check=()=>{
       this.assertCurrent(r,g,i.taskId);
@@ -92,7 +93,8 @@ export class RecoverySupervisor {
       throw Error("Recovery requires a free workflow role and Run slot");
     const review=i.reason==="rework"&&i.gap?known.find(b=>b.taskId===i.taskId&&b.runId===i.gap!.runId):undefined;
     const local=review&&this.deps.localCpu?.(review);
-    const context={...recoveryContext(r,g,known,i),homeDecisions:this.feedback(r),
+    const context={...recoveryContext(r,g,known,i),
+      ...(finding?{verification:{finding,completion:"Session ended. Host verification is incomplete, not a QC verdict."}}:{}),homeDecisions:this.feedback(r),
       ...(local?{localCpu:"A trusted CPU-only Stage C queue is available to eligible writers after RED and a new clean commit. mm_windows_stage_c stores build and 1/1 pixel evidence; QC reads mm_windows_stage_c_evidence only. No owner log transfer. Not proof of SDK loading, image comparisons or GPU behavior."}:{})};
     const level=i.reason==="rework"?i.level:undefined;
     const model=level===undefined?(i.role==="architect"?r.config.models.architect:policy.supervisor):
@@ -116,6 +118,7 @@ export class RecoverySupervisor {
       });
       check();
       const plan=parseRecoveryPlan(text,i);
+      if(finding)plan.advice=(finding+" "+plan.advice).slice(0,750);
       if(audit?.stop){
         plan.action="pause";
         plan.advice="Review required by a cascade participant. "+plan.advice.slice(0,690);
@@ -207,7 +210,7 @@ export class RecoverySupervisor {
     check();
     return selectTechnicalFact(text,basis)??parseRecoveryPlan(text,{reason:"rework",taskId:b.taskId,role:"supervisor",failures:[]});
   }
-  async anomaly(r:AutopilotRecord,g:WorkflowInstance,reason:Anomaly,taskId:string,runId?:string) {
+  async anomaly(r:AutopilotRecord,g:WorkflowInstance,reason:Anomaly,taskId:string,runId?:string,error?:unknown) {
     if(!r.config.recovery||g.tasks[taskId]?.status==="held"||humanBarrier(g,taskId))return;
     const incident:Incident={role:"supervisor",reason,taskId,...(runId?{runId}:{})};
     const {ledger}=this.deps;
@@ -218,7 +221,10 @@ export class RecoverySupervisor {
     const {agents}=this.deps;
     const missing=runId && (reason==="missing-qc"||reason==="uncertain-run") &&
       agents.getRun(...scope(r),runId)?.phase==="settled";
-    const plan=await this.decide(r,g,incident);
+    // Findings must NOT alter incident identity: a new diagnostic or a host
+    // upgrade is not another model-call permit.
+    const finding=reason==="verification-error"?verificationFinding(error):undefined;
+    const plan=await this.decide(r,g,incident,undefined,undefined,finding);
     const drain=!!missing&&hasSettlementSibling(agents.listWorkflow(...scope(r),"all"),runId);
     ledger.setProgress(r,false,"Paused for supervisor review of "+taskId+". "+plan.advice,drain);
   }

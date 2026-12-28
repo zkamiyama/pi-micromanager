@@ -77,6 +77,14 @@ theorem requiresRefusal (f q w l d p : Bool) (h : explainRefusal f q w l d p = t
     f = true ∧ q = true ∧ w = true ∧ l = true ∧ d = true ∧ p = true := by
   simpa [explainRefusal, and_assoc] using h
 
+-- Rechecking a reviewed literal move does not establish GREEN or QC.
+def recheckMove (owner pin attempt original moved distinct : Bool) : Bool :=
+  owner && pin && attempt && original && moved && distinct
+
+theorem reviewNecessary (o p a x y d : Bool) (h : recheckMove o p a x y d = true) :
+    o = true ∧ p = true ∧ a = true ∧ x = true ∧ y = true ∧ d = true := by
+  simpa [recheckMove, and_assoc] using h
+
 def main : IO Unit := do
   for i in [0:32] do
     let b := fun (k : Nat) => i.testBit k
@@ -93,3 +101,6 @@ def main : IO Unit := do
   for i in [:64] do
     let b := i.testBit
     IO.println s!"deny {i} {explainRefusal (b 0) (b 1) (b 2) (b 3) (b 4) (b 5)}"
+  for i in [:64] do
+    let b := i.testBit
+    IO.println s!"move {i} {recheckMove (b 0) (b 1) (b 2) (b 3) (b 4) (b 5)}"

@@ -1,4 +1,6 @@
 import {MissingCompletion,wasInterrupted} from "../runtime/completion.js";
+import {referenceNote} from "./verification-issue.js";
+import {verificationReview} from "./verification-review.js";
 import {evidenceReview,reviewStage} from "./evidence-review.js";
 import {launchFeedback} from "./launch-feedback.js";
 import {plannerTransition} from "./intervention-planner.js";
@@ -60,7 +62,7 @@ export interface ExecutorPort {
   recoverReport?(binding:AgentBinding):Promise<void>;
   /** A live review occupies a workflow slot until the model returns. */
   reviewing?(record:AutopilotRecord):boolean;
-  anomaly?(record:AutopilotRecord,workflow:WorkflowInstance,reason:Anomaly,taskId:string,runId?:string):Promise<void>;
+  anomaly?(record:AutopilotRecord,workflow:WorkflowInstance,reason:Anomaly,taskId:string,runId?:string,verificationError?:unknown):Promise<void>;
   exhaustedReport?(record:AutopilotRecord,workflow:WorkflowInstance,taskId:string,runId:string):Promise<void>;
   /** Host-owned persisted Durable proof, required before using any report. */
   assertCompleted?(binding:AgentBinding):void;
@@ -755,7 +757,8 @@ export class AutopilotEngine {
         const writer=known.find(a=>a.taskId===next.taskId&&a.runId===internalRunId("impl",next.taskId,task.attempts)&&a.phase==="sealed"&&a.seat==="implementer");
         const saved=writer&&this.ledger.preparedTransition(writer);
         if(saved?.action.type==="implementation_finished"&&saved.action.headSha===task.pendingWork.headSha)
-          hostEvidence="\nHost verification at "+saved.action.headSha+": configured checks "+(saved.action.testsPassed?"passed":"failed")+". The host rechecks before accepting your verdict.";
+          hostEvidence="\nHost verification at "+saved.action.headSha+": configured checks "+(saved.action.testsPassed?"passed":"failed")+". The host rechecks before accepting your verdict."+
+            (writer&&saved.action.testsPassed?referenceNote(this.ledger.qualityReceipt(writer,"verification"),saved.action.headSha):"");
       }
       const requiredAncestors=next.kind==="implementation"&&
         task.spec.systemPurpose!=="final-integration"?
@@ -1035,7 +1038,10 @@ export class AutopilotEngine {
       if(!request?.gap||request.gap.proof!==proof)throw Error("Inconclusive review proof changed for "+t.spec.id);
       return request;
     }
-    return counselRequest(r,t,known,this.ledger,this.workflow);
+    const standard=counselRequest(r,t,known,this.ledger,this.workflow);
+    if(standard||!this.port.assertCompleted||!this.port.counselResult||!this.port.consult||!this.port.canReviewEvidence?.(r))
+      return standard;
+    return verificationReview(r,g,t,known,this.ledger,this.workflow,b=>this.port.assertCompleted!(b));
   }
   private recoverInconclusivePause(record:AutopilotRecord,current:WorkflowInstance,
     bindings:readonly AgentBinding[]):boolean{
@@ -1083,7 +1089,7 @@ export class AutopilotEngine {
       try { return await this.port.verify(binding,record.config,expected); }
       catch(error){
         if(!this.stopping&&record.enabled&&record.config.recovery)
-          await this.port.anomaly?.(record,current,"verification-error",binding.taskId,binding.runId);
+          await this.port.anomaly?.(record,current,"verification-error",binding.taskId,binding.runId,error);
         throw error;
       }
     };

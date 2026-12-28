@@ -610,3 +610,24 @@ test("a CPU writer learns about the fixed test boundary while its proposed repro
   assert.equal(view(true, false).limited.mm_red, undefined);
   assert.equal(view(false, true).limited.mm_red, undefined);
 });
+
+import {historicalPixel} from '../dist/security/windows-broker.js';
+test('Reviewed history never rekeys a CPU observation or transfers it between writers', t=>{
+  const root=temp(t),dir=temp(t),k=buildKey({...scope,orchestraWorkspaceId:'main'},key.repository,key.sha,stageCProfile);
+  const producer='impl-work-4',trust=digest('reviewed'),ticket=ticketFor(k);
+  requestWindowsBuild(root,k,producer);importEvidence(root,ticket,dir,cpuReceipt(dir,k));
+  const file=join(root,ticket+'.claimed');
+  assert.equal(historicalPixel(root,k,producer,trust),undefined);
+  const claim={mode:'trust-local-windows-project-code',ticket,sourceDigest:digest('source'),trustDigest:trust};
+  writeFileSync(file,JSON.stringify(claim),{mode:0o600});
+  assert.equal(historicalPixel(root,k,producer,trust).manifest,windowsEvidence(root,k).manifest);
+  assert.equal(historicalPixel(root,k,'impl-work-3',trust),undefined);
+  assert.equal(historicalPixel(root,k,producer,digest('other')),undefined);
+  const rotated={...k,generation:k.generation+1};
+  assert.equal(historicalPixel(root,rotated,producer,trust),undefined);
+  assert.equal(windowsEvidence(root,rotated).state,'no CPU request');
+  writeFileSync(file,JSON.stringify({...claim,sourceDigest:digest('other')}));
+  assert.equal(historicalPixel(root,k,producer,trust),undefined);
+  writeFileSync(file,JSON.stringify(claim));writeFileSync(join(root,ticket+'.stop'),'stop');
+  assert.equal(historicalPixel(root,k,producer,trust),undefined);
+});

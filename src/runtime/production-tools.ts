@@ -1,6 +1,6 @@
 /** Production workers get no NodeExecutionEnv or arbitrary host file tools. */
 import type {Environment} from "./quality-checks.js";
-import {checkLean,redTool,assertCoverage} from "./quality-checks.js";
+import {checkLean,redTool,assertCoverage,checkFrozenTest} from "./quality-checks.js";
 import {Type} from "@earendil-works/pi-ai";
 import {defineTool,type ToolRegistration} from "@earendil-works/pi-durable";
 import {isAbsolute,posix,relative} from "node:path";
@@ -99,6 +99,8 @@ export function productionTools(cwd:string,writable:boolean,allowedMergeShas:rea
           assertActive();
           return result(await brokerGit(cwd,"coverage",args.message,[quality.contract.testFile],limits,ctx.abortSignal));
         }
+        if(quality)await checkFrozenTest(quality,ctx.abortSignal);
+        assertActive();
         return result(await brokerGit(cwd,"commit",args.message,[],limits,ctx.abortSignal));}}),
   );
   if(allowedMergeShas.length)tools.push(defineTool({name:"mm_git_merge_source",description:"Merge one exact host-frozen final source QC SHA; resolve any conflicts and commit through the broker.",replay:"unsafe",

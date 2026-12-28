@@ -5,7 +5,7 @@ import {
   canContinueInput,
   failureRoute,
   maySuggestSearch,
-  mayRelayFact, screenBeforeHome, mayReviewGap, mayExplainRefusal,
+  mayRelayFact, screenBeforeHome, mayReviewGap, mayExplainRefusal, mayRecheckMove,
 } from "../dist/core/clarification.js";
 const rows = execFileSync("lean", ["--run", "Clarification.lean"], {
   cwd: new URL(".", import.meta.url),
@@ -13,7 +13,7 @@ const rows = execFileSync("lean", ["--run", "Clarification.lean"], {
 })
   .trim()
   .split("\n");
-assert.equal(rows.length, 32 + 16 + 32 + 64 + 64);
+assert.equal(rows.length, 32 + 16 + 32 + 64 + 64 + 64);
 for (const [i, row] of rows.slice(0, 32).entries()) {
   const bits = Array.from({ length: 5 }, (_, k) => !!(i & (1 << k)));
   const kind = ["auth", "permission", "transient", "unknown"][i % 4];
@@ -43,11 +43,15 @@ for (const [i, row] of rows.slice(80,144).entries()) {
   const flags = Array.from({length:6}, (_, k) => !!(i & (1 << k)));
   assert.equal(row, `screen ${i} ${screenBeforeHome(...flags)} ${mayReviewGap(...flags)}`);
 }
-for (const [i, row] of rows.slice(144).entries()) {
+for (const [i, row] of rows.slice(144,208).entries()) {
   const flags = Array.from({length:6}, (_, k) => !!(i & (1 << k)));
   assert.equal(row, `deny ${i} ${mayExplainRefusal(...flags)}`);
 }
-console.log("64 local refusal gates matched Lean");
+for (const [i, row] of rows.slice(208).entries()) {
+  const flags = Array.from({length:6}, (_, k) => !!(i & (1 << k)));
+  assert.equal(row, `move ${i} ${mayRecheckMove(...flags)}`);
+}
+console.log("64 local refusal and 64 reviewed movement gates matched Lean");
 console.log("Supervisor-first: 64 Home deferral + 64 evidence consultation checks");
 console.log("Clarification and retry gates: 32 Lean rows, 16 owner reply checks, 32 technical reply checks");
 

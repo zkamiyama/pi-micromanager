@@ -41,6 +41,7 @@ import type {RunReport} from "../automation/report.js";
 import {readonlyDiscoveryTools} from "./repository-discovery.js";
 import {productionPolicy,assertProductionModel} from "../security/policy.js";
 import {validateModelAuthFile} from "../security/auth-source.js";
+import {reviewedMove,type Change} from "./reference-move.js";
 import {verifyQuality} from "./quality-checks.js";
 import {capabilities} from "./capabilities.js";
 import {windowsTools} from "./windows-tools.js";
@@ -63,6 +64,7 @@ interface DurableCallbacks {
   modelStop?(b:AgentBinding,cwd:string):void;
   localWindowsBuild?:import("./windows-tools.js").LocalWindowsBuild;
   ownerInput?:boolean;
+  appliedWriter?(b:AgentBinding):boolean;
   stageCTask?(b:AgentBinding):"required"|"available"|undefined;
   dataDirectory:string;agents:AgentRegistry;ledger:AutopilotLedger;
   finalContracts?(binding:AgentBinding):FinalQcContract[];
@@ -169,8 +171,28 @@ export class DurableRunHost {
     const contract=this.options.ledger.launchFor(binding).contract;
     const limits=productionPolicy(this.options.dataDirectory);
     if(!contract||!limits)throw Error("Missing frozen quality contract or host sandbox");
-    const result=await verifyQuality({root,limits,contract,ledger:this.options.ledger,binding},suite,signal);
+    const {agents,ledger,localWindowsBuild:broker,appliedWriter:applied,dataDirectory}=this.options;
+    const reference=async(change:Change)=>{
+      if(!broker?.stageCReview||!applied||!this.options.stageCTask?.(binding)||
+         limits.mode!=="local-owner"||!limits.windowsBuild||!this.options.ownerInput)return;
+      const control=ledger.get(binding.projectId,binding.orchestraWorkspaceId,binding.workflowId);
+      if(!control?.enabled||!control.config.managedWorktrees||!control.config.recovery||
+        control.config.runtime!=="durable"||control.config.publication||control.config.quality?.version!==contract.version)return;
+      this.assertProvedCompleted(binding);
+      const proof=await reviewedMove({agents,ledger,broker,applied,root,limits,contract,binding,dataDirectory,
+        observationOnly:this.options.stageCTask(binding)==="available"&&control.generation>broker.stageCReview.generation,
+        decision:(prior,id,file)=>{
+          this.assertProvedCompleted(prior);
+          return this.safety.questions.consumedConflict(sessionHash(prior),id,file);
+        }},change,signal);
+      ledger.assertCurrent(control);
+      return proof;
+    };
+    const result=await verifyQuality({root,limits,contract,ledger,binding,reference,
+      ...(broker?.stageCReview?{referenceScope:broker.stageCReview.scope}:{})},suite,signal);
     this.options.ledger.recordQuality(binding,"verification",result.details);
+    if(binding.seat==="implementer"&&"priorAssertion" in result&&result.priorAssertion)
+      ledger.recordQuality(binding,"prior-assertion-v1",String(result.priorAssertion));
     return result;
   }
   constructor(private readonly options:DurableCallbacks){

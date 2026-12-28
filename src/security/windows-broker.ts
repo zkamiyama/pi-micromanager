@@ -328,10 +328,25 @@ export async function windowsSnapshot(
   const head = await git(["rev-parse", "--verify", "HEAD^{commit}"]);
   if (
     (await git(["symbolic-ref", "--short", "HEAD"])) !== branch ||
-    (await git(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]))
+    (await git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]))
   )
     throw Error("Windows build requires the clean managed branch");
   const repository = realpathSync(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"]));
   if (head !== (await git(["rev-parse", "--verify", "HEAD^{commit}"]))) throw Error("Windows source moved");
   return buildKey(scope, digest(repository), head, profile);
+}
+
+/** Historical fact for a reviewed producer after a control pause. Not a
+ * current ticket, tool read, or satisfaction of a mandatory CPU gate. */
+export function historicalPixel(root:string,key:BuildKey,run:string,trust:string){
+  if(key.profile!==stageCProfile||key.orchestraWorkspaceId!=="main"||key.generation<1)return;
+  const ticket=ticketFor(key),prefix=join(inbox(root),ticket);
+  if(!existsSync(prefix+".request")||!existsSync(prefix+".claimed")||!existsSync(join(prefix,"receipt"))||
+     [".refused",".stop",".busy"].some(ext=>existsSync(prefix+ext))||readRequest(root,ticket).run!==run)return;
+  const claim=JSON.parse(readPrivate(prefix+".claimed",2048).toString());
+  if(claim.mode!=="trust-local-windows-project-code"||claim.trustDigest!==trust||claim.ticket!==ticket)return;
+  const proof=windowsEvidence(root,key);
+  if(!('manifest' in proof)||proof.state!=="measured"||!proof.observations?.['build.json']||
+     JSON.parse(proof.observations['build.json']).sourceDigest!==claim.sourceDigest)return;
+  return {generation:key.generation,sha:key.sha,ticket,manifest:proof.manifest};
 }

@@ -5,7 +5,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { productionTools } from "../dist/runtime/production-tools.js";
-import { checkLean, verifyQuality } from "../dist/runtime/quality-checks.js";
+import {moveScope} from "../dist/runtime/reference-move.js";
+import {digest} from "../dist/automation/quality.js";
+import { checkLean, verifyQuality, checkFrozenTest } from "../dist/runtime/quality-checks.js";
 import { AutopilotLedger } from "../dist/automation/ledger.js";
 import { makeContract } from "../dist/automation/quality.js";
 import { projectProfile } from "../studio/profiles.mjs";
@@ -101,6 +103,7 @@ try {
     assert.equal((await verifyQuality(e, false, signal)).passed, false);
     await write(file, body + "\n");
     assert.equal((await verifyQuality(e, true, signal)).passed, false);
+    await assert.rejects(call("mm_git_commit", { message: "changed RED" }), /Restore the exact RED/);
     assert.throws(() => ledger.recordQuality(binding, "red", "altered"));
     await write(file, body);
     await call("mm_git_commit", { message: "initial" });
@@ -140,6 +143,26 @@ try {
     assert.equal((await verifyQuality(retry, false, signal)).passed, false);
     writeFileSync(join(root,file),body+"\n");
     await assert.rejects(verifyQuality(retry,true,signal),/Prior regression/);
+    if(tdd==="node"){
+      // The pin validator is injected; the actual runner still verifies
+      // both files and runs the focused assertion and all later gates.
+      const target="source";
+      const scope=moveScope(binding,1), reference=async change=>({...change,target,targetHash:digest("pass"),review:digest("review")});
+      const allow={...retry,reference,referenceScope:scope,contract:{...retry.contract,coverageBase:undefined}};
+      await assert.rejects(verifyQuality({...allow,referenceScope:moveScope(binding,2)},true,signal),/Prior regression/);
+      await assert.rejects(verifyQuality({...allow,ledger:{qualityReceipt:()=>undefined}},true,signal),/Prior regression/);
+      await assert.rejects(verifyQuality({...allow,reference:async c=>({...await reference(c),original:digest("other")})},true,signal),/Prior regression/);
+      writeFileSync(join(root,"source"),"different");
+      await assert.rejects(verifyQuality(allow,true,signal),/Prior regression/);
+      writeFileSync(join(root,"source"),"pass");
+      const mockWriter={...allow,ledger:{qualityReceipt:(b,stage)=>b.runId===retry.binding.runId?
+        stage==="red"?digest(body):undefined:ledger.qualityReceipt(b,stage)}};
+      const observed=await verifyQuality(mockWriter,true,signal);
+      assert.equal(observed.passed,true);
+      assert.equal(JSON.parse(observed.details).reference.original,ledger.qualityReceipt(binding,"red"));
+      assert.equal((await verifyQuality(mockWriter,false,signal)).passed,false);
+      await assert.rejects(checkFrozenTest(mockWriter,signal),/prior frozen/);
+    }
     rmSync(join(root,file));
     await assert.rejects(verifyQuality(retry,true,signal),/regression/);
     writeFileSync(join(root,file),body);

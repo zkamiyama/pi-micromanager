@@ -20,6 +20,8 @@ export type LocalWindowsBuild = ((job: {
   assertCurrent: () => void;
 }) => Promise<void>) & {
   readonly stageC?: true;
+  readonly stageCHistory?: (root:string,key:BuildKey,run:string)=>ReturnType<typeof import("../security/windows-broker.js").historicalPixel>;
+  readonly stageCReview?: import("./reference-move.js").MoveReview;
   readonly stageCRefusal?: (root:string,key:BuildKey,run:string,cwd:string)=>string[]|undefined;
   readonly stageCNotice?: { id: string; pin: string; check(key: BuildKey): void };
 };

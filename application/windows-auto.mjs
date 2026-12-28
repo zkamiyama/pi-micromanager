@@ -10,7 +10,7 @@ import {
   importEvidence,
   putOnce,
   readRequest,
-  stageCProfile, provedStageRefusal, stageRefusalReason,
+  stageCProfile, historicalPixel, provedStageRefusal, stageRefusalReason,
   ticketFor,
 } from "../dist/security/windows-broker.js";
 import { loadWindowsTrust, bindTrust } from "./windows-trust.mjs";
@@ -211,6 +211,20 @@ export function windowsProjects(config, roots, excluded) {
         trust.assertCurrent();
         return names.length ? names : undefined;
       } });
+      // Private installation proof, not a DAG field or an input tool.
+      if (process.env.MM_STAGE_C_REFERENCE_REVIEW !== undefined) {
+        const match = /^([1-9]\d{0,9}):([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}):([a-f0-9]{64}):([a-f0-9]{64})$/.exec(process.env.MM_STAGE_C_REFERENCE_REVIEW);
+        check(match, "Invalid Stage C reference review");
+        Object.defineProperty(execute, "stageCHistory", { value(root,key,run) {
+          check(key.projectId===digest(projectRoot).slice(0,16) && key.generation===Number(match[1]), "Wrong historical producer");
+          const trust=bindTrust(path,key,id);
+          check(initial.pin===trust.pin,"Windows trust changed");
+          const fact=historicalPixel(root,key,run,trust.pin);
+          trust.assertCurrent();
+          return fact;
+        }});
+        Object.defineProperty(execute, "stageCReview", {value: Object.freeze({generation:Number(match[1]),id:match[2],scope:match[3],pin:match[4]})});
+      }
       const notice = /^([a-f0-9-]{36}):([a-f0-9]{64})$/.exec(process.env.MM_STAGE_C_NOTICE ?? "");
       if (notice) {
         Object.defineProperty(execute, "stageCNotice", { value: Object.freeze({

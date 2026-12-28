@@ -91,3 +91,8 @@ export function mayExplainRefusal(first:boolean, eligibilityOnly:boolean, writer
   refusedBeforeClaim:boolean, pixelOnly:boolean) {
   return first && eligibilityOnly && writer && live && refusedBeforeClaim && pixelOnly;
 }
+
+/** Permission to recheck a prior assertion, never a test result. */
+export function mayRecheckMove(decision:boolean,review:boolean,attempt:boolean,original:boolean,moved:boolean,distinct:boolean) {
+  return decision && review && attempt && original && moved && distinct;
+}

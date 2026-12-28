@@ -169,6 +169,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   const startFlights=new Map<string,Promise<AutopilotRecord>>();
   const durable=new DurableRunHost({
     ownerInput:!!(options.reporting&&options.studioPlans),
+    appliedWriter:b=>store.wasApplied(b.projectId,b.orchestraWorkspaceId,b.workflowId,"auto:complete:"+b.runId),
     stageCTask:b=>{
       const spec=store.get(b.projectId,b.orchestraWorkspaceId,b.workflowId).tasks[b.taskId]?.spec;
       return cpuContract(spec);
@@ -637,7 +638,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
     consult:(record,workflow,c)=>supervisor.consult(record,workflow,c),
     counselResult:(record,workflow,c)=>supervisor.result(record,workflow,c),
     exhaustedReport:(r,g,taskId,runId)=>supervisor.anomaly(r,g,"missing-qc",taskId,runId),
-    anomaly:(r,g,reason,taskId,runId)=>supervisor.anomaly(r,g,reason,taskId,runId),
+    anomaly:(r,g,reason,taskId,runId,error)=>supervisor.anomaly(r,g,reason,taskId,runId,error),
     publish:(record,workflow)=>publisher.step(record,workflow),
     blockedTargets:(record,workflow)=>convergence.blockedTargets(record,workflow),
     converge:(record,workflow)=>convergence.step(record,workflow),

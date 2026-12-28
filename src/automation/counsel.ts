@@ -31,7 +31,7 @@ export interface CounselResult {
 
 const failureStage = "rework-failure-v1";
 
-function failureProof(binding: AgentBinding, attempt: number, action: WorkflowAction, details: string) {
+export function failureProof(binding: AgentBinding, attempt: number, action: WorkflowAction, details: string) {
   return digest(JSON.stringify([binding.taskId, binding.sessionId, attempt, action, details]));
 }
 

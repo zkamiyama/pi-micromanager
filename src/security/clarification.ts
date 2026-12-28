@@ -157,6 +157,19 @@ export class Clarifications {
       )
       .run(boundedInput(review), id, key);
   }
+  // A conflict alone never conveys approval. Bind both sides of an already
+  // consumed owner exchange for a separate, operator-reviewed comparison.
+  consumedConflict(key: string, id: string, file: string) {
+    const row = this.db.prepare(`SELECT q.body,q.answer FROM owner_questions q
+      JOIN current_runs r ON r.key=q.run_key JOIN safety_inputs i ON i.run_key=r.key
+      WHERE q.id=? AND q.run_key=? AND i.request_id='mm:answer:'||q.id
+        AND q.spent=1 AND q.parked IS NOT NULL AND q.source='owner' AND r.outcome='completed'`)
+      .get(id,key);
+    if(typeof row?.body!=="string" || typeof row.answer!=="string" || !row.answer.trim())return;
+    const q=JSON.parse(row.body);
+    if(q.id!==id || q.category!=="conflict" || q.evidence!=="read "+file || q.technical)return;
+    return digest(JSON.stringify([row.body,row.answer]));
+  }
   // A consumed answer still proves delivery after an interrupted Home receipt.
   ownerAnswerMatches(key: string, id: string, answerDigest: string) {
     const row = this.db

@@ -68,6 +68,14 @@ function fixture(t,{gapReview=false,thresholds=early,permission="allow",quality,
         assert.equal(frozen, String(task().attempts).repeat(40));
       },
       async verify(binding) {
+        if(x.issue)throw x.issue;
+        if(x.fixtureRed)ledger.recordQuality(binding,"red",digest("frozen"));
+        if(x.failedAssertion){
+          if(!x.noProof)ledger.recordQuality(binding,"prior-assertion-v1","1");
+          ledger.recordQuality(binding,"verification","Prior regression failed at attempt 1");
+          return {headSha:String(task().attempts).repeat(40),clean:true,testsPassed:false,testsCompleted:true,
+            details:"quality=Prior regression failed at attempt 1"};
+        }
         if(gapReview&&!x.noProof)ledger.recordQuality(binding,"verification",JSON.stringify({passed:x.pass}));
         return {headSha:String(task().attempts).repeat(40),clean:!x.dirty,
           testsPassed:x.pass,testsCompleted:true,details:"redactedFailure=boundary test"};
@@ -722,4 +730,37 @@ test("local evidence review leaves a parallel sibling live and spends no extra r
   await x.tick();assert.equal(x.calls.length,1,x.status().status);
   assert.equal(x.status().generation,start);assert.equal(x.task().qcRounds,1);
   await x.settle(undefined,"sealed",x.jobs[1]);assert.equal(x.graph().tasks.ui.status,"awaiting_qc");
+});
+
+import {PriorRegressionChange} from '../dist/automation/verification-issue.js';
+for(const visible of [true,false]) test('Verification errors: disclose only a host finding, never replay a review '+visible,async t=>{
+  const x=fixture(t,{thresholds:{}});
+  await x.tick();await x.tick();
+  x.issue=visible?new PriorRegressionChange(1):new Error('untrusted diagnostic /private/file --secret');
+  x.respond=()=>JSON.stringify({action:'pause',advice:'Retain evidence.'});
+  await x.settle(undefined,'settled');
+  assert.equal(x.status().enabled,false);assert.equal(x.calls.length,1);
+  const context=JSON.parse(x.calls[0].prompt.split('\n').at(-1));
+  assert.deepEqual(context.capabilities.allowed,['pause']);assert.equal(context.reason,'verification-error');
+  assert.match(context.verification.finding,visible?/mismatch at attempt 1/:/Unclassified/);
+  assert.ok(x.status().status.includes(context.verification.finding));
+  assert.doesNotMatch(x.calls[0].prompt+x.status().status,/untrusted diagnostic|private\/file/);
+  await x.restart();await x.tick();assert.equal(x.calls.length,1);assert.equal(x.jobs.length,1);
+});
+
+for(const mode of ['advise','unproved','pause'])test('Only terminal proven prior assertions get early Supervisor advice: '+mode,async t=>{
+  const x=fixture(t,{thresholds:{},gapReview:true,quality:profile.quality});
+  x.fixtureRed=true;await x.fail();x.failedAssertion=true;x.noProof=mode==='unproved';
+  await x.fail();assert.equal(x.task().attempts,2);assert.equal(x.task().qcRounds,0);
+  if(mode==='pause')x.respond=()=>JSON.stringify({action:'pause',advice:'Real decision needed'});
+  await x.restart();await x.tick();
+  assert.equal(x.calls.length,mode==='unproved'?0:1,x.status().status);
+  if(mode==='unproved')return;
+  assert.equal(x.calls[0].role,'supervisor');assert.match(x.calls[0].prompt,/frozen regression from attempt 1/);
+  if(mode==='pause'){
+    assert.equal(x.status().enabled,false);assert.equal(x.task().attempts,2);return;
+  }
+  await x.restart();await x.tick();assert.equal(x.jobs.length,3,x.status().status);
+  assert.equal(x.calls.length,1);assert.equal(x.task().attempts,3);assert.equal(x.task().qcRounds,0);
+  assert.match(x.jobs.at(-1).prompt,/Try supervisor strategy/);
 });
