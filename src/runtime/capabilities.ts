@@ -49,7 +49,10 @@ export function capabilities(context: Context, state: Conditions) {
     limited.bash = "Sandbox only, no network or Git metadata";
   if (tools.has("mm_windows_stage_c")) {
     limited.mm_windows_stage_c = "Host runs the guarded CPU contract outside the sandbox. Missing wslpath here is expected. Fix prior QC defects first, pass the reproduction gate and commit, then use this tool on the final clean HEAD. Simultaneous local builds wait in a single queue. The guarded entry scripts, tests/stage_c_pixel_layout_contract.cpp, lifecycle adapter and fake backend are pinned. Do not edit them. Add separate regression tests. Do not ask the owner to supply locally obtainable logs.";
-    if (state.writeTestOnly) deny("mm_windows_stage_c", "Requires the witnessed failing assertion first");
+    if (state.writeTestOnly) {
+      deny("mm_windows_stage_c", "Requires the witnessed failing assertion first");
+      if (tools.has("mm_red")) limited.mm_red = "Test the implementation or a separate regression. Do not name pinned Stage C test sources in the reproduction. Its bytes, including paths, freeze on RED.";
+    }
   }
   if (tools.has("mm_windows_stage_c_evidence"))
     limited.mm_windows_stage_c_evidence = "Read the stored build and 1/1 CPU contract for this SHA. Missing or failed evidence cannot pass QC. QC does not execute Windows or request evidence from the owner on the writer's behalf.";

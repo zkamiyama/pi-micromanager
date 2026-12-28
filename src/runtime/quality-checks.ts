@@ -1,6 +1,7 @@
 /** Host-controlled reproduction, regression and proof checks. No model-provided executable or mount. */
 import { Type } from "@earendil-works/pi-ai";
 import { defineTool } from "@earendil-works/pi-durable";
+import { stageCTestPins } from "../security/stage-c.js";
 import { internalRunId } from "../core/identifiers.js";
 import {
   qualityGate, regressionPath,
@@ -18,20 +19,38 @@ export type Environment = {
   ledger: AutopilotLedger;
   binding: AgentBinding;
   contract: Contract;
+  stageCWriter?: boolean;
 };
 const checksumCode = String.raw`
 const fs=require("node:fs"),name=process.argv[1];
 if(fs.realpathSync(name)!=="/workspace/"+name||fs.statSync(name).size>1000000)process.exit(1);
-process.stdout.write(require('node:crypto').createHash('sha256').update(fs.readFileSync(name)).digest('hex'))
+const bytes=fs.readFileSync(name);
+const names=process.argv.slice(2);
+const words=names.length ? new Set(bytes.toString("utf8").toLowerCase().split(/[^a-z0-9_.-]+/)) : undefined;
+const hit=names.find(n=>words.has(n));
+if(hit){
+  process.stdout.write("fixed:"+hit);
+  process.exitCode=2;
+}else{
+  process.stdout.write(require('node:crypto').createHash('sha256').update(bytes).digest('hex'));
+}
 `;
-async function fingerprint(e: Environment, signal?: AbortSignal) {
+async function fingerprint(e: Environment, signal?: AbortSignal, preflight = false) {
+  // This conservative lexical check runs only while the proposed test can
+  // still be edited. Never reinterpret a frozen receipt, including in QC.
+  const fixed = preflight ? Object.keys(stageCTestPins).map(p => p.slice("tests/".length)) : [];
   const r = await sandboxExec(
     e.root,
-    ["/runtime/node", "-e", checksumCode, e.contract.testFile],
+    ["/runtime/node", "-e", checksumCode, e.contract.testFile, ...fixed],
     true,
     e.limits,
     signal,
   );
+  if (r.exitCode === 2 && fixed.some(name => r.stdout === "fixed:" + name))
+    throw Error("No test frozen. The proposed reproduction names a pinned Stage C test: tests/" +
+      r.stdout.slice(6) + ". Test the implementation or a separate regression, not this fixed harness. " +
+      "Keep any read-only checks of the harness in additional tests after RED. Revise only " +
+      e.contract.testFile + " and call mm_red again.");
   if (r.exitCode !== 0 || !/^[a-f0-9]{64}$/.test(r.stdout))
     throw Error("Missing or invalid regression test");
   return r.stdout;
@@ -153,7 +172,8 @@ export function redTool(e: Environment, assertActive: () => void) {
         git.stdout.trim() !== "?? " + c.testFile
       )
         throw Error("Before RED, add only " + c.testFile);
-      const hash = await fingerprint(e, signal);
+      const hash = await fingerprint(e, signal,
+        !!e.stageCWriter && !ledger.qualityReceipt(binding, "red"));
       const r = await sandboxExec(root, focused(c, true), true, limits, signal);
       const output = r.stdout + "\n" + r.stderr;
       if (

@@ -378,8 +378,14 @@ export class DurableRunHost {
       if(production&&kind==="implementation"&&binding.taskId==="mm-final-integration"&&
         (!allowedMerges.length||allowedMerges.length>64||allowedMerges.some(sha=>!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha))))
         throw new Error("Final integration lacks a frozen broker merge allowlist; legacy Run needs reconciliation");
-      const environment=production&&quality?{root:canonical,contract:quality,binding,ledger,limits:production}:undefined;
       const job=ledger.findLaunch(binding);
+      const ask=this.options.ownerInput && binding.requestId.startsWith("auto:") && !binding.runId.startsWith("recheck-") &&
+        (kind==="qc"||kind==="implementation")&&!finalQc&&binding.taskId!=="mm-final-integration"&&model.provider!=="agy";
+      const questions=this.safety.questions;
+      const stageC=production?.mode==="local-owner"&&production.windowsBuild&&job&&
+        (kind==="implementation"||kind==="qc")?this.options.stageCTask?.(binding):undefined;
+      const stageCWriter=!!(stageC&&ask&&kind==="implementation"&&this.options.localWindowsBuild?.stageC);
+      const environment=production&&quality?{root:canonical,contract:quality,binding,ledger,limits:production,stageCWriter}:undefined;
       const profile=models.getModel(model.provider,model.model);
       const window=profile?.contextWindow??0;
       const restore=(archive?:Entry[])=>restoreDialogue(job,this.options.agents,ledger,b=>{
@@ -446,11 +452,6 @@ export class DurableRunHost {
         }catch{/* The normal supervisor remains responsible for terminal proof. */}
       });
       const inspected=new Set<string>();
-      const ask=this.options.ownerInput && binding.requestId.startsWith("auto:") && !binding.runId.startsWith("recheck-") &&
-        (kind==="qc"||kind==="implementation")&&!finalQc&&binding.taskId!=="mm-final-integration"&&model.provider!=="agy";
-      const questions=this.safety.questions;
-      const stageC=production?.mode==="local-owner"&&production.windowsBuild&&job&&
-        (kind==="implementation"||kind==="qc")?this.options.stageCTask?.(binding):undefined;
       cpuReview=stageC==="required"&&kind==="qc"&&this.options.localWindowsBuild?.stageC===true;
       // A read-only QC replacement has no clarification tool but still has to
       // read the same frozen evidence. It must never inherit a writer tool.

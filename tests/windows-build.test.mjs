@@ -598,3 +598,15 @@ test("only this producer's exact immutable pre-claim local CPU rejection support
     }else{writeFileSync(prefix+extra,ticket);assert.equal(proof(),false);}
   }
 });
+
+test("a CPU writer learns about the fixed test boundary while its proposed reproduction is still editable", async () => {
+  const {capabilities} = await import("../dist/runtime/capabilities.js");
+  const view = (cpu, locked) => capabilities({messages:[], tools: ["mm_red", ...(cpu ? ["mm_windows_stage_c"] : [])].map(name => ({name}))},
+    {kind:"implementation", isolated:true, submitted:false, ...(locked ? {writeTestOnly:"test/mm-example.test.mjs"} : {})});
+  const before = view(true, true);
+  assert.match(before.limited.mm_red, /pinned Stage C/);
+  assert.ok(before.unavailable.mm_windows_stage_c);
+  assert.ok(view(true, false).available.includes("mm_windows_stage_c"));
+  assert.equal(view(true, false).limited.mm_red, undefined);
+  assert.equal(view(false, true).limited.mm_red, undefined);
+});

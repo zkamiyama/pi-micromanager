@@ -7,6 +7,13 @@ export const stableTools = Object.freeze({
   cmake: "b540efece9172930877dff0c9fedda7a69b0dd82446e0e8bba13372aac6c8ac8",
   ctest: "1fe268c79c868a70e6d725ee8f1ad46ec8e21dc3915a74cff8d4d049bf79a0f0",
 });
+// These test programs are read-only inputs, not targets for a new regression.
+// Keep the pre-RED conflict check and the staging authority in sync.
+export const stageCTestPins = Object.freeze({
+  "tests/stage_c_pixel_layout_contract.cpp": "9976cab61895377ffdb34a6629bbc05724b9db8f91cfc8af6df443a2c6aee544",
+  "tests/engine_lifecycle_test_adapter.cpp": "05b248d1bac3b1eb269477cc4a29f951bd6680cb13625add21b8003641a6500e",
+  "tests/engine_lifecycle_fake_backend.cpp": "be25aed3d6377d7d4399ebfe159c80791c18b61be1f886bbd0533d0c0d74ebe4",
+});
 export const pixelTest = "stage_c_pixel_layout_contract";
 const sha = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 const norm = (value: string) => value.replaceAll("\\", "/");

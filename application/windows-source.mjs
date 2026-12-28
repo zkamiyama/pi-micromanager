@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { gitExecutionEnvironment, assertPassiveRepositoryConfig } from "../dist/security/git-guard.js";
+import { stageCTestPins } from "../dist/security/stage-c.js";
 import { digest, stageCProfile, windowsProfile } from "../dist/security/windows-broker.js";
 
 export function check(ok, why) {
@@ -65,9 +66,7 @@ export class UnreviewedHarness extends Error {}
 const stageCPins = {
   "scripts/wsl_build.sh": harness["scripts/wsl_build.sh"],
   "scripts/build_devapp_guarded.ps1": harness["scripts/build_devapp_guarded.ps1"],
-  "tests/stage_c_pixel_layout_contract.cpp": "9976cab61895377ffdb34a6629bbc05724b9db8f91cfc8af6df443a2c6aee544",
-  "tests/engine_lifecycle_test_adapter.cpp": "05b248d1bac3b1eb269477cc4a29f951bd6680cb13625add21b8003641a6500e",
-  "tests/engine_lifecycle_fake_backend.cpp": "be25aed3d6377d7d4399ebfe159c80791c18b61be1f886bbd0533d0c0d74ebe4",
+  ...stageCTestPins,
 };
 // Diagnose the reviewed Git blobs, not the checkout (which may use CRLF).
 // Only report the names of fixed inputs; do not read paths from a question.

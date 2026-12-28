@@ -66,16 +66,29 @@ try {
     );
     await write(file, "garbage");
     await assert.rejects(call("mm_red"), /assertion/);
-    const body =
+    const behavior =
       tdd === "node"
         ? 'import test from "node:test";import fs from "node:fs";import assert from "node:assert/strict";test("source",()=>assert.equal(fs.existsSync("source"),true));'
         : 'import unittest, os\nclass Test(unittest.TestCase):\n def test_source(self): self.assertTrue(os.path.exists("source"))\n';
+    const separate = tdd === "node" ? `\nconst example = 'tests/additional_gate.cpp';` : `\nexample = 'tests/additional_gate.cpp'\n`;
+    const body = behavior + separate;
     if (tdd === "node") {
       await write(
         file,
         body + 'test("setup", () => { throw Error("missing fixture"); });',
       );
       await assert.rejects(call("mm_red"), /assertion/);
+      await assert.rejects(write("source", "pass"), /mm_red/);
+    }
+    // The actual entry point is the reproduction gate. A bad reference
+    // must not consume its one immutable RED, even if an earlier check fails.
+    e.stageCWriter = true;
+    for (const name of ["stage_c_pixel_layout_contract.cpp", "engine_lifecycle_test_adapter.cpp", "engine_lifecycle_fake_backend.cpp"]) {
+      const ref = tdd === "node" ? `\nconst fixture = new URL('../tests/${name}',import.meta.url);` : `\nfixture = 'tests/${name}'\n`;
+      await write(file, body + ref);
+      await assert.rejects(call("mm_red"), /pinned Stage C test/);
+      assert.equal(ledger.qualityReceipt(binding,"red"),undefined);
+      assert.equal(ledger.qualityReceipt(binding,"coverage"),undefined);
       await assert.rejects(write("source", "pass"), /mm_red/);
     }
     await write(file, body);
@@ -111,6 +124,11 @@ try {
       again
         .find((t) => t.name === name)
         .execute(args, {}, { abortSignal: signal });
+    const protectedFile = body + (tdd === "node" ? "\nconst fixture = 'tests/STAGE_C_PIXEL_LAYOUT_CONTRACT.CPP';" :
+      "\nfixture = 'tests/STAGE_C_PIXEL_LAYOUT_CONTRACT.CPP'\n");
+    await run("write", { path: retry.contract.testFile, content: protectedFile });
+    await assert.rejects(run("mm_red"), /pinned Stage C test/);
+    assert.equal(ledger.qualityReceipt(retry.binding,"coverage"),undefined);
     await run("write", { path: retry.contract.testFile, content: body });
     await run("mm_red");
     await assert.rejects(
@@ -135,6 +153,17 @@ try {
         signal,
       ),
     );
+    // An unrelated project can still name such files, and already frozen
+    // bytes must remain verifiable even if a CPU tool becomes available later.
+    const other = { ...e, stageCWriter: false, binding: { ...binding, projectId: "other-" + tdd },
+      contract: { ...contract, testFile: "other" + (tdd === "node" ? ".test.mjs" : ".py") } };
+    const otherTools = productionTools(root, true, [], limits, () => {}, other);
+    const invoke = (name, args) => otherTools.find(t => t.name === name).execute(args, {}, { abortSignal: signal });
+    await invoke("write", { path: other.contract.testFile, content: protectedFile.replaceAll('"source"','"next"') });
+    await invoke("mm_red", {});
+    await invoke("write", { path: "next", content: "pass" });
+    assert.equal((await verifyQuality({...other,stageCWriter:true},true,signal)).passed,true);
+    console.log(tdd, "Stage C pre-freeze, coverage, unrelated and legacy receipts passed");
     console.log(
       tdd,
       "RED, lock, crash, green, restart and tamper checks passed",
