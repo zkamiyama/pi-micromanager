@@ -386,6 +386,22 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		if (await b.evaluate("!!document.querySelector('[data-mm-action=approve]:enabled')")) await approve();
 		await has("[data-mm-overlay] [data-state=completed]", 20000);
 		await observe("complete");
+		await has(`${node} [data-mm-agent=qc][data-result=pass]`);
+		assert.deepEqual(
+			await b.evaluate(
+				`Array.from(document.querySelectorAll('${node} [data-mm-agent]'), el => el.dataset.mmAgent).filter(x=>x!=="planner")`,
+			),
+			["implementer", "qc", "implementer", "qc"],
+		);
+		await has(`${node} [data-mm-agent=qc][data-result=fail]`);
+		await has(`${node} [data-mm-agent=planner]`);
+		await click("[data-mm-participants=open]");
+		await has("[data-mm-visit=architect]");
+		const roster = await b.text("[data-mm-participants=list]");
+		assert.match(roster, /再実装 2/);
+		assert.match(roster, /faux\/faux-1/);
+		assert.match(roster, /不合格/);
+		await observe("participants");
 		await page.open(chat);
 		await b.wait('document.body.innerText.includes("Received a verified graph event.")');
 		await observe("agent delivery");

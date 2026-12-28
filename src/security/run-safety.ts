@@ -28,6 +28,9 @@ const digest=(s:string)=>createHash("sha256").update(s).digest("hex");
 function advicePrefix(scope:WorkflowScope):string{
   return "advice:"+digest(JSON.stringify([scope.projectId,scope.orchestraWorkspaceId,scope.workflowId]))+":";
 }
+export function adviceKey(scope:WorkflowScope,incidentId:string):string{
+  return advicePrefix(scope)+digest(incidentId);
+}
 export function validateRunLimits(v:RunLimits):RunLimits{
   for(const [k,min,max] of [["maxModelRequests",1,500],["maxToolCalls",1,2000],
     ["maxRunMs",1000,14_400_000],["maxConcurrentRuns",1,32]] as const){
@@ -109,7 +112,7 @@ export class RunSafetyLedger {
   /** One paid, non-replayable consultation. It cannot become a Durable proof. */
   reserveAdvice(scope:WorkflowScope,incidentId:string,limits:RunLimits,native=false):RunSafetyRecord{
     if(!incidentId.trim()||incidentId.length>512)throw Error("Invalid recovery incident");
-    const key=advicePrefix(scope)+digest(incidentId);
+    const key=adviceKey(scope,incidentId);
     return this.reserveSlot(key,"advice",validateRunLimits({...limits,maxModelRequests:native?Math.min(2,limits.maxModelRequests):1}),Date.now());
   }
   private reserveSlot(key:string,fingerprint:string,limits:RunLimits,startedAt:number):RunSafetyRecord{

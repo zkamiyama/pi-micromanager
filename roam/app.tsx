@@ -48,6 +48,7 @@ import { activity, attachment, destination, expectsEvidence, scope, selection, v
 import { useUiMessages } from "./messages.ts";
 import { Narrator } from "./narrator.tsx";
 import { listState, workSummary } from "./owner-state.ts";
+import { Participants, useParticipants } from "./participants.tsx";
 import { mmPlugin } from "./plugin.ts";
 import { ReworkNote } from "./rework-note.tsx";
 import { Roles } from "./roles.tsx";
@@ -360,6 +361,15 @@ function Workflow({
 	const holder = activityHold.kind === "ready" ? activityHold.held : undefined;
 	const { overlap: readPage } = useNoticeAction(holder);
 	const currentRows = batch?.rows;
+	const roster = useParticipants(
+		holder && batch ? JSON.stringify([instance, project, workflowId, revision, generation]) : undefined,
+		async (query) => {
+			if (!holder) throw Error("Disconnected");
+			const result = await readPage((ctx) => holder.plain.participants(query, ctx));
+			if (result.kind !== "done") throw Error("History unavailable");
+			return result.value;
+		},
+	);
 
 	const closeInspector = () => select(undefined);
 	useEffect(() => {
@@ -488,6 +498,7 @@ function Workflow({
 								ja={ja}
 							/>
 						)}
+						{watch && <Participants roster={roster} steps={steps} ja={ja} />}
 						<div ref={attachControls} className={styles.graphControls} />
 					</Stack>
 				</div>
@@ -573,6 +584,7 @@ function Workflow({
 						key={JSON.stringify([instance, project, workflowId])}
 						controls={graphControls}
 						activity={currentRows ?? []}
+						participants={roster.data?.items ?? []}
 						loading={watch && currentRows === undefined}
 						approvals={approvals}
 						steps={steps}

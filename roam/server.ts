@@ -4,7 +4,7 @@ import { contribute, defineFacet } from "@earendil-works/pi-roam/v1";
 import { admitOwner, Http, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import { Activity, type Batch } from "./activity.ts";
-import { pullNotices, send, snapshot, watchActivity, work } from "./bridge.ts";
+import { pullNotices, pullParticipants, send, snapshot, watchActivity, work } from "./bridge.ts";
 import { chatFolder, LocationLookup } from "./chat-target.ts";
 import { Dashboard, type Feed } from "./contract.ts";
 import { serveNotifications } from "./dag-notify.ts";
@@ -45,9 +45,9 @@ export default defineFacet((host, facet) => {
 		(params, _principal, _admitted, self) => {
 			const home = self.registry(ServerRuntime).value.home;
 			const latest = self.writable<Batch | null>(null);
+			const scope = { ...params, generation: params.generation === -1 ? null : params.generation };
 			self.onLive(async ({ abortSignal: signal }) => {
 				if (!signal) return;
-				const scope = { ...params, generation: params.generation === -1 ? null : params.generation };
 				while (!signal.aborted) {
 					try {
 						await watchActivity(home, scope, signal, (batch) => latest.set(batch));
@@ -60,6 +60,7 @@ export default defineFacet((host, facet) => {
 				}
 			});
 			return {
+				participants: (q, ctx) => pullParticipants(home, scope, q, ctx.abortSignal),
 				notices: (q, ctx) =>
 					pullNotices(
 						home,

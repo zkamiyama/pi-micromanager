@@ -9,6 +9,7 @@ import { CardLog } from "./card-log.tsx";
 import { useGraphView } from "./graph-view.tsx";
 import { criterion, prerequisiteNames, requirements, stepName } from "./home-copy.ts";
 import { useUiMessages } from "./messages.ts";
+import { AgentTrail, type Visit } from "./participants.tsx";
 import type { Step } from "./wire.ts";
 
 function levels(steps: readonly Step[]) {
@@ -96,6 +97,7 @@ function useCardHeight(focus: string | undefined, loading: boolean) {
 }
 
 function Node({
+	visits,
 	step,
 	steps,
 	selected,
@@ -106,6 +108,7 @@ function Node({
 	sources,
 	focus,
 }: {
+	visits: readonly Visit[];
 	step: Step;
 	steps: readonly Step[];
 	selected: boolean;
@@ -175,6 +178,7 @@ function Node({
 						{step.brief}
 					</span>
 				)}
+				<AgentTrail visits={visits} ja={ja} detailed={focused} />
 				{logs.map((r) => (
 					<CardLog key={r.runId} row={r} multiple={logs.length > 1 || r.seat !== step.role} />
 				))}
@@ -363,6 +367,7 @@ export function Dependencies({
 	demo = false,
 	controls,
 	activity = [],
+	participants = [],
 	loading = false,
 	approvals = [],
 	steps,
@@ -373,6 +378,7 @@ export function Dependencies({
 	controls?: HTMLElement | null;
 	steps: readonly Step[];
 	activity?: readonly Row[];
+	participants?: readonly Visit[];
 	loading?: boolean;
 	approvals?: readonly StepApproval[];
 	selected?: string | undefined;
@@ -380,6 +386,7 @@ export function Dependencies({
 }) {
 	const { t } = useUiMessages();
 	const rows = useMemo(() => levels(steps), [steps]);
+	const visits = Map.groupBy(participants, (r) => r.task);
 	const byStep = Map.groupBy(activity, (r) => r.taskId);
 	const board = useRef<HTMLDivElement>(null);
 	const [layout, draw] = useState<Layout>();
@@ -444,6 +451,7 @@ export function Dependencies({
 									step={step}
 									steps={steps}
 									selected={step.id === selected}
+									visits={visits.get(step.id) ?? []}
 									logs={byStep.get(step.id) ?? []}
 									loading={loading}
 									status={states.get(step.id) ?? step.status}

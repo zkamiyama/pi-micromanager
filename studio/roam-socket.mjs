@@ -74,10 +74,11 @@ async function serve(req, res, dashboard, owner, listeners, stopped) {
   if (req.method === "GET" && req.url === "/v1/snapshot")
     return send(res, 200, await dashboard.snapshot());
   const work = req.url === "/v1/workspace" && dashboard.owner;
+  const participants = req.url === "/v1/participants";
   const notices = req.url === "/v3/notices";
   const activity = req.url === "/v1/activity";
   const limit = work ? 196608 : 8192;
-  if (req.method !== "POST" || (!work && !notices && !activity && req.url !== "/v1/command"))
+  if (req.method !== "POST" || (!work && !participants && !notices && !activity && req.url !== "/v1/command"))
     return send(res, 404);
   if (req.headers["content-type"]?.split(";")[0].trim() !== "application/json")
     return send(res, 415);
@@ -96,6 +97,7 @@ async function serve(req, res, dashboard, owner, listeners, stopped) {
     return send(res, 400);
   }
   owner.assertHeld();
+  if (participants) return send(res, 200, await dashboard.participants(command));
   if (notices) return send(res,200,await dashboard.notices(command));
   if (activity) return stream(res, command, dashboard.activity(req.headers["x-mm-speech"] === "1"), owner, listeners, stopped);
   if (work) return send(res, 200, await work.request(command));

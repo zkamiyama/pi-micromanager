@@ -132,6 +132,10 @@ Follow dependencies from left to right on a wide screen or from top to bottom on
 
 Gray cards are complete or waiting to run. You can still open them. Blue marks active work. Check the status label for requests that need your answer or approval. When a plan changes, the graph moves existing steps into place and draws new connections. Your device's reduced motion setting turns off the animation.
 
+Each step shows its recorded agents in start order. **All agents** opens a full-size list with the step, role, model, time and result of every recorded visit. The count is visits, not unique people, scheduled tasks or model requests. Implementation checks and independent QC are different. A missing verdict is not a failure or a pass. A new inspection, rework run or consultation appears separately. Advisor visits without an exact step link and runs on earlier discarded branches appear under **Graph / earlier steps**. Workspace routing before the graph exists is not attributed to a particular graph.
+
+The graph starts with the latest 512 visits. A **+** indicates earlier pages or incomplete coverage. Use **Load earlier runs** to extend both views. A question mark instead of the count means history is unavailable, for example with an older Studio host. The demo never simulates a run history.
+
 Select a step to open its full-screen details. On a wide screen, you can guide the agent while reading requirements and run history alongside it. On a phone, scroll down for those details. Use the close button, Escape or Back to return to the graph. The latest available QC commit can include up to 40 changed filenames. Open Studio to review the patch.
 
 | Intent | What to do |

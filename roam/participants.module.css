@@ -1,0 +1,96 @@
+.trail,
+.link,
+.other {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.2rem;
+	color: var(--semantic-color-text-secondary);
+	font-variant-numeric: tabular-nums;
+	font-size: 0.73rem;
+}
+.link {
+	flex-wrap: nowrap;
+	min-inline-size: 0;
+}
+.chip {
+	position: relative;
+	color: var(--semantic-color-text-primary);
+	padding: 0.08rem 0.34rem;
+	border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: color-mix(in srgb, currentColor 5%, var(--semantic-color-background-canvas));
+	overflow-wrap: anywhere;
+}
+.trail[data-detail="true"] {
+	font-size: 0.85rem;
+}
+:is(.chip, .result):is([data-result="fail"], [data-result="failed"], [data-result="testFailed"]) {
+	color: var(--semantic-color-text-negative);
+}
+:is(.chip, .result)[data-result="pass"] {
+	color: var(--semantic-color-text-positive);
+}
+:is(.chip, .result):is([data-result="running"], [data-result="advise"], [data-result="replied"]) {
+	color: var(--semantic-color-icon-information);
+}
+:is(.chip, .result):is(
+		[data-result="inconclusive"],
+		[data-result="pause"],
+		[data-result="missingQc"],
+		[data-result="settled"],
+		[data-result="waiting"],
+		[data-result="unverified"],
+		[data-result="uncertain"],
+		[data-result="unconfirmed"]
+	) {
+	color: var(--semantic-color-text-warning);
+}
+.chip[data-result="running"] {
+	border-color: currentColor;
+	font-weight: 600;
+}
+.reader {
+	position: absolute;
+	inline-size: 1px;
+	block-size: 1px;
+	clip-path: inset(50%);
+	overflow: hidden;
+}
+.other {
+	max-block-size: 4rem;
+	overflow: auto;
+}
+.list {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	padding: 0.5rem 1rem;
+	overflow-wrap: anywhere;
+}
+.row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+	gap: 0.25rem 0.75rem;
+	padding: 0.6rem 0;
+	border-top: 1px solid var(--semantic-color-border-secondary);
+}
+.row > :first-child {
+	grid-column: 1 / -1;
+}
+.row strong {
+	color: var(--semantic-color-text-primary);
+	font-size: 0.9rem;
+}
+.row time,
+.result {
+	text-align: end;
+}
+@media (width < 28rem) {
+	.row {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.row time,
+	.result {
+		text-align: start;
+	}
+}

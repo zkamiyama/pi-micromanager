@@ -49,16 +49,59 @@ export const NoticePage = obj({
 });
 export type NoticePage = Static<typeof NoticePage>;
 export type Pull = (query: NoticeQuery) => Promise<NoticePage>;
+export const ParticipantQuery = obj({ offset: count, previous: str({ max: 64 }) });
+export type ParticipantQuery = Static<typeof ParticipantQuery>;
+const participant = obj({
+	key: str({ min: 64, max: 64 }),
+	sequence: int({ min: 1, max: Number.MAX_SAFE_INTEGER }),
+	task: nullable(str({ min: 1, max: 64 })),
+	seat: oneOf("implementer", "qc", "planner", "architect", "supervisor"),
+	kind: oneOf("implementation", "qc", "recheck", "planning", "diagnosis", "synthesis", "consultation", "run"),
+	status: oneOf(
+		"reserved",
+		"created",
+		"connected",
+		"configured",
+		"running",
+		"settled",
+		"sealed",
+		"failed",
+		"blocked",
+		"uncertain",
+		"waiting",
+		"queued",
+		"stopping",
+		"stopped",
+		"pass",
+		"fail",
+		"inconclusive",
+		"tested",
+		"testFailed",
+		"unverified",
+		"missingQc",
+		"unconfirmed",
+		"replied",
+		"advise",
+		"pause",
+		"wait",
+		"stale",
+	),
+	at: int({ min: 0, max: 8_640_000_000_000_000 }),
+	model: str({ max: 330 }),
+});
+export type Participant = Static<typeof participant>;
+export const ParticipantPage = obj({ items: arr(participant, { max: 128 }), more: bool(), partial: bool() });
+export type ParticipantPage = Static<typeof ParticipantPage>;
 export const Activity = mmPlugin.remote(
 	"activity",
 	{
-		version: 4,
+		version: 5,
 		// Chord keys are scalar. Reserve -1 for workflows with scheduling off.
 		params: { ...params, generation: int({ min: -1, max: Number.MAX_SAFE_INTEGER }) },
 		hostAddress: () => Server(),
 		admission: obj({}),
 		state: { latest: nullable(Batch) },
-		methods: { notices: method(NoticeQuery, NoticePage) },
+		methods: { notices: method(NoticeQuery, NoticePage), participants: method(ParticipantQuery, ParticipantPage) },
 	},
 	{ linger: false },
 );

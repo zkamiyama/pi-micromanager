@@ -3,9 +3,11 @@ import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { waitFor } from "@testing-library/dom";
+import type { Participant } from "../activity.ts";
 import { integrationWaits } from "../approval-status.ts";
 import { Dependencies } from "../dependencies.tsx";
 import { prerequisiteNames, stepName } from "../home-copy.ts";
+import { readParticipants, useParticipants } from "../participants.tsx";
 import web from "../web.tsx";
 
 const step = (id: string, ...dependsOn: string[]) => ({
@@ -229,4 +231,112 @@ it("localizes the generated synthesis label and reads prerequisite names without
 	assert.equal(stepName({ ...summary, title: "A custom title" }, true), "A custom title");
 	assert.equal(prerequisiteNames(summary, [investigation, summary], true), "01 空の入力を確認する");
 	assert.equal(prerequisiteNames(summary, [summary], true), investigation.id);
+});
+
+function visit(at: number, seat: Participant["seat"], status: Participant["status"], sequence = 1): Participant {
+	return {
+		key: String(at).padStart(64, "0"),
+		task: "step-2",
+		seat,
+		kind: seat === "implementer" ? "implementation" : seat === "qc" ? "qc" : "consultation",
+		sequence,
+		model: "provider/model",
+		at,
+		status,
+	};
+}
+it("shows every attempt, QC and advisor without adding tasks, changing edges or retargeting selection", async (t) => {
+	const page = await pageStandIns(
+		{
+			builtIns: ["things", "transcript", "mentions", "preferences"],
+			facets: [{ name: "micromanager.studio", facet: web }],
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	const steps = Array.from({ length: 8 }, (_, index) =>
+		step(`step-${index + 1}`, ...(index ? [`step-${index}`] : [])),
+	);
+	const items = [
+		visit(1, "implementer", "tested"),
+		visit(2, "qc", "fail"),
+		visit(3, "implementer", "tested", 2),
+		visit(4, "qc", "fail", 2),
+		visit(5, "implementer", "testFailed", 3),
+		visit(6, "architect", "advise"),
+		visit(7, "implementer", "settled", 4),
+		visit(8, "supervisor", "pause"),
+	];
+	const opened: string[] = [];
+	page.render(<Dependencies steps={steps} participants={items} onOpen={(s) => opened.push(s.id)} />);
+	await waitFor(() => assert.equal(document.querySelectorAll("[data-mm-agent]").length, 8));
+	assert.equal(document.querySelectorAll("[data-mm-step]").length, 8);
+	const chips = Array.from(document.querySelectorAll<HTMLElement>("[data-mm-step=step-2] [data-mm-agent]"));
+	assert.deepEqual(
+		chips.map((x) => [x.dataset.mmAgent, x.dataset.result]),
+		items.map((x) => [x.seat, x.status]),
+	);
+	assert.equal(chips[4].title.includes("Rework 3"), true);
+	assert.match(chips[6].title, /Run ended · result unverified/);
+	assert.equal(chips[5].closest("[data-mm-step]")?.getAttribute("data-state"), "ready");
+	assert.match(chips[5].closest("[data-mm-step]")?.textContent ?? "", /step-1/);
+	await page.user.click(chips[1]);
+	assert.deepEqual(opened, ["step-2"]);
+});
+it("keeps recent agents in view, supports earlier windows and refuses a torn history", async () => {
+	const source = Array.from({ length: 521 }, (_, i) =>
+		visit(521 - i, "implementer", i ? "tested" : "running", 521 - i),
+	);
+	const pull = async ({ offset, previous }: { offset: number; previous: string }) => {
+		assert.equal(previous, source[offset - 1]?.key ?? "");
+		return { items: source.slice(offset, offset + 128), more: offset + 128 < source.length, partial: false };
+	};
+	const first = await readParticipants(pull, 512, () => true);
+	assert.equal(first.more, true);
+	assert.equal(first.items[0].sequence, 10);
+	assert.equal(first.items.at(-1)?.status, "running");
+	const all = await readParticipants(pull, 1024, () => true);
+	assert.equal(all.items.length, 521);
+	assert.equal(all.more, false);
+	await assert.rejects(
+		readParticipants(
+			async () => ({ items: [source[0], source[0]], more: false, partial: false }),
+			512,
+			() => true,
+		),
+	);
+	await assert.rejects(
+		readParticipants(
+			async () => ({ items: [source[1], source[0]], more: false, partial: false }),
+			512,
+			() => true,
+		),
+	);
+});
+it("withdraws agent history on disconnection and ignores late arrivals from the previous revision", async (t) => {
+	const page = await pageStandIns(
+		{
+			builtIns: ["things", "transcript", "mentions", "preferences"],
+			facets: [{ name: "micromanager.studio", facet: web }],
+		},
+		context,
+	);
+	t.after(() => page.close(context));
+	const old = Promise.withResolvers<void>();
+	function View({ scope }: { scope: string | undefined }) {
+		const roster = useParticipants(scope, async () => {
+			if (scope === "old") await old.promise;
+			return { items: [visit(1, "qc", scope === "old" ? "fail" : "pass")], more: false, partial: false };
+		});
+		return <output>{roster.data?.items[0]?.status ?? "withdrawn"}</output>;
+	}
+	page.render(<View scope="old" />);
+	await page.screen.findByText("withdrawn");
+	page.render(<View scope="new" />);
+	await page.screen.findByText("pass");
+	old.resolve();
+	await old.promise;
+	page.render(<View scope={undefined} />);
+	await page.screen.findByText("withdrawn");
+	assert.equal(page.screen.queryByText("fail"), null);
 });

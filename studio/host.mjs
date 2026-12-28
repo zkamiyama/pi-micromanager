@@ -2,6 +2,7 @@ import { managedBranch } from "../dist/core/identifiers.js";
 import { attemptSettings } from "./node-attempt.mjs";
 import { searchProject } from "./evidence.mjs";
 import { qualityHistory } from "./quality-history.mjs";
+import { participantRecords } from "./roam-participants.mjs";
 import { executionUsage } from "./usage-summary.mjs";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -290,6 +291,9 @@ export async function localHost(
       },
       async metrics() {
         return qualityHistory(dataDirectory, id, main.id);
+      },
+      participants(workflowId, offset, claim) {
+        return participantRecords(dataDirectory, id, main.id, workflowId, offset, claim);
       },
       usage(workflowId) {
         return executionUsage(dataDirectory, id, main.id, workflowId);

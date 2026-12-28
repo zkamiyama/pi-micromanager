@@ -2,6 +2,7 @@
 // commands. No raw control-plane request or stored history crosses this boundary.
 import { ownerOperations } from "./roam-workspace.mjs";
 import { verifiedCompletion } from "./roam-home.mjs";
+import { participantReader } from "./roam-participants.mjs";
 import { activityReader, matchesAttempt } from "./roam-activity.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { schedulingState } from "../dist/automation/report-projection.js";
@@ -263,5 +264,6 @@ export function roamDashboard(engine, mode, notify) {
     return h.request("auto.permissions",{workflowId,notices:{errors,requests,check}});
   }
   return { notices, snapshot: async () => (await read()).snapshot, command, owner,
+    participants: participantReader(engine, mode, instance),
     activity: (speech = false) => activityReader(engine, mode, instance, speech) };
 }

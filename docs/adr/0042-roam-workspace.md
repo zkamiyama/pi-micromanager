@@ -31,6 +31,12 @@ Studio limits each update to 128 KiB, 32 runs and three entries per run. Only fi
 
 Home updates follow the saved launch preference. The goal sheet discloses the recipient and possible charges. A review can withdraw consent. Missing consent leaves updates off. Only the Studio client requests the automatic explanation.
 
+### Graph participants
+
+Activity v5 adds a read-only, owner-only history method. The fixed local `/v1/participants` route checks instance, project, workflow, revision and generation on each page. It returns up to 128 typed rows, newest first, with an opaque overlap key. The selected graph refreshes every five seconds, presents visits in start order, and discards old results on scope changes, bad pages and disconnection. It offers older windows beyond the latest 512. Neither the live-stream size limits nor the inspector's 24-run summary bound the history. The read never opens a transcript, grants a target, sends a command or changes task, edge or QC counters.
+
+Registry bindings are visits, not proof of a successful execution. Only matching sealed evidence, session, launch and action can expose check results or a QC verdict. Missing reports, rechecks, interrupted sessions, waiting for input and unconfirmed results are distinct. A reservation alone is not a consultation: the first admitted model request for a workflow-scoped advice slot records one visit, including when the answer was lost. Exact recovery, clarification and rebuild keys link a visit to a step; otherwise it stays graph-wide. A reply need not have caused a decision. Workspace-wide Home and initial planning calls have no workflow binding and are not inferred. The public view contains neither the keys of private sessions nor prompts, questions, advice text, usage records or tool arguments. The existing graph is still the only source of step selection, dependencies and authority.
+
 ### New goal and chat
 
 As of 1.2.1, Studio marks every Roam goal submission as a planning request. The host sets the intent separately from the original text and includes it in the durable request claim. A separate Home model summarizes context for Planner. Only regular Home chat asks it whether to delegate. The planner proposes a fresh DAG within the reviewed scope. An empty proposal leaves the draft available and starts no work.

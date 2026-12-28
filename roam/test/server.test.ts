@@ -9,7 +9,7 @@ import { it, type TestContext } from "node:test";
 import { checkValue, BACKGROUND_CONTEXT as context, type PiRoamPrincipal, until } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { ids, owner, person, refused, testPlugin, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
-import { Activity, Batch } from "../activity.ts";
+import { Activity, Batch, ParticipantPage } from "../activity.ts";
 import { Dashboard } from "../contract.ts";
 import { Command, Snapshot } from "../wire.ts";
 import { installedPlugin } from "./installed.ts";
@@ -258,4 +258,28 @@ it("publishes whole activity frames, withdraws malformed data and closes an idle
 		if (studio.listening) await new Promise<void>((resolve) => studio.close(() => resolve()));
 		await app.close(context);
 	}
+});
+
+it("rejects extra participant fields, invented verdicts and oversized history pages", () => {
+	const item = {
+		key: "1".repeat(64),
+		sequence: 1,
+		task: "one",
+		seat: "qc",
+		kind: "qc",
+		status: "fail",
+		model: "example",
+		at: 1,
+	};
+	const page = { items: [item], partial: false, more: false };
+	assert.equal(checkValue(ParticipantPage, page), undefined);
+	for (const change of [
+		{ sessionId: "hidden" },
+		{ prompt: "private" },
+		{ status: "approved" },
+		{ sequence: 0 },
+		{ at: -1 },
+	])
+		assert.ok(checkValue(ParticipantPage, { ...page, items: [{ ...item, ...change }] }));
+	assert.ok(checkValue(ParticipantPage, { ...page, items: Array(129).fill(item) }));
 });
