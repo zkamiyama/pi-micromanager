@@ -1,5 +1,5 @@
 import {MissingCompletion,wasInterrupted} from "../runtime/completion.js";
-import {referenceNote} from "./verification-issue.js";
+import {referenceNote,verificationFinding} from "./verification-issue.js";
 import {verificationReview} from "./verification-review.js";
 import {evidenceReview,reviewStage} from "./evidence-review.js";
 import {launchFeedback} from "./launch-feedback.js";
@@ -1038,10 +1038,23 @@ export class AutopilotEngine {
       if(!request?.gap||request.gap.proof!==proof)throw Error("Inconclusive review proof changed for "+t.spec.id);
       return request;
     }
-    const standard=counselRequest(r,t,known,this.ledger,this.workflow);
-    if(standard||!this.port.assertCompleted||!this.port.counselResult||!this.port.consult||!this.port.canReviewEvidence?.(r))
-      return standard;
-    return verificationReview(r,g,t,known,this.ledger,this.workflow,b=>this.port.assertCompleted!(b));
+    // A transient owner barrier may block admission, not change the route
+    // of an already admitted writer. Freeze the choice before consulting.
+    const through=t.attempts-Number(t.status==="running");
+    const writer=known.find(x=>x.taskId===t.spec.id&&x.runId===internalRunId("impl",t.spec.id,through));
+    const route=writer&&this.ledger.qualityReceipt(writer,"assertion-review-v1");
+    if(!route){
+      const standard=counselRequest(r,t,known,this.ledger,this.workflow);
+      if(standard||!writer||t.status!=="ready"||!this.port.counselResult||!this.port.consult||!this.port.canReviewEvidence?.(r))
+        return standard;
+    }
+    const request=this.port.assertCompleted&&verificationReview(r,g,t,known,this.ledger,this.workflow,b=>this.port.assertCompleted!(b));
+    if(route&&(!request||digest(JSON.stringify(request))!==route))throw Error("Prior assertion review proof changed");
+    if(!route&&request&&writer){
+      this.ledger.assertCurrent(r);
+      this.ledger.recordQuality(writer,"assertion-review-v1",digest(JSON.stringify(request)));
+    }
+    return request;
   }
   private recoverInconclusivePause(record:AutopilotRecord,current:WorkflowInstance,
     bindings:readonly AgentBinding[]):boolean{
@@ -1090,7 +1103,11 @@ export class AutopilotEngine {
       catch(error){
         if(!this.stopping&&record.enabled&&record.config.recovery)
           await this.port.anomaly?.(record,current,"verification-error",binding.taskId,binding.runId,error);
-        throw error;
+        // A previous review may already own this incident. Never persist the
+        // private exception on a subsequent resume or on a host without advice.
+        if(error instanceof StaleControlError||error instanceof WorkflowError&&error.code==="revision_conflict")throw error;
+        if(error instanceof MissingCompletion)throw new MissingCompletion(binding.runId,verificationFinding(error));
+        throw Error(verificationFinding(error));
       }
     };
     const prior=this.ledger.preparedTransition(binding);

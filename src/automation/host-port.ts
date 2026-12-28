@@ -381,7 +381,7 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
       const suite=result.exitCode===0&&!result.signal&&!result.stdoutTruncated&&!result.stderrTruncated;
       const required=config.quality&&task?.spec.kind==="implementation"&&!task.spec.systemPurpose;
       if(required&&!options.durable)throw Error("Missing quality verifier");
-      const quality=required?await options.durable!.qualityCheck(binding,w.path,suite,host.lifetimeSignal):undefined;
+      const quality=required?await options.durable!.qualityCheck(binding,w.path,suite,host.lifetimeSignal,before.sha):undefined;
       const after=await snapshot(w.path);
       const clean=before.clean&&after.clean&&before.sha===after.sha;
       const testsPassed=quality?.passed??suite;

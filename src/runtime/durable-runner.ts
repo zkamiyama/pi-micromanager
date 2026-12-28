@@ -167,7 +167,7 @@ export class DurableRunHost {
   private readonly onLifetimeAbort=()=>{void this.close().catch(()=>{});};
   private closeFlight:Promise<void>|undefined;
   private readonly stoppingRuns=new Map<string,Promise<void>>();
-  async qualityCheck(binding:AgentBinding,root:string,suite:boolean,signal:AbortSignal){
+  async qualityCheck(binding:AgentBinding,root:string,suite:boolean,signal:AbortSignal,headSha:string){
     const contract=this.options.ledger.launchFor(binding).contract;
     const limits=productionPolicy(this.options.dataDirectory);
     if(!contract||!limits)throw Error("Missing frozen quality contract or host sandbox");
@@ -188,11 +188,9 @@ export class DurableRunHost {
       ledger.assertCurrent(control);
       return proof;
     };
-    const result=await verifyQuality({root,limits,contract,ledger,binding,reference,
+    const result=await verifyQuality({root,limits,contract,ledger,binding,reference,headSha,
       ...(broker?.stageCReview?{referenceScope:broker.stageCReview.scope}:{})},suite,signal);
     this.options.ledger.recordQuality(binding,"verification",result.details);
-    if(binding.seat==="implementer"&&"priorAssertion" in result&&result.priorAssertion)
-      ledger.recordQuality(binding,"prior-assertion-v1",String(result.priorAssertion));
     return result;
   }
   constructor(private readonly options:DurableCallbacks){

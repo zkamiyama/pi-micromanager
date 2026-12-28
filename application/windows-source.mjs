@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { gitExecutionEnvironment, assertPassiveRepositoryConfig } from "../dist/security/git-guard.js";
-import { stageCTestPins } from "../dist/security/stage-c.js";
+import { stageCEntryPins, stageCTestPins } from "../dist/security/stage-c.js";
 import { digest, stageCProfile, windowsProfile } from "../dist/security/windows-broker.js";
 
 export function check(ok, why) {
@@ -28,8 +28,7 @@ const harness = {
   "scripts/scg0.mjs": "07034779fd79c31c157f3c06b831355fd8845ab68ecc95fd59a73e3936944c47",
   "scripts/scg_pair.mjs": "fd55e64c2b96ea3b5b41a45bd387765bf8309a015d025c914c751636d13d0535",
   "scripts/scg_variant.mjs": "e9472414474e33a8334d7525a0c30a954f63de9e4671e8c7f50c7006c520bd98",
-  "scripts/wsl_build.sh": "6903e984c1fd72e150b36ff1483a06f303c4a874f032bfbc437e3ac98795056d",
-  "scripts/build_devapp_guarded.ps1": "2abc88561e34d94f83ae9ceb22a4865dc9a340a33370f457c0071feb0ee49d55",
+  ...stageCEntryPins,
   "tools/hyb_evidence.cpp": "b83deccf6f182deb68ea73075f2d6869e8daf600cb348ae248f0fe01c7c24871",
 };
 // Even local trust does not change the entry commands, sampler or supervisor.
@@ -64,8 +63,7 @@ export function livePair(driverHash, samplerHash) {
 export class UnreviewedHarness extends Error {}
 // The CPU contract must not require, run, or relax any HYB sampler pair.
 const stageCPins = {
-  "scripts/wsl_build.sh": harness["scripts/wsl_build.sh"],
-  "scripts/build_devapp_guarded.ps1": harness["scripts/build_devapp_guarded.ps1"],
+  ...stageCEntryPins,
   ...stageCTestPins,
 };
 // Diagnose the reviewed Git blobs, not the checkout (which may use CRLF).

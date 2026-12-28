@@ -59,8 +59,11 @@ export function verificationReview(
       "durable:" + digest(JSON.stringify([r.projectId, r.orchestraWorkspaceId, r.workflowId, runId]))
   )
     return;
-  const issue = ledger.qualityReceipt(b, "prior-assertion-v1");
-  if (!issue) return;
+  const receipt = ledger.qualityReceipt(b, "verification");
+  if (!receipt?.startsWith("{")) return;
+  const result = JSON.parse(receipt);
+  const issue = result?.priorFailure;
+  if (result?.passed !== false || result.reference || issue?.kind !== "assertion") return;
   const launch = ledger.findLaunch(b),
     c = launch?.contract;
   if (
@@ -77,28 +80,29 @@ export function verificationReview(
     launch.workflowId !== b.workflowId
   )
     return;
-  const prior = Number(issue);
-  if (
-    !Number.isSafeInteger(prior) ||
-    prior < 1 ||
-    prior >= n ||
-    String(prior) !== issue ||
-    ledger.qualityReceipt(b, "verification") !== "Prior regression failed at attempt " + prior
-  )
+  const prior = issue.attempt;
+  if (!Number.isSafeInteger(prior) || prior < 1 || prior >= n || !/^[0-9a-f]{40,64}$/.test(issue.headSha))
     return;
   const file = regressionPath(c.tdd, r.workflowId, id, prior);
   const previous = { ...b, runId: internalRunId("impl", id, prior) };
   const original = ledger.qualityReceipt(previous, "red") ?? ledger.qualityReceipt(previous, "coverage");
-  if (!original || !/^[0-9a-f]{64}$/.test(original)) return;
+  if (!original || original !== issue.executed || !/^[0-9a-f]{64}$/.test(original)) return;
   if (
     !file ||
     known.some(
-      (x) => x.taskId === id && x.runId !== runId && ledger.qualityReceipt(x, "prior-assertion-v1"),
+      (x) => x.taskId === id && x.runId !== runId && ledger.qualityReceipt(x, "assertion-review-v1"),
     )
   )
     return;
   const last = failureHistory(r, t, known, ledger, store).at(-1);
-  if (last?.kind !== "implementation" || last.runId !== runId || last.attempt !== n) return;
+  if (
+    last?.kind !== "implementation" ||
+    last.runId !== runId ||
+    last.attempt !== n ||
+    last.headSha !== issue.headSha ||
+    !ledger.preparedTransition(b)?.details.startsWith(`implementation ${last.headSha} quality=${receipt} `)
+  )
+    return;
   completed(b);
   return {
     role: "supervisor",

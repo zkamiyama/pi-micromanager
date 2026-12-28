@@ -141,6 +141,12 @@ try {
     await run("mm_git_commit", { message: "coverage only" });
     assert.equal((await verifyQuality(retry, true, signal)).passed, true);
     assert.equal((await verifyQuality(retry, false, signal)).passed, false);
+    const headSha=git("-C",root,"rev-parse","HEAD").toString().trim();
+    rmSync(join(root,"source"));
+    const failure=await verifyQuality({...retry,headSha},false,signal);
+    assert.equal(failure.passed,false);
+    assert.deepEqual(JSON.parse(failure.details).priorFailure,{attempt:1,kind:"assertion",executed:digest(body),headSha});
+    writeFileSync(join(root,"source"),"pass");
     writeFileSync(join(root,file),body+"\n");
     await assert.rejects(verifyQuality(retry,true,signal),/Prior regression/);
     if(tdd==="node"){
@@ -157,6 +163,12 @@ try {
       writeFileSync(join(root,"source"),"pass");
       const mockWriter={...allow,ledger:{qualityReceipt:(b,stage)=>b.runId===retry.binding.runId?
         stage==="red"?digest(body):undefined:ledger.qualityReceipt(b,stage)}};
+      const bad=body.replace('existsSync("source")','existsSync("gone")');
+      writeFileSync(join(root,file),bad);
+      const movedFailure=JSON.parse((await verifyQuality({...mockWriter,headSha},false,signal)).details);
+      assert.equal(movedFailure.passed,false);assert.equal(movedFailure.reference.moved,digest(bad));
+      assert.equal(movedFailure.priorFailure.executed,digest(bad));assert.equal(movedFailure.priorFailure.kind,"assertion");
+      writeFileSync(join(root,file),body+"\n");
       const observed=await verifyQuality(mockWriter,true,signal);
       assert.equal(observed.passed,true);
       assert.equal(JSON.parse(observed.details).reference.original,ledger.qualityReceipt(binding,"red"));

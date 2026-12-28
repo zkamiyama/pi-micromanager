@@ -9,7 +9,7 @@ import type { AutopilotLedger } from "../automation/ledger.js";
 import { failureProof } from "../automation/counsel.js";
 import { regressionPath, type Contract } from "../automation/quality.js";
 import { localGit } from "../security/git-broker.js";
-import { stageCTestPins } from "../security/stage-c.js";
+import { stageCTestPins, stageCEntryPins } from "../security/stage-c.js";
 import { buildKey, digest, stageCProfile, ticketFor, windowsSnapshot } from "../security/windows-broker.js";
 import type { historicalPixel } from "../security/windows-broker.js";
 import type { SandboxLimits } from "../security/sandbox.js";
@@ -214,7 +214,7 @@ export async function inspectMove(
     (await git("ls-tree", rejected, "--", target))
   )
     return;
-  for (const [name, pin] of Object.entries(stageCTestPins)) {
+  for (const [name, pin] of Object.entries({ ...stageCTestPins, ...stageCEntryPins })) {
     if (digest(await blob(fixed, name)) !== pin || digest(await blob(current.sha, name)) !== pin) return;
   }
   const body = await blob(fixed, target);

@@ -22,6 +22,7 @@ export type Environment = {
   binding: AgentBinding;
   contract: Contract;
   stageCWriter?: boolean;
+  headSha?:string;
   referenceScope?:string;
   reference?: (change:Change)=>Promise<ReferenceProof|undefined>;
 };
@@ -353,9 +354,13 @@ export async function verifyQuality(
     if(reference?.attempt===attempt && (actual!==await fingerprint({...e,contract},signal)||
        reference.targetHash!==await fingerprint({...e,contract:{...contract,testFile:reference.target}},signal)))
       throw new PriorRegressionChange(attempt);
-    if(check.exitCode!==0||check.stdout!=="pass")
-      return {passed:false,details:"Prior regression failed at attempt "+attempt,
-        ...(hasFailure(c.tdd,check.exitCode,check.stdout)?{priorAssertion:attempt}:{})};
+    if(check.exitCode!==0||check.stdout!=="pass"){
+      // One immutable observation: an interrupted rerun may not reuse an
+      // earlier assertion marker with a different failure, input or HEAD.
+      const kind=hasFailure(c.tdd,check.exitCode,check.stdout)?"assertion":"unverified";
+      const priorFailure={attempt,kind,executed:actual,headSha:e.headSha};
+      return {passed:false,details:JSON.stringify({passed:false,suite,priorFailure,...(reference?{reference}:{})})};
+    }
   }
   const redHash = ledger.qualityReceipt(writer, "red");
   const coverage = ledger.qualityReceipt(writer, "coverage");

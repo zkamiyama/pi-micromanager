@@ -49,7 +49,7 @@ function fixture(t,{gapReview=false,thresholds=early,permission="allow",quality,
       },
     });
     engine = new AutopilotEngine(store,agents,ledger,{
-      canReviewEvidence:()=>gapReview,
+      canReviewEvidence:()=>gapReview&&!x.transientBarrier,
       consult:supervisor.consult.bind(supervisor),
       rebuild:supervisor.rebuild.bind(supervisor),
       anomaly:supervisor.anomaly.bind(supervisor),
@@ -71,10 +71,10 @@ function fixture(t,{gapReview=false,thresholds=early,permission="allow",quality,
         if(x.issue)throw x.issue;
         if(x.fixtureRed)ledger.recordQuality(binding,"red",digest("frozen"));
         if(x.failedAssertion){
-          if(!x.noProof)ledger.recordQuality(binding,"prior-assertion-v1","1");
-          ledger.recordQuality(binding,"verification","Prior regression failed at attempt 1");
-          return {headSha:String(task().attempts).repeat(40),clean:true,testsPassed:false,testsCompleted:true,
-            details:"quality=Prior regression failed at attempt 1"};
+          const headSha=String(task().attempts).repeat(40);
+          const receipt=JSON.stringify({passed:false,suite:true,priorFailure:{attempt:1,kind:"assertion",executed:digest("frozen"),headSha,...x.wrong},...(x.moved?{reference:{}}:{})});
+          if(!x.noProof)ledger.recordQuality(binding,"verification",receipt);
+          return {headSha,clean:true,testsPassed:false,testsCompleted:true,details:"quality="+receipt+" file=node"};
         }
         if(gapReview&&!x.noProof)ledger.recordQuality(binding,"verification",JSON.stringify({passed:x.pass}));
         return {headSha:String(task().attempts).repeat(40),clean:!x.dirty,
@@ -745,22 +745,30 @@ for(const visible of [true,false]) test('Verification errors: disclose only a ho
   assert.match(context.verification.finding,visible?/mismatch at attempt 1/:/Unclassified/);
   assert.ok(x.status().status.includes(context.verification.finding));
   assert.doesNotMatch(x.calls[0].prompt+x.status().status,/untrusted diagnostic|private\/file/);
-  await x.restart();await x.tick();assert.equal(x.calls.length,1);assert.equal(x.jobs.length,1);
+  await x.restart();x.resume();await x.tick();assert.equal(x.calls.length,1);assert.equal(x.jobs.length,1);
+  assert.equal(x.status().enabled,false);assert.ok(x.status().status.includes(context.verification.finding));
+  assert.doesNotMatch(x.status().status,/untrusted diagnostic|private\/file/);
 });
 
-for(const mode of ['advise','unproved','pause'])test('Only terminal proven prior assertions get early Supervisor advice: '+mode,async t=>{
+for(const mode of ['advise','unproved','pause','moved','wrongSha','wrongTest','interrupted','barrier'])test('Only terminal proven prior assertions get early Supervisor advice: '+mode,async t=>{
   const x=fixture(t,{thresholds:{},gapReview:true,quality:profile.quality});
   x.fixtureRed=true;await x.fail();x.failedAssertion=true;x.noProof=mode==='unproved';
+  x.wrong=mode==='wrongSha'?{headSha:'a'.repeat(40)}:mode==='wrongTest'?{executed:digest('wrong')}:mode==='interrupted'?{kind:'unverified'}:{};
+  x.moved=mode==='moved';x.transientBarrier=mode==='barrier';
   await x.fail();assert.equal(x.task().attempts,2);assert.equal(x.task().qcRounds,0);
   if(mode==='pause')x.respond=()=>JSON.stringify({action:'pause',advice:'Real decision needed'});
   await x.restart();await x.tick();
-  assert.equal(x.calls.length,mode==='unproved'?0:1,x.status().status);
-  if(mode==='unproved')return;
+  if(!['advise','pause'].includes(mode)){
+    assert.equal(x.calls.length,0,x.status().status);
+    x.transientBarrier=false;await x.restart();await x.tick();
+    assert.equal(x.jobs.length,3,x.status().status);assert.equal(x.calls.length,0);return;
+  }
+  assert.equal(x.calls.length,1,x.status().status);
   assert.equal(x.calls[0].role,'supervisor');assert.match(x.calls[0].prompt,/frozen regression from attempt 1/);
   if(mode==='pause'){
     assert.equal(x.status().enabled,false);assert.equal(x.task().attempts,2);return;
   }
-  await x.restart();await x.tick();assert.equal(x.jobs.length,3,x.status().status);
+  x.transientBarrier=true;await x.restart();await x.tick();assert.equal(x.jobs.length,3,x.status().status);
   assert.equal(x.calls.length,1);assert.equal(x.task().attempts,3);assert.equal(x.task().qcRounds,0);
   assert.match(x.jobs.at(-1).prompt,/Try supervisor strategy/);
 });

@@ -7,6 +7,10 @@ export const stableTools = Object.freeze({
   cmake: "b540efece9172930877dff0c9fedda7a69b0dd82446e0e8bba13372aac6c8ac8",
   ctest: "1fe268c79c868a70e6d725ee8f1ad46ec8e21dc3915a74cff8d4d049bf79a0f0",
 });
+export const stageCEntryPins = Object.freeze({
+  "scripts/wsl_build.sh": "6903e984c1fd72e150b36ff1483a06f303c4a874f032bfbc437e3ac98795056d",
+  "scripts/build_devapp_guarded.ps1": "2abc88561e34d94f83ae9ceb22a4865dc9a340a33370f457c0071feb0ee49d55",
+});
 // These test programs are read-only inputs, not targets for a new regression.
 // Keep the pre-RED conflict check and the staging authority in sync.
 export const stageCTestPins = Object.freeze({
