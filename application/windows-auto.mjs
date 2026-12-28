@@ -10,6 +10,7 @@ import {
   importEvidence,
   putOnce,
   readRequest,
+  stageCProfile,
   ticketFor,
 } from "../dist/security/windows-broker.js";
 import { loadWindowsTrust, bindTrust } from "./windows-trust.mjs";
@@ -45,12 +46,13 @@ export function windowsProjects(config, roots, excluded) {
     );
     const initial = loadWindowsTrust(path, id);
     const projectRoot = roots.get(id);
-    out.set(id, async ({ root, cwd, ticket, assertCurrent }) => {
+    const execute = async ({ root, cwd, ticket, assertCurrent }) => {
       const { key } = readRequest(root, ticket);
       check(
         key.projectId === digest(projectRoot).slice(0, 16) && key.orchestraWorkspaceId === "main",
         "Windows project binding changed",
       );
+      check(key.profile !== stageCProfile || id === "aspirin3d", "Wrong Stage C project");
       const trust = bindTrust(path, key, id);
       check(initial.pin === trust.pin, "Restart after Windows trust changes");
       const live = () => {
@@ -141,13 +143,22 @@ export function windowsProjects(config, roots, excluded) {
         check(!revoked && ticketFor(readRequest(root, ticket).key) === ticket, "Windows request revoked");
         const manifest = readFileSync(join(evidence, "receipt.json"));
         const result = JSON.parse(manifest.toString());
-        check(result.state === "measured" ? [0, 2].includes(code) : code === 1, "Windows outcome mismatch");
+        const measured = key.profile === stageCProfile ? code === 0 : [0, 2].includes(code);
+        check(result.state === "measured" ? measured : code === 1, "Windows outcome mismatch");
+        if (key.profile === stageCProfile && result.state === "measured") {
+          const info = JSON.parse(readFileSync(join(evidence, "build.json"), "utf8"));
+          check(info.sourceDigest === sourceDigest && digest(readFileSync(join(packet, "source.json"))) === sourceDigest &&
+            digest(readFileSync(join(logs, "build.txt"))) === info.fullBuildLog, "Stage C source or log changed");
+        }
         live();
         importEvidence(root, ticket, evidence, digest(manifest));
       } finally {
         clearInterval(poll);
       }
-    });
+    };
+    // Only a standing code-trust binding, never an offline allowlist or YOLO.
+    if (id === "aspirin3d") Object.defineProperty(execute, "stageC", { value: true });
+    out.set(id, execute);
   }
   return out;
 }
@@ -167,7 +178,7 @@ export function recordStageRefusal(root, ticket, evidence, live) {
       ...bound,
       stage: "stage",
       failure:
-        "Unreviewed harness pair or guarded entry script. No Windows launch. Retain the reservation for review.",
+        "Unreviewed harness or guarded entry script. No Windows launch. Retain the reservation for review.",
     }),
   );
   const receipt = Buffer.from(

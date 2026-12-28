@@ -16,13 +16,13 @@ import { isDeepStrictEqual as equal } from "node:util";
 import { inspectShaders } from "./windows-inspect.mjs";
 import { dirname, join } from "node:path";
 import { check, copyPacket, livePair, stagedDriver, verifyHarness } from "./windows-source.mjs";
-import { digest, parseReceipt, ticketFor } from "../dist/security/windows-broker.js";
+import { digest, parseReceipt, ticketFor, windowsProfile } from "../dist/security/windows-broker.js";
 
 const controlHash = "489d084fb0e15f7eaed207e14177a0967c1d64519a692eb1eadc1c489ee8158d";
 const imageHash = "c5680952b350ff4d58c3596655c82e9506f0f054f5afdd166adb7b1d60e047f2";
-const compiler =
+export const compiler =
   "/mnt/c/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/Llvm/x64/bin/clang-cl.exe";
-const win = (path) => {
+export const win = (path) => {
   check(/^\/mnt\/[a-z]\//.test(path) && realpathSync(path) === path, "Expected canonical Windows drive path");
   const result = execFileSync("/usr/bin/wslpath", ["-w", path], { encoding: "utf8", timeout: 5000 }).trim();
   check(/^[A-Z]:\\/i.test(result) && !/[\r\n"]/.test(result), "Not a local Windows path");
@@ -160,6 +160,7 @@ function inspectTrials(flag, dir, build, collect, local, memory) {
 }
 
 export function runHyb(options, key, assertLive, local = false) {
+  check(key.profile === windowsProfile, "HYB profile required");
   const { work, evidence, logs, packet, sourceDigest, control, materialX, prefix, node22 } = options;
   for (const root of [work, evidence, logs]) {
     win(dirname(root));

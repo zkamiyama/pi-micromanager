@@ -137,7 +137,7 @@ test("refuse tools in flight, mismatched or extra inputs, incomplete results and
     await assert.rejects(check({ ...base, ...patch }));
   await assert.rejects(check(base, entries.slice(0, -1)));
   await assert.rejects(check(base, entries, { ...spec, tools: 2 }));
-  for (const name of ["mm_windows_build", "mm_git_commit", "mm_task_report", "mm_request_input"]) {
+  for (const name of ["mm_windows_build", "mm_windows_stage_c", "mm_windows_stage_c_evidence", "mm_git_commit", "mm_task_report", "mm_request_input"]) {
     const fake = structuredClone(entries);
     fake[1].model[0].content[0].name = name;
     fake[2].model[0].toolName = name;

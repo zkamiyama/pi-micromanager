@@ -1,0 +1,79 @@
+import { createHash } from "node:crypto";
+import type { Receipt } from "./windows-broker.js";
+
+export const pixelTest = "stage_c_pixel_layout_contract";
+const sha = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+const norm = (value: string) => value.replaceAll("\\", "/");
+function check(condition: unknown, why: string): asserts condition {
+  if (!condition) throw Error("Invalid Stage C " + why);
+}
+
+// A regex on its own is insufficient: fixtures can add more test programs.
+export function checkCpuPlan(raw: Buffer, build: string) {
+  const plan = JSON.parse(raw.toString("utf8"));
+  check(plan.kind === "ctestInfo" && plan.version?.major === 1 && Array.isArray(plan.tests) &&
+    plan.tests.length === 1, "test selection");
+  const test = plan.tests[0];
+  check(test.config === "Release" && test.name === pixelTest && Array.isArray(test.command) && test.command.length === 1 &&
+    norm(test.command[0]) === norm(build) + "/output/_bin/Release/" + pixelTest + ".exe", "test command");
+  check(Array.isArray(test.properties) && test.properties.length === 1 &&
+    test.properties[0].name === "WORKING_DIRECTORY" && norm(test.properties[0].value) === norm(build),
+    "test properties");
+}
+
+export function checkCpuLog(raw: Buffer, build: string) {
+  const lines = raw.toString("utf8").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  // CTest 3.31 emits this preamble for --test-dir. Only the selected directory is admissible.
+  if (lines.length === 6 && norm(lines[0]!) === "Internal ctest changing into directory: " + norm(build)) lines.shift();
+  check(lines.length === 5 && norm(lines[0]!) === "Test project " + norm(build), "CTest project");
+  const start = /^Start (\d+): stage_c_pixel_layout_contract$/.exec(lines[1]!);
+  const pass = /^1\/1 Test\s+#(\d+): stage_c_pixel_layout_contract\s*\.+\s*Passed\s+\d+\.\d+ sec$/.exec(lines[2]!);
+  check(start && pass && start[1] === pass[1] &&
+    lines[3] === "100% tests passed, 0 tests failed out of 1" &&
+    /^Total Test time \(real\)\s*=\s*\d+\.\d+ sec$/.test(lines[4]!), "1/1 CPU result");
+}
+
+export function checkGuardLog(raw: Buffer, build: string) {
+  const guard = raw.toString("utf8").split(/\r?\n/).filter(line => line.startsWith("[Guardrail]"));
+  check(guard.length === 5 && guard[0]!.startsWith("[Guardrail] Configure argv: ") &&
+    guard[1]!.startsWith("[Guardrail] Verify patch mirrors ") &&
+    guard[2] === "[Guardrail] Patch mirrors are synchronized" &&
+    guard[3]!.startsWith("[Guardrail] Build argv: ") &&
+    guard[4] === "[Guardrail] OK: aspirin3d_stage_c_skeleton build finished", "guard markers");
+  const flags = JSON.parse(guard[0]!.slice("[Guardrail] Configure argv: ".length));
+  check(Array.isArray(flags) && flags[2] === "-B" && flags[3] === build &&
+    flags.includes("-DASPIRIN3D_BUILD_STAGE_C_CONTRACT_TESTS=ON") &&
+    flags.includes("-DASPIRIN3D_BUILD_CABI_LIFECYCLE_TESTS=ON"), "guard configure");
+  const args = JSON.parse(guard[3]!.slice("[Guardrail] Build argv: ".length));
+  check(JSON.stringify(args) === JSON.stringify(["--build", build, "--config", "Release", "--target",
+    "aspirin3d_stage_c_skeleton", "--parallel", "8"]), "guard target");
+}
+
+// Re-open all evidence before publication and on read, not merely the summary.
+export function checkStageCEvidence(r: Receipt, load: (index: number) => Buffer) {
+  const files = new Map(r.files.map((f, index) => {
+    const bytes = load(index);
+    check(bytes.length === f.bytes && sha(bytes) === f.sha256, "saved file digest");
+    return [f.name, bytes];
+  }));
+  const out = JSON.parse(files.get("outcome.json")!.toString());
+  check(out.ticket === r.ticket && out.sha === r.sha && out.profile === r.profile && out.state === r.state,
+    "outcome identity");
+  if (r.state === "failed") {
+    check(out.targetMet !== true, "failed result");
+    return;
+  }
+  const info = JSON.parse(files.get("build.json")!.toString());
+  check(out.targetMet === true && out.stage === "ctest" && out.test === pixelTest && out.buildExit === 0 && out.ctestExit === 0 &&
+    out.planExit === 0 && info.source === r.sha && info.ticket === r.ticket && info.profile === r.profile &&
+    info.toolchain === "clang-cl/Ninja/Release" && typeof info.build === "string" && /^[A-Z]:\\/i.test(info.build) &&
+    out.buildHash === sha(files.get("build.json")!) && out.binary === info.binary &&
+    Number.isSafeInteger(info.patchCount) && info.patchCount > 0 &&
+    [info.compiler, info.binary, info.ctest, info.cache, info.sourceDigest, info.shadow, info.fullBuildLog].every(
+      (h) => typeof h === "string" && /^[a-f0-9]{64}$/.test(h)), "build binding");
+  for (const name of ["build.txt", "plan.json", "ctest.txt"])
+    check(info.logs?.[name] === sha(files.get(name)!), "log binding");
+  checkGuardLog(files.get("build.txt")!, info.build);
+  checkCpuPlan(files.get("plan.json")!, info.build);
+  checkCpuLog(files.get("ctest.txt")!, info.build);
+}

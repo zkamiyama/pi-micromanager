@@ -9,6 +9,7 @@ import {
   readRequest,
   ticketFor,
   windowsSnapshot,
+  stageCProfile,
 } from "../dist/security/windows-broker.js";
 import { check } from "./windows-source.mjs";
 
@@ -77,6 +78,8 @@ export function bindTrust(settings, key, project) {
 export async function localWindowsJob(root, ticket, job, path) {
   const { key } = readRequest(root, ticket);
   const standalone = key.orchestraWorkspaceId === "offline" && key.generation === 0;
+  if (key.profile === stageCProfile)
+    check(!standalone && job.project === "aspirin3d", "Stage C requires the trusted local project");
   if (!standalone)
     check(
       typeof job.projectRoot === "string" &&
@@ -91,7 +94,7 @@ export async function localWindowsJob(root, ticket, job, path) {
       await windowsSnapshot(job.workspace, key, {
         maxCommandMs: 60000,
         maxWorkspaceBytes: 512 * 1024 * 1024,
-      }),
+      }, undefined, key.profile),
     ) === ticket,
     "Workspace changed",
   );

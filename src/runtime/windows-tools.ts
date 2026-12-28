@@ -4,18 +4,26 @@ import { mkdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import {
   requestWindowsBuild,
+  stageCProfile,
+  windowsProfile,
   windowsEvidence,
   windowsSnapshot,
   type WindowsScope,
 } from "../security/windows-broker.js";
 import type { SandboxLimits } from "../security/sandbox.js";
 
-export type LocalWindowsBuild = (job: {
+export type LocalWindowsBuild = ((job: {
   root: string;
   cwd: string;
   ticket: string;
   assertCurrent: () => void;
-}) => Promise<void>;
+}) => Promise<void>) & { readonly stageC?: true };
+
+// CPU requests must not fall back to the renderer or the offline queue.
+export function stageCAccess(trusted: boolean, writer: boolean, frozen: boolean) {
+  if (!trusted) return "none";
+  return writer ? "writer" : frozen ? "reader" : "none";
+}
 
 export function windowsTools(
   state: string,
@@ -26,13 +34,18 @@ export function windowsTools(
   access: { kind: "implementation"; locked: () => boolean } | { kind: "qc"; headSha: string },
   fence: () => void,
   local?: LocalWindowsBuild,
+  stageC = false,
+  observed?: (stillSaved: () => boolean) => void,
 ): ToolRegistration[] {
+  if (stageC && stageCAccess(local?.stageC === true, access.kind === "implementation",
+    access.kind === "qc" && /^[a-f0-9]{40}$/.test(access.headSha)) === "none") return [];
+  const profile = stageC ? stageCProfile : windowsProfile;
   const root = join(state, "windows-builds");
   const snapshot = async (signal?: AbortSignal) => {
     fence();
     if (!/^[0-9a-f]{16}\/[a-z0-9-]+\/[a-z0-9-]+$/.test(relative(join(state, "managed-worktrees"), cwd)))
       throw Error("Windows build unavailable outside managed trees");
-    const key = await windowsSnapshot(cwd, scope, limits, signal);
+    const key = await windowsSnapshot(cwd, scope, limits, signal, profile);
     if (access.kind === "qc" && key.sha !== access.headSha) throw Error("Windows QC snapshot changed");
     signal?.throwIfAborted();
     fence();
@@ -41,10 +54,10 @@ export function windowsTools(
   const output = (data: unknown) => ({ output: [{ type: "text" as const, text: JSON.stringify(data) }] });
   const tools: ToolRegistration[] = [
     defineTool({
-      name: "mm_windows_evidence",
+      name: stageC ? "mm_windows_stage_c_evidence" : "mm_windows_evidence",
       replay: "safe",
       description:
-        "Read operator-imported Windows evidence for this exact clean HEAD and generation. No arguments lists files; zero-based index and byte offset return verified base64 pages. Data only, not a QC verdict.",
+        (stageC ? "CPU Stage C only. " : "") + "Read Windows evidence for this exact clean HEAD and generation. No arguments lists files; zero-based index and byte offset return verified base64 pages. Data only, not a QC verdict.",
       parameters: Type.Object(
         {
           index: Type.Optional(Type.Integer({ minimum: 0, maximum: 255 })),
@@ -53,16 +66,27 @@ export function windowsTools(
         { additionalProperties: false },
       ),
       async execute(args, _api, ctx) {
-        return output(windowsEvidence(root, await snapshot(ctx.abortSignal), args.index, args.offset));
+        const key = await snapshot(ctx.abortSignal);
+        const proof = windowsEvidence(root, key, args.index, args.offset);
+        if (stageC && access.kind === "qc" && "manifest" in proof && proof.state === "measured") {
+          observed?.(() => {
+            fence();
+            const saved = windowsEvidence(root, key);
+            return "manifest" in saved && saved.manifest === proof.manifest && saved.state === "measured";
+          });
+        }
+        return output(proof);
       },
     }),
   ];
   if (access.kind === "implementation")
     tools.push(
       defineTool({
-        name: "mm_windows_build",
+        name: stageC ? "mm_windows_stage_c" : "mm_windows_build",
         replay: "unsafe",
-        description: local
+        description: stageC
+          ? "Trusted Windows guarded Stage C clang-cl build and CPU-only stage_c_pixel_layout_contract 1/1. No renderer. Use after committing all fixes. Returns the persisted observation for the clean HEAD, not QC. Do not retry an uncertain job."
+          : local
           ? "On the trusted Windows account run the current clean commit with owner privileges. Guarded clang-cl Release, monitored HYB only, off/on, raw replay and SPIR-V inspection. Requires reviewed hyb_compare.mjs and hyb_trial.ps1 plus scg_audit.mjs and scg0_inspect.mjs. Wait for evidence; not QC or publication."
           : "Request one operator-reviewed Windows clang-cl Release guarded build + monitored HYB SCG-0 comparison for this exact committed HEAD. Does not run a shell. Ask the owner for the evidence and end the turn; do not poll.",
         parameters: Type.Object({}, { additionalProperties: false }),

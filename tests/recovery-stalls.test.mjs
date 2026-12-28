@@ -68,6 +68,7 @@ async function fixture(t, action, maxConcurrentRuns = 2) {
       req.assertAdmitted();
       reviews.push(req);
       await review.promise;
+      if(action==="cite")return JSON.stringify({action,source:"criterion"});
       return JSON.stringify({action,advice:"Check the provider and review input receipts."});
     },
     async delay(){ waiting=true; await wait.promise; },
@@ -216,4 +217,23 @@ test("access goes directly to Home and a missing fact permits only a read-only S
   x.pending.value=true;
   await assert.rejects(screen(),/pending operator/);
   assert.equal(x.reviews.length,1);
+});
+
+test("a missing fact may cite the frozen criterion only; no retroactive proxy for old requests", async t=>{
+  const x=await fixture(t,"cite");
+  x.review.resolve();
+  const question={id:"fact",category:"missing",question:"What unit?",impact:"Missing parameter",
+    criterion:1,alternative:"Ask owner",evidence:"read README",technical:true};
+  const graph=x.graph();
+  graph.tasks.api.spec.acceptanceCriteria=["Use microseconds."];
+  const inspect=q=>x.supervisor.assessInput(x.state(),graph,x.current(),q);
+  const answer=await inspect(question);
+  assert.equal(answer.action,"cite");
+  assert.equal(answer.advice,"Use microseconds.");
+  assert.match(answer.source,/Technical proxy/);
+  await assert.rejects(inspect({...question,technical:undefined}),/Unverified/);
+  await assert.rejects(inspect({...question,category:"ambiguous"}),/Unverified/);
+  assert.equal(await inspect({...question,category:"access"}),undefined);
+  x.pending.value=true;
+  await assert.rejects(inspect(question),/pending operator/);
 });

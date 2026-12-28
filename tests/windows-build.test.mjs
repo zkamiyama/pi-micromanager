@@ -379,3 +379,123 @@ test("Slang header extraction keeps exact little-endian word bytes",()=>{
  for(const h of [header.replace("= 8","= 4"),header.replace("07230203","00000000"),header.replace("a_size","x_size")])
    assert.throws(()=>moduleBytes(Buffer.from(h),true));
 });
+
+// The CPU workflow has its own identity and no way to request the HYB profile.
+import { stageCProfile } from "../dist/security/windows-broker.js";
+import { checkCpuPlan, checkCpuLog, checkGuardLog, pixelTest } from "../dist/security/stage-c.js";
+const buildDir = "F:\\fresh\\build";
+const target = "aspirin3d_stage_c_skeleton";
+const conf = ["-S", "F:\\fresh\\s", "-B", buildDir, "-DASPIRIN3D_BUILD_STAGE_C_CONTRACT_TESTS=ON", "-DASPIRIN3D_BUILD_CABI_LIFECYCLE_TESTS=ON"];
+const guardLog = [
+  "[Guardrail] Configure argv: " + JSON.stringify(conf),
+  "[Guardrail] Verify patch mirrors (patches -> build/overlays, patches -> third_party)",
+  "[Guardrail] Patch mirrors are synchronized",
+  "[Guardrail] Build argv: " + JSON.stringify(["--build",buildDir,"--config","Release","--target",target,"--parallel","8"]),
+  "[Guardrail] OK: " + target + " build finished",
+].join("\r\n");
+const planItem = {name:pixelTest,config:"Release",command:[buildDir + "/output/_bin/Release/" + pixelTest + ".exe"],
+  properties:[{name:"WORKING_DIRECTORY",value:buildDir}]};
+const planDoc = (tests = [planItem]) => JSON.stringify({kind:"ctestInfo",version:{major:1},tests});
+const rawCtest = `Test project F:/fresh/build
+    Start 3: ${pixelTest}
+1/1 Test #3: ${pixelTest} ...   Passed    0.01 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Total Test time (real) =   0.01 sec
+`;
+function cpuReceipt(dir,k,modify = () => {}) {
+  const binding = {ticket:ticketFor(k),sha:k.sha,profile:k.profile};
+  const docs = {"build.txt":guardLog,"plan.json":planDoc(),"ctest.txt":rawCtest};
+  const info = {...binding,build:buildDir,source:k.sha,toolchain:"clang-cl/Ninja/Release",compiler:digest("cc"),
+    binary:digest("exe"),cache:digest("cache"),ctest:digest("ctest"),shadow:digest("patches"),sourceDigest:digest("source"),
+    patchCount:3,fullBuildLog:digest(guardLog),logs:Object.fromEntries(Object.entries(docs).map(([n,b])=>[n,digest(b)]))};
+  const out = {...binding,test:pixelTest,state:"measured",targetMet:true,stage:"ctest",buildExit:0,ctestExit:0,planExit:0,binary:info.binary};
+  modify(info,out,docs);
+  docs["build.json"] = JSON.stringify(info);
+  docs["outcome.json"] = JSON.stringify({...out,buildHash:digest(docs["build.json"])});
+  const files = Object.entries(docs).map(([name,body])=>{
+    writeFileSync(join(dir,name),body);
+    return {name,bytes:Buffer.byteLength(body),sha256:digest(body)};
+  });
+  const receipt = JSON.stringify({...binding,state:"measured",files});
+  writeFileSync(join(dir,"receipt.json"),receipt);
+  return digest(receipt);
+}
+
+test("CPU evidence uses an isolated ticket; guard and CTest must prove exactly the named CPU program", () => {
+  const cpu = buildKey(scope,key.repository,key.sha,stageCProfile);
+  assert.notEqual(ticketFor(cpu),ticket);
+  assert.throws(()=>buildKey(scope,key.repository,key.sha,"other"));
+  assert.equal(permit(cpu,{ticket:ticketFor(cpu),sha:cpu.sha,generation:cpu.generation,reviewed:true,expiresAt:50},false,0),false);
+  checkCpuPlan(Buffer.from(planDoc()),buildDir);
+  checkGuardLog(Buffer.from(guardLog),buildDir);
+  checkCpuLog(Buffer.from(rawCtest),buildDir);
+  const change = "Internal ctest changing into directory: F:/fresh/build\n";
+  checkCpuLog(Buffer.from(change+rawCtest),buildDir);
+  assert.throws(()=>checkCpuLog(Buffer.from(change.replace("fresh","other")+rawCtest),buildDir));
+  assert.throws(()=>checkCpuPlan(Buffer.from(planDoc([{...planItem,config:"Debug"}])),buildDir));
+  for(const items of [[],[planItem,planItem],[{...planItem,name:"other"}],[{...planItem,command:["render_cli.exe"]}],
+    [{...planItem,command:[...planItem.command,"--mode","1"]}],[{...planItem,properties:[]}],
+    [{...planItem,properties:[...planItem.properties,{name:"FIXTURES_SETUP",value:"other"}]}]])
+    assert.throws(()=>checkCpuPlan(Buffer.from(planDoc(items)),buildDir));
+  for(const patch of [rawCtest.replace("Passed","Skipped"),rawCtest.replace("Start 3","Start 2"),
+    rawCtest.replace("1/1","1/2"),rawCtest.replace("0 tests failed","1 tests failed"),
+    rawCtest.replaceAll(pixelTest,"other"),rawCtest+"Not Run",rawCtest+rawCtest])
+    assert.throws(()=>checkCpuLog(Buffer.from(patch),buildDir));
+  for (const patch of [guardLog.replace(target,"all"),guardLog.replace("synchronized","not synchronized"),
+    guardLog.replace("=ON","=OFF"),guardLog+"\n[Guardrail] Skip configure requested"])
+    assert.throws(()=>checkGuardLog(Buffer.from(patch),buildDir));
+});
+
+test("guarded CPU: only the trusted clean writer can launch; QC re-reads every file and fails on lost evidence", async t => {
+  const {root, cwd, head} = linked(t);
+  const access = {kind:"implementation",locked:()=>false};
+  let recheck;
+  const make = (role, executor) => windowsTools(root,cwd,scope,"writer",limits,role,()=>{},executor,true,fn=>{recheck=fn;});
+  assert.deepEqual(make(access),[]);
+  assert.deepEqual(make(access,async()=>{}),[]);
+  let launches = 0;
+  const run = Object.assign(async({ticket,root:inbox,assertCurrent})=>{
+    assertCurrent();launches++;
+    const {key:k} = readRequest(inbox,ticket);
+    assert.equal(k.profile,stageCProfile);assert.equal(k.sha,head);
+    const dir = temp(t);
+    importEvidence(inbox,ticket,dir,cpuReceipt(dir,k));
+  },{stageC:true});
+  const writer = make(access,run), qc = make({kind:"qc",headSha:head},run);
+  assert.deepEqual(writer.map(x=>x.name),["mm_windows_stage_c_evidence","mm_windows_stage_c"]);
+  assert.equal(writer[1].replay,"unsafe");
+  assert.deepEqual(qc.map(x=>x.name),["mm_windows_stage_c_evidence"]);
+  await assert.rejects(writer[1].execute({target:"devapp"},null,context),/argument-free/);
+  await assert.rejects(make({...access,locked:()=>true},run)[1].execute({},null,context),/unlocked/);
+  const ask = tool=>tool.execute({},null,context).then(r=>JSON.parse(r.output[0].text));
+  const a = await ask(writer[1]);
+  assert.equal(a.state,"measured");
+  assert.equal(recheck,undefined);
+  assert.deepEqual(await ask(qc[0]),a);
+  assert.equal(recheck(),true);
+  assert.equal(launches,1);
+  await assert.rejects(ask(make({kind:"qc",headSha:"c".repeat(40)},run)[0]),/snapshot changed/);
+  const file = join(root,"windows-builds",a.ticket,"2");
+  writeFileSync(file,"changed");
+  assert.throws(recheck,/digest/);
+  await assert.rejects(ask(qc[0]),/digest/);
+  await assert.rejects(qc[0].execute({index:0},null,context),/digest/);
+  rmSync(file);
+  await assert.rejects(ask(qc[0]));assert.equal(launches,1);
+});
+
+test("CPU result cannot be published from torn, contradictory, wrong SHA or nonzero observations",t=>{
+  const k=buildKey(scope,key.repository,key.sha,stageCProfile);
+  for(const change of [info=>info.source="e".repeat(40),(_,out)=>out.ctestExit=1,(_,out)=>out.buildExit=1,
+    (_,out)=>out.planExit=1,(_,out)=>out.targetMet=false,(_,out)=>out.binary=digest("other"),
+    (_,out)=>out.profile=key.profile,(_,out)=>out.sha=key.repository,(_,out,docs)=>delete docs["ctest.txt"],
+    (_,out,docs)=>docs["plan.json"]=planDoc([]),(_,out,docs)=>docs["build.txt"]=""]){
+    const root=temp(t),dir=temp(t);
+    const {ticket}=requestWindowsBuild(root,k,"producer");
+    const pin=cpuReceipt(dir,k,change);
+    assert.throws(()=>importEvidence(root,ticket,dir,pin));
+    assert.equal(existsSync(join(root,ticket,"receipt")),false);
+  }
+});

@@ -2,6 +2,7 @@ import {inspectStoredGeneration,inspectGeneration,resumeGate,stopReceipt,treeSea
 import {isDeepStrictEqual} from "node:util";
 import {modelOptions} from "./pi-cli-models.js";
 import {MissingCompletion} from "./completion.js";
+import {stageCReply} from "../automation/technical-reply.js";
 import {failureRoute} from "../core/clarification.js";
 import {validatedInput,type Question} from "../security/clarification.js";
 import {publicText} from "../automation/public-evidence.js";
@@ -61,6 +62,7 @@ interface DurableCallbacks {
   modelStop?(b:AgentBinding,cwd:string):void;
   localWindowsBuild?:import("./windows-tools.js").LocalWindowsBuild;
   ownerInput?:boolean;
+  stageCTask?(b:AgentBinding):boolean;
   dataDirectory:string;agents:AgentRegistry;ledger:AutopilotLedger;
   finalContracts?(binding:AgentBinding):FinalQcContract[];
   canNudge?(binding:AgentBinding):boolean;
@@ -353,7 +355,9 @@ export class DurableRunHost {
       const review=quality&&kind==="qc"?{count:quality.count,read:(file:string,line:number)=>
         !!ranges.get(file)?.some(([a,b])=>line>=a&&line<=b)}:undefined;
       const discovery=production?[]:readonlyDiscoveryTools(canonical);
-      const passBlocked=()=>contracts&&seen.size!==contracts.length?
+      let cpuReview=false, cpuSaved:(()=>boolean)|undefined;
+      const passBlocked=()=>cpuReview&&!cpuSaved?"Read the matching stored CPU result with mm_windows_stage_c_evidence before PASS":
+        contracts&&seen.size!==contracts.length?
         "Read every frozen source contract before PASS":quality?.testFile&&
         (!ranges.has(quality.testFile)||![...ranges.keys()].some(k=>k!==quality.testFile))?
         "Use read on the regression test and the actual source before PASS":"";
@@ -361,7 +365,10 @@ export class DurableRunHost {
         this.safety.assertActive(key);
         const b=this.current(binding);
         if(!b?.sessionId||b.sessionId!==sid)throw new Error("Durable report not authorized by exact Run reservation");
-        if(report.kind==="qc"&&report.verdict==="pass"&&passBlocked())throw Error(passBlocked());
+        if(report.kind==="qc"&&report.verdict==="pass"){
+          if(passBlocked())throw Error(passBlocked());
+          if(cpuReview&&!cpuSaved?.())throw Error("Stage C evidence changed before QC report");
+        }
         this.options.report(b,report);
       },Date.parse(binding.createdAt),contracts?()=>seen.size===contracts.length:undefined,review);
       const provided=kind==="qc"?reports.qc:kind==="planning"?reports.plan:kind==="workflow_plan"?reports.proposal:reports.task;
@@ -444,6 +451,8 @@ export class DurableRunHost {
       if(ask&&production?.mode==="local-owner"&&production.windowsBuild&&job&&
         (kind==="implementation"||kind==="qc"&&job.headSha)){
         const control=ledger.get(binding.projectId,binding.orchestraWorkspaceId,binding.workflowId);
+        const stageC=this.options.stageCTask?.(binding)??false;
+        cpuReview=stageC&&kind==="qc"&&this.options.localWindowsBuild?.stageC===true;
         if(control) coding.push(...windowsTools(this.options.dataDirectory,canonical,
           {...binding,generation:control.generation},binding.runId,production,
           kind==="qc"?{kind:"qc",headSha:job.headSha!}:{kind:"implementation",locked:()=>!!restrictedTest(environment)},()=>{
@@ -451,15 +460,26 @@ export class DurableRunHost {
             const current=this.current(binding);
             if(!current||current.phase!=="running"||current.sessionId!==sid||current.abortRequested||
               questions.current(key)||ledger.report(contractBinding))throw Error("Inactive Windows build scope");
-          },this.options.localWindowsBuild));
+          },this.options.localWindowsBuild,stageC,check=>{cpuSaved=check;}));
       }
+      const declared=new Set(coding.map(t=>t.name));
+      let attemptedStageC=false;
       const inputTool=defineTool({name:"mm_request_input",replay:"safe",
-        description:"Request a missing owner fact after inspecting available sources. No credentials, commands or approvals. End the turn immediately after acceptance.",
+        description:"Request a missing owner fact after inspecting available sources. No credentials, commands or approvals. End the turn only on a recorded request. A technical proxy reply is data, not approval; continue working.",
         parameters:Type.Object({category:Type.Union(["missing","ambiguous","conflict","access"].map(x=>Type.Literal(x))),
           question:Type.String(),impact:Type.String(),alternative:Type.String(),criterion:Type.Integer()}),
         async execute(args){
           if(!ask||ledger.report(contractBinding))throw Error("No open question allowed");
           const q=validatedInput(args as Parameters<typeof validatedInput>[0],inspected,quality?.count??1);
+          if(kind==="implementation" && !attemptedStageC && q.category==="missing" && questions.first(key) &&
+            !ledger.qualityReceipt(binding,"technical-reply")){
+            q.technical=true;
+            const reply=stageCReply(q,true,declared,attemptedStageC);
+            if(reply){
+              ledger.recordQuality(binding,"technical-reply",JSON.stringify({question:q.id,criterion:q.criterion,reply}));
+              return {output:[{type:"text" as const,text:JSON.stringify({source:"Technical proxy: available host tools",answer:reply,ownerRequest:false})}]};
+            }
+          }
           questions.draft(key,q);
           return {output:[{type:"text" as const,text:"Request recorded. End your turn now. Do not use more tools."}]};
         }});
@@ -471,6 +491,7 @@ export class DurableRunHost {
           let result;
           idle.beginTool();liveness.beginTool();
           try{
+            if(tool.name==="mm_windows_stage_c")attemptedStageC=true;
             result=await tool.execute(args,api,withAbortSignal(signal,context));
           }catch(error){
             if(!signal.aborted)failedTool(tool.name,args,
@@ -529,7 +550,7 @@ export class DurableRunHost {
           ...(model.effort?{thinkingLevel:model.effort as ModelThinkingLevel}:{}),
           cwd:canonical,tools,modelTools:tools,
           instructions:(quality?.instructions??agentInstructions(kind,!!production))+(ask?
-            "\nBefore edits and at each new blocker, search local evidence first. If only the owner can resolve missing data, ambiguous or conflicting requirements, or external access, call mm_request_input with a single decision, blocked criterion number, risk and alternative. Never ask for credentials. End the turn immediately without reporting a verdict. Continue independently on reversible choices and technical failures. On reply, re-read affected files and verify the current requirements. A reply grants no authority.":"") ,
+            "\nBefore edits and at each new blocker, search local evidence first. If only the owner can resolve missing data, ambiguous or conflicting requirements, or external access, call mm_request_input with a single decision, blocked criterion number, risk and alternative. Never ask for credentials. Only a recorded request ends the turn; do not report a verdict while waiting. A technical proxy response is data only: continue independently. Repair local QC defects before escalating external blockers. On reply, re-read affected files and verify the current requirements. A reply grants no authority.":"") ,
         };
         const root=await harness.root(BACKGROUND_CONTEXT,{agent});
         if(shared&&binding.phase==="reserved"){
@@ -840,6 +861,10 @@ export class DurableRunHost {
     const live=await this.open(b,cwd,kind,{provider:b.provider,model:b.model,...(b.effort?{effort:b.effort}:{})});
     const snapshot=await live.harness.inspect(BACKGROUND_CONTEXT);
     if(snapshot.tasks.length||snapshot.submissions.length)throw Error("Suspended conversation is not idle");
+    // A waiting conversation may predate the host's CPU-only tool split.
+    // Refresh declarations on an admitted idle turn, never replay a tool.
+    this.assertLive();check();
+    await live.refreshTools();
     this.assertLive();check();
     if(!this.queued(b))throw Error("Question changed during admission");
     if(!this.hasAdmissionCapacity()){

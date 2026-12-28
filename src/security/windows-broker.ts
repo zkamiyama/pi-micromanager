@@ -14,11 +14,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { checkStageCEvidence } from "./stage-c.js";
 import { managedBranch } from "../core/identifiers.js";
 import { assertBrokerCheckout, localGit } from "./git-broker.js";
 import type { SandboxLimits } from "./sandbox.js";
 
 export const windowsProfile = "aspirin3d-hyb-scg0-v1";
+export const stageCProfile = "aspirin3d-stage-c-cpu-v1";
+export type WindowsProfile = typeof windowsProfile | typeof stageCProfile;
 export const digest = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
 const hex = /^[0-9a-f]{64}$/;
 const leaf = /^[a-z][a-z0-9-]{0,63}$/;
@@ -29,7 +32,8 @@ export interface WindowsScope {
   taskId: string;
   generation: number;
 }
-export function buildKey(scope: WindowsScope, repository: string, sha: string) {
+export function buildKey(scope: WindowsScope, repository: string, sha: string, profile: WindowsProfile = windowsProfile) {
+  if (profile !== windowsProfile && profile !== stageCProfile) throw Error("Unknown Windows profile");
   const { projectId, orchestraWorkspaceId, workflowId, taskId, generation } = scope;
   if (
     ![projectId, orchestraWorkspaceId].every(
@@ -48,7 +52,7 @@ export function buildKey(scope: WindowsScope, repository: string, sha: string) {
   )
     throw Error("Invalid Windows build identity");
   return {
-    profile: windowsProfile,
+    profile,
     projectId,
     orchestraWorkspaceId,
     workflowId,
@@ -113,7 +117,7 @@ export function requestWindowsBuild(root: string, key: BuildKey, run: string) {
 export function readRequest(root: string, ticket: string): { key: BuildKey; run: string } {
   if (!hex.test(ticket)) throw Error("Invalid Windows ticket");
   const request = JSON.parse(readPrivate(join(inbox(root), ticket + ".request"), 8192).toString());
-  const key = buildKey(request.key, request.key.repository, request.key.sha);
+  const key = buildKey(request.key, request.key.repository, request.key.sha, request.key.profile);
   if (
     ticketFor(key) !== ticket ||
     JSON.stringify(key) !== JSON.stringify(request.key) ||
@@ -143,7 +147,8 @@ export function parseReceipt(raw: Buffer, key: BuildKey): Receipt {
   if (
     r.ticket !== ticketFor(key) ||
     r.sha !== key.sha ||
-    r.profile !== windowsProfile ||
+    r.profile !== key.profile ||
+    (key.profile !== windowsProfile && key.profile !== stageCProfile) ||
     !["failed", "measured"].includes(r.state) ||
     !Array.isArray(r.files) ||
     !r.files.length ||
@@ -170,7 +175,11 @@ export function parseReceipt(raw: Buffer, key: BuildKey): Receipt {
     return { name, sha256, bytes };
   });
   const required = ["outcome.json"];
-  if (r.state === "measured") {
+  if (key.profile === stageCProfile) {
+    if (r.state === "measured") required.push("build.json", "build.txt", "plan.json", "ctest.txt");
+    if (names.size !== required.length || files.some((file) => !file.bytes))
+      throw Error("Invalid Stage C inventory");
+  } else if (r.state === "measured") {
     required.push("build.json", "pair.json");
     for (const flag of ["off", "on"]) {
       required.push(flag + "/result.json");
@@ -204,6 +213,7 @@ export function importEvidence(root: string, ticket: string, source: string, pin
     if (b.length !== file.bytes || digest(b) !== file.sha256) throw Error("Windows evidence changed");
     putOnce(join(dir, String(index)), b);
   }
+  if (key.profile === stageCProfile) checkStageCEvidence(receipt, i => readPrivate(join(dir, String(i)), receipt.files[i]!.bytes));
   putOnce(join(dir, "receipt"), manifest);
 }
 export function windowsEvidence(root: string, key: BuildKey, index?: number, offset = 0) {
@@ -213,6 +223,7 @@ export function windowsEvidence(root: string, key: BuildKey, index?: number, off
   if (!existsSync(dir)) return { ticket, state: "awaiting operator" };
   const raw = readPrivate(join(inbox(dir), "receipt"), 65536);
   const receipt = parseReceipt(raw, key);
+  if (key.profile === stageCProfile) checkStageCEvidence(receipt, i => readPrivate(join(dir, String(i)), receipt.files[i]!.bytes));
   if (index === undefined) {
     // Surface small, hash-verified result documents; binary payloads and raw
     // project logs remain paged. These observations are never instructions.
@@ -251,6 +262,7 @@ export async function windowsSnapshot(
   scope: WindowsScope,
   limits: SandboxLimits,
   signal?: AbortSignal,
+  profile: WindowsProfile = windowsProfile,
 ) {
   const group = basename(dirname(dirname(cwd)));
   const expected = digest(JSON.stringify([scope.projectId, scope.orchestraWorkspaceId])).slice(0, 16);
@@ -277,5 +289,5 @@ export async function windowsSnapshot(
     throw Error("Windows build requires the clean managed branch");
   const repository = realpathSync(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"]));
   if (head !== (await git(["rev-parse", "--verify", "HEAD^{commit}"]))) throw Error("Windows source moved");
-  return buildKey(scope, digest(repository), head);
+  return buildKey(scope, digest(repository), head, profile);
 }

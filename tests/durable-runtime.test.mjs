@@ -885,3 +885,43 @@ test("Pi Durable correlates the same failed read across real tool tasks, ignorin
    assert.doesNotMatch(JSON.stringify(history()),/later.md/);
  }finally{await x.close();}
 });
+
+test("a technical reply resumes the exact automatic writer but cannot become an owner receipt or fact",async()=>{
+ const x=fixture("implementation");
+ try{
+   x.options.ownerInput=true;
+   const reservation={...x.r,runId:"impl-alpha-1",seat:"implementer",requestId:"auto:impl-alpha-1"};
+   const request={category:"missing",question:"Required unit?",impact:"Timeout length",alternative:"Wait",criterion:1};
+   const ask=()=>[
+     fauxAssistantMessage([fauxToolCall("read",{path:"README.md"})],{stopReason:"toolUse"}),
+     fauxAssistantMessage([fauxToolCall("mm_request_input",request)],{stopReason:"toolUse"}),
+     fauxAssistantMessage("Waiting")
+   ];
+   x.faux.setResponses(ask());
+   const b=await x.durable.launch({...x.launch,reservation});
+   const q=await x.waitFor(()=>x.durable.waiting(b));
+   assert.equal(q.technical,true);
+   assert.equal(x.durable.claimScreen(b),true);
+   assert.equal(x.durable.claimScreen(b),false);
+   const fact="Use microseconds.",source="Technical proxy: current acceptance criterion";
+   x.durable.answer(b,q.id,fact,source);
+   const {digest}=await import("../dist/automation/quality.js");
+   assert.equal(x.durable.ownerAnswerMatches(b,q.id,digest(fact)),false);
+   let transcript;
+   const rest=ask();
+   x.faux.setResponses([ctx=>{transcript=JSON.stringify(ctx.messages);return rest[0];},...rest.slice(1)]);
+   await x.durable.resumeInput(b,x.project,"implementation",()=>{});
+   const next=await x.waitFor(()=>x.durable.waiting(b));
+   assert.notEqual(next.id,q.id);assert.equal(next.technical,undefined);
+   assert.equal(x.durable.firstQuestion(b),false);
+   assert.throws(()=>x.durable.answer(b,q.id,fact,source),/changed/);
+   assert.ok(transcript.includes(source)&&transcript.includes(fact));
+   x.durable.answer(b,next.id,"Seconds here.");
+   x.faux.setResponses([fauxAssistantMessage("Updated.")]);
+   await x.durable.resumeInput(b,x.project,"implementation",()=>{});
+   await x.waitFor(()=>x.agents.getRun("p","o","workflow",b.runId).phase==="settled");
+   assert.doesNotMatch(x.durable.ownerFacts([b]),/microseconds/);
+   assert.match(x.durable.ownerFacts([b]),/Seconds here/);
+   assert.equal(x.reports.length,0);
+ }finally{await x.close();}
+});

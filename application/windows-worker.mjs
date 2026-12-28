@@ -12,13 +12,17 @@ import {
   requestWindowsBuild,
   ticketFor,
   windowsSnapshot,
+  stageCProfile,
+  windowsProfile,
 } from "../dist/security/windows-broker.js";
 import { localWindowsJob } from "./windows-trust.mjs";
+import { runStageC } from "./windows-stage-c.mjs";
 import { runHyb } from "./windows-hyb.mjs";
 import { check, stageSource, UnreviewedHarness } from "./windows-source.mjs";
 
 export function permit(key, approval, used, now) {
   return (
+    key.profile === windowsProfile &&
     !used &&
     approval.ticket === ticketFor(key) &&
     approval.sha === key.sha &&
@@ -55,8 +59,8 @@ async function main(args) {
   const bytes = readFileSync(file),
     settings = JSON.parse(bytes.toString());
   const { workspace } = settings;
-  const snapshot = (scope) =>
-    windowsSnapshot(workspace, scope, { maxCommandMs: 60000, maxWorkspaceBytes: 512 * 1024 * 1024 });
+  const snapshot = (scope, profile = windowsProfile) =>
+    windowsSnapshot(workspace, scope, { maxCommandMs: 60000, maxWorkspaceBytes: 512 * 1024 * 1024 }, undefined, profile);
   if (op === "offline") {
     // Distinct namespace for operator tests on an older installation. No
     // synthetic Run, import into live state or effect on the active Workflow.
@@ -67,19 +71,20 @@ async function main(args) {
   }
   const { key } = readRequest(root, ticket);
   if (op === "stage") {
-    check(ticketFor(await snapshot(key)) === ticket, "Workspace changed");
+    check(key.profile === windowsProfile || settings.localProject === true, "Trusted CPU staging only");
+    check(ticketFor(await snapshot(key, key.profile)) === ticket, "Workspace changed");
     check(digest(realpathSync(join(settings.repo, ".git"))) === key.repository, "Repository mismatch");
     let packet;
     try {
       packet = stageSource(settings.repo, key, settings.packet, settings.localProject === true);
     } catch (error) {
       if (!(error instanceof UnreviewedHarness) || settings.localProject !== true) throw error;
-      check(ticketFor(await snapshot(key)) === ticket, "Workspace changed during refusal");
+      check(ticketFor(await snapshot(key, key.profile)) === ticket, "Workspace changed during refusal");
       putOnce(join(inbox(root), ticket + ".refused"), ticket);
       process.exitCode = 3;
       return;
     }
-    check(ticketFor(await snapshot(key)) === ticket, "Workspace changed while staging");
+    check(ticketFor(await snapshot(key, key.profile)) === ticket, "Workspace changed while staging");
     console.log(packet);
     return;
   }
@@ -87,6 +92,7 @@ async function main(args) {
     const local = await localWindowsJob(root, ticket, settings, pin);
     return locked(root, () => {
       local.claim();
+      if (key.profile === stageCProfile) return runStageC(local.options, local.key, local.validate);
       if (!runHyb(local.options, local.key, local.validate, true)) process.exitCode = 2;
     });
   }

@@ -1,4 +1,5 @@
-import {maySuggestSearch} from "../core/clarification.js";
+import {pixelTest} from "../security/stage-c.js";
+import {mayRelayFact,maySuggestSearch} from "../core/clarification.js";
 import {spentRebuild} from "../automation/exhaustion.js";
 import {declinedStep} from "../automation/report-projection.js";
 import {WorkflowReports,type ReportPort,reportCommand} from "../automation/workflow-reports.js";
@@ -165,6 +166,10 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   const startFlights=new Map<string,Promise<AutopilotRecord>>();
   const durable=new DurableRunHost({
     ownerInput:!!(options.reporting&&options.studioPlans),
+    stageCTask:b=>{
+      const spec=store.get(b.projectId,b.orchestraWorkspaceId,b.workflowId).tasks[b.taskId]?.spec;
+      return !!spec && [spec.title,spec.description,...(spec.acceptanceCriteria??[])].some(text=>text?.includes(pixelTest));
+    },
     ...(options.modelRecovery?{modelStop:(b:AgentBinding,cwd:string)=>{
       try{
         const policy=productionPolicy(host.dataDirectory),r=ledger.get(b.projectId,b.orchestraWorkspaceId,b.workflowId);
@@ -553,7 +558,12 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       if(access||!first||!durable.claimScreen(b))return;
       try{
         const result=await supervisor.assessInput(r,g,b,q);
-        if(!result||durable.waiting(b)?.id!==q.id)return;
+        if(!result||durable.waiting(b)?.id!==q.id||durable.queued(b))return;
+        if(result.action==="cite"){
+          if(mayRelayFact(q.technical===true,first,q.category==="missing",b.seat==="implementer",!!result.advice))
+            durable.answer(b,q.id,result.advice,result.source);
+          return;
+        }
         if(maySuggestSearch(access,first,result.action==="advise"))
           durable.answer(b,q.id,result.advice,"Supervisor search suggestion only");
         else durable.advise(b,q.id,result.advice);

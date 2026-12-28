@@ -47,6 +47,12 @@ export function capabilities(context: Context, state: Conditions) {
     deny("mm_check_proof", "No writer proof tool for this role and profile");
   if (state.isolated && tools.has("bash"))
     limited.bash = "Sandbox only, no network or Git metadata";
+  if (tools.has("mm_windows_stage_c")) {
+    limited.mm_windows_stage_c = "Host runs the guarded CPU contract outside the sandbox. Missing wslpath here is expected. Fix prior QC defects first, pass the reproduction gate and commit, then use this tool on the final clean HEAD. Do not ask the owner to supply locally obtainable logs.";
+    if (state.writeTestOnly) deny("mm_windows_stage_c", "Requires the witnessed failing assertion first");
+  }
+  if (tools.has("mm_windows_stage_c_evidence"))
+    limited.mm_windows_stage_c_evidence = "Read the stored build and 1/1 CPU contract for this SHA. Missing or failed evidence cannot pass QC. QC does not execute Windows or request evidence from the owner on the writer's behalf.";
   if (tools.has("mm_windows_build"))
     limited.mm_windows_build = "For requested Windows HYB evidence, use this broker after the reproduction gate and a clean local commit. The sandbox itself has no Windows. Respect the tool's review mode. Never change the pinned driver, sampler or guarded entry scripts; never invoke PT. Inspect failed evidence before making a fix. Do not retry an uncertain operation.";
   if (tools.has("mm_windows_evidence"))

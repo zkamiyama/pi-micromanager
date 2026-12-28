@@ -52,3 +52,5 @@ For real work, [connect a Git repository and configure your models](docs/QUICKST
 [Choose a launcher](roam/README.md#3-choose-a-launcher) for Roam, Studio or both. Roam-only mode runs the local engine without a Studio web server.
 
 [Models and memory](roam/README.md#manage-the-workspace) · [Reference](docs/REFERENCE.md) · [Troubleshooting](docs/INSTALL.md#stop-restart-and-troubleshoot)
+
+For technical questions, a worker can receive a [source-bound reply](docs/adr/0031-clarification.md#first-technical-reply-local-evidence-not-owner-delegation) from the current criterion or the preceding failed check. This is not a human approval. The [trusted Stage C CPU check](docs/adr/0050-local-windows-trust.md#separate-stage-c-cpu-contract) has a separate Windows evidence path; YOLO does not grant access to it.

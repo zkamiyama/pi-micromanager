@@ -14,6 +14,8 @@ export type Question = Request & {
   id: string;
   evidence: string;
   review?: string;
+  /** Host-added; absent on old, already outstanding requests. */
+  technical?: true;
 };
 export function boundedInput(raw: unknown, size = 700) {
   if (

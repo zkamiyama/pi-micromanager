@@ -18,16 +18,16 @@ export function precedingFailure(g: WorkflowInstance, a: ApprovalRequest) {
   return qc?.verdict === "fail" && qc.attempt === task.attempts ? qc : undefined;
 }
 
-// Use the reviewer's structured summary only. The sealed evidence also
-// contains host diagnostics, and a host failure can override a model pass.
-export function failureReason(p: string, o: string, a: ApprovalRequest, qc: QCRecord,
-  agents: AgentRegistry, ledger: AutopilotLedger, store: WorkflowStore): string {
+// Only the structured review is eligible. The sealed evidence also contains
+// host diagnostics, and a host failure can override a model pass.
+export function sealedFailure(p: string, o: string, a: Pick<ApprovalRequest,"workflowId"|"taskId">, qc: QCRecord,
+  agents: AgentRegistry, ledger: AutopilotLedger, store: WorkflowStore) {
   const { workflowId: w, taskId } = a;
   try {
     const b = agents.getRun(p, o, w, qc.runId);
     if (!b || b.taskId !== taskId || b.seat !== "qc" || b.phase !== "sealed" ||
         b.abortRequested || !b.requestId.startsWith("auto:") || !b.sessionId ||
-        !store.wasApplied(p, o, w, "auto:complete:" + qc.runId)) return "";
+        !store.wasApplied(p, o, w, "auto:complete:" + qc.runId)) return;
     const evidence = ledger.evidence(b), prepared = ledger.preparedTransition(b);
     const action = prepared?.action;
     if (evidence?.kind !== "qc" || evidence.runId !== qc.runId ||
@@ -35,14 +35,21 @@ export function failureReason(p: string, o: string, a: ApprovalRequest, qc: QCRe
         prepared?.kind !== "qc" || prepared.details !== evidence.text ||
         action?.type !== "qc_finalized" || action.taskId !== taskId || action.runId !== qc.runId ||
         action.verdict !== "fail" || action.attempt !== qc.attempt ||
-        action.headSha !== qc.headSha || action.criteriaRevision !== qc.criteriaRevision) return "";
+        action.headSha !== qc.headSha || action.criteriaRevision !== qc.criteriaRevision) return;
     const report = ledger.report(b);
-    if (report?.kind !== "qc" || report.runId !== qc.runId || report.verdict !== "fail") return "";
-    const summary = publicText(report.summary, 2000).trim();
-    if (summary.includes("[withheld]")) return "";
-    return summary.length > 750 ? summary.slice(0, 749).replace(/[\uD800-\uDBFF]$/, "") + "…" : summary;
+    if (report?.kind !== "qc" || report.runId !== qc.runId || report.verdict !== "fail") return;
+    return report;
   } catch {
     // A missing or inconsistent receipt cannot substitute a different reason.
-    return "";
+    return;
   }
+}
+
+export function failureReason(p: string, o: string, a: ApprovalRequest, qc: QCRecord,
+  agents: AgentRegistry, ledger: AutopilotLedger, store: WorkflowStore): string {
+  const report = sealedFailure(p, o, a, qc, agents, ledger, store);
+  if (!report) return "";
+  const summary = publicText(report.summary, 2000).trim();
+  if (summary.includes("[withheld]")) return "";
+  return summary.length > 750 ? summary.slice(0, 749).replace(/[\uD800-\uDBFF]$/, "") + "…" : summary;
 }

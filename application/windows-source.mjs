@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { gitExecutionEnvironment, assertPassiveRepositoryConfig } from "../dist/security/git-guard.js";
-import { digest } from "../dist/security/windows-broker.js";
+import { digest, stageCProfile, windowsProfile } from "../dist/security/windows-broker.js";
 
 export function check(ok, why) {
   if (!ok) throw Error(why);
@@ -61,7 +61,24 @@ export function livePair(driverHash, samplerHash) {
   return livePairs.has(driverHash) && livePairs.get(driverHash) === samplerHash;
 }
 export class UnreviewedHarness extends Error {}
-export function verifyHarness(root, local = false, staged) {
+// The CPU contract must not require, run, or relax any HYB sampler pair.
+const stageCPins = {
+  "scripts/wsl_build.sh": harness["scripts/wsl_build.sh"],
+  "scripts/build_devapp_guarded.ps1": harness["scripts/build_devapp_guarded.ps1"],
+  "tests/stage_c_pixel_layout_contract.cpp": "9976cab61895377ffdb34a6629bbc05724b9db8f91cfc8af6df443a2c6aee544",
+  "tests/engine_lifecycle_test_adapter.cpp": "05b248d1bac3b1eb269477cc4a29f951bd6680cb13625add21b8003641a6500e",
+  "tests/engine_lifecycle_fake_backend.cpp": "be25aed3d6377d7d4399ebfe159c80791c18b61be1f886bbd0533d0c0d74ebe4",
+};
+export function verifyHarness(root, local = false, staged, profile = windowsProfile) {
+  if (profile === stageCProfile) {
+    check(local === true, "Stage C requires trusted local execution");
+    for (const [name, pin] of Object.entries(stageCPins)) {
+      if (digest(readFileSync(join(root, name))) !== pin || (staged && staged[name] !== pin))
+        throw new UnreviewedHarness("Unreviewed CPU contract or guard: " + name);
+    }
+    return { ...stageCPins };
+  }
+  check(profile === windowsProfile, "Unknown Windows harness");
   const pins = {};
   const expected = local
     ? { ...harness, "scripts/scg0_inspect.mjs": null, "scripts/scg_audit.mjs": null }
@@ -174,7 +191,7 @@ export function prepareSource(repo, key, out, local = false) {
     mkdirSync(dirname(join(out, name)), { recursive: true });
     writeFileSync(join(out, name), bytes, { flag: "wx" });
   }
-  return { trees, modules, extra, harness: verifyHarness(out, local) };
+  return { trees, modules, extra, harness: verifyHarness(out, local, undefined, key.profile) };
 }
 
 // Only data crosses the operator boundary. The worker receives neither the
@@ -234,6 +251,6 @@ export function copyPacket(packet, sourceDigest, key, out, local = false) {
     check(digest(blob) === file.sha256, "Source changed during copy");
     writeFileSync(dest, blob, { flag: "wx" });
   }
-  verifyHarness(out, local, data.closure.harness);
+  verifyHarness(out, local, data.closure.harness, key.profile);
   return { ...data.closure, sourceDigest };
 }

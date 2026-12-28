@@ -5,6 +5,7 @@ import {
   canContinueInput,
   failureRoute,
   maySuggestSearch,
+  mayRelayFact,
 } from "../dist/core/clarification.js";
 const rows = execFileSync("lean", ["--run", "Clarification.lean"], {
   cwd: new URL(".", import.meta.url),
@@ -12,7 +13,7 @@ const rows = execFileSync("lean", ["--run", "Clarification.lean"], {
 })
   .trim()
   .split("\n");
-assert.equal(rows.length, 32 + 16);
+assert.equal(rows.length, 32 + 16 + 32);
 for (const [i, row] of rows.slice(0, 32).entries()) {
   const bits = Array.from({ length: 5 }, (_, k) => !!(i & (1 << k)));
   const kind = ["auth", "permission", "transient", "unknown"][i % 4];
@@ -26,7 +27,7 @@ for (const [i, row] of rows.slice(0, 32).entries()) {
     ].join(" "),
   );
 }
-for (const [i, row] of rows.slice(32).entries()) {
+for (const [i, row] of rows.slice(32, 48).entries()) {
   const file = i & 4 ? "reports/renderer/inspection/qualification.md" : "logs/a.md";
   const extra = i & 8 ? "" : " " + "x".repeat(i & 4 ? 32 : 31);
   const raw = (i & 1 ? "" : "字".repeat(701)) + (i & 2 ? "Bearer " : "See ") + file + extra;
@@ -34,7 +35,11 @@ for (const [i, row] of rows.slice(32).entries()) {
   assert.equal(row, `reply ${i} ${result.ok ? "allow" : result.reason}`);
   if (result.ok) assert.equal(result.answer, raw);
 }
-console.log("Clarification and retry gates: 32 Lean rows, 16 owner reply checks");
+for (const [i, row] of rows.slice(48).entries()) {
+  const flags = Array.from({length:5}, (_, k) => !!(i & (1 << k)));
+  assert.equal(row, `fact ${i} ${mayRelayFact(...flags)}`);
+}
+console.log("Clarification and retry gates: 32 Lean rows, 16 owner reply checks, 32 technical reply checks");
 
 const { impact } = await import("../dist/core/clarification.js");
 const counts = execFileSync("lean", ["-DwarningAsError=true", "--run", "Blocked.lean"], {

@@ -40,6 +40,18 @@ theorem replyBoundary (b m l p : Bool) :
     screenReply b m l p = "allow" ↔ b ∧ ¬m ∧ (l → p) := by
   cases b <;> cases m <;> cases l <;> cases p <;> decide
 
+-- Technical evidence is not an owner decision. Eligibility and source
+-- identity are supplied by the host, not the question text or reviewer.
+def relayFact (enabled first missing writer sourced : Bool) : Bool :=
+  enabled && first && missing && writer && sourced
+
+theorem groundedReply (e f m w s : Bool) (h : relayFact e f m w s = true) :
+    e = true ∧ f = true ∧ m = true ∧ w = true ∧ s = true := by
+  simpa [relayFact, and_assoc] using h
+
+theorem accessStaysWithOwner (e f w s : Bool) : relayFact e f false w s = false := by
+  simp [relayFact]
+
 def main : IO Unit := do
   for i in [0:32] do
     let b := fun (k : Nat) => i.testBit k
@@ -47,3 +59,6 @@ def main : IO Unit := do
   for i in [:16] do
     let b := i.testBit
     IO.println s!"reply {i} {screenReply (b 0) (b 1) (b 2) (b 3)}"
+  for i in [:32] do
+    let b := i.testBit
+    IO.println s!"fact {i} {relayFact (b 0) (b 1) (b 2) (b 3) (b 4)}"

@@ -60,3 +60,15 @@ export function maySuggestSearch(
 ) {
   return !access && first && advised;
 }
+
+/** A technical reply is a fact, not a decision. A new open question after
+ * the first answer is always escalated. Older questions have no eligibility. */
+export function mayRelayFact(
+  eligible: boolean,
+  first: boolean,
+  missing: boolean,
+  writer: boolean,
+  sourced: boolean,
+) {
+  return eligible && first && missing && writer && sourced;
+}
