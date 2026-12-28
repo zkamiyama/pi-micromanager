@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import type { Receipt } from "./windows-broker.js";
 
+// Authenticode verified on both Microsoft-distributed tools before pinning.
+export const stableTools = Object.freeze({
+  version: "3.31.6-msvc6",
+  cmake: "b540efece9172930877dff0c9fedda7a69b0dd82446e0e8bba13372aac6c8ac8",
+  ctest: "1fe268c79c868a70e6d725ee8f1ad46ec8e21dc3915a74cff8d4d049bf79a0f0",
+});
 export const pixelTest = "stage_c_pixel_layout_contract";
 const sha = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 const norm = (value: string) => value.replaceAll("\\", "/");
@@ -68,6 +74,7 @@ export function checkStageCEvidence(r: Receipt, load: (index: number) => Buffer)
     out.planExit === 0 && info.source === r.sha && info.ticket === r.ticket && info.profile === r.profile &&
     info.toolchain === "clang-cl/Ninja/Release" && typeof info.build === "string" && /^[A-Z]:\\/i.test(info.build) &&
     out.buildHash === sha(files.get("build.json")!) && out.binary === info.binary &&
+    info.cmake === stableTools.cmake && info.ctest === stableTools.ctest && info.cmakeVersion === stableTools.version &&
     info.platform?.target === "Windows x64 /arch:AVX2" && info.platform.materialX === "1.39.5" &&
     info.platform.openUSD === "26.08" && ["lock", "manifest", "mxHeader", "usdHeader", "ninja"].every(
       k => typeof info.platform[k] === "string" && /^[a-f0-9]{64}$/.test(info.platform[k])) &&

@@ -382,7 +382,7 @@ test("Slang header extraction keeps exact little-endian word bytes",()=>{
 
 // The CPU workflow has its own identity and no way to request the HYB profile.
 import { stageCProfile } from "../dist/security/windows-broker.js";
-import { checkCpuPlan, checkCpuLog, checkGuardLog, pixelTest } from "../dist/security/stage-c.js";
+import { stableTools, checkCpuPlan, checkCpuLog, checkGuardLog, pixelTest } from "../dist/security/stage-c.js";
 const buildDir = "F:\\fresh\\build";
 const target = "aspirin3d_stage_c_skeleton";
 const conf = ["-S", "F:\\fresh\\s", "-B", buildDir, "-DASPIRIN3D_BUILD_STAGE_C_CONTRACT_TESTS=ON", "-DASPIRIN3D_BUILD_CABI_LIFECYCLE_TESTS=ON"];
@@ -410,7 +410,7 @@ function cpuReceipt(dir,k,modify = () => {}) {
   const platform = {target:"Windows x64 /arch:AVX2",materialX:"1.39.5",openUSD:"26.08",
     lock:digest("lock"),manifest:digest("manifest"),mxHeader:digest("mx"),usdHeader:digest("usd"),ninja:digest("ninja")};
   const info = {...binding,platform,build:buildDir,source:k.sha,toolchain:"clang-cl/Ninja/Release",compiler:digest("cc"),
-    binary:digest("exe"),cache:digest("cache"),ctest:digest("ctest"),shadow:digest("patches"),sourceDigest:digest("source"),
+    binary:digest("exe"),cache:digest("cache"),ctest:stableTools.ctest,cmake:stableTools.cmake,cmakeVersion:stableTools.version,shadow:digest("patches"),sourceDigest:digest("source"),
     patchCount:3,fullBuildLog:digest(guardLog),logs:Object.fromEntries(Object.entries(docs).map(([n,b])=>[n,digest(b)]))};
   const out = {...binding,test:pixelTest,state:"measured",targetMet:true,stage:"ctest",buildExit:0,ctestExit:0,planExit:0,binary:info.binary};
   modify(info,out,docs);
@@ -492,7 +492,7 @@ test("guarded CPU: only the trusted clean writer can launch; QC re-reads every f
 
 test("CPU result cannot be published from torn, contradictory, wrong SHA or nonzero observations",t=>{
   const k=buildKey(scope,key.repository,key.sha,stageCProfile);
-  for(const change of [info=>info.platform.openUSD="26.03",info=>info.platform.target="x86",info=>delete info.platform.ninja,
+  for(const change of [info=>info.cmakeVersion="3.31.0-rc3",info=>info.ctest=digest("other"),info=>info.platform.openUSD="26.03",info=>info.platform.target="x86",info=>delete info.platform.ninja,
     info=>info.source="e".repeat(40),(_,out)=>out.ctestExit=1,(_,out)=>out.buildExit=1,
     (_,out)=>out.planExit=1,(_,out)=>out.targetMet=false,(_,out)=>out.binary=digest("other"),
     (_,out)=>out.profile=key.profile,(_,out)=>out.sha=key.repository,(_,out,docs)=>delete docs["ctest.txt"],

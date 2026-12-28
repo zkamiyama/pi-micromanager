@@ -5,9 +5,29 @@ import { dirname, join } from "node:path";
 import { check, copyPacket, verifyHarness } from "./windows-source.mjs";
 import { cacheIdentity, compiler, win } from "./windows-hyb.mjs";
 import { digest, parseReceipt, stageCProfile, ticketFor } from "../dist/security/windows-broker.js";
-import { checkCpuLog, checkCpuPlan, checkGuardLog, checkStageCEvidence, pixelTest } from "../dist/security/stage-c.js";
+import { stableTools, checkCpuLog, checkCpuPlan, checkGuardLog, checkStageCEvidence, pixelTest } from "../dist/security/stage-c.js";
 
-const ctest = "/mnt/c/Program Files/CMake/bin/ctest.exe";
+// Match the reviewed x64 developer shell explicitly. The machine-wide PATH
+// also contains a signed release candidate; it must never serve this profile.
+const vs = "/mnt/c/Program Files/Microsoft Visual Studio/2022/Community";
+const cmakeBin = vs + "/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin";
+const cmake = cmakeBin + "/cmake.exe", ctest = cmakeBin + "/ctest.exe";
+export function stageCEnvironment(cc) {
+  const vc = vs + "/VC/Tools/MSVC/14.44.35207", sdk = "/mnt/c/Program Files (x86)/Windows Kits/10";
+  const version = "10.0.26100.0", libs = `${sdk}/Lib/${version}`, headers = `${sdk}/Include/${version}`;
+  const path = [cmakeBin, `${vc}/bin/Hostx64/x64`, `${sdk}/bin/${version}/x64`,
+    vs + "/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja", "/mnt/c/Program Files/PowerShell/7",
+    "/mnt/c/Windows/System32", "/mnt/c/Windows", "/mnt/c/Windows/System32/Wbem",
+    "/mnt/c/Windows/System32/WindowsPowerShell/v1.0", "/mnt/c/Program Files/Git/cmd",
+    "/mnt/c/Python312", "/mnt/c/VulkanSDK/1.4.341.1/Bin", "/usr/bin", "/bin"];
+  const lib = [vc + "/lib/x64", libs + "/ucrt/x64", libs + "/um/x64"];
+  const include = [vc + "/include", ...["ucrt", "um", "shared", "winrt", "cppwinrt"].map(d => headers + "/" + d)];
+  const vars = { CC: cc, CXX: cc, VSINSTALLDIR: win(vs) + "\\", VCToolsInstallDir: win(vc) + "\\",
+    WindowsSdkDir: win(sdk) + "\\", WindowsSDKVersion: version + "\\",
+    VSCMD_ARG_HOST_ARCH: "x64", VSCMD_ARG_TGT_ARCH: "x64" };
+  return { ...vars, PATH: path.join(":"), LIB: lib.join(":"), INCLUDE: include.join(":"),
+    WSL_INTEROP: process.env.WSL_INTEROP, WSLENV: [...Object.keys(vars), "PATH/lpw", "LIB/lpw", "INCLUDE/lpw"].join(":") };
+}
 function read(file, max = 16 * 1024 * 1024) {
   const st = lstatSync(file);
   check(st.isFile() && st.size > 0 && st.size <= max && realpathSync(file) === file, "Invalid Stage C input");
@@ -73,10 +93,10 @@ export function runStageC(options, key, live) {
     };
     const cc = win(compiler), runner = win(ctest);
     win("/mnt/c/Program Files/PowerShell/7/pwsh.exe");
-    const env = {
-      PATH: "/usr/bin:/bin:/mnt/c/Program Files/PowerShell/7", WSL_INTEROP: process.env.WSL_INTEROP,
-      WSLENV: "CC:CXX", CC: cc, CXX: cc,
-    };
+    const env = stageCEnvironment(cc);
+    const checkTools = () => check(hash(cmake) === stableTools.cmake && hash(ctest) === stableTools.ctest,
+      "Expected the reviewed signed stable CMake and CTest pair");
+    checkTools();
     function invoke(stage, executable, args, timeout) {
       out.stage = stage;
       checkSource();
@@ -103,7 +123,7 @@ export function runStageC(options, key, live) {
     const cache = cacheIdentity(read(join(build, "CMakeCache.txt")));
     for (const [k, v] of Object.entries({
       CMAKE_GENERATOR: "Ninja", CMAKE_BUILD_TYPE: "Release", CMAKE_CXX_COMPILER: cc,
-      CMAKE_HOME_DIRECTORY: win(src), CMAKE_CTEST_COMMAND: runner, ASPIRIN3D_EXTERNALS: win(prefix),
+      CMAKE_HOME_DIRECTORY: win(src), CMAKE_COMMAND: win(cmake), CMAKE_CTEST_COMMAND: runner, ASPIRIN3D_EXTERNALS: win(prefix),
       MaterialX_DIR: win(materialX) + "/lib/cmake/MaterialX", pxr_DIR: win(prefix) + "/usd",
       A3D_MATERIALX_LIBRARY_ROOT: win(materialX), ASPIRIN3D_BUILD_STAGE_C_CONTRACT_TESTS: "ON",
       ASPIRIN3D_BUILD_CABI_LIFECYCLE_TESTS: "ON",
@@ -122,6 +142,7 @@ export function runStageC(options, key, live) {
     }
     const executable = join(build, "output", "_bin", "Release", pixelTest + ".exe");
     const binary = hash(executable), testRunner = hash(ctest);
+    checkTools();
     const platform = stageCPlatform(src, build, prefix, materialX);
     const filter = ["--test-dir", dir, "-C", "Release", "--no-tests=error", "-R", "^" + pixelTest + "$", "-FA", ".*"];
     const plan = invoke("plan", ctest, [...filter, "--show-only=json-v1"], 30000);
@@ -129,11 +150,12 @@ export function runStageC(options, key, live) {
     check(hash(executable) === binary && hash(ctest) === testRunner, "Stage C test changed");
     const result = invoke("ctest", ctest, [...filter, "--output-on-failure", "--timeout", "60"], 90000);
     checkCpuLog(result, dir);
+    checkTools();
     check(hash(executable) === binary && hash(ctest) === testRunner, "Stage C test changed");
     // Retain the complete build log locally; avoid forwarding arbitrary compiler diagnostics.
     const guard = Buffer.from(log.toString().split(/\r?\n/).filter(l => l.startsWith("[Guardrail]")).join("\n"));
     const proof = { "build.txt": guard, "plan.json": plan, "ctest.txt": result };
-    const info = { ...scope, platform, source: key.sha, build: dir, sourceDigest, binary, compiler: hash(compiler),
+    const info = { ...scope, platform, cmake: stableTools.cmake, cmakeVersion: stableTools.version, source: key.sha, build: dir, sourceDigest, binary, compiler: hash(compiler),
       toolchain: "clang-cl/Ninja/Release", ctest: testRunner, cache: cache.sha256,
       shadow: digest(JSON.stringify(patches)), patchCount: patches.length, fullBuildLog: digest(log),
       logs: Object.fromEntries(Object.entries(proof).map(([n, b]) => [n, digest(b)])) };
