@@ -297,7 +297,7 @@ export function provedStageRefusal(root:string, key:BuildKey, run:string, cwd:st
   if (readPrivate(prefix+".job",8192).toString()!==JSON.stringify(job)) return false;
   const proof=windowsEvidence(root,key);
   return proof.state==="failed" && "observations" in proof && proof.files?.length===1 &&
-    proof.observations["outcome.json"]===JSON.stringify({ticket,sha:key.sha,profile:key.profile,state:"failed",
+    proof.observations?.["outcome.json"]===JSON.stringify({ticket,sha:key.sha,profile:key.profile,state:"failed",
       stage:"stage",failure:stageRefusalReason});
 }
 
