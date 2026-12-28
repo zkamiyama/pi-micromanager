@@ -179,7 +179,7 @@ function outcome(r, live, workflow, archived) {
       archived ||
       active.taskId !== r.task ||
       active.seat !== r.seat ||
-      (r.automatic && !matchesAttempt(workflow, active))
+      !matchesAttempt(workflow, active)
     )
       return "uncertain";
     return ["waiting", "queued"].includes(active.inputState)

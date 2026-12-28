@@ -267,3 +267,20 @@ test("Only an exact Supervisor rebuild claim binds the consultation; missing QC 
     ],
   );
 });
+
+test("Connected manual agents cannot remain live after the admitted attempt advances", async (t) => {
+  const { run, db, active, workflow, read } = fixture(t);
+  run(1, "implementer", "impl-one-3", null, "running");
+  db.exec("UPDATE execution_runs SET request_id='manual-request'");
+  active.push({
+    workflowId: "graph",
+    taskId: "one",
+    seat: "implementer",
+    runId: "impl-one-3",
+    phase: "running",
+    connected: true,
+  });
+  assert.equal((await read(query)).items[0].status, "running");
+  workflow.tasks.one.attempts = 4;
+  assert.equal((await read(query)).items[0].status, "uncertain");
+});
