@@ -10,6 +10,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   writeFileSync,
 } from "node:fs";
@@ -103,6 +104,18 @@ function readPrivate(path: string, max: number) {
 export function requestWindowsBuild(root: string, key: BuildKey, run: string) {
   const ticket = ticketFor(key);
   const file = join(inbox(root), ticket + ".request");
+  if (key.profile === stageCProfile && !existsSync(join(root,ticket,"receipt"))) {
+    // Changing control generation cannot authorize replay of the same SHA.
+    // Do not infer other tasks' outcomes, even for the same commit.
+    for (const name of readdirSync(root)) {
+      if (!/^[0-9a-f]{64}\.request$/.test(name)) continue;
+      const earlier = readRequest(root,name.slice(0,64)).key;
+      if (earlier.profile === key.profile && earlier.repository === key.repository && earlier.sha === key.sha &&
+          earlier.projectId === key.projectId && earlier.orchestraWorkspaceId === key.orchestraWorkspaceId &&
+          earlier.workflowId === key.workflowId && earlier.taskId === key.taskId)
+        throw Error("CPU request already exists for this task and SHA. Inspect evidence; do not replay a prior job.");
+    }
+  }
   if (!existsSync(file)) putOnce(file, JSON.stringify({ key, run }));
   const request = readRequest(root, ticket);
   return {
@@ -111,7 +124,7 @@ export function requestWindowsBuild(root: string, key: BuildKey, run: string) {
     profile: key.profile,
     producer: request.run,
     state: "requested",
-    message: "Owner review on a separate worker is required. No build or QC pass is implied.",
+    message: key.profile === stageCProfile ? "Local CPU request. No execution or QC result implied." : "Owner review on a separate worker is required. No build or QC pass is implied.",
   };
 }
 export function readRequest(root: string, ticket: string): { key: BuildKey; run: string } {
@@ -218,9 +231,21 @@ export function importEvidence(root: string, ticket: string, source: string, pin
 }
 export function windowsEvidence(root: string, key: BuildKey, index?: number, offset = 0) {
   const ticket = ticketFor(key);
+  const cpu = key.profile === stageCProfile;
+  if(cpu && index === undefined && !existsSync(join(root,ticket+".request")))
+    return {ticket,state:"no CPU request",profile:key.profile,sha:key.sha,
+      message:"No Stage C request for this SHA and generation. Not an operator transfer. Only the eligible writer can request this check."};
   readRequest(root, ticket);
   const dir = join(root, ticket);
-  if (!existsSync(dir)) return { ticket, state: "awaiting operator" };
+  if (!existsSync(dir)) {
+    if(!cpu) return {ticket, state:"awaiting operator"};
+    if(index!==undefined)throw Error("No stored CPU evidence page");
+    const has=(suffix:string)=>existsSync(join(root,ticket+suffix));
+    const phase=has(".stop")?"revoked":has(".claimed")?"claimed":has(".busy")?"busy before claim":has(".job.local")?"staged":
+      has(".job")?"reserved":"requested";
+    return { ticket, profile:key.profile,sha:key.sha,state:"no CPU receipt",phase,
+      message:"No completed local observation. Not an operator transfer or a pass. Do not replay the job. Report the exact missing evidence to supervision." };
+  }
   const raw = readPrivate(join(inbox(dir), "receipt"), 65536);
   const receipt = parseReceipt(raw, key);
   if (key.profile === stageCProfile) checkStageCEvidence(receipt, i => readPrivate(join(dir, String(i)), receipt.files[i]!.bytes));

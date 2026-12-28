@@ -23,7 +23,7 @@ const early = {architectAfter:1,supervisorAfter:2};
 
 // Exercise real workflow, permission and recovery transactions. The advisor
 // transport, worker execution and host checks use deterministic fixtures.
-function fixture(t,{thresholds=early,permission="allow",quality,compare=false,parallel=false,maxQcRounds=6}={}) {
+function fixture(t,{gapReview=false,thresholds=early,permission="allow",quality,compare=false,parallel=false,maxQcRounds=6}={}) {
   const dir = mkdtempSync(join(tmpdir(),"mm-rework-integration-"));
   let store, agents, ledger, permissions, supervisor, engine;
   const x = {calls:[], jobs:[], pass:false};
@@ -49,6 +49,7 @@ function fixture(t,{thresholds=early,permission="allow",quality,compare=false,pa
       },
     });
     engine = new AutopilotEngine(store,agents,ledger,{
+      canReviewEvidence:()=>gapReview,
       consult:supervisor.consult.bind(supervisor),
       rebuild:supervisor.rebuild.bind(supervisor),
       anomaly:supervisor.anomaly.bind(supervisor),
@@ -62,11 +63,12 @@ function fixture(t,{thresholds=early,permission="allow",quality,compare=false,pa
         const b=agents.assign(reservation,"durable:"+digest(JSON.stringify([...ids,runId])));
         return agents.update(b,"running",job.model);
       },
-      assertCompleted:b=>assert.equal(b.phase,"settled"),
+      assertCompleted:b=>assert.ok(b.phase==="settled" || gapReview && b.phase==="sealed"),
       async checkSnapshot(_binding, frozen) {
         assert.equal(frozen, String(task().attempts).repeat(40));
       },
-      async verify() {
+      async verify(binding) {
+        if(gapReview&&!x.noProof)ledger.recordQuality(binding,"verification",JSON.stringify({passed:x.pass}));
         return {headSha:String(task().attempts).repeat(40),clean:!x.dirty,
           testsPassed:x.pass,testsCompleted:true,details:"redactedFailure=boundary test"};
       },
@@ -661,4 +663,63 @@ for(const decision of ["accept","decline","automatic"])test("QC cascade rebuild 
   assert.equal(x.task().status,"needs_human");
   assert.equal(x.status().enabled,false);
   assert.equal(x.calls.filter(c=>c.incidentId.startsWith("rebuild-")).length,1);
+});
+
+test("a proved first evidence gap reaches the supervisor before Home, across restart and commit approval",async t=>{
+  const x=fixture(t,{...studio,gapReview:true});
+  const generation=x.status().generation;
+  await qcAttempt(x,"inconclusive");
+  assert.equal(x.status().enabled,true,x.status().status);
+  assert.deepEqual(questions(await x.snapshot()),[]);
+  await x.restart();await x.tick();
+  assert.equal(x.calls.length,1,x.status().status);
+  const request=x.calls[0];
+  assert.equal(request.role,"supervisor");
+  assert.match(request.prompt,/Never retry an interrupted/);
+  const context=JSON.parse(request.prompt.split("\n").at(-1));
+  assert.deepEqual(context.failures,[]);
+  assert.equal(context.inconclusive.runId,"qc-api-1");
+  assert.equal(context.inconclusive.headSha,"1".repeat(40));
+  assert.match(context.inconclusive.evidence,/#1 Boundary checked/);
+  assert.equal(x.status().generation,generation);
+  assert.equal(x.task().lastQc.verdict,"inconclusive");
+  assert.equal(x.task().attempts,1);
+  assert.equal(x.pending()[0]?.runId,"impl-api-2");
+  await x.restart();x.approve();await x.tick();await x.restart();await x.tick();
+  assert.equal(x.calls.length,1);
+  assert.match(x.jobs.at(-1).prompt,/Try supervisor strategy/);
+  await x.settle();await x.tick();
+  assert.doesNotMatch(x.jobs.at(-1).prompt,/Try supervisor strategy/);
+  await x.settle("inconclusive");
+  assert.equal(x.status().enabled,false);
+  assert.equal(x.task().qcRounds,2);
+  assert.equal(x.calls.length,1);
+  assert.match(x.status().status,/Inconclusive QC/);
+  assert.match(questions(await x.snapshot())[0].question,/could not verify api/);
+});
+for(const mode of ["no-proof","pause","stale","invalid","exhausted"])test("evidence review fails closed: "+mode,async t=>{
+  const x=fixture(t,{...studio,gapReview:true,maxQcRounds:mode==="exhausted"?1:6});
+  x.noProof=mode==="no-proof";
+  x.respond=()=>{
+    if(mode==="stale")x.pause("Paused by operator");
+    if(mode==="invalid")return JSON.stringify({action:"approve",advice:"never allowed"});
+    return JSON.stringify({action:mode==="pause"?"pause":"advise",advice:"Inspect missing input"});
+  };
+  await qcAttempt(x,"inconclusive");await x.tick();await x.restart();await x.tick();
+  assert.equal(x.status().enabled,false,x.status().status);
+  assert.equal(x.calls.length,["no-proof","exhausted"].includes(mode)?0:1);
+  assert.equal(x.jobs.length,2);assert.equal(x.task().qcRounds,1);
+  if(mode==="stale")assert.equal(x.status().status,"Paused by operator");
+  if(mode==="pause")assert.equal(questions(await x.snapshot())[0].report.summary,"Inspect missing input");
+});
+
+test("local evidence review leaves a parallel sibling live and spends no extra round",async t=>{
+  const x=fixture(t,{quality:profile.quality,gapReview:true,parallel:true});x.pass=true;
+  const start=x.status().generation;
+  for(let i=0;i<4;i++)await x.tick();
+  await x.settle(undefined,"sealed",x.jobs[0]);await x.tick();await x.settle("inconclusive");
+  assert.equal(x.status().enabled,true);assert.equal(x.graph().tasks.ui.status,"running");
+  await x.tick();assert.equal(x.calls.length,1,x.status().status);
+  assert.equal(x.status().generation,start);assert.equal(x.task().qcRounds,1);
+  await x.settle(undefined,"sealed",x.jobs[1]);assert.equal(x.graph().tasks.ui.status,"awaiting_qc");
 });

@@ -901,10 +901,19 @@ test("a technical reply resumes the exact automatic writer but cannot become an 
    const b=await x.durable.launch({...x.launch,reservation});
    const q=await x.waitFor(()=>x.durable.waiting(b));
    assert.equal(q.technical,true);
+   assert.equal(x.durable.reviewingInput(b),false);
+   const cfg={models:Object.fromEntries(["planner","qc","architect","implementer"].map(role=>[role,x.launch.model])),
+     workspaces:{alpha:"wt-alpha"},test:{file:"node",args:["--test"]},maxAttempts:3,recovery:{supervisor:x.launch.model}};
+   x.ledger.save("p","o","workflow",cfg);
+   x.ledger.setStatus("p","o","workflow",true,"Started");
+   assert.equal(x.durable.reviewingInput(b),true);
    assert.equal(x.durable.claimScreen(b),true);
+   assert.equal(x.durable.reviewingInput(b),true);
    assert.equal(x.durable.claimScreen(b),false);
    const fact="Use microseconds.",source="Technical proxy: current acceptance criterion";
    x.durable.answer(b,q.id,fact,source);
+   x.durable.finishScreen(q.id);
+   assert.equal(x.durable.reviewingInput(b),false);
    const {digest}=await import("../dist/automation/quality.js");
    assert.equal(x.durable.ownerAnswerMatches(b,q.id,digest(fact)),false);
    let transcript;
@@ -914,6 +923,7 @@ test("a technical reply resumes the exact automatic writer but cannot become an 
    const next=await x.waitFor(()=>x.durable.waiting(b));
    assert.notEqual(next.id,q.id);assert.equal(next.technical,undefined);
    assert.equal(x.durable.firstQuestion(b),false);
+   assert.equal(x.durable.reviewingInput(b),false);
    assert.throws(()=>x.durable.answer(b,q.id,fact,source),/changed/);
    assert.ok(transcript.includes(source)&&transcript.includes(fact));
    x.durable.answer(b,next.id,"Seconds here.");
@@ -924,4 +934,60 @@ test("a technical reply resumes the exact automatic writer but cannot become an 
    assert.match(x.durable.ownerFacts([b]),/Seconds here/);
    assert.equal(x.reports.length,0);
  }finally{await x.close();}
+});
+
+for(const mode of ["answer","unresolved","interrupted","timed out"])test("Supervisor precedes the Home outbox: "+mode,async()=>{
+ const x=fixture("implementation");
+ const {Supervision}=await import("../dist/automation/supervision.js");
+ const {WorkflowReports}=await import("../dist/automation/workflow-reports.js");
+ const {WorkflowStore}=await import("../dist/core/store.js");
+ const store=new WorkflowStore(join(x.data,"workflow.sqlite"));
+ const ids=["p","o","workflow"],delivered=[];
+ const projection=new Supervision({store,ledger:x.ledger,agents:x.agents,
+   get durable(){return x.durable;},permissions:{list:()=>[]},supervisor:{status:r=>r}});
+ const router=new WorkflowReports(join(x.data,"ledger.sqlite"),{
+    projectId:"p",workspaceId:"o",origin:()=>({requestedBy:"home",requestId:"one",conversationId:"chat"}),
+    deliver:m=>{delivered.push(m);return true;},
+ },()=>projection.reportSnapshot(...ids),()=>{});
+ try{
+   const criteria=["Determine unit"];
+   store.create("p","o",{id:"workflow",title:"Endpoint",maxQcRounds:3,
+     maxParallelByRole:{implementer:1,reviewer:1,planner:1,architect:1},
+     tasks:[{id:"alpha",title:"Timeout",kind:"implementation",role:"implementer",dependsOn:[],acceptanceCriteria:criteria}]});
+   store.act(...ids,store.get(...ids).revision,"start",{type:"start",taskId:"alpha"});
+   x.ledger.save(...ids,{models:Object.fromEntries(["planner","qc","architect","implementer"].map(role=>[role,x.launch.model])),
+     workspaces:{alpha:"wt-alpha"},test:{file:"node",args:["--test"]},maxAttempts:3,recovery:{supervisor:x.launch.model}});
+   x.ledger.setStatus(...ids,true,"Running");router.bind("workflow");x.options.ownerInput=true;
+   const reservation={...x.r,runId:"impl-alpha-1",seat:"implementer",requestId:"auto:impl-alpha-1"};
+   const request={category:"missing",question:"Required unit?",impact:"Timeout length",alternative:"Search specs",criterion:1};
+   x.faux.setResponses([
+     fauxAssistantMessage([fauxToolCall("read",{path:"README.md"})],{stopReason:"toolUse"}),
+     fauxAssistantMessage([fauxToolCall("mm_request_input",request)],{stopReason:"toolUse"}),
+     fauxAssistantMessage("Waiting"),
+   ]);
+   const b=await x.durable.launch({...x.launch,reservation});
+   const q=await x.waitFor(()=>x.durable.waiting(b));
+   const cards=()=>delivered.flatMap(m=>m.posts).filter(p=>p.kind==="clarification");
+   await router.refresh("workflow");assert.equal(cards().length,0);
+   if(mode==="timed out"){
+     const db=new DatabaseSync(join(x.data,"run-safety.sqlite"));
+     db.prepare("UPDATE owner_questions SET parked=parked-31000 WHERE id=?").run(q.id);db.close();
+     assert.equal(x.durable.reviewingInput(b),false);
+   }else{
+     assert.equal(x.durable.claimScreen(b),true);
+     await router.refresh("workflow");await router.retry();assert.equal(cards().length,0);
+     if(mode==="interrupted"){
+       await x.durable.close();x.durable=new DurableRunHost(x.options);
+       assert.equal(x.durable.claimScreen(b),false);
+     }else{
+       if(mode==="answer")x.durable.answer(b,q.id,"Search the changelog.","Supervisor search suggestion only");
+       else x.durable.advise(b,q.id,"Need a choice of units.");
+       x.durable.finishScreen(q.id);
+     }
+   }
+   await router.refresh("workflow");await router.refresh("workflow");await router.retry();
+   assert.equal(cards().length,mode==="answer"?0:1);
+   if(mode!=="answer")assert.equal(cards()[0].inputId,q.id);
+   if(mode==="unresolved")assert.equal(cards()[0].report.summary,"Need a choice of units.");
+ }finally{await router.close();store.close();await x.close();}
 });

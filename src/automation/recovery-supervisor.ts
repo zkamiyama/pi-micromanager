@@ -23,6 +23,8 @@ interface Dependencies {
   dataDirectory:string; signal:AbortSignal;
   durable:Pick<DurableRunHost,"liveness"|"assertProvedCompleted">;
   request?:typeof requestRecoveryAdvice;
+  ownerIntent?:(workflowId:string)=>boolean;
+  localCpu?:(binding:AgentBinding)=>boolean;
   homeFeedback?:(workflowId:string,projectId:string,workspaceId:string)=>string[];
   delay?:(signal:AbortSignal)=>Promise<void>;
 }
@@ -54,7 +56,7 @@ export class RecoverySupervisor {
     ledger.assertCurrent(r);
     if(!r.config.recovery||r.config.runtime!=="durable"||g.definition.id!==r.workflowId||
       store.get(...scope(r)).revision!==g.revision||!g.tasks[id]||
-      g.tasks[id]?.status==="held"||humanBarrier(g,id)||permissions.hasPending(...scope(r)))
+      g.tasks[id]?.status==="held"||humanBarrier(g,id)||this.deps.ownerIntent?.(r.workflowId)||permissions.hasPending(...scope(r)))
       throw Error("Recovery requires an unchanged workflow without pending operator decisions");
   }
   canNudge(b:AgentBinding):boolean {
@@ -88,7 +90,10 @@ export class RecoverySupervisor {
     if(busy.length>=(r.config.maxConcurrentRuns??Infinity)||
       (i.role==="architect"&&busy.filter(b=>b.seat==="architect").length>=g.definition.maxParallelByRole.architect))
       throw Error("Recovery requires a free workflow role and Run slot");
-    const context={...recoveryContext(r,g,known,i),homeDecisions:this.feedback(r)};
+    const review=i.reason==="rework"&&i.gap?known.find(b=>b.taskId===i.taskId&&b.runId===i.gap!.runId):undefined;
+    const local=review&&this.deps.localCpu?.(review);
+    const context={...recoveryContext(r,g,known,i),homeDecisions:this.feedback(r),
+      ...(local?{localCpu:"A trusted CPU-only Stage C queue is available to eligible writers after RED and a new clean commit. mm_windows_stage_c stores build and 1/1 pixel evidence; QC reads mm_windows_stage_c_evidence only. No owner log transfer. Not proof of SDK loading, image comparisons or GPU behavior."}:{})};
     const level=i.reason==="rework"?i.level:undefined;
     const model=level===undefined?(i.role==="architect"?r.config.models.architect:policy.supervisor):
       level===0?r.config.models.architect:policy.cascade?.[level-1];

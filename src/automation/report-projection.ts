@@ -445,18 +445,21 @@ export function questions(state: ReportSnapshot): Question[] {
       return posts;
     }
     const human = auto.status.startsWith("Paused by operator");
+    const gap = /^Inconclusive QC for ([a-z][a-z0-9-]*); review missing evidence/.exec(auto.status)?.[1];
+    const reason = !human && last?.role === "supervisor" ? publicText(last.summary, 360) : undefined;
     const step =
-      last?.taskId ??
+      last?.taskId ?? gap ??
       live.find((t) => t.lastQc?.verdict === "inconclusive")?.spec.id;
     include(
       human ? "paused" : "recovery",
       step,
       human
         ? "Scheduling is paused. Resume this assignment?"
-        : "The workflow needs your attention.",
+        : gap ? "Independent QC could not verify " + gap + "." : reason && reason!=="[withheld]" ? "Review the supervisor's finding for " + step + "." : "The workflow needs your attention.",
       !canResume
         ? "Address the reported issue before continuing."
-        : "Check the cause before resuming. Eligible steps can start.",
+        : gap ? "Inspect the missing evidence for this attempt. Resuming does not change the verdict or authorize replay." :
+          reason && reason!=="[withheld]" ? reason : "Check the cause before resuming. Eligible steps can start.",
       canResume ? [resume] : [],
       {
         status: publicText(auto.status, 500),

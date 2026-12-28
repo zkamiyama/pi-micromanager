@@ -94,7 +94,7 @@ async function main(args) {
       local.claim();
       if (key.profile === stageCProfile) return runStageC(local.options, local.key, local.validate);
       if (!runHyb(local.options, local.key, local.validate, true)) process.exitCode = 2;
-    });
+    }, () => putOnce(join(inbox(root), ticket + ".busy"), ticket));
   }
   check(digest(bytes) === pin, "Approval digest mismatch");
   const validate = () => {
@@ -111,10 +111,15 @@ async function main(args) {
     if (!runHyb(settings, key, validate)) process.exitCode = 2;
   });
 }
-export function locked(root, fn) {
+export function locked(root, fn, onBusy) {
   const fd = openSync(join(inbox(root), "windows.lock"), "a", 0o600);
   try {
-    execFileSync("/usr/bin/flock", ["-n", "3"], { stdio: ["ignore", "ignore", "ignore", fd] });
+    try {
+      execFileSync("/usr/bin/flock", ["-n", "-E", "75", "3"], { stdio: ["ignore", "ignore", "ignore", fd] });
+    } catch (error) {
+      if (error.status === 75) onBusy?.();
+      throw error;
+    }
     return fn();
   } finally {
     closeSync(fd);

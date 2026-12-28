@@ -3,7 +3,7 @@ import { hasCurrentPass } from "../core/future-plan.js";
  * that recovery caused it, or that a queued reminder was ever delivered. */
 import { internalRunId } from "../core/identifiers.js";
 import type { WorkflowStore } from "../core/store.js";
-import type { WorkflowInstance } from "../core/workflow.js";
+import type { WorkflowInstance, QCRecord } from "../core/workflow.js";
 import type { AgentBinding } from "../runtime/registry.js";
 import type { AutopilotLedger, AutopilotRecord } from "./ledger.js";
 import { digest } from "./quality.js";
@@ -48,9 +48,31 @@ export function verifiedPasses(
   durable: { assertProvedCompleted(binding: AgentBinding): void },
 ): ReadonlyMap<string, Pass> {
   const proofs = new Map<string, Pass>();
-  const { projectId: p, orchestraWorkspaceId: o, workflowId: w } = record;
+  const w = record.workflowId;
   if (w !== workflow.definition.id) return proofs;
   if (affected.size === 0) return proofs;
+  const lookup = verifiedReviews(record, known, ledger, store, durable);
+  for (const task of Object.values(workflow.tasks)) {
+    const { id } = task.spec, qc = task.lastQc;
+    if (task.spec.kind !== "implementation" || !affected.has(id) ||
+        !["passed","integrated"].includes(task.status) || qc?.verdict !== "pass" ||
+        !hasCurrentPass(workflow,task) ||
+        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(qc.headSha)) continue;
+    try {
+      const proof = lookup(id, qc, "pass");
+      if (proof) proofs.set(id,{...qc,at:proof.at});
+    } catch {
+      // Corrupt or incomplete evidence for one Task must not hide the others.
+    }
+  }
+  return proofs;
+}
+
+/** Pair a structured review with its own writer, launch and host checks.
+ * The caller still selects the expected verdict and checks current DAG state. */
+export function verifiedReviews(record: AutopilotRecord, known: readonly AgentBinding[],
+  ledger: AutopilotLedger, store: WorkflowStore, durable: { assertProvedCompleted(binding: AgentBinding): void }) {
+  const { projectId: p, orchestraWorkspaceId: o, workflowId: w } = record;
   const runs = new Map(known.filter(b =>
     b.projectId === p && b.orchestraWorkspaceId === o && b.workflowId === w
   ).map(b => [b.runId, b]));
@@ -78,34 +100,25 @@ export function verifiedPasses(
     return { launch, action: prepared.action, at: Date.parse(evidence.createdAt) };
   }
 
-  for (const task of Object.values(workflow.tasks)) {
-    const { id } = task.spec, qc = task.lastQc;
-    if (task.spec.kind !== "implementation" || !affected.has(id) ||
-        !["passed","integrated"].includes(task.status) || qc?.verdict !== "pass" ||
-        !hasCurrentPass(workflow,task) ||
-        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(qc.headSha)) continue;
-    try {
-      const writer = receipt(internalRunId("impl",id,qc.attempt),id,qc.attempt,"implementation");
-      const review = receipt(qc.runId,id,qc.attempt,"qc");
-      if (!writer || !review || !Number.isFinite(writer.at) || !(review.at >= writer.at) ||
-          writer.launch.contract?.version !== review.launch.contract?.version ||
-          review.launch.headSha !== qc.headSha) continue;
-      const work = writer.action, result = review.action;
-      if (work.type !== "implementation_finished" || work.testsPassed !== true ||
-          result.type !== "qc_finalized" || result.verdict !== "pass" ||
-          result.runId !== qc.runId || result.attempt !== qc.attempt ||
-          [work,result].some(a => a.taskId !== id || a.headSha !== qc.headSha ||
-            a.criteriaRevision !== qc.criteriaRevision)) continue;
-      const report = ledger.report(runs.get(qc.runId)!);
-      if (report?.kind !== "qc" || report.runId !== qc.runId || report.verdict !== "pass" ||
-          (review.launch.contract && (!report.counterexample ||
-            report.checks?.length !== review.launch.contract.count))) continue;
-      proofs.set(id,{...qc,at:review.at});
-    } catch {
-      // Corrupt or incomplete evidence for one Task must not hide the others.
-    }
-  }
-  return proofs;
+  return (id: string, qc: QCRecord, verdict: "pass" | "inconclusive") => {
+    if (qc.verdict !== verdict) return;
+    const writer = receipt(internalRunId("impl",id,qc.attempt),id,qc.attempt,"implementation");
+    const review = receipt(qc.runId,id,qc.attempt,"qc");
+    if (!writer || !review || !Number.isFinite(writer.at) || !(review.at >= writer.at) ||
+        writer.launch.contract?.version !== review.launch.contract?.version ||
+        review.launch.headSha !== qc.headSha) return;
+    const work = writer.action, result = review.action;
+    if (work.type !== "implementation_finished" || work.testsPassed !== true ||
+        result.type !== "qc_finalized" || result.verdict !== verdict ||
+        result.runId !== qc.runId || result.attempt !== qc.attempt ||
+        [work,result].some(a => a.taskId !== id || a.headSha !== qc.headSha ||
+          a.criteriaRevision !== qc.criteriaRevision)) return;
+    const report = ledger.report(runs.get(qc.runId)!);
+    if (report?.kind !== "qc" || report.runId !== qc.runId || report.verdict !== verdict ||
+        (review.launch.contract && (!report.counterexample ||
+          report.checks?.length !== review.launch.contract.count))) return;
+    return { at:review.at, report, binding:runs.get(qc.runId)!, contract:review.launch.contract };
+  };
 }
 
 /** Count each affected Task once, even across repeated reminders, retries and

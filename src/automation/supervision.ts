@@ -340,6 +340,9 @@ export class Supervision {
       const q = durable.waiting?.(b);
       if (!q || !currentInputRun(workflow, b)) return [];
       const { taskId, runId } = b;
+      // Reporting can run between parking and the scheduler's first tick or
+      // during the asynchronous consultation. Neither is an owner request.
+      if (durable.reviewingInput?.(b)) return [];
       if (!durable.queued(b)) return [{ ...q, runId, taskId }];
       queuedInputs.push({ taskId, runId, inputId: q.id });
       return [];

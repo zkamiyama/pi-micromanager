@@ -48,7 +48,7 @@ export function capabilities(context: Context, state: Conditions) {
   if (state.isolated && tools.has("bash"))
     limited.bash = "Sandbox only, no network or Git metadata";
   if (tools.has("mm_windows_stage_c")) {
-    limited.mm_windows_stage_c = "Host runs the guarded CPU contract outside the sandbox. Missing wslpath here is expected. Fix prior QC defects first, pass the reproduction gate and commit, then use this tool on the final clean HEAD. Do not ask the owner to supply locally obtainable logs.";
+    limited.mm_windows_stage_c = "Host runs the guarded CPU contract outside the sandbox. Missing wslpath here is expected. Fix prior QC defects first, pass the reproduction gate and commit, then use this tool on the final clean HEAD. Simultaneous local builds wait in a single queue. Do not ask the owner to supply locally obtainable logs.";
     if (state.writeTestOnly) deny("mm_windows_stage_c", "Requires the witnessed failing assertion first");
   }
   if (tools.has("mm_windows_stage_c_evidence"))

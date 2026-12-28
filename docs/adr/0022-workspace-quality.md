@@ -168,3 +168,9 @@ Run `npm run check`, `npm run test:studio` and `npm run test:lean` with Lean on 
 - [Lean Comparator](https://github.com/leanprover/comparator) illustrates statement and axiom checks. Our smaller sandboxed elaboration check has a different trust boundary.
 
 No benchmark result from these systems is attributed to Studio.
+
+### Supervisor-first evidence review for managed Durable workflows
+
+Exception to the immediate inconclusive stop above: a managed workflow reporting to Home with recovery enabled and no publication, pending owner decision, hold, contest or exhausted limit can route one proved evidence gap per task to its configured Supervisor. Require both completed, sealed, applied automatic runs, the matching frozen contract, revision, SHA, attempt, structured inconclusive checks and passing host verification receipts. A failed assertion is not this route. A durable digest selects the same review across restart. Recover from a crash before routing by checking the same proofs again. An existing pause receipt is not an invitation to auto-resume. A second inconclusive result retains the ordinary stop.
+
+The normal rework scheduler requests a bounded consultation before the next writer, not in place of QC. Independent work can proceed without changing the generation. The existing recovery call claim, capacity, history, rate limits and stale-control fences apply. Missing or invalid advice cannot start a writer. Advice reaches only the next writer, does not contribute to a failure streak, never counts as human input, and cannot skip permissions, issue a retry permit, replay a tool, reset budgets, change the original verdict or satisfy future QC. Pause for real owner decisions. Both the original attempt and round are spent. The Boolean admission model in `formal/Clarification.lean` does not prove evidence authenticity, model behavior or database atomicity.

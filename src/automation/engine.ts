@@ -1,4 +1,5 @@
 import {MissingCompletion,wasInterrupted} from "../runtime/completion.js";
+import {evidenceReview,reviewStage} from "./evidence-review.js";
 import {launchFeedback} from "./launch-feedback.js";
 import {plannerTransition} from "./intervention-planner.js";
 import {canContinueInput} from "../core/clarification.js";
@@ -42,6 +43,7 @@ export interface Verification {
   testsCompleted?:boolean;
 }
 export interface ExecutorPort {
+  canReviewEvidence?(record:AutopilotRecord):boolean;
   ownerFacts?(bindings:AgentBinding[]):string;
   waiting?(b:AgentBinding):boolean;
   queued?(b:AgentBinding):boolean;
@@ -425,7 +427,7 @@ export class AutopilotEngine {
       if(!evidence)throw new Error("Committed automation action has no evidence receipt");
       const sealed=this.agents.seal(p,o,binding.sessionId!,evidence.ref);
       this.sealReportSource(sealed);
-      this.recoverInconclusivePause(record,current,[sealed]);
+      this.recoverInconclusivePause(record,current,known.map(b=>b.runId===sealed.runId?sealed:b));
       this.port.onTransition?.(sealed);
       return;
     }
@@ -654,15 +656,20 @@ export class AutopilotEngine {
       const automatic=automaticTaskContract(current,current.tasks[next.taskId]!);
       if(automatic&&automatic.budget.deadline<=Date.now())throw new Error("Automatic diagnosis deadline exhausted; human review required");
       const nextAttempt=current.tasks[next.taskId]!.attempts+1;
-      const request=counselRequest(record,current.tasks[next.taskId]!,known,this.ledger,this.workflow);
+      const request=this.advisory(record,current,current.tasks[next.taskId]!,known);
       if(request){
         this.ledger.assertCurrent(record);
         let stored=this.port.counselResult?.(record,current,request);
         if(!stored){
           if(!this.port.consult||!this.port.counselResult)
             throw Error("No recovery advisor available for "+next.taskId);
-          this.ledger.setProgress(record,true,"Consulting "+request.role+" before rework on "+next.taskId);
-          const result=await this.port.consult(record,current,request);
+          const release=this.port.acquire?.();
+          if(this.port.acquire&&!release)return;
+          let result:CounselResult;
+          try{
+            this.ledger.setProgress(record,true,"Consulting "+request.role+" before rework on "+next.taskId);
+            result=await this.port.consult(record,current,request);
+          }finally{release?.();}
           if(this.stopping)return;
           this.ledger.assertCurrent(record);
           if(this.workflow.get(p,o,workflowId).revision!==current.revision)return;
@@ -715,7 +722,7 @@ export class AutopilotEngine {
         const synthesis=feedback.reworkSynthesis(current,task);
         // Read the exact receipt again after the durable start. Never repeat a
         // paid consultation while reconstructing a launch after a restart.
-        const request=counselRequest(record,task,known,this.ledger,this.workflow);
+        const request=this.advisory(record,current,task,known);
         const advice=request?writerAdvice(request,this.port.counselResult?.(record,current,request)):undefined;
         const dependencies=sources.splice(0);
         // A long dependency summary must leave room for the current failure.
@@ -1019,6 +1026,17 @@ export class AutopilotEngine {
     this.port.onTransition?.(sealed);
     return true;
   }
+  private advisory(r:AutopilotRecord,g:WorkflowInstance,t:TaskState,known:readonly AgentBinding[]){
+    const b=t.lastQc?.verdict==="inconclusive"&&known.find(x=>x.runId===t.lastQc?.runId&&x.taskId===t.spec.id);
+    const proof=b&&this.ledger.qualityReceipt(b,reviewStage);
+    if(proof&&t.lastQc?.attempt===t.attempts-Number(t.status==="running")){
+      const request=this.port.assertCompleted&&evidenceReview(r,g,t,known,this.ledger,this.workflow,
+        x=>this.port.assertCompleted!(x));
+      if(!request?.gap||request.gap.proof!==proof)throw Error("Inconclusive review proof changed for "+t.spec.id);
+      return request;
+    }
+    return counselRequest(r,t,known,this.ledger,this.workflow);
+  }
   private recoverInconclusivePause(record:AutopilotRecord,current:WorkflowInstance,
     bindings:readonly AgentBinding[]):boolean{
     if(!record.config.quality)return false;
@@ -1030,6 +1048,15 @@ export class AutopilotEngine {
       if(!binding||(!task.spec.systemPurpose&&!this.ledger.findLaunch(binding)?.contract))continue;
       if(!this.workflow.wasApplied(record.projectId,record.orchestraWorkspaceId,
         record.workflowId,"auto:complete:"+qc.runId))continue;
+      if(this.ledger.qualityReceipt(binding,"inconclusive-pause")||this.ledger.qualityReceipt(binding,reviewStage))continue;
+      if(this.port.consult&&this.port.counselResult&&this.port.assertCompleted&&this.port.canReviewEvidence?.(record)){
+        const request=evidenceReview(record,current,task,bindings,this.ledger,this.workflow,x=>this.port.assertCompleted!(x));
+        if(request?.gap){
+          this.ledger.assertCurrent(record);
+          this.ledger.recordQuality(binding,reviewStage,request.gap.proof);
+          continue;
+        }
+      }
       if(this.ledger.pauseInconclusiveOnce(record,binding,this.needsSettlement(record)))return true;
     }
     return false;
@@ -1131,7 +1158,7 @@ export class AutopilotEngine {
     const sealed=this.agents.seal(p,o,binding.sessionId!,evidence.ref);
     this.sealReportSource(sealed);
     if(record.config.quality&&prepared.action.type==="qc_finalized"&&prepared.action.verdict==="inconclusive")
-      this.ledger.pauseInconclusiveOnce(completion,sealed,this.needsSettlement(completion));
+      this.recoverInconclusivePause(completion,this.workflow.get(p,o,w),this.agents.listWorkflow(p,o,w,"all"));
     this.port.onTransition?.(sealed);
   }
 }

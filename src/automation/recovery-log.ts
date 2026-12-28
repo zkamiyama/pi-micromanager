@@ -29,7 +29,7 @@ export function incidentId(r:AutopilotRecord,i:Incident) {
   }
   return digest(JSON.stringify([scope(r),config,i]));
 }
-const run=(i:Incident)=>i.reason==="rework"?i.failures.at(-1)?.runId:i.runId;
+const run=(i:Incident)=>i.reason==="rework"?i.gap?.runId??i.failures.at(-1)?.runId:i.runId;
 
 /** Claims are separate from display history. No restart or API retry may
  * replay an ambiguous provider call, even if its response was never saved. */

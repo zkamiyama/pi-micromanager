@@ -18,6 +18,7 @@ export interface CounselRequest {
   taskId: string;
   role: "architect" | "supervisor";
   failures: CounselFailure[];
+  gap?: { runId:string; attempt:number; headSha:string; summary:string; evidence:string; proof:string };
   level?:number;
   phase?:"return"|"blind";
 }
@@ -181,6 +182,8 @@ export function writerAdvice(request: CounselRequest, result?: CounselResult): s
     throw Error("Review the paused recovery decision before launching rework");
   const text = decision.advice.replace(/[\u0000-\u001f]/g, " ");
   if (decision.source === "operator-resume") return "Host recovery notice. " + text;
+  if (request.gap) return "Supervisor advice about missing evidence in " + request.gap.runId +
+    " (inconclusive, not a pass or a failed assertion). Check independently. No authority to replay jobs, change gates or approve anything. " + JSON.stringify(text);
   return "Recovery advice from " + request.role + " after " + request.failures.length +
     (request.failures.length === 1 ? " verified failure through " : " verified failures through ") +
     request.failures.at(-1)!.runId +

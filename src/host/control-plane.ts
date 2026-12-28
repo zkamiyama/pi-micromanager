@@ -213,6 +213,8 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   });
   let reports:WorkflowReports|undefined;
   const supervisor:RecoverySupervisor=new RecoverySupervisor({ledger,store,agents,permissions,durable,
+    ownerIntent:w=>!!reports?.hasOwnerIntent(w),
+    localCpu:b=>!!options.localWindowsBuild?.stageC&&!!cpuContract(store.get(b.projectId,b.orchestraWorkspaceId,b.workflowId).tasks[b.taskId]?.spec),
     homeFeedback:(w,p,o)=>reports?.owns(p,o)?reports.feedback(w):[],
     dataDirectory:host.dataDirectory,signal:host.lifetimeSignal});
   const localPolicy=productionPolicy(host.dataDirectory)?.localRetention;
@@ -556,6 +558,9 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   let noticeChecked=false;
   autopilot=new AutopilotEngine(store,agents,ledger,{
     ...executor,
+    canReviewEvidence:r=>!!(automationReady&&r.config.managedWorktrees&&!r.config.publication&&
+      reports?.owns(r.projectId,r.orchestraWorkspaceId)&&!reports.hasOwnerIntent(r.workflowId)&&
+      !permissions.hasPending(r.projectId,r.orchestraWorkspaceId,r.workflowId)),
     async screenInput(b,r,g){
       const q=durable.waiting(b);
       if(!q||!r.config.recovery)return;
@@ -589,10 +594,11 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
         }catch{noticeChecked=true;host.logger.warn("Stage C notice withheld; check the parked writer and current authority.");}
         return;
       }
-      if(access||!first||!durable.claimScreen(b))return;
+      if(!first||q.category!=="missing"||!durable.reviewingInput(b)||!durable.claimScreen(b))return;
       try{
         const result=await supervisor.assessInput(r,g,b,q);
-        if(!result||durable.waiting(b)?.id!==q.id||durable.queued(b))return;
+        if(!result||durable.waiting(b)?.id!==q.id||!durable.reviewingInput(b)||reports?.hasOwnerIntent(b.workflowId)||
+          !supervisor.canNudge(b))return;
         if(result.action==="cite"){
           if(mayRelayFact(q.technical===true,first,q.category==="missing",b.seat==="implementer",!!result.advice))
             durable.answer(b,q.id,result.advice,result.source);
@@ -602,6 +608,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
           durable.answer(b,q.id,result.advice,"Supervisor search suggestion only");
         else durable.advise(b,q.id,result.advice);
       }catch{/* A stale, invalid or unavailable review leaves the question with its owner. */}
+      finally{durable.finishScreen(q.id);reportChange(b.projectId,b.orchestraWorkspaceId,b.workflowId);}
     },
     ...(options.pool?{acquire:()=>options.pool!.acquire()}:{}),
     reviewing:record=>supervisor.busy(record)||!!plans?.consulting(record),
@@ -1561,7 +1568,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
               ? agents.studioRuns(p,o) : agents.list(p,o,view);
             return j(listed.map(b=>{
               const isDurable=isDurableSession(b.sessionId);
-              const inputState=reporting&&isDurable?durable.inputState(b):undefined;
+              const inputState=reporting&&isDurable&&!durable.reviewingInput(b)?durable.inputState(b):undefined;
               const connected=Boolean(b.sessionId&&
                 (isDurable?durable.connected(b.sessionId):live.get(bridgeKey(b))?.connected));
               return {...b,connected,...(inputState?{inputState}:{})};

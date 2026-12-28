@@ -30,6 +30,42 @@ function run(args) {
   });
 }
 
+// Wait before reserving a job or invoking any Windows code. A rejected job
+// releases the queue but never retries itself. The OS lock remains mandatory.
+export function windowsQueue() {
+  let active = false;
+  const waiting = [];
+  function pump() {
+    if (active || !waiting.length) return;
+    const entry = waiting.shift();
+    clearInterval(entry.poll);
+    active = true;
+    Promise.resolve().then(() => {
+      entry.current();
+      return entry.job();
+    }).then(entry.resolve, entry.reject).finally(() => {
+      active = false;
+      pump();
+    });
+  }
+  return (current, job) => new Promise((resolve, reject) => {
+    current();
+    check(waiting.length < 32, "Windows queue at capacity");
+    const entry = {current, job, resolve, reject};
+    // The safety ledger's original deadline still applies while waiting.
+    entry.poll = setInterval(() => {
+      try { current(); } catch (error) {
+        clearInterval(entry.poll);
+        const index = waiting.indexOf(entry);
+        if (index >= 0) waiting.splice(index, 1);
+        reject(error);
+      }
+    }, 500);
+    waiting.push(entry);
+    pump();
+  });
+}
+
 export function windowsProjects(config, roots, excluded) {
   const out = new Map();
   if (config === undefined) return out;
@@ -46,7 +82,9 @@ export function windowsProjects(config, roots, excluded) {
     );
     const initial = loadWindowsTrust(path, id);
     const projectRoot = roots.get(id);
-    const execute = async ({ root, cwd, ticket, assertCurrent }) => {
+    const enqueue = windowsQueue();
+    const execute = input => enqueue(input.assertCurrent, () => executeOne(input));
+    const executeOne = async ({ root, cwd, ticket, assertCurrent }) => {
       const { key } = readRequest(root, ticket);
       check(
         key.projectId === digest(projectRoot).slice(0, 16) && key.orchestraWorkspaceId === "main",
@@ -141,6 +179,10 @@ export function windowsProjects(config, roots, excluded) {
         const code = await run(["local", root, ticket, request, path]);
         live();
         check(!revoked && ticketFor(readRequest(root, ticket).key) === ticket, "Windows request revoked");
+        check(existsSync(join(root,ticket+".claimed")),
+          existsSync(join(root,ticket+".busy")) ? "Windows lane busy before claim. No execution; keep reservation for review." :
+            "Windows job not claimed. Check local admission; never replay the reservation.");
+        check(existsSync(join(evidence, "receipt.json")), "Claimed Windows job has no receipt; reconcile before further execution");
         const manifest = readFileSync(join(evidence, "receipt.json"));
         const result = JSON.parse(manifest.toString());
         const measured = key.profile === stageCProfile ? code === 0 : [0, 2].includes(code);

@@ -48,7 +48,7 @@ export function recoveryContext(record: AutopilotRecord, graph: WorkflowInstance
     pendingHead:target.pendingWork?.headSha, maxAttempts:record.config.maxAttempts,
     maxQcRounds:target.qcBudget ?? graph.definition.maxQcRounds, counts, nodes,
     omittedNodes:all.length-nodes.length,
-    ...(incident.reason === "rework" ? {failures:incident.failures.slice(-9)} :
+    ...(incident.reason === "rework" ? {failures:incident.failures.slice(-9),...(incident.gap?{inconclusive:incident.gap}:{})} :
       {runId:incident.runId,reminders:incident.reminders}),
   };
 }
@@ -75,7 +75,9 @@ function incidentCapabilities(incident:Incident) {
 
 export function recoveryPrompt(context:ReturnType<typeof recoveryContext>, incident:Incident) {
   const goal = incident.reason === "rework"
-    ? "Identify a different implementation strategy and the checks the next writer should perform. Choose pause if human action is necessary."
+    ? incident.gap
+      ? "Independent QC could not verify a requirement. Advise only if a fresh writer can close this evidence gap within existing authority, for example with local checks or a NEW corrected commit and already available tools. Identify the missing observation and next check. Never retry an interrupted or uncertain operation. Preserve unmet external requirements. Pause for actual human decisions, access, unsafe actions or no safe path."
+      : "Identify a different implementation strategy and the checks the next writer should perform. Choose pause if human action is necessary."
     : incident.reason === "silent"
       ? "The worker remains silent. The reminder limit or capacity has been reached. Choose wait only if one final three-minute observation is justified. Otherwise choose pause and explain the next human check."
       : "The host cannot prove a safe automatic transition. Explain what the owner should inspect and how to reconcile the problem.";

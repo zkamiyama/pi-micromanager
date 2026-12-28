@@ -72,3 +72,16 @@ export function mayRelayFact(
 ) {
   return eligible && first && missing && writer && sourced;
 }
+
+/** Only a first missing-fact question can be private to a live review. A
+ * crashed reviewer has no live lease, and a consumed claim cannot be replayed. */
+export function screenBeforeHome(enabled: boolean, first: boolean, missing: boolean,
+  claimed: boolean, reviewing: boolean, withinAdmissionWindow: boolean) {
+  return enabled && first && missing && (claimed ? reviewing : withinAdmissionWindow);
+}
+
+/** Eligibility for one advisory consultation only, never permission to write. */
+export function mayReviewGap(enabled:boolean, ready:boolean, first:boolean, budget:boolean,
+  blocked:boolean, proved:boolean) {
+  return enabled && ready && first && budget && !blocked && proved;
+}

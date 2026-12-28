@@ -3,7 +3,7 @@ import {isDeepStrictEqual} from "node:util";
 import {modelOptions} from "./pi-cli-models.js";
 import {MissingCompletion} from "./completion.js";
 import {stageCReply} from "../automation/technical-reply.js";
-import {failureRoute} from "../core/clarification.js";
+import {screenBeforeHome,failureRoute} from "../core/clarification.js";
 import {validatedInput,type Question} from "../security/clarification.js";
 import {publicText} from "../automation/public-evidence.js";
 import {continuePi} from "../core/memory.js";
@@ -843,7 +843,23 @@ export class DurableRunHost {
   }
   soleParkedId(b:AgentBinding){return this.safety.questions.soleParkedId(sessionHash(b));}
   firstQuestion(b:AgentBinding){return this.safety.questions.first(sessionHash(b));}
-  claimScreen(b:AgentBinding){return this.safety.questions.screen(sessionHash(b));}
+  private readonly activeScreens=new Set<string>();
+  reviewingInput(b:AgentBinding){
+    const row=this.parkedQuestion(b);
+    if(!row?.parked||row.answer!==null)return false;
+    const control=this.options.ledger.get(b.projectId,b.orchestraWorkspaceId,b.workflowId);
+    const elapsed=Date.now()-row.parked;
+    return screenBeforeHome(!!(control?.enabled&&control.config.recovery&&control.config.runtime==="durable"),
+      this.firstQuestion(b),this.waiting(b)?.category==="missing",!!row.screened,
+      this.activeScreens.has(row.id)&&elapsed>=0&&elapsed<125000,elapsed>=0&&elapsed<30000);
+  }
+  claimScreen(b:AgentBinding){
+    const q=this.waiting(b);
+    if(!q||!this.safety.questions.screen(sessionHash(b)))return false;
+    this.activeScreens.add(q.id);
+    return true;
+  }
+  finishScreen(id:string){this.activeScreens.delete(id);}
   advise(b:AgentBinding,id:string,text:string){this.safety.questions.advise(sessionHash(b),id,text);}
   answer(b:AgentBinding,id:string,text:string,source="owner"){
     const current=this.current(b);

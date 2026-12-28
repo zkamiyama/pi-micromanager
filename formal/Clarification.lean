@@ -52,6 +52,23 @@ theorem groundedReply (e f m w s : Bool) (h : relayFact e f m w s = true) :
 theorem accessStaysWithOwner (e f w s : Bool) : relayFact e f false w s = false := by
   simp [relayFact]
 
+-- Home may defer a question only for admission or its one live review.
+def screenBeforeHome (enabled first missing claimed live window : Bool) : Bool :=
+  enabled && first && missing && (if claimed then live else window)
+
+theorem abandonedScreen (e f m w : Bool) : screenBeforeHome e f m true false w = false := by
+  simp [screenBeforeHome]
+
+theorem ownerOnly (e f c l w : Bool) : screenBeforeHome e f false c l w = false := by
+  simp [screenBeforeHome]
+
+def mayReviewGap (enabled ready first budget blocked proved : Bool) : Bool :=
+  enabled && ready && first && budget && !blocked && proved
+
+theorem advisoryRequiresProof (e r f b h p : Bool) (ok : mayReviewGap e r f b h p = true) :
+    e = true ∧ r = true ∧ f = true ∧ b = true ∧ h = false ∧ p = true := by
+  simpa [mayReviewGap, and_assoc] using ok
+
 def main : IO Unit := do
   for i in [0:32] do
     let b := fun (k : Nat) => i.testBit k
@@ -62,3 +79,6 @@ def main : IO Unit := do
   for i in [:32] do
     let b := i.testBit
     IO.println s!"fact {i} {relayFact (b 0) (b 1) (b 2) (b 3) (b 4)}"
+  for i in [:64] do
+    let b := i.testBit
+    IO.println s!"screen {i} {screenBeforeHome (b 0) (b 1) (b 2) (b 3) (b 4) (b 5)} {mayReviewGap (b 0) (b 1) (b 2) (b 3) (b 4) (b 5)}"

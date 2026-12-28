@@ -398,7 +398,7 @@ export class AutopilotLedger {
     this.db.exec("BEGIN IMMEDIATE");
     try{
       // Another stop can already own the pause, including an owner refusal.
-      const status=record.settling?record.status:"Inconclusive QC for "+binding.taskId+"; inspect evidence before resuming";
+      const status=record.settling?record.status:"Inconclusive QC for "+binding.taskId+"; review missing evidence before resuming";
       if(!this.setProgress(record,false,status,settling||!!record.settling))
         throw new StaleControlError();
       this.recordQuality(binding,stage,String(record.generation));

@@ -54,3 +54,5 @@ For real work, [connect a Git repository and configure your models](docs/QUICKST
 [Models and memory](roam/README.md#manage-the-workspace) · [Reference](docs/REFERENCE.md) · [Troubleshooting](docs/INSTALL.md#stop-restart-and-troubleshoot)
 
 For technical questions, a worker can receive a [source-bound reply](docs/adr/0031-clarification.md#first-technical-reply-local-evidence-not-owner-delegation) from the current criterion or the preceding failed check. This is not a human approval. The [trusted Stage C CPU check](docs/adr/0050-local-windows-trust.md#separate-stage-c-cpu-contract) has a separate Windows evidence path; YOLO does not grant access to it.
+
+With managed recovery enabled, the Supervisor screens a first missing-fact question before Home is notified. A [verified inconclusive review](docs/adr/0022-workspace-quality.md#supervisor-first-evidence-review-for-managed-durable-workflows) can go to the Supervisor once for a new investigation without pausing sibling jobs. This is not a QC pass. Trusted local Windows checks queue before reservation; a missing CPU result is not a request for manual transfer.

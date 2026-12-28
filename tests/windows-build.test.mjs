@@ -533,3 +533,46 @@ test("the CPU worker verifies the installed header versions, lock, Release objec
     put(name,bad);assert.throws(verify);put(name,inputs[name]);
   }
 });
+
+test("trusted lane is FIFO before reservation, cancels queued jobs, releases after failure and never replays", async () => {
+  const {windowsQueue} = await import("../application/windows-auto.mjs");
+  const enqueue=windowsQueue(), seen=[], first=Promise.withResolvers();
+  const active=()=>{};
+  let live=true;
+  const start=enqueue(active,async()=>{seen.push(1);await first.promise;throw Error("first failed");});
+  const cancel=enqueue(()=>{if(!live)throw Error("stale");},()=>seen.push(2));
+  const third=enqueue(active,async()=>{seen.push(3);return 3;});
+  const fourth=enqueue(active,async()=>seen.push(4));
+  live=false;
+  await assert.rejects(cancel,/stale/);
+  assert.deepEqual(seen,[1]);
+  first.resolve();await assert.rejects(start,/first failed/);
+  assert.equal(await third,3);await fourth;assert.deepEqual(seen,[1,3,4]);
+});
+
+test("parallel local jobs share the OS lock; a foreign holder still vetoes claim",async t=>{
+  const {windowsQueue}=await import("../application/windows-auto.mjs");
+  const {locked}=await import("../application/windows-worker.mjs");
+  const enqueue=windowsQueue(),root=temp(t),claims=[];
+  const jobs=Array.from({length:5},(_,i)=>enqueue(()=>{},()=>locked(root,()=>{
+    claims.push(i);
+    let busy=false;
+    assert.throws(()=>locked(root,()=>assert.fail(),()=>{busy=true;}));
+    assert.equal(busy,true);
+  })));
+  await Promise.all(jobs);assert.deepEqual(claims,[0,1,2,3,4]);
+});
+
+test("missing CPU evidence is not an operator handoff, source replay or an observation",t=>{
+  const root=temp(t),k=buildKey(scope,key.repository,key.sha,stageCProfile);
+  assert.equal(windowsEvidence(root,k).state,"no CPU request");
+  const {ticket}=requestWindowsBuild(root,k,"writer");
+  for(const [ext,phase] of [["","requested"],[".job","reserved"],[".job.local","staged"],[".busy","busy before claim"],[".claimed","claimed"],[".stop","revoked"]]){
+    if(ext)writeFileSync(join(root,ticket+ext),ticket,{flag:"wx"});
+    const state=windowsEvidence(root,k);assert.equal(state.phase,phase);
+    assert.equal(state.state,"no CPU receipt");assert.equal(state.manifest,undefined);
+    assert.throws(()=>windowsEvidence(root,k,0));
+    for(const generation of [1,2])assert.throws(()=>requestWindowsBuild(root,{...k,generation},"later"),/already exists/);
+  }
+  assert.notEqual(requestWindowsBuild(root,{...k,sha:"c".repeat(40)},"new").ticket,ticket);
+});
