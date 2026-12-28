@@ -585,7 +585,7 @@ function Workflow({
 						controls={graphControls}
 						activity={currentRows ?? []}
 						participants={roster.data?.items ?? []}
-						loading={watch && currentRows === undefined}
+						loading={watch && (currentRows === undefined || roster.data === undefined)}
 						approvals={approvals}
 						steps={steps}
 						selected={chosen?.id}

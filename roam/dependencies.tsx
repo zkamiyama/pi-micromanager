@@ -75,14 +75,14 @@ function useCardHeight(focus: string | undefined, loading: boolean) {
 		before?.motion?.cancel();
 		const height = el.offsetHeight;
 		const motion =
-			from && height && before?.width === width && Math.abs(from - height) > 1
+			from && height && (before?.width === width || (loading && height < from)) && Math.abs(from - height) > 1
 				? el.animate(
 						[
 							{ height: `${from}px`, overflow: "clip" },
 							{ height: `${height}px`, overflow: "clip" },
 						],
 						{
-							// While changing activity subscriptions, hold only the previous box.
+							// A new stage can also change the column width. Hold only the box while reloading.
 							// Stale text is removed immediately. A failed reconnect must still collapse.
 							delay: loading && height < from ? 3000 : 0,
 							fill: "backwards",
