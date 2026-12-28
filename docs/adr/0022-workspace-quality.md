@@ -185,7 +185,7 @@ This is a conservative authoring check, not analysis of dynamic paths, and does 
 
 ### Distinguish settled verification errors from proved regression failures
 
-A settled session has not necessarily passed host verification. Do not ask a person to infer the reason from a worker's last line. Classify the host exception using finite, fixed findings (including which prior reproduction mismatched) and pass that diagnosis to the existing Supervisor consultation and its recorded explanation. Never include exception text, file contents, private paths or test output. The diagnosis is not part of the claim ID: reconnecting cannot authorize another consultation. Unknown verification, tampering and interrupted execution still require a stop. There is no free-form model action for accepting a changed digest.
+A settled session has not necessarily passed host verification. Do not ask a person to infer the reason from a worker's last line. Classify the host exception using finite, fixed findings (including which prior reproduction mismatched) and pass that diagnosis to the existing Supervisor consultation and its recorded explanation. Never include exception text, file contents, private paths or test output. The diagnosis is not part of the claim ID: reconnecting cannot authorize another consultation. After a restart, revalidate a prepared snapshot without repeating the suite, worker or consultation. The same finite diagnostics apply to these Git failures, diagnosis and reviewer handoff. Unknown verification, tampering and interrupted execution still require a stop. There is no free-form model action for accepting a changed digest.
 
 Two technical cases need no new owner answer:
 

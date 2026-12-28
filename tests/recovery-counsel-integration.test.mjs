@@ -26,7 +26,7 @@ const early = {architectAfter:1,supervisorAfter:2};
 function fixture(t,{gapReview=false,thresholds=early,permission="allow",quality,compare=false,parallel=false,maxQcRounds=6}={}) {
   const dir = mkdtempSync(join(tmpdir(),"mm-rework-integration-"));
   let store, agents, ledger, permissions, supervisor, engine;
-  const x = {calls:[], jobs:[], pass:false};
+  const x = {calls:[], jobs:[], pass:false, snapshotChecks:0, verifications:0};
   const graph = () => store.get(...ids);
   const status = () => ledger.get(...ids);
   const task = () => graph().tasks.api;
@@ -65,15 +65,19 @@ function fixture(t,{gapReview=false,thresholds=early,permission="allow",quality,
       },
       assertCompleted:b=>assert.ok(b.phase==="settled" || gapReview && b.phase==="sealed"),
       async checkSnapshot(_binding, frozen) {
+        x.snapshotChecks++;
+        if(x.snapshotIssue)throw x.snapshotIssue;
         assert.equal(frozen, String(task().attempts).repeat(40));
       },
       async verify(binding) {
+        x.verifications++;
         if(x.issue)throw x.issue;
         if(x.fixtureRed)ledger.recordQuality(binding,"red",digest("frozen"));
         if(x.failedAssertion){
           const headSha=String(task().attempts).repeat(40);
           const receipt=JSON.stringify({passed:false,suite:true,priorFailure:{attempt:1,kind:"assertion",executed:digest("frozen"),headSha,...x.wrong},...(x.moved?{reference:{}}:{})});
           if(!x.noProof)ledger.recordQuality(binding,"verification",receipt);
+          if(x.stopAfterReceipt)throw Error("lost completion after receipt");
           return {headSha,clean:true,testsPassed:false,testsCompleted:true,details:"quality="+receipt+" file=node"};
         }
         if(gapReview&&!x.noProof)ledger.recordQuality(binding,"verification",JSON.stringify({passed:x.pass}));
@@ -118,11 +122,19 @@ function fixture(t,{gapReview=false,thresholds=early,permission="allow",quality,
         id, verdict, file:"a.js", line:1, evidence:"Boundary checked",
       }))}:{})});
     agents.record(b,{kind:"agent_settled",sequence:1,at:Date.now(),text:"Agent settled"});
+    if(x.stopAfterPrepare){
+      ledger.prepareTransition(b,"implementation",{type:"implementation_finished",taskId:b.taskId,
+        headSha:"1".repeat(40),criteriaRevision:0,testsPassed:true},"saved transition");
+      return;
+    }
     await tick();
     assert.equal(agents.getRun(...ids,runId).phase,phase,status().status);
   }
   return Object.assign(x,{
     graph,task,status,tick,history,pending,resume,settle,
+    last:()=>{const b=agents.getRun(...ids,x.jobs.at(-1).runId);return {phase:b.phase,
+      transition:ledger.preparedTransition(b),quality:ledger.qualityReceipt(b,"verification"),
+      applied:store.wasApplied(...ids,"auto:complete:"+b.runId)};},
     async finishInvestigation(kind, summary) {
       await tick();
       await tick();
@@ -771,4 +783,36 @@ for(const mode of ['advise','unproved','pause','moved','wrongSha','wrongTest','i
   x.transientBarrier=true;await x.restart();await x.tick();assert.equal(x.jobs.length,3,x.status().status);
   assert.equal(x.calls.length,1);assert.equal(x.task().attempts,3);assert.equal(x.task().qcRounds,0);
   assert.match(x.jobs.at(-1).prompt,/Try supervisor strategy/);
+});
+
+test('Prepared snapshot errors stay private across restart without replay or another consultation',async t=>{
+  const x=fixture(t);await x.tick();await x.tick();
+  x.stopAfterPrepare=true;await x.settle();
+  const saved=x.last();assert.equal(saved.transition.details,'saved transition');assert.equal(saved.applied,false);
+  x.snapshotIssue=Error('Git check failed: /private/checkout: secret-bearing diagnostic');
+  for(let n=1;n<=2;n++){
+    await x.restart();if(n===2)x.resume();await x.tick();
+    assert.equal(x.status().enabled,false);
+    assert.doesNotMatch(x.status().status,/private|checkout|secret-bearing/);
+    assert.match(x.status().status,/Snapshot revalidation failed/);
+    assert.equal(x.snapshotChecks,n);assert.equal(x.verifications,0);
+    assert.equal(x.calls.length,0);assert.equal(x.jobs.length,1);assert.deepEqual(x.last(),saved);
+  }
+  x.snapshotIssue=undefined;await x.restart();x.resume();await x.tick();
+  assert.equal(x.last().phase,'sealed');assert.equal(x.last().applied,true);
+  assert.deepEqual(x.last().transition,saved.transition);assert.equal(x.snapshotChecks,3);
+  assert.equal(x.verifications,0);assert.equal(x.calls.length,0);assert.equal(x.jobs.length,1);
+});
+
+test('Conflicting verification after a lost assertion checkpoint cannot be applied',async t=>{
+  const x=fixture(t,{thresholds:{},gapReview:true,quality:profile.quality});
+  x.fixtureRed=true;await x.fail();await x.tick();await x.tick();
+  x.failedAssertion=true;x.stopAfterReceipt=true;
+  x.respond=()=>JSON.stringify({action:'pause',advice:'Keep the evidence.'});
+  await x.settle(undefined,'settled');const first=x.last();
+  assert.equal(JSON.parse(first.quality).priorFailure.kind,'assertion');
+  assert.equal(first.transition,undefined);assert.equal(first.applied,false);assert.equal(x.status().enabled,false);
+  await x.restart();x.stopAfterReceipt=false;x.wrong={kind:'unverified'};x.resume();await x.tick();
+  assert.equal(x.status().enabled,false);assert.match(x.status().status,/immutable quality receipt/);
+  assert.deepEqual(x.last(),first);assert.equal(x.calls.length,1);assert.equal(x.jobs.length,2);
 });

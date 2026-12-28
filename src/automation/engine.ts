@@ -985,7 +985,7 @@ export class AutopilotEngine {
     if(!pending||workflowCapacity(current,known,record.config.maxConcurrentRuns,parked).full||
       reviewerSlots(current,known)>=current.definition.maxParallelByRole.reviewer)return false;
     const {source,job}=pending;
-    await this.port.checkSnapshot!(source,job.headSha!);
+    await this.checkSnapshot(source,job.headSha!);
     if(this.stopping)return true;
     this.ledger.assertCurrent(record);
     if(this.workflow.get(record.projectId,record.orchestraWorkspaceId,record.workflowId).revision!==current.revision)
@@ -1080,6 +1080,18 @@ export class AutopilotEngine {
     }
     return false;
   }
+  private verificationError(binding:AgentBinding,error:unknown,prefix=""):never{
+    if(error instanceof StaleControlError||error instanceof WorkflowError&&error.code==="revision_conflict")throw error;
+    const finding=prefix+verificationFinding(error);
+    if(error instanceof MissingCompletion)throw new MissingCompletion(binding.runId,finding);
+    throw Error(finding);
+  }
+  /** Recovery, diagnosis and reviewer handoff validate a frozen snapshot,
+   * not a new suite. Never store Git stderr or buy another consultation. */
+  private async checkSnapshot(binding:AgentBinding,sha:string){
+    try{await this.port.checkSnapshot!(binding,sha);}
+    catch(error){this.verificationError(binding,error,"Snapshot revalidation failed. ");}
+  }
   private async finalize(record:AutopilotRecord,current:WorkflowInstance,task:TaskState,
     binding:AgentBinding,kind:JobKind):Promise<void>{
     try { this.port.assertCompleted?.(binding); }
@@ -1105,9 +1117,7 @@ export class AutopilotEngine {
           await this.port.anomaly?.(record,current,"verification-error",binding.taskId,binding.runId,error);
         // A previous review may already own this incident. Never persist the
         // private exception on a subsequent resume or on a host without advice.
-        if(error instanceof StaleControlError||error instanceof WorkflowError&&error.code==="revision_conflict")throw error;
-        if(error instanceof MissingCompletion)throw new MissingCompletion(binding.runId,verificationFinding(error));
-        throw Error(verificationFinding(error));
+        this.verificationError(binding,error);
       }
     };
     const prior=this.ledger.preparedTransition(binding);
@@ -1150,7 +1160,7 @@ export class AutopilotEngine {
         const frozen=current.tasks[task.parentTaskId]?.lastQc?.headSha;
         if(!frozen||!this.port.checkSnapshot)
           throw new Error("Diagnosis cannot verify its frozen QC snapshot");
-        await this.port.checkSnapshot(binding,frozen);
+        await this.checkSnapshot(binding,frozen);
       }
       action={type:"complete",taskId:task.spec.id};
       details=kind+" report: "+report!.summary;
@@ -1167,7 +1177,7 @@ export class AutopilotEngine {
         prior.action.type==="qc_finalized"?prior.action.headSha:undefined;
       if(!sha||!this.port.checkSnapshot)
         throw new Error("Cannot reconcile prepared Run without Git snapshot proof");
-      await this.port.checkSnapshot(binding,sha);
+      await this.checkSnapshot(binding,sha);
     }
     if(this.stopping)return;
     const evidence=this.ledger.sealEvidence(binding,kind,prepared.details);
