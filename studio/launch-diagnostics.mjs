@@ -1,6 +1,7 @@
 // Diagnostics are observations, never a claim, ticket, permission or receipt.
-// Record fixed checkpoints only: no request, model output or exception text.
+// Record only fixed checkpoints, rejection codes and bounded ordinals.
 import { confirmedLaunch } from "../packages/renderer/workspace-state.js";
+import { checkedReason, planReason } from "../application/plan-rejection.mjs";
 
 const stages = new Set([
   "claimed", "policy", "context", "planner", "provider", "model_limit", "model_error",
@@ -62,7 +63,10 @@ function project(row, progress, active) {
     phase = "answer";
     launch = "no_work";
   }
+  const reason = !batch && !row.receipt && timeline[0] === "claimed" && phase === "failed" && failedAt && failedAt === timeline.at(-1)
+    ? checkedReason(failedAt, row.code, row.task, row.step) : undefined;
   return {requestId: row.id, claimed: true, batch, phase, launch,
+    ...(reason && { reason }),
     stage: timeline.at(-1) ?? "unknown", timeline,
     ...(failedAt && {failedAt}),
     ...(Number.isSafeInteger(row.updated) && row.updated > 0 && {updatedAt: row.updated})};
@@ -74,24 +78,36 @@ export function launchDiagnostics(db, active) {
   db.exec(`CREATE TABLE IF NOT EXISTS coding_diagnostics (
     id TEXT PRIMARY KEY, timeline TEXT NOT NULL, updated INTEGER NOT NULL, failedAt TEXT
   )`);
+  // A side table keeps the original four-column writer rollback-compatible.
+  // A crash between observations can lose detail, never invent a rejection.
+  db.exec(`CREATE TABLE IF NOT EXISTS coding_rejections (
+    id TEXT PRIMARY KEY, code TEXT NOT NULL, task INTEGER, step INTEGER
+  )`);
+  const reject = db.prepare("INSERT OR IGNORE INTO coding_rejections(id,code,task,step) VALUES(?,?,?,?)");
   const save = db.prepare(`INSERT INTO coding_diagnostics VALUES(?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET timeline=excluded.timeline,updated=excluded.updated,failedAt=excluded.failedAt`);
   function observe(id) {
     const timeline = [];
     let failedAt = null;
-    return stage => {
+    return (stage, error) => {
+      const first = stage === "failed" && !failedAt;
       if (stage === "failed") failedAt ??= timeline.at(-1) ?? null;
       else if (stages.has(stage)) {
         if (timeline.at(-1) !== stage) timeline.push(stage);
         if (timeline.length > maxSteps) timeline.splice(1, 1);
       } else return;
-      try { save.run(id, JSON.stringify(timeline), Date.now(), failedAt); }
-      catch { /* Missing telemetry is not permission to repeat any operation. */ }
+      try {
+        save.run(id, JSON.stringify(timeline), Date.now(), failedAt);
+        const reason = first && failedAt && planReason(error, failedAt);
+        if (reason) reject.run(id, reason.code, reason.task ?? null, reason.step ?? null);
+      } catch { /* Missing telemetry is not permission to repeat any operation. */ }
     };
   }
-  const select = `SELECT h.id,h.receipt,b.id IS NOT NULL AS admitted,b.versions,d.timeline,d.updated,d.failedAt
+  const select = `SELECT h.id,h.receipt,b.id IS NOT NULL AS admitted,b.versions,d.timeline,d.updated,d.failedAt,
+    r.code,r.task,r.step
     FROM home_requests h LEFT JOIN batches b ON b.id='b'||h.id
-    LEFT JOIN coding_diagnostics d ON d.id=h.id`;
+    LEFT JOIN coding_diagnostics d ON d.id=h.id
+    LEFT JOIN coding_rejections r ON r.id=h.id`;
   const one = db.prepare(select + " WHERE h.id=?");
   const latest = db.prepare(select + " ORDER BY h.rowid DESC LIMIT 33");
   function read(id, live) {

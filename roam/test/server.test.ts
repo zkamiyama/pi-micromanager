@@ -294,6 +294,8 @@ it("binds archive writes and pages to the original owner, not a browser-supplied
 	const receipt = crypto.randomUUID(),
 		project = "site",
 		workflowId = `wk-b${receipt}-0`;
+	const rejected = crypto.randomUUID(),
+		foreign = crypto.randomUUID();
 	const session = ids.session("archive"),
 		origin = { workspace: session, session, conversation: ids.conversation("1") };
 	const frame = {
@@ -340,6 +342,20 @@ it("binds archive writes and pages to the original owner, not a browser-supplied
 			archivedAt: 1,
 			steps: [],
 		};
+		if (command.op === "goal.diagnostics") {
+			const rejection = {
+				claimed: true,
+				phase: "failed",
+				batch: false,
+				launch: "not_recorded",
+				stage: "steps",
+				failedAt: "steps",
+				timeline: ["claimed", "steps"],
+				reason: { code: "invalid_dependencies", task: 1, step: 3 },
+				updatedAt: 42,
+			};
+			return reply({ items: [foreign, rejected].map((requestId) => ({ ...rejection, requestId })), partial: true });
+		}
 		if (command.op === "archive.page") return reply({ entries: [entry], next: null });
 		return reply({ workflowId, disposition: "retired", archivedAt: 1 });
 	});
@@ -356,7 +372,7 @@ it("binds archive writes and pages to the original owner, not a browser-supplied
 				await until(ref.feed, (v) => v.status === "ready" && !!v.links?.length, within("archive link", ctx));
 				const live = ref.feed.value;
 				assert.ok(live.status === "ready" && live.links?.[0]);
-				const invoke = (op: "archive.save" | "archive.page", payload: object) =>
+				const invoke = (op: "archive.save" | "archive.page" | "archive.failures", payload: object) =>
 					ref.work({ instance: "live", op, payload: JSON.stringify(payload) }, ctx);
 				const decision = {
 					binding: live.links[0].binding,
@@ -394,6 +410,31 @@ it("binds archive writes and pages to the original owner, not a browser-supplied
 				assert.match(channels[0], /^[0-9a-f]{64}$/);
 				assert.equal(channels[0], channels[1]);
 				assert.notEqual(channels[1], channels[2]);
+				await routes.reserve({ person: me.person, receipt: rejected, origin }, ctx);
+				assert.equal((await invoke("archive.failures", { origin, requestId: rejected })).ok, false);
+				assert.equal((await invoke("archive.failures", { origin: { ...origin, workspace: "other" } })).ok, false);
+				const failures = await invoke("archive.failures", { origin });
+				assert.ok(failures.ok);
+				assert.deepEqual(JSON.parse(failures.value), [
+					{
+						requestId: rejected,
+						stage: "steps",
+						reason: { code: "invalid_dependencies", task: 1, step: 3 },
+						updatedAt: 42,
+					},
+				]);
+				const cross = await invoke("archive.failures", {
+					origin: { ...origin, conversation: ids.conversation("other") },
+				});
+				assert.ok(cross.ok);
+				assert.deepEqual(JSON.parse(cross.value), []);
+				assert.deepEqual(
+					sent.slice(3).map((s) => [s.op, s.payload]),
+					[
+						["goal.diagnostics", "{}"],
+						["goal.diagnostics", "{}"],
+					],
+				);
 				assert.doesNotMatch(JSON.stringify(sent), /binding|session|conversation|person/);
 			},
 			context,

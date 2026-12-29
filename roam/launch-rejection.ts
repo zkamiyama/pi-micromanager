@@ -1,0 +1,245 @@
+// The standalone plugin owns the wording. No model output, exception string,
+// project name or executable instruction is accepted from the wire.
+import { checkValue, int, obj, oneOf, opt, type Static } from "@earendil-works/pi-roam/v1";
+
+const planWide = new Set([
+	"invalid_goal",
+	"invalid_scope",
+	"multiple_graphs",
+	"invalid_step_count",
+	"ambiguous_stage_c",
+	"stage_c_conflict",
+	"physical_missing",
+	"verification_unavailable",
+]);
+const reasons = {
+	provider_failed: {
+		stage: "provider",
+		field: "provider",
+		en: "Planner request failed. Check connectivity and sign-in.",
+		ja: "Plannerの呼び出しに失敗しました。接続と認証を確認してください。",
+	},
+	model_limit: {
+		stage: "model_limit",
+		field: "response",
+		en: "The planner reached its output limit. Reduce the size of the plan.",
+		ja: "Plannerが出力上限に達しました。計画を小さく分けてください。",
+	},
+	model_error: {
+		stage: "model_error",
+		field: "response",
+		en: "The model reported an error or cancellation. Check the provider status.",
+		ja: "モデルがエラーまたは中断を報告しました。提供元の状態を確認してください。",
+	},
+	invalid_response: {
+		stage: "decode",
+		field: "response",
+		en: "The response was not one readable plan. Check the structured output format.",
+		ja: "計画を1件の構造化データとして読み取れません。応答形式を確認してください。",
+	},
+	invalid_tasks: {
+		stage: "validation",
+		field: "tasks",
+		en: "Expected a list of at most six proposals. Check the task list.",
+		ja: "計画の一覧が不正です。6件以内で指定してください。",
+	},
+	invalid_message: {
+		stage: "validation",
+		field: "message",
+		en: "Use a nonempty plan summary of at most 3,000 characters.",
+		ja: "計画の概要は1〜3,000文字で指定してください。",
+	},
+	wrong_destination: {
+		stage: "destination",
+		field: "project",
+		en: "The plan does not match the selected project. Check the destination.",
+		ja: "計画と選択中のプロジェクトが一致しません。発注先を確認してください。",
+	},
+	unknown_project: {
+		stage: "destination",
+		field: "project",
+		en: "Unknown or invalid project. Check the registered project ID.",
+		ja: "プロジェクトが不明です。登録済みのIDを確認してください。",
+	},
+	invalid_goal: {
+		stage: "steps",
+		field: "goal",
+		en: "Use a nonempty goal of at most 2,000 characters.",
+		ja: "目標は1〜2,000文字で指定してください。",
+	},
+	invalid_scope: {
+		stage: "steps",
+		field: "project",
+		en: "Verification requires a single project. Select it in New goal.",
+		ja: "検証の対象が不明です。新しい目標でプロジェクトを選択してください。",
+	},
+	multiple_graphs: {
+		stage: "steps",
+		field: "tasks",
+		en: "Use one graph with explicit joins for the verification plan.",
+		ja: "検証計画は1つのDAGにまとめ、必要な合流先を指定してください。",
+	},
+	invalid_step_count: {
+		stage: "steps",
+		field: "steps",
+		en: "Use 1–8 initial steps per graph, independent of the run limit.",
+		ja: "初期工程は1グラフあたり1〜8件です。同時実行上限とは別です。",
+	},
+	invalid_step: {
+		stage: "steps",
+		field: "steps",
+		en: "Expected a structured implementation step. Check the plan format.",
+		ja: "工程の形式が不正です。実装工程の各項目を確認してください。",
+	},
+	invalid_title: {
+		stage: "steps",
+		field: "title",
+		en: "Use a nonempty title of at most 150 characters.",
+		ja: "工程名は1〜150文字で指定してください。",
+	},
+	invalid_requirements: {
+		stage: "steps",
+		field: "requirements",
+		en: "Use nonempty requirements of at most 750 characters.",
+		ja: "要件は1〜750文字で指定してください。",
+	},
+	invalid_constraints: {
+		stage: "steps",
+		field: "constraints",
+		en: "Provide constraints within 350 characters including the host lane label. Do not insert the label yourself.",
+		ja: "制約は必須です。ホストが付ける検証ラベルを含めて350文字以内にし、ラベルを手入力しないでください。",
+	},
+	invalid_non_goals: {
+		stage: "steps",
+		field: "nonGoals",
+		en: "Describe exclusions in 1–350 characters.",
+		ja: "対象外の内容は1〜350文字で指定してください。",
+	},
+	invalid_criteria: {
+		stage: "steps",
+		field: "criteria",
+		en: "Provide 2–6 distinct acceptance criteria.",
+		ja: "重複しない合格基準を2〜6件指定してください。",
+	},
+	invalid_criterion: {
+		stage: "steps",
+		field: "criteria",
+		en: "Use 1–350 characters per acceptance criterion.",
+		ja: "各合格基準は1〜350文字で指定してください。",
+	},
+	invalid_dependencies: {
+		stage: "steps",
+		field: "after",
+		en: "Use distinct earlier step numbers starting at 1. Leave independent steps unblocked.",
+		ja: "依存先には1から始まる前の工程番号を重複なく指定してください。独立工程は依存先を空にします。",
+	},
+	invalid_resource: {
+		stage: "steps",
+		field: "resource",
+		en: "Missing or unknown verification profile. Specify one that matches the required verification.",
+		ja: "検証区分が未指定または不正です。必要な検証に合う区分を1つ指定してください。",
+	},
+	invalid_lane: {
+		stage: "steps",
+		field: "constraints",
+		en: "The verification label is missing or changed. Review the original verification requirements.",
+		ja: "検証ラベルが不明または変更されています。元の検証条件を確認してください。",
+	},
+	hyb_series_unavailable: {
+		stage: "steps",
+		field: "resource",
+		en: "DirectScene HYB pair/repeat requires the unavailable hyb-series profile. Add dedicated support; do not substitute SCG-0 or CPU.",
+		ja: "DirectScene HYBの比較・反復に必要なhyb-seriesが未対応です。専用の検証機能が必要で、SCG-0やCPUでは代替できません。",
+	},
+	windows_unavailable: {
+		stage: "steps",
+		field: "resource",
+		en: "Windows verification is unavailable. Check the project’s trusted Windows setup.",
+		ja: "Windows検証が利用できません。対象プロジェクトのWindows検証環境と信頼設定を確認してください。",
+	},
+	reserved_criteria: {
+		stage: "steps",
+		field: "criteria",
+		en: "Verification criteria are supplied by the host. Remove reserved labels.",
+		ja: "ホスト専用の検証基準が含まれています。予約済みのラベルを外してください。",
+	},
+	stage_c_separate: {
+		stage: "steps",
+		field: "criteria",
+		en: "Put the CPU pixel contract in a separate Stage C step.",
+		ja: "CPU画素試験は専用のStage C工程に分けてください。",
+	},
+	ambiguous_stage_c: {
+		stage: "steps",
+		field: "resource",
+		en: "Ambiguous Stage C exclusion. State CPU and GPU restrictions separately.",
+		ja: "Stage Cの除外条件が曖昧です。CPUとGPUの制約を分けてください。",
+	},
+	stage_c_conflict: {
+		stage: "steps",
+		field: "resource",
+		en: "The CPU profile conflicts with a required or excluded Stage C test. Align the plan with the request.",
+		ja: "Stage Cの必須・除外条件と計画が一致しません。CPU検証の指定を確認してください。",
+	},
+	physical_excluded: {
+		stage: "steps",
+		field: "resource",
+		en: "The plan includes an excluded GPU run. Respect the original restriction.",
+		ja: "禁止された実機実行が計画に含まれています。元の制約を維持してください。",
+	},
+	physical_missing: {
+		stage: "steps",
+		field: "resource",
+		en: "A required measurement is missing. Check that the requested profile is available.",
+		ja: "必要な実測工程がありません。対応する検証機能の有無を確認してください。",
+	},
+	windows_excluded: {
+		stage: "steps",
+		field: "resource",
+		en: "The plan includes excluded Windows work. Respect the original restriction.",
+		ja: "禁止されたWindows工程が含まれています。元の制約を維持してください。",
+	},
+	scg0_not_requested: {
+		stage: "steps",
+		field: "resource",
+		en: "SCG-0 was not explicitly requested. Do not substitute it for another measurement.",
+		ja: "SCG-0は明示的に依頼されていません。他の測定の代わりに使用できません。",
+	},
+	verification_unavailable: {
+		stage: "steps",
+		field: "resource",
+		en: "Check that the writer and independent QC support guarded verification in managed worktrees.",
+		ja: "実装担当と独立QCが管理下の作業ツリーで指定の検証に対応しているか確認してください。",
+	},
+} as const;
+
+type Code = keyof typeof reasons;
+const codes = Object.keys(reasons) as [Code, ...Code[]];
+export const Rejection = obj({
+	code: oneOf(...codes),
+	task: opt(int({ min: 1, max: 6 })),
+	step: opt(int({ min: 1, max: 8 })),
+});
+export type Rejection = Static<typeof Rejection>;
+
+export function validRejection(value: Rejection, checkpoint?: string) {
+	if (checkValue(Rejection, value) !== undefined) return false;
+	const { stage } = reasons[value.code];
+	if (checkpoint !== undefined && checkpoint !== stage) return false;
+	if (!!value.task !== (stage === "steps" || stage === "destination")) return false;
+	if (stage !== "steps" || planWide.has(value.code)) return !value.step;
+	return value.code === "hyb_series_unavailable" || !!value.step;
+}
+
+export function describeRejection(value: Rejection, ja = false) {
+	if (!validRejection(value)) return;
+	const spec = reasons[value.code];
+	const where = [
+		value.task && (ja ? `計画 ${value.task}` : `Plan ${value.task}`),
+		value.step && (ja ? `工程 ${value.step}` : `Step ${value.step}`),
+		spec.field,
+	]
+		.filter(Boolean)
+		.join(" · ");
+	return `${where}: ${ja ? spec.ja : spec.en}`;
+}

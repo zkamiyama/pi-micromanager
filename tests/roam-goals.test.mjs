@@ -713,3 +713,106 @@ test("Aspirin3D scoped launch checks the owner request separately from the rewri
     assert.equal((await h.dashboard.snapshot()).flows.length,allowed?1:0);
   }
 });
+
+test("Coding reports only trusted, bounded validation facts, stable across restart and conflicting replay", async t => {
+  const project = "aspirin3d";
+  const valid = { ...step, resource: "portable" };
+  const cases = [
+    [{ resource: "hyb-series" }, "hyb_series_unavailable"],
+    [{ resource: "PRIVATE resource" }, "invalid_resource"],
+    [{ resource: undefined }, "invalid_resource"],
+    [{ resource: "stage-c" }, "windows_unavailable"],
+    [{ after: [2] }, "invalid_dependencies"],
+    [{ criteria: ["A", "a"] }, "invalid_criteria"],
+    [{ constraints: "x".repeat(350) }, "invalid_constraints"],
+    [{ requirements: "" }, "invalid_requirements"],
+    [{ criteria: ["Valid","PRIVATE".repeat(60)] }, "invalid_criterion"],
+    [{ title: "DirectScene pair/repeat" }, "hyb_series_unavailable"],
+  ];
+  const {open, calls, state} = await fixture(t, {project, single: true, respond: input => ({
+    message: "PRIVATE", tasks: [{project, goal: "PRIVATE goal",
+      steps: [valid, { ...valid, ...cases[Number(input.request.slice(-1))][0] }]}],
+  })});
+  let h = await open();
+  t.after(() => h.close());
+  const read = async requestId => (await h.call("goal.diagnostics", { requestId })).items[0];
+  const orders = [];
+  for (const [i, [, code]] of cases.entries()) {
+    const input = { ...await h.goal("PRIVATE intent " + i), codingMode: "yolo", chat: true };
+    delete input.memoryDigest;
+    await h.call("goal.submit", input);
+    await h.drain();
+    const item = await read(input.requestId);
+    assert.deepEqual(item.reason, {code, task: 1, step: 2});
+    assert.equal(item.failedAt, "steps");
+    assert.equal(item.batch, false);
+    assert.doesNotMatch(JSON.stringify(item), /PRIVATE|aspirin3d|Prepare statements/);
+    orders.push({input, item});
+  }
+  assert.equal((await h.dashboard.snapshot()).flows.length, 0);
+  await h.close();
+  h = await open();
+  for (const {input, item} of orders) {
+    assert.deepEqual(await read(input.requestId), item);
+    await h.call("goal.submit", {...input, text:"PRIVATE conflict"});
+    await h.drain();
+    assert.deepEqual(await read(input.requestId), item);
+  }
+  assert.equal(calls.length, cases.length);
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(state, "batches.sqlite"));
+  try {
+    const id = orders[0].input.requestId;
+    for (const [code, index] of [["PRIVATE injected",2], ["invalid_goal",999], ["model_limit",null]]) {
+      db.prepare("UPDATE coding_rejections SET code=?, step=? WHERE id=?").run(code,index,id);
+      assert.equal((await read(id)).reason, undefined);
+    }
+  } finally { db.close(); }
+});
+
+test("an editor rejection includes safe field guidance without exposing a Coding history or an exception", async t => {
+  const {open} = await fixture(t, {respond: () => ({
+    message: "Ready", tasks: [{project:"alpha",goal:"PRIVATE",steps:[{...step,after:[0]}]}],
+  })});
+  const h = await open();
+  t.after(() => h.close());
+  const input = await h.goal();
+  await h.call("goal.submit",input);
+  await h.drain();
+  const key = {requestId:input.requestId};
+  assert.deepEqual(await h.call("goal.status", key), {phase:"failed", reason:{code:"invalid_dependencies",task:1,step:1}});
+  // A Home claim already exists for editor submissions. It has no Coding timeline.
+  const [claim] = (await h.call("goal.diagnostics",key)).items;
+  assert.equal(claim.claimed,true);
+  assert.deepEqual(claim.timeline,[]);
+  assert.equal(claim.reason,undefined);
+});
+
+test("Request-wide checks do not manufacture a step number or expose a different project's plan", async t => {
+  const project = "aspirin3d", valid = { ...step, resource: "portable" };
+  const plan = { project, goal:"PRIVATE", steps:[valid] };
+  const cases = [
+    ["unknown", {...plan,project:"PRIVATE"}, "wrong_destination"],
+    ["empty", {...plan,goal:" "}, "invalid_goal"],
+    ["large", {...plan,steps:Array(9).fill(valid)}, "invalid_step_count"],
+    ["DirectScene pair/repeat", plan, "hyb_series_unavailable"],
+    ["require stage_c_pixel_layout_contract", plan, "stage_c_conflict"],
+  ];
+  const { open } = await fixture(t, {project, single:true, respond:({request})=>({
+    message:"Ready",tasks:[cases.find(([text])=>text===request)[1]],
+  })});
+  const h = await open();
+  t.after(()=>h.close());
+  for(const [text,,code] of cases){
+    const input={...await h.goal(text),codingMode:"default",chat:true};
+    delete input.memoryDigest;
+    await h.call("goal.submit",input);
+    await h.drain();
+    const key={requestId:input.requestId};
+    assert.deepEqual(await h.call("goal.status",key),{phase:"failed"});
+    const [row]=(await h.call("goal.diagnostics",key)).items;
+    assert.deepEqual(row.reason,{code,task:1});
+    assert.equal(row.batch,false);
+    assert.doesNotMatch(JSON.stringify(row),/PRIVATE/);
+  }
+});

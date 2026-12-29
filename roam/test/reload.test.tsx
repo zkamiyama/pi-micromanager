@@ -573,3 +573,16 @@ it("checks the previous receipt on reload and retry, then announces one outcome 
 		await page.close(context);
 	}
 });
+
+it("shows a rejected step in the editor and never renders raw exception text", async (t) => {
+	const page = await visit();
+	t.after(() => page.close(context));
+	const call = (async (op: string) => {
+		assert.equal(op, "goal.status");
+		return { phase: "failed", reason: { code: "invalid_dependencies", task: 1, step: 3 }, error: "PRIVATE" };
+	}) as WorkspaceCall;
+	page.render(<Tracker id="failed-request" instance="studio" call={call} />);
+	await page.screen.findByText(/Step 3.*after.*earlier step numbers/, {}, { timeout: 4000 });
+	assert.doesNotMatch(document.body.innerText ?? document.body.textContent ?? "", /PRIVATE/);
+	assert.deepEqual(page.errors, []);
+});

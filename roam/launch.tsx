@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { type Launch, launchState } from "./draft-state.ts";
 import { reviewRetry } from "./drafts.ts";
 import styles from "./launch.module.css";
+import { describeRejection } from "./launch-rejection.ts";
 import { useUiMessages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
 import type { Origin, ReturnLink } from "./return-link.ts";
@@ -120,6 +121,7 @@ export function Tracker({
 			clearTimeout(timer);
 		};
 	}, [id, call, polling, update, keepRetry]);
+	const failure = result?.phase === "failed" && result.reason ? describeRejection(result.reason, ja) : undefined;
 	const complete = result?.phase === "complete";
 	const rows = complete ? result.results : [];
 	const progress = !result
@@ -250,9 +252,10 @@ export function Tracker({
 										? "新しく開始した作業はありません。"
 										: "No new workflows started."
 									: result?.phase === "failed"
-										? ja
-											? "処理を完了できませんでした。再送前に進捗と設定を確認してください。"
-											: "Request failed. Check progress and settings before retrying."
+										? (failure ??
+											(ja
+												? "処理を完了できませんでした。再送前に進捗と設定を確認してください。"
+												: "Request failed. Check progress and settings before retrying."))
 										: ja
 											? "結果を確認できません。再送せず、進捗を確認してください。"
 											: "Outcome unknown. Check progress before sending again."}

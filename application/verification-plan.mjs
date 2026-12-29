@@ -1,6 +1,7 @@
 // Planner selects a lane, never commands, resource limits, retries or permissions.
 // The short selector round-trips through the existing editable constraint field.
 import { lanes } from "../dist/core/verification-lane.js";
+import { planCheck } from "./plan-rejection.mjs";
 
 export const resourceField = { type: "string", enum: [...lanes, "hyb-series"] };
 export const resourceInstructions = [
@@ -9,48 +10,52 @@ export const resourceInstructions = [
   "The host mandates authority, waiting on known contention, exclusion and recheck, PID-bound ~100 ms samples, kill and fail on limits or a 500 ms gap, preserved evidence, independent QC, and reconciliation without automatic replay. Do not encode sleep loops, approvals or retries in a task. Leave at least 24 characters free in constraints.",
 ].join(" ");
 const marker = "[mm-lane:";
-function check(ok, message) {
-  if (!ok) throw Error(message);
-}
-function laneOf(step) {
+function laneOf(step, index = 0) {
   const raw = step?.constraints;
   const match = typeof raw === "string" && /^\[mm-lane:([a-z0-9-]+)\] (\S[\s\S]*)$/u.exec(raw);
-  check(
+  planCheck(
     match && !match[2].includes(marker),
-    "A unique reviewed verification lane is required for each aspirin3d step.",
+    "invalid_lane", "A unique reviewed verification lane is required for each aspirin3d step.", index + 1,
   );
   return match[1];
 }
 export function admittedLanes(steps, trusted) {
-  check(Array.isArray(steps) && steps.length > 0 && steps.length <= 8, "Expected 1–8 steps");
-  return steps.map((step) => {
-    const lane = laneOf(step);
+  checkCount(steps);
+  return steps.map((step, i) => {
+    const lane = laneOf(step, i);
+    const check = (ok, code, message) => planCheck(ok, code, message, i + 1);
     check(
       lanes.includes(lane),
+      lane === "hyb-series" ? "hyb_series_unavailable" : "invalid_resource",
       "Unsupported verification profile. No other renderer or earlier result may substitute.",
     );
-    check(lane === "portable" || trusted === true, "Windows execution is not available for this project.");
+    check(lane === "portable" || trusted === true, "windows_unavailable", "Windows execution is not available for this project.");
+    check(Array.isArray(step.criteria) && step.criteria.every(c => typeof c === "string"),
+      "invalid_criteria", "Expected acceptance criteria");
     check(
       !Object.hasOwn(step, "resource") &&
         !step.criteria.some((c) => c.trimStart().startsWith("MM verification v1:")),
-      "Only the host supplies verification criteria.",
+      "reserved_criteria", "Only the host supplies verification criteria.",
     );
     check(
       lane === "stage-c" || !step.criteria.some((c) => c.includes("stage_c_pixel_layout_contract")),
-      "Separate the Stage C CPU contract from other work.",
+      "stage_c_separate", "Separate the Stage C CPU contract from other work.",
     );
     return lane;
   });
 }
+function checkCount(steps) {
+  planCheck(Array.isArray(steps) && steps.length > 0 && steps.length <= 8, "invalid_step_count", "Expected 1–8 steps");
+}
 export function resourceSteps(steps, trusted) {
-  check(Array.isArray(steps), "Expected resource steps");
-  const normalized = steps.map(({ resource, constraints, ...step }) => {
-    check(
-      resourceField.enum.includes(resource) &&
-        typeof constraints === "string" &&
-        !constraints.includes(marker),
-      "Expected one structured verification resource per implementation step.",
-    );
+  checkCount(steps);
+  const normalized = steps.map((input, i) => {
+    planCheck(input && typeof input === "object", "invalid_step", "Invalid work specification", i + 1);
+    const { resource, constraints, ...step } = input;
+    planCheck(resourceField.enum.includes(resource), "invalid_resource",
+      "Expected one structured verification resource per implementation step.", i + 1);
+    planCheck(typeof constraints === "string" && constraints.trim() && !constraints.includes(marker),
+      "invalid_constraints", "Expected nonempty constraints without a lane marker.", i + 1);
     return { ...step, constraints: `${marker}${resource}] ${constraints.trim()}` };
   });
   admittedLanes(normalized, trusted);
@@ -58,14 +63,14 @@ export function resourceSteps(steps, trusted) {
 }
 export function reviewLanes(before, after) {
   const guarded = before.some((step) => laneOf(step) !== "portable");
-  check(
+  planCheck(
     before.length === after.length &&
       before.every(
         (step, i) =>
           laneOf(step) === laneOf(after[i]) &&
           (!guarded || JSON.stringify(step.after) === JSON.stringify(after[i].after)),
       ),
-    "Verification resources changed; review a new plan before launch.",
+    "invalid_lane", "Verification resources changed; review a new plan before launch.",
   );
 }
 
@@ -82,9 +87,11 @@ export function requireMeasurement(request, steps) {
     /\b(?:do not|don['’]t|no|not|without|never|avoid|skip|forbid(?:den)?|disable[ds]?)\b|禁止|不要|なし|無効|避け|しない|せず|実行不可|やめ/iu;
   const lanes = steps.map(laneOf);
   const work = steps.map((step) => [step.title, step.requirements, ...step.criteria].join("\n"));
-  check(
-    ![request, ...work].some((s) => named.test(s)),
+  const series = work.findIndex(s => named.test(s));
+  planCheck(
+    series === -1 && !named.test(request), "hyb_series_unavailable",
     "DirectScene HYB series is not available. Do not substitute another profile.",
+    series < 0 ? undefined : series + 1,
   );
   // A negative clause may veto a lane but cannot cause a different one to
   // be admitted. Conflicting clauses therefore reject rather than downgrade.
@@ -97,31 +104,32 @@ export function requireMeasurement(request, steps) {
     if (deny && cpu.test(clause)) {
       // Only an unambiguous denial of this check can remove it. An unrelated
       // restriction or a mixed clause must not turn a named test into prose.
-      check(
+      planCheck(
         !gpu.test(clause) &&
           /(?:\b(?:do not|don['’]t|never|avoid|skip|no|without)\s+(?:(?:run|execute|the|test)\s+)*[`"']?stage_c_pixel_layout_contract\b|stage_c_pixel_layout_contract[`"']?\s*(?:は|を)?\s*(?:実行|検証)?(?:禁止|不要|しない|せず|なし))/iu.test(
             clause,
           ),
-        "Ambiguous Stage C exclusion; keep the original measurement explicit.",
+        "ambiguous_stage_c", "Ambiguous Stage C exclusion; keep the original measurement explicit.",
       );
     }
     if (cpu.test(clause))
-      check(
+      planCheck(
         lanes.includes("stage-c") === !deny,
-        "Named Stage C obligation or restriction conflicts with the plan.",
+        "stage_c_conflict", "Named Stage C obligation or restriction conflicts with the plan.",
       );
     if (deny && gpu.test(clause) && !(/\bPT\b/i.test(clause) && !/SCG[- ]?0|HYB/i.test(clause)))
-      check(!lanes.includes("hyb-scg0"), "Physical execution is excluded.");
+      planCheck(!lanes.includes("hyb-scg0"), "physical_excluded", "Physical execution is excluded.",
+        lanes.indexOf("hyb-scg0") + 1);
     if (!deny && physical.test(clause))
-      check(lanes.includes("hyb-scg0"), "A requested measurement is absent from the plan.");
+      planCheck(lanes.includes("hyb-scg0"), "physical_missing", "A requested measurement is absent from the plan.");
     if (deny && /windows/i.test(clause))
-      check(
+      planCheck(
         lanes.every((lane) => lane === "portable"),
-        "Windows execution is excluded.",
+        "windows_excluded", "Windows execution is excluded.", lanes.findIndex(lane => lane !== "portable") + 1,
       );
   }
-  check(
+  planCheck(
     !lanes.includes("hyb-scg0") || /\bSCG[- ]?0\b/i.test(request),
-    "SCG-0 cannot stand in for an unspecified physical measurement.",
+    "scg0_not_requested", "SCG-0 cannot stand in for an unspecified physical measurement.", lanes.indexOf("hyb-scg0") + 1,
   );
 }

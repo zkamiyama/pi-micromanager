@@ -743,6 +743,18 @@ for (const disposition of ["retired", "completed"] as const)
 				saves.push(JSON.parse(payload));
 				return { workflowId: "report", disposition, archivedAt: 1 };
 			}
+			if (op === "archive.failures") {
+				assert.equal(JSON.parse(payload).origin.conversation, ids.conversation("1"));
+				return [
+					{
+						requestId: crypto.randomUUID(),
+						stage: "steps",
+						updatedAt: 42,
+						reason: { code: "invalid_dependencies", task: 1, step: 3 },
+					},
+					{ requestId: crypto.randomUUID(), stage: "steps" },
+				];
+			}
 			assert.equal(op, "archive.page");
 			const input = JSON.parse(payload);
 			assert.equal(input.origin.conversation, ids.conversation("1"));
@@ -819,6 +831,10 @@ for (const disposition of ["retired", "completed"] as const)
 			await user.click(screen.getByRole("button", { name: "Archive" }));
 			await screen.findByText(completed ? /Completed · site/ : /Retired · not verified · site/);
 			await user.click(screen.getByText(/Steps and verdicts/));
+			await user.click(await screen.findByRole("button", { name: "Recent launch failures" }));
+			await screen.findByText(/Step 3.*after.*earlier step numbers/);
+			await screen.findByText(/No rejection detail recorded/);
+			assert.equal(saves.length, 1);
 			await screen.findByText(completed ? /QC 6 pass/ : /QC 6 inconclusive/);
 			assert.equal(screen.queryByRole("button", { name: /Resume|Retire and archive|Archive as completed/ }), null);
 			assert.deepEqual(page.errors, []);

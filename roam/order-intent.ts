@@ -117,6 +117,9 @@ const qualified =
 	/(?:\b(?:if|unless|later|before|when|wait|pending|until|tomorrow|instead|cancel|stop|hold)\b|しない|しません|せず|前に|中止|保留|待って|後で|まで待|明日|もし|なら|場合|たら|それとも|無効|ではなく|か手動|かレビュー|テストだけ)/iu;
 
 export function proposal(offer: string) {
+	// Trailing whitespace and emphasis around the entire question do not
+	// change its visible destination, work or mode. Keep indentation checks.
+	offer = offer.trimEnd().replace(/(^|\n)\*\*([^*\n]+[?？])\*\*$/u, "$1$2");
 	if (
 		/^(?: {4}| *\t)/mu.test(offer) ||
 		offer.length > 3000 ||
@@ -175,14 +178,31 @@ export function proposal(offer: string) {
 	)
 		return;
 	const mode: Order["mode"] = choice === undefined ? undefined : namedProject("yolo", choice) ? "yolo" : "review";
-	// The label must account for every mention of the mode. Never inherit a
-	// permissive default on a question that actually proposes manual review.
-	if (
-		(offer.match(/\byolo\b/giu)?.length ?? 0) !== (mode === "yolo" ? 1 : 0) ||
-		review.test(offer) !== (mode === "review")
-	)
-		return;
+	// A mode must be explicit in the question. Repeating the same mode in
+	// an explanation is not an additional grant or a competing choice.
+	if (/\byolo\b/iu.test(offer) !== (mode === "yolo") || review.test(offer) !== (mode === "review")) return;
 	return { project, mode };
+}
+
+// A named handoff can be a multi-agent order without the literal word DAG.
+// Match the whole current directive, not a positive fragment from a conditional
+// reply. Context supplies work, never the verb, parallelism or permission.
+function parallelHandoff(words: string, args: Decision) {
+	if (!args.context.trim() || !args.evidence.trim() || !words.includes(args.evidence.trim())) return false;
+	const request = words.trim();
+	if (request.length > 200 || qualified.test(request) || /[\r\n]/u.test(request)) return false;
+	const action =
+		/(?:handoff|引き継ぎ|引継ぎ)(?:を|の作業を)?\s*(?:最大並列で)?(?:続行|再開|進めて|続けて)|(?:continue|resume)\s+(?:the\s+)?[\w-]+\s+handoff/iu;
+	if (!action.test(args.evidence) || !/(?:最大並列|maximum parallelism)/iu.test(request)) return false;
+	if (/\byolo\b/iu.test(request) && args.mode !== "yolo") return false;
+	return (
+		/^(?:[a-z0-9_-]{1,39}|[一-龯ぁ-んァ-ンー]{1,32})の(?:handoff|引き継ぎ|引継ぎ)(?:を|の作業を)?\s*(?:最大並列で)?(?:続行(?:して)?|再開(?:して)?|進めて|続けて)(?:ください)?(?:[\s、,。]+(?:YOLO|手動承認|最大並列)(?:で)?){0,2}[。！!]?$/iu.test(
+			request,
+		) ||
+		/^(?:continue|resume) (?:the )?[a-z0-9_-]{1,39} handoff with maximum parallelism(?: (?:and|with) YOLO)?[.!]?$/iu.test(
+			request,
+		)
+	);
 }
 
 export function resolveOrder(words: string, prior: string[], args: Decision, offer?: string): Order | undefined {
@@ -207,7 +227,11 @@ export function resolveOrder(words: string, prior: string[], args: Decision, off
 	// After a concrete launch question, treat a change as a new discussion,
 	// not as a free-standing order that could silently take the folder default.
 	if (offer && proposal(offer)) return;
-	if (assent(args.evidence) || (!graph.test(args.evidence) && !dispatch.test(args.evidence))) return;
+	if (
+		assent(args.evidence) ||
+		(!graph.test(args.evidence) && !dispatch.test(args.evidence) && !parallelHandoff(words, args))
+	)
+		return;
 	if ((negativeMode.test(words) || review.test(words)) && args.mode !== "review") return;
 	const text = dispatchGoal(words, args);
 	if (!text) return;

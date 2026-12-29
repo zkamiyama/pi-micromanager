@@ -1,4 +1,5 @@
 import {withCliModels} from "./cli-catalog.mjs";
+import { planCheck, planTask } from "./plan-rejection.mjs";
 import { resourceField, resourceInstructions, admittedLanes, resourceSteps, reviewLanes, requireMeasurement } from "./verification-plan.mjs";
 import { windowsProjects } from "./windows-auto.mjs";
 import { repositorySettings } from "./repository.mjs";
@@ -40,10 +41,10 @@ const requestText = (text) => {
   check(typeof text === "string" && text.trim() && text.length <= 3000, "Invalid text length");
   return text;
 };
-const clean = (s, n) => {
-  check(
+const clean = (s, n, code = "invalid_goal") => {
+  planCheck(
     typeof s === "string" && s.trim() && s.length <= n,
-    "Invalid text length",
+    code, "Invalid text length",
   );
   return s.trim();
 };
@@ -247,24 +248,26 @@ export function createWorkspaceService({
         }
       }
     } catch {
-      throw Error(
-        "Pi planner request failed. Check model login and connectivity.",
-      );
+      planCheck(false, "provider_failed", "Pi planner request failed. Check model login and connectivity.");
     } finally {
       for (const usage of pending) usage.close();
     }
-    mark?.(reply.stopReason === "length" ? "model_limit" :
-      ["error", "aborted"].includes(reply.stopReason) ? "model_error" : "decode");
+    const stage = reply?.stopReason === "length" ? "model_limit" :
+      ["error", "aborted"].includes(reply?.stopReason) ? "model_error" : "decode";
+    mark?.(stage);
+    planCheck(stage === "decode", stage, "Pi did not return a plan. Check model login or retry.");
+    planCheck(Array.isArray(reply?.content), "invalid_response", "Expected one plan");
     if (reply.stopReason === "toolUse") {
-      const calls = reply.content.filter((c) => c.type === "toolCall");
-      check(
+      const calls = reply.content.filter((c) => c?.type === "toolCall");
+      planCheck(
         calls.length === 1 && calls[0].name === format.name,
-        "Expected one plan",
+        "invalid_response", "Expected one plan",
       );
       return calls[0].arguments;
     }
-    check(
+    planCheck(
       reply.stopReason === "stop",
+      "invalid_response",
       "Pi did not return a plan. Check model login or retry.",
     );
     try {
@@ -277,7 +280,7 @@ export function createWorkspaceService({
           .replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/g, ""),
       );
     } catch {
-      throw Error("Planner returned invalid JSON. No work started.");
+      planCheck(false, "invalid_response", "Planner returned invalid JSON. No work started.");
     }
   }
   function privateDir(path) {
@@ -852,12 +855,12 @@ export function createWorkspaceService({
         mark?.("recheck");
         await verifyNotes();
         mark?.("validation");
-        check(
-          Array.isArray(result.tasks) && result.tasks.length <= 6,
-          "Invalid plan",
+        planCheck(
+          Array.isArray(result?.tasks) && result.tasks.length <= 6,
+          "invalid_tasks", "Invalid plan",
         );
         const plan = {
-          message: clean(result.message, 3000),
+          message: clean(result.message, 3000, "invalid_message"),
           ...(result.tasks.length
             ? {
                 origin: home.origin(text, {
@@ -867,23 +870,24 @@ export function createWorkspaceService({
                 contact: contact.label ?? contact.provider + "/" + contact.model,
               }
             : {}),
-          tasks: result.tasks.map((t) => {
+          tasks: result.tasks.map((t, index) => planTask(index + 1, () => {
             mark?.("destination");
             // A scoped Roam goal cannot create work in a different project.
             if (i.restrictProject === true)
-              check(hosts.has(project) && sameDestination(project, [t]), "Requested project differs from the proposed destination.");
-            check(
-              valid(t.project) && (hosts.has(t.project) || base),
-              "Unknown project. Review project names.",
+              planCheck(t && hosts.has(project) && sameDestination(project, [t]), "wrong_destination",
+                "Requested project differs from the proposed destination.");
+            planCheck(
+              valid(t?.project) && (hosts.has(t.project) || base),
+              "unknown_project", "Unknown project. Review project names.",
             );
             mark?.("steps");
             const goal = clean(t.goal, 2000);
             const guarded = t.project === "aspirin3d";
-            if (guarded) check(project === t.project && i.restrictProject && newGoal,
-              "Choose aspirin3d in New goal to plan its verification resources.");
+            if (guarded) planCheck(project === t.project && i.restrictProject && newGoal,
+              "invalid_scope", "Choose aspirin3d in New goal to plan its verification resources.");
             const steps = guarded ? resourceSteps(t.steps, trustedVerification()) : t.steps;
             if(guarded) {
-              check(result.tasks.length===1,"Aspirin3D verification requires one graph with explicit joins");
+              planCheck(result.tasks.length===1, "multiple_graphs", "Aspirin3D verification requires one graph with explicit joins");
               requireMeasurement(text,steps);
               requireMeasurement(goal,steps);
             }
@@ -898,7 +902,7 @@ export function createWorkspaceService({
               ),
               create: !hosts.has(t.project),
             };
-          }),
+          })),
         };
         if (!auto || !plan.tasks.length) {
           // A reviewed preview may outlive its source text. Its later launch

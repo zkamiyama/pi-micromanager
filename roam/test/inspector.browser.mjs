@@ -655,7 +655,9 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 						step("単価の読込", "単価ファイルを読み込む", []),
 						step("請求額の集計", "数量と単価の積を合計する", [1, 2]),
 					]
-				: steps;
+				: goal.includes("broken dependency fixture")
+					? [step("PRIVATE title", "PRIVATE description", [1])]
+					: steps;
 			return {
 				role: "assistant",
 				provider: "faux",
@@ -907,6 +909,8 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 	const { pullLaunches } = await import("../bridge.ts");
 	const latest = (await pullLaunches(page.server.home, state.instance)).items[0];
 	assert.equal(latest.failedAt, "model_limit");
+	assert.equal(latest.reason.code, "model_limit");
+	assert.match(latest.diagnosis, /output limit/);
 	assert.equal(latest.batch, false);
 	const only = { task: undefined, workflow: undefined, requestId: latest.requestId };
 	assert.match(await read(only), /No verified/);
@@ -919,6 +923,47 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 	await send("Which launch failed?");
 	await b.wait('document.body.innerText.includes("Read only.")');
 	assert.equal(plans.length, 6);
+	assert.equal((await snapshot(page.server.home)).flows.length, state.flows.length + 2);
+
+	// The worker resolves a multi-agent follow-up without a literal DAG noun.
+	// A failed plan must return its exact, sanitized rejection through the real socket.
+	const handoff = "invoicesのhandoffを続行　YOLO 最大並列";
+	const continuation = callAnswer("micromanager_dispatch", {
+		target: "task_graph",
+		intent: "run_now",
+		project: "invoices",
+		evidence: handoff,
+		context: "broken dependency fixture",
+		mode: "yolo",
+		modeEvidence: "YOLO",
+	});
+	await page.open(await codingSession(page, ["Handoff noted.", continuation, "Dependency checked."]));
+	await send("The invoices handoff refers to the broken dependency fixture.");
+	await b.wait('document.body.innerText.includes("Handoff noted.")');
+	await send(handoff);
+	await b.wait('document.body.innerText.includes("Dependency checked.")');
+	assert.equal(plans.length, 7);
+	assert.equal(plans[6], `${handoff}\n\nReferenced work: broken dependency fixture`);
+	const rejected = (await pullLaunches(page.server.home, state.instance)).items[0];
+	assert.equal(rejected.failedAt, "steps");
+	assert.deepEqual(rejected.reason, { code: "invalid_dependencies", task: 1, step: 1 });
+	assert.match(rejected.diagnosis, /Step 1.*earlier step numbers/);
+	const queryRejection = { ...only, requestId: rejected.requestId };
+	assert.match(await read({ ...queryRejection, conversation: "elsewhere" }), /No verified/);
+	const status = JSON.parse(await read(queryRejection));
+	assert.deepEqual(status.launches, [rejected]);
+	assert.deepEqual(status.graphs, []);
+	assert.doesNotMatch(JSON.stringify(status), /PRIVATE|fixture|handoff/);
+	await b.click("[data-mm-home=archive]");
+	await b.wait('document.querySelector("[data-mm-home=launch-failures]")');
+	await b.click("[data-mm-home=launch-failures]");
+	await b.wait(
+		`document.querySelector("[data-mm-home=archive-history]")?.textContent.includes("${rejected.requestId}")`,
+	);
+	const output = await b.evaluate('document.querySelector("[data-mm-home=archive-history]").textContent');
+	assert.match(output, /invalid_dependencies/);
+	assert.doesNotMatch(output, /model_limit|PRIVATE|fixture|handoff/);
+	assert.equal(plans.length, 7);
 	assert.equal((await snapshot(page.server.home)).flows.length, state.flows.length + 2);
 
 	const source = join(root, "source repo");

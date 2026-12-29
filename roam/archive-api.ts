@@ -1,5 +1,6 @@
 import { arr, int, nullable, obj, oneOf, opt, type Static, str } from "@earendil-works/pi-roam/v1";
 import type { DagScope } from "./dag-api.ts";
+import type { LaunchReport } from "./launch-report.ts";
 import type { Origin } from "./return-link.ts";
 
 const id = str({ min: 1, max: 128 });
@@ -32,7 +33,9 @@ const Entry = obj({
 });
 export const ArchivePage = obj({ entries: arr(Entry), next: nullable(obj({ project: id, before: count })) });
 export type ArchivePage = Static<typeof ArchivePage>;
+export type LaunchFailure = Pick<LaunchReport, "requestId" | "stage" | "reason" | "updatedAt">;
 export interface ArchiveApi {
+	"archive.failures": [{ origin: Origin }, LaunchFailure[]];
 	"archive.save": [
 		DagScope & { binding: string; id: string; disposition: Disposition },
 		{ workflowId: string; disposition: Disposition; archivedAt: number },

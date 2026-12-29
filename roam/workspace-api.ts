@@ -4,6 +4,7 @@ import type { ArchiveApi } from "./archive-api.ts";
 import type { DagApi } from "./dag-api.ts";
 import type { HomeApi } from "./home-api.ts";
 import type { KnowledgeApi } from "./knowledge-api.ts";
+import type { Rejection } from "./launch-rejection.ts";
 import type { NodeApi } from "./node-api.ts";
 import type { Origin } from "./return-link.ts";
 import type { RolesApi } from "./roles-api.ts";
@@ -28,7 +29,8 @@ export type PlanStep = {
 export type Task = { project: string; goal: string; create: boolean; steps: PlanStep[] };
 export type Destination = { project: string; workflowId: string; started: boolean; existing: boolean };
 export type Progress =
-	| { phase: "planning" | "starting" | "unknown" | "failed" }
+	| { phase: "planning" | "starting" | "unknown" }
+	| { phase: "failed"; reason?: Rejection }
 	| { phase: "answer"; message: string }
 	| { phase: "review"; ticket: string; tasks: Task[]; message: string; updatesHome?: string }
 	| { phase: "complete"; results: Destination[] };
@@ -69,6 +71,7 @@ export const Work = obj({
 	op: oneOf(
 		"archive.save",
 		"archive.page",
+		"archive.failures",
 		"goal.context",
 		"goal.match",
 		"repository.get",

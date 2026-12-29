@@ -196,7 +196,7 @@ export function batchStore(state) {
           (error) => {
             // A known rejection permits correction. A closed store simulates
             // interruption and must keep the original claim on disk.
-            if (!closed) mark?.("failed");
+            if (!closed) mark?.("failed", error);
             if (draft && !closed) release.run(draft, id);
             throw error;
           },

@@ -204,3 +204,38 @@ test("A successful prefix is not a complete launch receipt for a larger admissio
   assert.equal(r.launch,"unconfirmed");
   assert.equal(r.phase,"unknown");
 });
+
+test("Rejection telemetry is additive and cannot trust arbitrary throws, replace the first failure or block a claim", async t => {
+  const {batchStore} = await import("../studio/batches.mjs");
+  const {DatabaseSync} = await import("node:sqlite");
+  const {planCheck} = await import("../application/plan-rejection.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "diag-rejections-"));
+  const sql = new DatabaseSync(join(dir,"batches.sqlite"));
+  // The previous binary writes four columns, without naming them.
+  sql.exec("CREATE TABLE coding_diagnostics (id TEXT PRIMARY KEY,timeline TEXT NOT NULL,updated INTEGER NOT NULL,failedAt TEXT)");
+  const db = batchStore(dir);
+  t.after(() => { db.close(); sql.close(); rmSync(dir,{recursive:true,force:true}); });
+  const read = id => db.diagnostics(id, () => undefined).items[0];
+  const first = crypto.randomUUID();
+  await assert.rejects(db.planOnce({requestId:first}, mark => {
+    mark("steps");
+    mark("failed", Object.assign(Error("PRIVATE"),{code:"invalid_goal",reason:{code:"invalid_goal"}}));
+    planCheck(false,"invalid_goal","later failure");
+  },undefined,true),/later failure/);
+  assert.equal(read(first).failedAt,"steps");
+  assert.equal(read(first).reason,undefined);
+  const id = crypto.randomUUID();
+  sql.exec("CREATE TRIGGER missing_detail BEFORE INSERT ON coding_rejections BEGIN SELECT RAISE(ABORT,'PRIVATE'); END;");
+  await assert.rejects(db.planOnce({requestId:id}, mark => {
+    mark("steps");
+    planCheck(false,"invalid_step_count","original rejection");
+  },undefined,true), /original rejection/);
+  assert.equal(read(id).failedAt,"steps");
+  assert.equal(read(id).reason,undefined);
+  assert.doesNotMatch(JSON.stringify(read(id)),/PRIVATE|original rejection/);
+  const legacy = crypto.randomUUID();
+  sql.prepare("INSERT INTO home_requests(id,signature) VALUES(?,?)").run(legacy,"old");
+  sql.prepare("INSERT INTO coding_diagnostics VALUES(?,?,?,?)").run(legacy,'["claimed","steps"]',Date.now(),"steps");
+  assert.equal(read(legacy).failedAt,"steps");
+  assert.equal(read(legacy).reason,undefined);
+});

@@ -1,9 +1,10 @@
 import { Button } from "@earendil-works/elanor-react";
 import { ConfirmSheet } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef, useState } from "react";
-import type { ArchivePage, Disposition } from "./archive-api.ts";
+import type { ArchivePage, Disposition, LaunchFailure } from "./archive-api.ts";
 import styles from "./chat-cards.module.css";
 import type { HomeCards } from "./home-api.ts";
+import { describeRejection } from "./launch-rejection.ts";
 import type { Origin, ReturnLink } from "./return-link.ts";
 import type { Flow } from "./wire.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
@@ -145,6 +146,63 @@ export function ArchiveAction({
 	);
 }
 
+function LaunchFailures({ call, origin, ja }: { call: WorkspaceCall; origin: Origin; ja: boolean }) {
+	const [rows, show] = useState<LaunchFailure[] | null>();
+	const [loading, wait] = useState(false);
+	const read = async () => {
+		wait(true);
+		try {
+			show(await call("archive.failures", { origin }));
+		} catch {
+			show(null);
+		} finally {
+			wait(false);
+		}
+	};
+	if (!origin.session || origin.workspace !== origin.session || !origin.conversation) return null;
+	return (
+		<section className={styles.card}>
+			<Button type="button" data-mm-home="launch-failures" disabled={loading} hierarchy="secondary" onClick={read}>
+				{ja ? "最近の発注失敗" : "Recent launch failures"}
+			</Button>
+			{loading ? (
+				<output>{ja ? "確認中…" : "Checking…"}</output>
+			) : rows === null ? (
+				<output>{ja ? "発注履歴を確認できませんでした。" : "Could not verify launch history."}</output>
+			) : (
+				rows && (
+					<>
+						<span className={styles.meta}>
+							{ja
+								? "直近の発注記録から、この会話のDAG起動前の失敗を最大4件表示します。"
+								: "Up to four pre-launch failures in this conversation from recent requests."}
+						</span>
+						{rows.length === 0 && (
+							<output>{ja ? "該当する記録はありません。" : "No matching recent records."}</output>
+						)}
+						{rows.map((row) => (
+							<article key={row.requestId} className={styles.content}>
+								<strong>
+									{row.stage}
+									{row.reason && ` · ${row.reason.code}`}
+								</strong>
+								<div>
+									{(row.reason && describeRejection(row.reason, ja)) ??
+										(ja ? "詳細な拒否理由は記録されていません。" : "No rejection detail recorded.")}
+								</div>
+								<div className={styles.meta}>
+									{row.updatedAt && new Date(row.updatedAt).toLocaleString(ja ? "ja" : "en")}{" "}
+									<code>{row.requestId}</code>
+								</div>
+							</article>
+						))}
+					</>
+				)
+			)}
+		</section>
+	);
+}
+
 type Cursor = ArchivePage["next"];
 export function ArchiveHistory({ call, origin, ja }: { call: WorkspaceCall; origin: Origin; ja: boolean }) {
 	const [pages, select] = useState<Cursor[]>([null]);
@@ -171,6 +229,7 @@ export function ArchiveHistory({ call, origin, ja }: { call: WorkspaceCall; orig
 	if (page === undefined) return <output>{ja ? "履歴を確認中…" : "Loading history…"}</output>;
 	return (
 		<div data-mm-home="archive-history">
+			<LaunchFailures call={call} origin={origin} ja={ja} />
 			{page === null ? (
 				<output>{ja ? "履歴を確認できませんでした。" : "Could not verify history."}</output>
 			) : page.entries.length === 0 ? (

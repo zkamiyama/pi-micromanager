@@ -50,3 +50,39 @@ it("does not weaken approval rules for a decorated launch question or unrelated 
 	assert.equal(resolveOrder(answer, [], order, `既存の設定はYOLOです。\n\n**${ask}**`), undefined);
 	assert.equal(resolveOrder(answer, [], order, `前の結果は \`abc\`。\n\n${ask}`), undefined);
 });
+
+it("projects a verified field and correction without accepting exception text or unbound indexes", () => {
+	const steps = { ...row, stage: "steps", failedAt: "steps", timeline: ["claimed", "steps"] };
+	const reason = { code: "hyb_series_unavailable", task: 1, step: 2 };
+	const page = (item: unknown) => parseLaunches(JSON.stringify({ items: [item], partial: false }), requestId);
+	const valid = page({ ...steps, reason }).items[0];
+	const note = launchNote(requestId, valid);
+	assert.match(note, /hyb_series_unavailable/);
+	assert.match(note, /Step 2/);
+	assert.match(note, /DirectScene/);
+	assert.match(note, /Do not resubmit/);
+	for (const bad of [
+		{ code: "PRIVATE" },
+		{ ...reason, step: 9 },
+		{ ...reason, task: 0 },
+		{ ...reason, step: "2" },
+		{ ...reason, message: "PRIVATE" },
+		{ ...reason, code: "invalid_goal" },
+		{ code: "invalid_dependencies", task: 1 },
+		{ code: "invalid_dependencies", step: 1 },
+		{ ...reason, code: "model_error" },
+	])
+		assert.throws(() => page({ ...steps, reason: bad }));
+	for (const bad of [
+		{ ...steps, failedAt: undefined },
+		{ ...steps, timeline: ["steps"] },
+		{ ...steps, phase: "planning" },
+		{ ...steps, batch: true, launch: "unconfirmed" },
+		row,
+	])
+		assert.throws(() => page({ ...bad, reason }));
+	assert.equal(page(steps).items[0]?.reason, undefined);
+	assert.match(launchNote(requestId, page(steps).items[0]), /No rejection detail recorded/);
+	assert.ok(note.length <= 500);
+	assert.doesNotMatch(launchNote(randomUUID(), valid), /hyb_series|DirectScene/);
+});

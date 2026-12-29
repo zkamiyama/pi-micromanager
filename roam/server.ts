@@ -124,7 +124,11 @@ export default defineFacet((host, facet) => {
 						lifetime && ctx.abortSignal
 							? AbortSignal.any([lifetime, ctx.abortSignal])
 							: (lifetime ?? ctx.abortSignal);
-					if (command.op === "archive.save" || command.op === "archive.page") {
+					if (
+						command.op === "archive.save" ||
+						command.op === "archive.page" ||
+						command.op === "archive.failures"
+					) {
 						const saving = command.op === "archive.save";
 						const unavailable = { ok: false as const, error: "Archive unavailable. Check the current goal." };
 						if (principal.kind !== "person" || writing) return unavailable;

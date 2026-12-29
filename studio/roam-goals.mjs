@@ -3,6 +3,7 @@
 // never the authority for deciding whether an interrupted submission can run.
 import { UnconfirmedLaunchReceipt } from "./batches.mjs";
 import { randomUUID } from "node:crypto";
+import { planReason } from "../application/plan-rejection.mjs";
 import { digest } from "../dist/automation/quality.js";
 import { confirmedLaunch } from "../packages/renderer/workspace-state.js";
 
@@ -37,7 +38,13 @@ export function goalOperations(engine, notify) {
     job.progress = { phase };
     const work = Promise.resolve().then(operation).then(
       result => { job.progress = result; },
-      error => { job.progress = error instanceof UnconfirmedLaunchReceipt ? unknown : { phase: "failed" }; },
+      error => {
+        // Coding details stay on the conversation-checked status path. The
+        // editor can show only its own live, host-rejected plan fields.
+        const reason = !job.coding && planReason(error);
+        job.progress = error instanceof UnconfirmedLaunchReceipt
+          ? unknown : { phase: "failed", ...(reason && { reason }) };
+      },
     ).finally(() => {
       pending.delete(work);
       job.finished = Date.now();

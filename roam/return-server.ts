@@ -18,8 +18,8 @@ import {
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import type { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
-import { ArchivePage } from "./archive-api.ts";
-import { work } from "./bridge.ts";
+import { ArchivePage, type LaunchFailure } from "./archive-api.ts";
+import { pullLaunches, work } from "./bridge.ts";
 import type { HomeCards } from "./home-api.ts";
 import { actionable } from "./inbox-policy.ts";
 import { syncInbox } from "./inbox-server.ts";
@@ -151,6 +151,39 @@ export async function archiveCommand(
 		return work(home, { ...command, payload: JSON.stringify({ ...fields, channel: channel(link.origin) }) }, signal);
 	}
 	const { origin, cursor } = input;
+	if (command.op === "archive.failures") {
+		// No request selector, transcript, raw timeline or indication of other
+		// conversations. A direct order can fail before a return card exists.
+		if (
+			Object.keys(input).length !== 1 ||
+			checkValue(Origin, origin) ||
+			!origin.session ||
+			origin.workspace !== origin.session ||
+			!origin.conversation
+		)
+			throw Error("Invalid launch origin");
+		const routes = await ctx.get(Routes, {});
+		const page = await pullLaunches(home, command.instance, undefined, signal);
+		const failures: LaunchFailure[] = [];
+		for (const row of page.items) {
+			if (
+				!row.claimed ||
+				row.phase !== "failed" ||
+				row.batch ||
+				row.launch !== "not_recorded" ||
+				row.timeline[0] !== "claimed" ||
+				row.failedAt !== row.stage
+			)
+				continue;
+			const saved = await routes.lookup({ person, receipt: row.requestId }, ctx);
+			if (!saved || channel(saved.origin) !== channel(origin)) continue;
+			const { requestId, stage, reason, updatedAt } = row;
+			failures.push({ requestId, stage, reason, updatedAt });
+			if (failures.length === 4) break;
+		}
+		if (signal.aborted) throw Error("Launch history unavailable");
+		return { ok: true as const, value: JSON.stringify(failures) };
+	}
 	if (command.op !== "archive.page" || Object.keys(input).length !== 2 || checkValue(Origin, origin))
 		throw Error("Invalid archive origin");
 	const result = await work(

@@ -326,3 +326,67 @@ it("rejects unrelated execution both in a linked offer and in a direct quote", (
 		undefined,
 	);
 });
+
+it("recognizes a named parallel handoff without requiring a literal DAG keyword", () => {
+	const words = "Aspirinのhandoffを続行　YOLO 最大並列";
+	const args = {
+		...order,
+		evidence: words,
+		mode: "yolo",
+		modeEvidence: "YOLO",
+		context: "Continue the previously specified multi-agent renderer work.",
+	} as const;
+	assert.deepEqual(resolveOrder(words, [], args), {
+		text: `${words}\n\nReferenced work: ${args.context}`,
+		mode: "yolo",
+	});
+	assert.equal(resolveOrder(words, [], { ...args, evidence: "Aspirinのhandoffを続行" })?.mode, "yolo");
+	assert.equal(resolveOrder(words, [], { ...args, context: "" }), undefined);
+	assert.equal(resolveOrder(words, [], { ...args, modeEvidence: "最大並列" }), undefined);
+	assert.equal(resolveOrder(words, [], { ...args, intent: "deferred" }), undefined);
+	const deferred = "原因が判明して解決可能ならDAG発注して";
+	assert.equal(resolveOrder(deferred, [], { ...order, intent: "deferred", evidence: deferred }), undefined);
+	const en = "Continue the invoices handoff with maximum parallelism and YOLO.";
+	assert.equal(resolveOrder(en, [], { ...args, evidence: en, project: "invoices" })?.mode, "yolo");
+	assert.equal(resolveOrder(words, [], { ...args, target: "other" }), undefined);
+	for (const other of [
+		"YOLO 最大並列",
+		"Aspirinのhandoffを続行",
+		"Aspirinのhandoffを続行していい？",
+		"ビルドを最大並列で続行 YOLO",
+		"Aspirinのhandoffのテストを続行 YOLO 最大並列",
+		"実行して。あと変更して",
+		"Aspirinのhandoffを続行 YOLO 最大並列、ただし後で",
+		"「Aspirinのhandoffを続行 YOLO 最大並列」",
+		"Aspirinのhandoffを続行 YOLO 最大並列？",
+		"Aspirinのhandoffを続行 YOLO 最大並列。中止",
+		"Aspirinのhandoffを続行 YOLO 最大並列。Pushして",
+	])
+		assert.equal(resolveOrder(other, [], { ...args, evidence: other }), undefined, other);
+	assert.equal(resolveOrder(words, [], args, "Shall I run the invoices parser DAG now?"), undefined);
+	assert.equal(
+		resolveOrder("はい。工程検証って何？", [], { ...order, evidence: "はい。工程検証って何？" }, proposal),
+		undefined,
+	);
+});
+
+it("uses a single explicit final mode even when the explanation mentions it too", () => {
+	const ask = "invoices の集計と検証を最大並列で進めるDAGをYOLOで今から実行しますか？";
+	const offer = `YOLOの権限不足でも、作業内容の問題でもありません。\n\n**${ask}**\n`;
+	const words = "実行して。";
+	const approve = { ...order, evidence: words };
+	assert.deepEqual(resolveOrder(words, [], approve, offer), {
+		text: `${words}\n\nReferenced work: ${offer.trim()}`,
+		project: "invoices",
+		mode: "yolo",
+		confirmed: true,
+	});
+	for (const other of ["手動承認です。", "YOLOは無効です。", "例文：", "前の処理ですか？", "> "])
+		assert.equal(resolveOrder(words, [], approve, other + offer), undefined, other);
+	for (const changed of [
+		"実行して。あと指示確認も変更してよい",
+		"実行して。中止します。",
+		"問題を特定できたら実行して",
+	])
+		assert.equal(resolveOrder(changed, [], { ...approve, evidence: changed }, offer), undefined, changed);
+});
