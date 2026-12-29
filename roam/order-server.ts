@@ -14,6 +14,14 @@ import { confirmedProject, consistentDestination } from "./order-intent.ts";
 import { routeGoal } from "./return-server.ts";
 import type { GoalContext, Work } from "./workspace-api.ts";
 
+// Five possible 180s model calls, four 10s document reads, plus 20s.
+// This only bounds observation: the host owns the claim and its outcome.
+export function statusDelay(elapsedMs: number, phase: string) {
+	if (phase !== "planning" && phase !== "starting") return 0;
+	const left = 960_000 - elapsedMs;
+	return left > 0 ? Math.min(left, elapsedMs < 15_000 ? 1000 : 3000) : 0;
+}
+
 export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 	host.serve(
 		CodingOrder,
@@ -155,8 +163,11 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 						const result = await work(home, command, ctx.abortSignal);
 						if (result.ok) {
 							let progress = JSON.parse(result.value);
-							for (let i = 0; i < 105 && (progress.phase === "planning" || progress.phase === "starting"); i++) {
-								await delay(1000, undefined, { signal: ctx.abortSignal });
+							const since = performance.now();
+							for (;;) {
+								const wait = statusDelay(Math.floor(performance.now() - since), progress.phase);
+								if (!wait) break;
+								await delay(wait, undefined, { signal: ctx.abortSignal });
 								if (!owner.owner.value) return stop;
 								progress = await request("goal.status", { requestId });
 							}
@@ -168,7 +179,7 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 							)
 								return `Home started work in ${project} (local YOLO: ${(mode ? mode === "yolo" : current.localModes?.find((m) => m.project === project)?.enabled) ? "on" : "off"}). Request ${requestId}. Progress is in this conversation. The host enforces project permissions.`;
 							if (progress.phase === "planning" || progress.phase === "starting")
-								return `Request ${requestId}: ${progress.phase}. Do not submit again.`;
+								return `Request ${requestId}: ${progress.phase}. Use micromanager_status with this requestId. Do not submit again.`;
 							if (progress.phase === "answer")
 								return `Request ${requestId}: Planner returned no work. Ask the owner to clarify the goal.`;
 						}

@@ -6,6 +6,7 @@ import { describeRejection, validRejection } from "../launch-rejection.ts";
 import { type LaunchReport, launchNote, parseLaunches } from "../launch-report.ts";
 import { statusTool } from "../order.ts";
 import { resolveOrder } from "../order-intent.ts";
+import { statusDelay } from "../order-server.ts";
 import { Work } from "../workspace-api.ts";
 
 const requestId = randomUUID();
@@ -40,6 +41,60 @@ it("keeps diagnostics off the browser remote and rejects malformed, conflicting 
 	assert.throws(() => parseLaunches("{"));
 	assert.match(launchNote(requestId, row), /firstFailure=validation.*phase=failed.*Do not resubmit/);
 	assert.match(launchNote(randomUUID(), row), /Outcome unknown/);
+});
+
+it("observes long plans without resubmitting or interpreting the observation limit as completion", () => {
+	assert.equal(statusDelay(0, "planning"), 1000);
+	assert.equal(statusDelay(106_000, "planning"), 3000);
+	assert.equal(statusDelay(5 * 180_000 + 4 * 10_000, "starting"), 3000);
+	assert.equal(statusDelay(959_900, "planning"), 100);
+	assert.equal(statusDelay(960_000, "starting"), 0);
+	for (const phase of ["unknown", "failed", "answer", "complete", "review"]) assert.equal(statusDelay(0, phase), 0);
+});
+
+it("accepts only bounded per-request call timings and distinguishes deadline, cancellation and provider errors", () => {
+	const call = { phase: "read_or_plan", startedAt: 1, budgetMs: 180000, elapsedMs: 5, outcome: "document" };
+	const final = { ...call, phase: "plan", outcome: "timeout", elapsedMs: 180001 };
+	const page = (plannerCalls: unknown[], stage = "model_error", code = "model_timeout") =>
+		JSON.stringify({
+			items: [
+				{
+					...row,
+					timeline: ["claimed", "provider", stage],
+					stage,
+					failedAt: stage,
+					reason: { code },
+					plannerCalls,
+				},
+			],
+			partial: false,
+		});
+	const calls = [call, call, call, call, final];
+	const report = parseLaunches(page(calls), requestId).items[0];
+	assert.deepEqual(report?.plannerCalls, calls);
+	assert.match(launchNote(requestId, report), /model_timeout.*deadline/);
+	assert.throws(() => parseLaunches(page(calls)));
+	for (const bad of [
+		[],
+		[...calls, final],
+		[final, call],
+		[call, call, call, call, call],
+		[{ ...call, startedAt: 0 }],
+		[{ ...final, error: "private" }],
+		[{ ...final, outcome: "unknown" }],
+		[{ ...final, outcome: "pending" }],
+		[{ ...final, elapsedMs: -1 }],
+	])
+		assert.throws(() => parseLaunches(page(bad), requestId));
+	for (const code of ["model_timeout", "model_cancelled", "model_provider_error", "model_error"] as const) {
+		assert.equal(validRejection({ code }, "model_error"), true);
+		assert.equal(validRejection({ code }, "context"), false);
+		assert.ok(describeRejection({ code }, true));
+	}
+	for (const code of ["document_timeout", "document_failed"] as const) {
+		assert.equal(validRejection({ code }, "context"), true);
+		assert.equal(validRejection({ code }, "model_error"), false);
+	}
 });
 
 it("keeps explicit mode evidence separate from incidental status language and formatting", () => {

@@ -932,7 +932,13 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 	authorized = true;
 	assert.match(await read({ ...only, conversation: "elsewhere" }), /No verified/);
 	const failed = JSON.parse(await read(only));
-	assert.deepEqual(failed.launches, [latest]);
+	assert.equal(latest.plannerCalls, undefined);
+	const { plannerCalls, ...report } = failed.launches[0];
+	assert.deepEqual([report], [latest]);
+	assert.equal(plannerCalls.length, 1);
+	assert.equal(plannerCalls[0].outcome, "limit");
+	assert.equal(plannerCalls[0].budgetMs, 180_000);
+	assert.ok(plannerCalls[0].startedAt > 0 && plannerCalls[0].elapsedMs >= 0);
 	assert.deepEqual(failed.graphs, []);
 	assert.doesNotMatch(JSON.stringify(failed), /PRIVATE|fixture/);
 	await send("Which launch failed?");
@@ -967,7 +973,10 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 	const queryRejection = { ...only, requestId: rejected.requestId };
 	assert.match(await read({ ...queryRejection, conversation: "elsewhere" }), /No verified/);
 	const status = JSON.parse(await read(queryRejection));
-	assert.deepEqual(status.launches, [rejected]);
+	const { plannerCalls: history, ...summary } = status.launches[0];
+	assert.deepEqual([summary], [rejected]);
+	assert.equal(history.length, 1);
+	assert.equal(history[0].outcome, "response");
 	assert.deepEqual(status.graphs, []);
 	assert.doesNotMatch(JSON.stringify(status), /PRIVATE|fixture|handoff/);
 	await b.click("[data-mm-home=archive]");

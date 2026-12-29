@@ -31,6 +31,36 @@ const reasons = {
 		en: "The model reported an error or cancellation. Check the provider status.",
 		ja: "モデルがエラーまたは中断を報告しました。提供元の状態を確認してください。",
 	},
+	model_timeout: {
+		stage: "model_error",
+		field: "deadline",
+		en: "The local Planner call deadline expired. Check the recorded call timings.",
+		ja: "Plannerの呼び出しが制限時間に達しました。各呼び出しの所要時間を確認してください。",
+	},
+	model_cancelled: {
+		stage: "model_error",
+		field: "response",
+		en: "The SDK reported cancellation before the local deadline. Check provider and session status.",
+		ja: "制限時間内にSDKが中断を報告しました。提供元とセッションの状態を確認してください。",
+	},
+	model_provider_error: {
+		stage: "model_error",
+		field: "response",
+		en: "The SDK returned an error response. Check provider availability and sign-in.",
+		ja: "SDKがエラー応答を返しました。提供元の稼働状況と認証を確認してください。",
+	},
+	document_timeout: {
+		stage: "context",
+		field: "document",
+		en: "The local document read deadline expired. Check repository responsiveness.",
+		ja: "資料の読み取りが制限時間に達しました。リポジトリの応答を確認してください。",
+	},
+	document_failed: {
+		stage: "context",
+		field: "document",
+		en: "Project document verification failed. Check the selected source and HEAD.",
+		ja: "資料の検証に失敗しました。選択したリポジトリとHEADを確認してください。",
+	},
 	invalid_response: {
 		stage: "decode",
 		field: "response",

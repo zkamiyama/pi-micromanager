@@ -36,6 +36,22 @@ const Stage = oneOf(
 	"no_work",
 	"receipt",
 );
+const PlannerCall = obj({
+	phase: oneOf("read_or_plan", "plan"),
+	startedAt: int({ min: 1, max: Number.MAX_SAFE_INTEGER }),
+	budgetMs: int({ min: 1, max: 3_600_000 }),
+	outcome: oneOf(
+		"pending",
+		"document",
+		"response",
+		"limit",
+		"provider_failed",
+		"provider_error",
+		"cancelled",
+		"timeout",
+	),
+	elapsedMs: opt(int({ min: 0, max: Number.MAX_SAFE_INTEGER })),
+});
 const Item = obj({
 	requestId: RequestId,
 	claimed: bool(),
@@ -45,6 +61,7 @@ const Item = obj({
 	stage: Stage,
 	failedAt: opt(Stage),
 	reason: opt(Rejection),
+	plannerCalls: opt(arr(PlannerCall)),
 	timeline: arr(Stage),
 	updatedAt: opt(int({ min: 1, max: Number.MAX_SAFE_INTEGER })),
 });
@@ -61,6 +78,19 @@ export function parseLaunches(text: string, id?: string) {
 			(r) =>
 				(id !== undefined && r.requestId !== id) ||
 				r.timeline.length > 64 ||
+				(r.plannerCalls &&
+					(!id ||
+						!r.claimed ||
+						!r.timeline.includes("provider") ||
+						r.plannerCalls.length < 1 ||
+						r.plannerCalls.length > 5 ||
+						r.plannerCalls.some(
+							(c, i, calls) =>
+								(c.outcome === "pending") !== (c.elapsedMs === undefined) ||
+								(i > 0 && calls[i - 1]?.outcome !== "document") ||
+								(c.phase === "plan" && c.outcome === "document") ||
+								(i === 4 && c.phase !== "plan"),
+						))) ||
 				(r.timeline.length && r.timeline.at(-1) !== r.stage) ||
 				(!r.claimed && (r.batch || r.stage !== "admission" || r.timeline.length > 0)) ||
 				(r.launch === "no_work" && (r.phase !== "answer" || r.batch)) ||

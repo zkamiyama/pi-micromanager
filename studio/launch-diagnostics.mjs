@@ -1,5 +1,5 @@
 // Diagnostics are observations, never a claim, ticket, permission or receipt.
-// Record only fixed checkpoints, rejection codes and bounded ordinals.
+// Record only fixed checkpoints, rejection codes, ordinals and call timings.
 import { confirmedLaunch } from "../packages/renderer/workspace-state.js";
 import { checkedReason, planReason } from "../application/plan-rejection.mjs";
 
@@ -33,6 +33,27 @@ export function launchOutcome(requestId, count, saved) {
   return started === results.length ? "started" : "partial";
 }
 
+// A missing end marker is not proof of an active (or failed) request.
+// Project only the closed fields, never raw stored JSON or SDK error data.
+const outcomes = new Set(["document", "response", "limit", "provider_failed", "provider_error", "cancelled", "timeout"]);
+function plannerCalls(values) {
+  if (!Array.isArray(values) || !values.length || values.length > 5) return;
+  const calls = [];
+  for (const c of values) {
+    if (!c || !Number.isSafeInteger(c.startedAt) || c.startedAt <= 0 ||
+        !Number.isSafeInteger(c.budgetMs) || c.budgetMs < 1 || c.budgetMs > 3_600_000 ||
+        !["read_or_plan", "plan"].includes(c.phase) ||
+        (calls.length && calls.at(-1).outcome !== "document") ||
+        (c.phase === "plan" && c.outcome === "document") ||
+        (calls.length === 4 && c.phase !== "plan")) return;
+    const { phase, startedAt, budgetMs, outcome, elapsedMs } = c;
+    if (outcome === "pending" ? elapsedMs !== undefined :
+        !outcomes.has(outcome) || !Number.isSafeInteger(elapsedMs) || elapsedMs < 0) return;
+    calls.push({ phase, startedAt, budgetMs, outcome, ...(outcome !== "pending" && { elapsedMs }) });
+  }
+  return calls;
+}
+
 function project(row, progress, active) {
   let timeline = [], saved;
   try {
@@ -41,6 +62,10 @@ function project(row, progress, active) {
   } catch { /* Never pass through unknown data. */ }
   try { saved = JSON.parse(row.receipt); }
   catch { /* A missing or damaged receipt cannot prove a start. */ }
+  let calls;
+  if (row.calls && row.calls.length <= 2048 && timeline.includes("provider")) {
+    try { calls = plannerCalls(JSON.parse(row.calls)); } catch { /* Bad telemetry cannot hide a receipt. */ }
+  }
   const batch = !!row.admitted;
   const outcome = launchOutcome(row.id, admissionCount(row.versions), saved);
   const failedAt = timeline.includes(row.failedAt) ? row.failedAt : undefined;
@@ -67,6 +92,7 @@ function project(row, progress, active) {
     ? checkedReason(failedAt, row.code, row.task, row.step) : undefined;
   return {requestId: row.id, claimed: true, batch, phase, launch,
     ...(reason && { reason }),
+    ...(calls && { plannerCalls: calls }),
     stage: timeline.at(-1) ?? "unknown", timeline,
     ...(failedAt && {failedAt}),
     ...(Number.isSafeInteger(row.updated) && row.updated > 0 && {updatedAt: row.updated})};
@@ -86,10 +112,24 @@ export function launchDiagnostics(db, active) {
   const reject = db.prepare("INSERT OR IGNORE INTO coding_rejections(id,code,task,step) VALUES(?,?,?,?)");
   const save = db.prepare(`INSERT INTO coding_diagnostics VALUES(?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET timeline=excluded.timeline,updated=excluded.updated,failedAt=excluded.failedAt`);
+  db.exec("CREATE TABLE IF NOT EXISTS coding_planner_calls (id TEXT PRIMARY KEY, calls TEXT NOT NULL)");
+  const record = db.prepare(`INSERT INTO coding_planner_calls(id,calls) VALUES(?,?)
+    ON CONFLICT(id) DO UPDATE SET calls=excluded.calls`);
   function observe(id) {
-    const timeline = [];
+    const timeline = [], calls = [];
     let failedAt = null;
-    return (stage, error) => {
+    return (stage, detail) => {
+      if (stage === "call_start" || stage === "call_end") {
+        try {
+          if (failedAt || timeline.at(-1) !== "provider") return;
+          if (stage === "call_start" && calls.length < 5) calls.push({ ...detail, outcome: "pending" });
+          else if (stage === "call_end" && calls.at(-1)?.outcome === "pending") Object.assign(calls.at(-1), detail);
+          else return;
+          const verified = plannerCalls(calls);
+          if (verified) record.run(id, JSON.stringify(verified));
+        } catch { /* A timing gap cannot fail a launch or justify a retry. */ }
+        return;
+      }
       const first = stage === "failed" && !failedAt;
       if (stage === "failed") failedAt ??= timeline.at(-1) ?? null;
       else if (stages.has(stage)) {
@@ -98,7 +138,7 @@ export function launchDiagnostics(db, active) {
       } else return;
       try {
         save.run(id, JSON.stringify(timeline), Date.now(), failedAt);
-        const reason = first && failedAt && planReason(error, failedAt);
+        const reason = first && failedAt && planReason(detail, failedAt);
         if (reason) reject.run(id, reason.code, reason.task ?? null, reason.step ?? null);
       } catch { /* Missing telemetry is not permission to repeat any operation. */ }
     };
@@ -108,7 +148,10 @@ export function launchDiagnostics(db, active) {
     FROM home_requests h LEFT JOIN batches b ON b.id='b'||h.id
     LEFT JOIN coding_diagnostics d ON d.id=h.id
     LEFT JOIN coding_rejections r ON r.id=h.id`;
-  const one = db.prepare(select + " WHERE h.id=?");
+  // Only exact lookups read timings; the Roam server verifies the original
+  // conversation. Leave the overview and archive bounded and unchanged.
+  const one = db.prepare(`SELECT q.*, p.calls FROM (${select} WHERE h.id=?) q
+    LEFT JOIN coding_planner_calls p ON p.id=q.id`);
   const latest = db.prepare(select + " ORDER BY h.rowid DESC LIMIT 33");
   function read(id, live) {
     const rows = id ? one.all(id) : latest.all();

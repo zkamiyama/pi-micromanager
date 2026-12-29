@@ -8,7 +8,8 @@ const planWide = [
 const stages = {
   provider: ["provider_failed"],
   model_limit: ["model_limit"],
-  model_error: ["model_error"],
+  model_error: ["model_error", "model_timeout", "model_cancelled", "model_provider_error"],
+  context: ["document_timeout", "document_failed"],
   decode: ["invalid_response"],
   validation: ["invalid_tasks", "invalid_message"],
   destination: ["wrong_destination", "unknown_project"],
