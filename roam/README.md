@@ -8,6 +8,8 @@ See the [illustrated quick start](../docs/QUICKSTART.md#launch-from-a-roam-conve
 
 Use Linux or WSL 2. Keep the host, repositories and Pi Roam under the same Linux user in one distribution. **Every owner of the connected Pi can control all projects in this workspace.** Use a private Pi and trusted plugins. Server plugins run with your account's permissions.
 
+**Connect only trusted projects.** For new single-project owner goals, the planner can schedule checks on the local machine. The implementer can prepare a missing check as an ordinary committed project script. It runs with your OS account's privileges, outside the ordinary worker sandbox. No per-test setup is required. Independent QC must inspect the script and recorded output. Old worker lists do not restrict new owner goals. See [project checks](../docs/VERIFYING.md).
+
 ### 1. Prepare Pi Roam
 
 Use Node.js 26.15.1 or later with npm and a running [Pi Roam](https://pi.dev/roam) server. Check the terminal where you will install the plugin.

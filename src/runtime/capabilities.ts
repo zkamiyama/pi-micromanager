@@ -47,6 +47,16 @@ export function capabilities(context: Context, state: Conditions) {
     deny("mm_check_proof", "No writer proof tool for this role and profile");
   if (state.isolated && tools.has("bash"))
     limited.bash = "Sandbox only, no network or Git metadata";
+  if (tools.has("mm_project_check")) {
+    if (state.writeTestOnly) deny("mm_project_check", "Requires the witnessed failing assertion first");
+    else if (state.submitted) deny("mm_project_check", "The report is already submitted");
+    else limited.mm_project_check = "One committed project script on the owner's machine. Pass its relative entry, not commands. Respect the scope, deadlines and stop conditions; never retry an uncertain check.";
+  }
+  if (tools.has("mm_project_evidence")) {
+    if (state.writeTestOnly) deny("mm_project_evidence", "Requires an unlocked writer");
+    else if (state.submitted) deny("mm_project_evidence", "The report is already submitted");
+    else limited.mm_project_evidence = "Inspect this commit's inventory, script and transcript (file 1). Verify each target; a successful exit is not a verdict.";
+  }
   if (tools.has("mm_windows_build")) {
     if (state.writeTestOnly) {
       deny("mm_windows_build", "Requires the witnessed failing assertion first");

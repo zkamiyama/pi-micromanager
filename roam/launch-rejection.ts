@@ -136,8 +136,8 @@ const reasons = {
 	invalid_resource: {
 		stage: "steps",
 		field: "resource",
-		en: "Missing or unknown verification profile. Specify one that matches the required verification.",
-		ja: "検証プロファイルが未指定または不明です。必要な検証に合うプロファイルを1つ指定してください。",
+		en: "The plan did not select a valid execution environment. Each step needs one of the listed resources.",
+		ja: "計画の実行環境が未指定または不明です。各工程に候補のリソースを1つ指定してください。",
 	},
 	invalid_lane: {
 		stage: "steps",

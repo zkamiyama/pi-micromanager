@@ -1,4 +1,4 @@
-/** Closed transport for a host-selected verification adapter. No command or build recipe lives here. */
+/** Shared evidence transport. A local project check and an installed worker have disjoint claims. */
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { managedBranch } from "../core/identifiers.js";
-import { isExclusiveLane, isExternalLane, type ExternalLane } from "../core/verification-lane.js";
+import { isExclusiveLane, isExternalLane, isProjectLane, type ExternalLane } from "../core/verification-lane.js";
 import { assertBrokerCheckout, localGit } from "./git-broker.js";
 import type { SandboxLimits } from "./sandbox.js";
 
@@ -146,18 +146,18 @@ export function requestWindowsBuild(
       if (!/^[0-9a-f]{64}\.request$/.test(name) || checked.has(name)) continue;
       checked.add(name);
       const id = name.slice(0, 64);
-      const { key: prior } = readEnvelope(root, id);
+      const { key: prior, run: producer } = readEnvelope(root, id);
       if (prior.repository !== key.repository || prior.projectId !== key.projectId ||
           prior.orchestraWorkspaceId !== key.orchestraWorkspaceId || prior.workflowId !== key.workflowId ||
           prior.taskId !== key.taskId) continue;
-      if (prior.profile !== key.profile || prior.sha === key.sha)
+      if (prior.profile !== key.profile || prior.sha === key.sha || (isProjectLane(key.profile) && producer === run))
         throw Error("Windows request already exists for this task and source or a different profile. Do not replay.");
-      if (isExclusiveLane(key.profile)) {
+      if (isExclusiveLane(key.profile) || isProjectLane(key.profile)) {
         const previous = readRequest(root, id).key;
         const proof = windowsEvidence(root, previous);
         if (proof.state !== "measured" || !proof.manifest)
           throw Error("Unresolved exclusive Windows request. Do not replay.");
-        const trust = readClaim(join(root, id), id).trustDigest;
+        const trust = readClaim(join(root, id), id, previous.profile).trustDigest;
         if (resolved?.(previous, proof.manifest, trust) !== true)
           throw Error("Unverified exclusive Windows request. Do not replay.");
       }
@@ -209,9 +209,10 @@ export function parseReceipt(raw: Buffer, key: BuildKey): Receipt {
   return { ticket: r.ticket, sha: r.sha, profile: r.profile, state: r.state, files };
 }
 
-function readClaim(prefix: string, ticket: string): { sourceDigest: string; trustDigest: string } {
+function readClaim(prefix: string, ticket: string, profile: ExternalLane): { sourceDigest: string; trustDigest: string } {
   const claim = JSON.parse(readBounded(prefix + ".claimed", 4096).toString());
-  if (claim.ticket !== ticket || claim.mode !== "trust-local-windows-project-code" ||
+  const mode = isProjectLane(profile) ? "owner-project-check" : "trust-local-windows-project-code";
+  if (claim.ticket !== ticket || claim.mode !== mode ||
       !isDigest(claim.sourceDigest) || !isDigest(claim.trustDigest) || revoked(prefix))
     throw Error("Invalid or revoked Windows claim");
   return { sourceDigest: claim.sourceDigest, trustDigest: claim.trustDigest };
@@ -234,15 +235,18 @@ function inspect(dir: string, receipt: Receipt, index?: number) {
     if (file.name !== "outcome.json") continue;
     const raw = bytes.toString();
     const out = JSON.parse(raw);
+    // Project code cannot certify that a business target passed. The host
+    // observes exit status; the reviewer judges the method and transcript.
+    const success = isProjectLane(receipt.profile) ? out.exitCode === 0 && out.empty !== true : out.targetMet === true;
     if (out.ticket !== receipt.ticket || out.sha !== receipt.sha || out.profile !== receipt.profile ||
-        out.state !== receipt.state || (out.targetMet === true) !== (receipt.state === "measured"))
+        out.state !== receipt.state || success !== (receipt.state === "measured"))
       throw Error("Windows outcome mismatch");
     sourceDigest = out.sourceDigest;
     if (bytes.length <= 8192) observations[file.name] = raw;
   }
   let trust: string | undefined;
   if (receipt.state === "measured") {
-    const claim = readClaim(dir, receipt.ticket);
+    const claim = readClaim(dir, receipt.ticket, receipt.profile);
     if (claim.sourceDigest !== sourceDigest) throw Error("Windows evidence source mismatch");
     trust = claim.trustDigest;
   }

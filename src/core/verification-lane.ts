@@ -1,15 +1,29 @@
 /** A plan names verification obligations, never execution authority. */
 import type { TaskSpec } from "./workflow.js";
 
-export type ExternalLane = `${"check" | "exclusive"}-${string}-${string}`;
+// Owner workspace checks use a protocol version, not a test name or an
+// operator registry. Never alias them to an installed worker's frozen ID.
+export type ProjectLane = "project-v1" | "project-exclusive-v1";
+export type ExternalLane = ProjectLane | `${"check" | "exclusive"}-${string}-${string}`;
 export type VerificationLane = "portable" | ExternalLane;
 
-// The entire value, including its class and pin, is the profile identity.
+export function isProjectLane(lane: unknown): lane is ProjectLane {
+  return lane === "project-v1" || lane === "project-exclusive-v1";
+}
+
+// A repository-relative, ordinary check file, never a shell command or argv.
+// The host also verifies the committed blob and canonical on-disk file.
+export function isProjectScript(entry: unknown): entry is string {
+  return typeof entry === "string" && entry.length <= 200 &&
+    /^(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*\/)*[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.(?:sh|mjs|py)$/.test(entry);
+}
+
+// For installed workers the entire value, including class and pin, is the profile identity.
 export function isExternalLane(lane: unknown): lane is ExternalLane {
-  return typeof lane === "string" && /^(?:check|exclusive)-[a-z][a-z0-9-]{0,38}-[0-9a-f]{64}$/.test(lane);
+  return isProjectLane(lane) || (typeof lane === "string" && /^(?:check|exclusive)-[a-z][a-z0-9-]{0,38}-[0-9a-f]{64}$/.test(lane));
 }
 export function isExclusiveLane(lane: unknown): boolean {
-  return isExternalLane(lane) && lane.startsWith("exclusive-");
+  return lane === "project-exclusive-v1" || (isExternalLane(lane) && lane.startsWith("exclusive-"));
 }
 export function isVerificationLane(lane: unknown): lane is VerificationLane {
   return lane === "portable" || isExternalLane(lane);
@@ -32,6 +46,10 @@ export function verificationCriteria(lane: VerificationLane): string[] {
   if (!isVerificationLane(lane)) throw Error("Invalid verification lane");
   const obligation = lane === "portable"
     ? "Use portable checks only. No external execution or claims of external results."
+    : isProjectLane(lane)
+    ? "Run the required project check on the clean commit. " +
+      (isExclusiveLane(lane) ? "Hold exclusive access and apply project watchdogs. " : "") +
+      "Preserve limits and prohibitions. Never replay uncertainty. QC must inspect the script and observed output against all targets; exit zero alone is not proof."
     : "Use only this pinned profile on the committed SHA. " +
       (isExclusiveLane(lane) ? "Wait only on known contention; recheck authority and availability under lock. " : "") +
       "Stop on timeout, revocation or uncertainty; never replay. Require saved passing evidence and independent QC of the matching manifest.";

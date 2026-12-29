@@ -118,8 +118,8 @@ function ModeSwitch({ mode, call, changed, recheck }: { mode: LocalMode; call: W
 		};
 	}, []);
 	const label = ja
-		? "新しいグラフのコミットと統合を自動承認。QCは必須。外部公開なし。"
-		: "Auto-approve local commits and integration for new graphs. QC required. No publishing.";
+		? "新しいグラフの実装と検証を委任し、ローカルコミットと統合を自動承認。QCは必須。外部公開なし。"
+		: "Delegate implementation and checks; auto-approve local commits and integration for new graphs. QC required. No publishing.";
 	return (
 		<span className={styles.mode}>
 			<button

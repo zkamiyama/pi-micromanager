@@ -1,6 +1,6 @@
 # Production security and assurance scope
 
-> **Profile scope update (ADR-0020):** Strict `production` keeps its existing human-approval rules. The explicit `local-owner` profile is for one trusted owner on local-only Windows/WSL, with the same worker isolation, identity, generation and no-replay boundaries but preauthorized exact-destination YOLO. It requires a fresh private state root; this is not an implicit production downgrade. Multi-tenant/public-service certification is outside this profile. Software CI acceptance and target WSL qualification are separate; the owner selected the latter as a post-merge check. See [local operation](docs/LOCAL_OWNER_OPERATION.md) and [CI acceptance](docs/LOCAL_OWNER_CI_ACCEPTANCE.md).
+> **Profile scope update (ADR-0020):** Strict `production` keeps its existing human-approval rules. The explicit `local-owner` profile is for one trusted owner on local-only Windows/WSL, with the same ordinary worker isolation, identity, generation and no-replay boundaries but preauthorized exact-destination YOLO. **Exception: [Roam owner project checks](#roam-owner-project-verification) run trusted project code outside the sandbox.** It requires a fresh private state root; this is not an implicit production downgrade. Multi-tenant/public-service certification is outside this profile. Software CI acceptance and target WSL qualification are separate; the owner selected the latter as a post-merge check. See [local operation](docs/LOCAL_OWNER_OPERATION.md) and [CI acceptance](docs/LOCAL_OWNER_CI_ACCEPTANCE.md).
 
 
 Micromanager is not unconditionally safe merely because CI passes. Production operation requires the host-owned profile below, a trusted patched Linux execution host, authenticated PI WEB ingress, and deployment-level quotas and recovery procedures. Compatibility mode retains native Pi support and is **not** an OS isolation boundary.
@@ -126,7 +126,15 @@ Durable DB reclamation additionally requires verified archive bytes, actual Harn
 
 Maintenance returns a persisted bounded admission receipt immediately. Repeated request IDs observe that result; interrupted attempts become uncertain, and shutdown joins admitted work before ownership release. An absent resource alone is not a successful deletion receipt. There is no automatic unquarantine or reset of uncertain operations. CI uses only fresh synthetic data and no real provider credentials. The particular WSL host remains unverified until its own post-merge evidence is recorded.
 
-## Optional external verification
+## Roam owner project verification
+
+**Trust the entire connected project and generated checks before running a private Roam workspace.** New scoped owner goals can invoke committed code outside the ordinary worker sandbox, in both manual and automatic local Git modes. This is a change from the installed-worker-only design. Old enrollment, pending and trust lists do not constrain new Roam goals. The local account's files, devices and network may be accessible. Fixed interpreters, hashes and QC do not contain malicious programs. Do not connect untrusted projects, contributions or dependencies. Use a separate account or machine when trust differs.
+
+A scoped Coding planner can read bounded excerpts of committed Markdown from the selected repository. This sends document text to the configured planner model. Keep credentials and private material out of project documents. Text screening is a precaution, not a confidentiality guarantee.
+
+The host checks the script, source, original run, output and local process group. The project must supervise actual downstream operations, especially detached processes and other operating systems. An uncertain stop is not success. Project output is private evidence supplied to the reviewer model: omit credentials and sensitive data. See [ADR 0054](docs/adr/0054-owner-project-checks.md). Strict production gets no local execution path.
+
+## Legacy installed verification without a Roam owner host
 
 Windows execution is **off by default** and unavailable in strict `production`. In `local-owner` mode, enabling it means trusting arbitrary committed project code, including build scripts and dependencies, to run with the Windows account’s privileges without per-job approval. Bubblewrap does not contain that process. It may have access to the account’s files, credentials and network. **Do not enable this for untrusted contributions.** Use a dedicated account, isolate the worker and limit its resources. Pins identify inputs; they do not make those inputs safe.
 

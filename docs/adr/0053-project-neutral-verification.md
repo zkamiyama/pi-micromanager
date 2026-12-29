@@ -1,6 +1,6 @@
 # 0053. Project-neutral verification
 
-**Accepted.** Supersedes [0049](0049-windows-build.md) and [0050](0050-local-windows-trust.md). A project’s test procedure can change independently of Micromanager. The host owns admission, evidence and independent review. The operator installs the procedure and its verifier separately. Neither project names nor test names select executable code.
+**Superseded for new Roam owner goals by [0054](0054-owner-project-checks.md).** Retained for standalone installations without Roam. Supersedes [0049](0049-windows-build.md) and [0050](0050-local-windows-trust.md). A project’s test procedure can change independently of Micromanager. The host owns admission, evidence and independent review. The operator installs the procedure and its verifier separately. Neither project names nor test names select executable code.
 
 ## A lane is a requirement, not permission
 

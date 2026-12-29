@@ -13,6 +13,7 @@ import { openStudio } from "../../studio/server.mjs";
 
 const step = {
 	title: "Read invoices",
+	resource: "portable",
 	requirements: "Read local invoices",
 	constraints: "Local only",
 	nonGoals: "No publishing",

@@ -6,7 +6,7 @@ This guide follows the source in this checkout. For a released version, use the 
 
 ## Launch from a Roam conversation
 
-Live work can change files. The screenshots below show Chromium running Pi Roam and Studio with a disposable Git repository and scripted Pi SDK responses. The model name `faux-1` belongs to that test. Choose your own configured models for live work.
+Live work can change files. Connect only trusted projects. [Project checks](VERIFYING.md) can run committed scripts as your OS account, even in manual local Git mode. The screenshots below show Chromium running Pi Roam and Studio with a disposable Git repository and scripted Pi SDK responses. The model name `faux-1` belongs to that test. Choose your own configured models for live work.
 
 ### Connect once
 

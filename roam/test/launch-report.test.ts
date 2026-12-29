@@ -100,6 +100,7 @@ it("binds profile diagnostics to the right plan or step in both languages", () =
 		["physical_excluded", "step", /excluded resource/, /除外されたリソース/],
 		["physical_missing", "plan", /required measurement/, /実測工程/],
 		["windows_unavailable", "step", /Windows verification/, /Windows検証/],
+		["invalid_resource", "step", /resource: .*execution environment/, /resource: .*実行環境/],
 		["invalid_lane", "step", /constraints: .*verification label/, /constraints: .*検証ラベル/],
 	] as const) {
 		const plan = { code, task: 6 };

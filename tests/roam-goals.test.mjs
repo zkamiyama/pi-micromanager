@@ -1,4 +1,5 @@
 import { ownerPolicy } from "./verification-fixture.mjs";
+import { ownerProjectChecks } from "../application/project-checks.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -16,7 +17,7 @@ const step = {
   nonGoals: "No export", criteria: ["Reports totals", "Keeps original invoices"], after: [],
 };
 
-async function fixture(t, { project = "alpha", target = project, separateHome = false, single = false, allowNew = false, verification = false, respond } = {}) {
+async function fixture(t, { project = "alpha", target = project, separateHome = false, single = false, allowNew = false, verification = false, owner = false, respond } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "roam-goals-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const projects = {};
@@ -41,7 +42,7 @@ async function fixture(t, { project = "alpha", target = project, separateHome = 
       if (respond) return respond(input);
       if (input.request === "question") return { message: "Please clarify", tasks: [] };
       return { message: "Ready", tasks: [{ project: target, goal: input.request, steps: [step] }] };
-    });
+    }, undefined, owner ? ownerProjectChecks(state) : undefined);
     const dashboard = roamDashboard(engine, "workspace", () => {});
     const { instance } = await dashboard.snapshot();
     const { request, drain } = dashboard.owner;
@@ -707,7 +708,80 @@ test("Coding references cannot supply missing owner intent and direct launch can
   await h.drain();assert.equal((await h.dashboard.snapshot()).flows.length,1);
 });
 
-test("Pending policies preserve vetoes without activating any worker",async t=>{
+for (const verification of [false, "pending", true]) test("Roam owner plans a new check without adapter registration: " + verification, async t => {
+  const project = "alpha";
+  const {open, calls} = await fixture(t, {project, single:true, owner:true, verification,
+    respond: ({request}) => ({message: "Ready", tasks: [{project, goal:request, steps:[
+      {...step, title:"Prepare fixture", resource:"portable"},
+      {...step, title:"Measure actual result", resource:"project-exclusive", after:[1]},
+    ]}]}),
+  });
+  const h=await open(); t.after(()=>h.close());
+  const input = {...await h.goal("Measure absent-check with an entirely new procedure. Keep production offline."), codingMode:"review"};
+  delete input.memoryDigest;
+  await h.call("goal.submit", input); await h.drain();
+  const result=await h.call("goal.status",{requestId:input.requestId});
+  assert.equal(result.phase, "complete", JSON.stringify(result));
+  const {instructions,tool}=calls[0];
+  assert.deepEqual(tool.parameters.properties.tasks.items.properties.steps.items.properties.resource.enum,
+    ["portable","project","project-exclusive"]);
+  assert.match(instructions,/Plan missing prerequisites/);
+  assert.doesNotMatch(instructions,/check-totals|exclusive-press|absent-check/);
+  const {projects}=await h.engine.execute("overview",{activity:{}});
+  const graph=projects[0].tasks[0].workflow;
+  assert.equal(graph.tasks["step-1"].spec.verification, "portable");
+  const measured=graph.tasks["step-2"].spec;
+  assert.equal(measured.verification,"project-exclusive-v1");
+  assert.deepEqual(measured.dependsOn,[{taskId:"step-1",gate:"qc_passed"}]);
+  assert.match(measured.acceptanceCriteria.at(-1),/QC must inspect/);
+  assert.equal(graph.definition.permissions.actions["git.commit"], "ask");
+});
+
+test("Owner review binds resources and dependencies and cannot be replayed as a generic launch",async t=>{
+  const project="ledger";
+  const {open}=await fixture(t,{project,single:true,owner:true,respond:()=>({
+    message:"Test",tasks:[{project,goal:"Examine statements",steps:[{...step,resource:"project"}]}],
+  })});
+  const h=await open();t.after(()=>h.close());
+  const req={...await h.goal(),autoStart:false};
+  await h.call("goal.submit",req);await h.drain();
+  const review=await h.call("goal.status",{requestId:req.requestId});
+  assert.equal(review.phase,"review");
+  const original=review.tasks[0].steps;
+  assert.match(original[0].constraints,/^\[mm-lane:project-v1\]/);
+  await assert.rejects(h.engine.execute("launch",{tasks:review.tasks,batch:"unreviewed"}));
+  const changed=original.map(s=>({...s,constraints:s.constraints.replace("project-v1","portable")}));
+  await h.call("goal.start",{requestId:req.requestId,ticket:review.ticket,steps:[changed]});
+  await h.drain();
+  assert.equal((await h.call("goal.status",{requestId:req.requestId})).phase,"failed");
+  assert.equal((await h.dashboard.snapshot()).flows.length,0);
+});
+
+test("Owner starts the intact preview, but cannot remove a machine check's predecessor",async t=>{
+  const project="ledger";
+  const {open}=await fixture(t,{project,single:true,owner:true,respond:()=>({
+    message:"Ready",tasks:[{project,goal:"Verify statements",steps:[
+      {...step,resource:"portable"},{...step,title:"Measure statements",resource:"project",after:[1]},
+    ]}],
+  })});
+  const h=await open();t.after(()=>h.close());
+  for (const tamper of [true,false]) {
+    const req={...await h.goal(),autoStart:false};
+    const status=()=>h.call("goal.status",{requestId:req.requestId});
+    await h.call("goal.submit",req);await h.drain();
+    const review=await status();
+    assert.equal(review.phase,"review");
+    const steps=review.tasks[0].steps;
+    if (tamper) steps[1].after=[];
+    await h.call("goal.start",{requestId:req.requestId,ticket:review.ticket,steps:[steps]});
+    await h.drain();
+    const final=await status();
+    assert.equal(final.phase,tamper?"failed":"complete",JSON.stringify(final));
+    assert.equal((await h.dashboard.snapshot()).flows.length,tamper?0:1);
+  }
+});
+
+test("Standalone pending policies preserve vetoes without activating any worker",async t=>{
   const project="inventory";
   const {open,calls}=await fixture(t,{project,single:true,verification:"pending",respond:()=>({
     message:"Ready",tasks:[{project,goal:"Only ordinary work",steps:[{...step,resource:"portable"}]}],

@@ -235,3 +235,55 @@ export function windowsProjects(config, roots, excluded) {
   }
   return out;
 }
+
+/** Compatibility for a standalone installation without a Roam owner socket.
+ * Never opened by the owner workspace, including on policy migration. */
+export function installedChecks(config, roots, paths, source) {
+  const check = (ok, message) => {
+    if (!ok) throw Error(message);
+  };
+  // Enrollment is explicit and independent of a project's name. Removing a
+  // worker does not remove the requirement to review a scoped resource plan.
+  const enrolled = config.verificationProjects === undefined ? [] : config.verificationProjects;
+  check(Array.isArray(enrolled) && new Set(enrolled).size === enrolled.length && enrolled.every(id => roots.has(id)),
+    "Expected registered verification projects");
+  check(config.windowsBuildProjects === undefined ||
+    (Array.isArray(config.windowsBuildProjects) && !config.windowsBuildProjects.length),
+    "Old external build queues require an explicit operator migration");
+  const windowsLocal = windowsProjects(config.trustedWindowsProjects, roots, paths);
+  for (const id of windowsLocal.keys()) check(enrolled.includes(id), "Enroll the verification project first");
+  // A migration may preserve named obligations before the operator trusts
+  // a new executable. Do not construct a runner for a pending policy.
+  const pending = config.pendingVerificationProjects === undefined ? {} : config.pendingVerificationProjects;
+  check(pending && typeof pending==="object" && !Array.isArray(pending), "Expected pending verification map");
+  const inactive = new Map();
+  for (const [id, pin] of Object.entries(pending)) {
+    check(enrolled.includes(id) && !windowsLocal.has(id), "A pending policy cannot be enabled");
+    const { catalog, unavailable } = loadWindowsTrust(pin, id, paths);
+    inactive.set(id, {
+      profiles: [], unavailable: [...unavailable, ...catalog.flatMap(p=>[p.name,...p.terms])],
+      ready: () => false,
+    });
+  }
+  const catalogFor = id => {
+    if (inactive.has(id)) return inactive.get(id);
+    if (!enrolled.includes(id)) return;
+    const broker = windowsLocal.get(id);
+    return {
+      profiles: broker?.catalog ?? [], unavailable: broker?.unavailable ?? [],
+      ready() {
+        try { return broker?.verificationReady(source(id)) === true; }
+        catch { return false; }
+      },
+    };
+  };
+  return {
+    catalogFor,
+    host(id) {
+      return {
+        requireVerificationLanes: enrolled.includes(id),
+        ...(windowsLocal.has(id) ? { windowsBuild: true, localWindowsBuild: windowsLocal.get(id) } : {}),
+      };
+    },
+  };
+}

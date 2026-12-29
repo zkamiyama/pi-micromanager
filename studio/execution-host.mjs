@@ -1,6 +1,7 @@
 import { recorder } from "./diagnostics.mjs";
 import { demoHost } from "./demo.mjs";
 import { workspace } from "./workspace.mjs";
+import { ownerProjectChecks } from "../application/project-checks.mjs";
 import { standaloneRecovery } from "./standalone-recovery.mjs";
 import { localHost } from "./host.mjs";
 import { reserveRoam } from "./roam-socket.mjs";
@@ -19,7 +20,7 @@ export async function executionHost(config, roam, refresh = () => {}) {
   try {
     if (roam) bridge = await reserveRoam();
     engine = multi
-      ? await workspace(config, notify, undefined, record)
+      ? await workspace(config, notify, undefined, record, bridge ? ownerProjectChecks(config.state) : undefined)
       : demo
         ? demoHost()
         : await localHost(config, notify, record);

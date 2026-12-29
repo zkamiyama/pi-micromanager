@@ -42,6 +42,16 @@ it("does not translate a worker's question even if it matches a built-in prompt"
 	assert.equal(criterion("Export invoices as PDF", true), "Export invoices as PDF");
 });
 
+it("translates complete host verification criteria but leaves edits intact", () => {
+	const scope = "The full requirements and constraints hold. No out-of-scope changes or weakened checks.";
+	const original = `MM verification v2: portable. Use portable checks only. No external execution or claims of external results. ${scope}`;
+	assert.match(criterion(original, true), /隔離環境内/);
+	assert.equal(criterion(original, false), original);
+	assert.equal(criterion(`${original} extra`, true), `${original} extra`);
+	const check = `MM verification v2: project-exclusive-v1. Run the required project check on the clean commit. Hold exclusive access and apply project watchdogs. Preserve limits and prohibitions. Never replay uncertainty. QC must inspect the script and observed output against all targets; exit zero alone is not proof. ${scope}`;
+	assert.match(criterion(check, true), /排他制御.*再実行しない.*QC.*終了コード/);
+});
+
 it("explains when an approval will leave scheduling paused", () => {
 	const approval: HomeCard = {
 		...card,

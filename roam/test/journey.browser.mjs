@@ -22,6 +22,7 @@ const goal = "請求書のタブ区切りデータを読み込み、空の入力
 const source = "invoices.mjs";
 const step = {
 	title: "請求データを読み込む",
+	resource: "portable",
 	requirements: goal,
 	constraints: "外部通信は不要",
 	nonGoals: "公開",

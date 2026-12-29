@@ -15,7 +15,8 @@ export function restrictedTest(quality?:Environment):string {
   return quality?.contract.testFile&&!quality.ledger.qualityReceipt(quality.binding,"red")?quality.contract.testFile:"";
 }
 export function productionTools(cwd:string,writable:boolean,allowedMergeShas:readonly string[],
-  limits:SandboxLimits,assertActive:()=>void,quality?:Environment,observe?:(path:string,start:number,end:number)=>void):ToolRegistration[]{
+  limits:SandboxLimits,assertActive:()=>void,quality?:Environment,observe?:(path:string,start:number,end:number)=>void,
+  observeLength?:(path:string,totalLines:number)=>void):ToolRegistration[]{
   const path=Type.String({minLength:1,maxLength:1024});
   const result=(r:{exitCode:number;stdout:string;stderr:string})=>({isError:r.exitCode!==0,
     output:[{type:"text" as const,text:(r.stdout+(r.stderr?"\n"+r.stderr:"")).slice(0,62000)}]});
@@ -41,6 +42,7 @@ export function productionTools(cwd:string,writable:boolean,allowedMergeShas:rea
       if(end>totalLines||r.stderr||Buffer.byteLength(r.stdout)>READ_BYTES)
         throw Error("Narrow the requested range to return complete lines for citation");
       observe(key,firstLine,end);
+      observeLength?.(key,totalLines);
     }
     return result(r);
   };

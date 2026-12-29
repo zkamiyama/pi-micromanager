@@ -6,6 +6,8 @@
 - Code baseline: `6dcb050aa3bdbb0e4fd28ed2173a8d64589596ec`.
 - Relationship: retain the responsibility boundaries in ADR-0018/0019 while narrowing the supported environment and required capabilities.
 
+> [ADR 0054](0054-owner-project-checks.md) amends the isolation boundary for Roam owner workspaces: ordinary tools still use the sandbox, but scoped project checks run trusted repository code as the local account. This does not change strict production.
+
 ## 1. Supported product scope
 
 **A PI WEB development tool using Pi Durable, accessed through localhost by one owner on Windows with WSL 2.** Publishing the GitHub repository does not mean operating a public, multi-user Web service.

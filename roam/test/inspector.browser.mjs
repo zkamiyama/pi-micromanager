@@ -47,6 +47,7 @@ const step = (title, requirements, after) => ({
 		copy("New tests cover the sample invoice.", "新しい入力例を検証する"),
 	],
 });
+const plannerStep = (item) => ({ ...item, resource: "portable" });
 const steps = [
 	step(
 		copy("Format invoice data", "請求データを整える"),
@@ -247,7 +248,7 @@ test("An owner approves in the original Coding chat and steers the worker on des
 													"請求書の PDF 出力と印刷プレビュー",
 												),
 												project: "invoices",
-												steps,
+												steps: steps.map(plannerStep),
 											},
 										],
 									}),
@@ -666,7 +667,10 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 				content: [
 					{
 						type: "text",
-						text: JSON.stringify({ message: "Ready", tasks: [{ project: "invoices", goal, steps: work }] }),
+						text: JSON.stringify({
+							message: "Ready",
+							tasks: [{ project: "invoices", goal, steps: work.map(plannerStep) }],
+						}),
 					},
 				],
 			};

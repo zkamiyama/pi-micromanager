@@ -73,6 +73,55 @@ it("keeps the draft when changing language, localizes the invalid field and acce
 	}
 });
 
+it("keeps machine resources and dependencies fixed while editing the actual constraint", async () => {
+	const page = await pageStandIns({ builtIns: ["things", "preferences"] }, context);
+	try {
+		const { user, screen } = page;
+		const steps: PlanStep[] = ["portable", "project-exclusive-v1"].map((lane, i) => ({
+			title: `Step ${i}`,
+			requirements: "Verify sum",
+			constraints: `[mm-lane:${lane}] Offline`,
+			nonGoals: "Publishing",
+			criteria: ["Report the result", "Keep the inputs"],
+			after: i ? [1] : [],
+		}));
+		const launches: PlanStep[][][] = [];
+		const call = (async (op: string, input: { steps: PlanStep[][] }) => {
+			if (op === "goal.context") return {};
+			assert.equal(op, "goal.start");
+			launches.push(input.steps);
+			return { phase: "starting" };
+		}) as WorkspaceCall;
+		function Editor() {
+			const [, launch] = usePageSlot(activity);
+			const [, review] = usePageSlot(state, "work-id");
+			useEffect(() => {
+				launch("-id");
+				review({
+					phase: "review",
+					message: "Plan",
+					ticket: "one",
+					tasks: [{ project: "site", goal: "Test", create: false, steps }],
+				});
+			}, [launch, review]);
+			return <Goal instance="work" project="site" call={call} ja={true} evidence={undefined} detach={() => {}} />;
+		}
+		page.render(<Editor />);
+		await screen.findByText(/ローカルマシン（排他）/);
+		const links = screen.getAllByRole("textbox", { name: "前提工程の番号" }) as HTMLInputElement[];
+		assert.equal(links.length, 2);
+		assert.ok(links.every((x) => x.disabled));
+		const field = screen.getAllByRole("textbox", { name: "制約" })[1] as HTMLInputElement;
+		assert.equal(field.value, "Offline");
+		await user.type(field, " only");
+		await user.click(screen.getByRole("button", { name: "タスクグラフを実行" }));
+		assert.deepEqual(launches[0][0][1], { ...steps[1], constraints: "[mm-lane:project-exclusive-v1] Offline only" });
+		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(context);
+	}
+});
+
 it("keeps a reviewed launch locked across remounts and checks a lost acknowledgement without replaying", async () => {
 	const page = await pageStandIns({ builtIns: ["things", "preferences"] }, context);
 	const ack = Promise.withResolvers<void>();

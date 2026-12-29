@@ -1,4 +1,32 @@
-# Verifying an installed project check
+# Project verification
+
+## Single-project Roam goals
+
+Ask for the actual result, constraints and non-goals. No test name registration or environment authorization dialog is required. The planner selects one resource per step:
+
+| Resource | Execution |
+| --- | --- |
+| `portable` | Ordinary isolated tools only. Use for independent preparation, source work and analysis. |
+| `project` | Prepare or reuse a check requiring the local machine or platform. |
+| `project-exclusive` | Also serialize access to a shared resource across this workspace. The test is responsible for the actual device's lock, watcher and shutdown. |
+
+A new check can be part of an implementation step or follow a separate prerequisite. Only real dependencies need edges. Keep explicit prohibitions and stop conditions. Do not substitute a mock for a missing device. Local Git approval mode does not change the machine's capabilities. No publication is delegated.
+
+**Trust boundary:** both Roam-only and combined Studio/Roam workspace launchers trust connected projects, agent-authored checks and their dependencies with the local account's privileges. Use a separate account or machine where needed. Old verification maps are not access controls for new owner goals. Keep legacy records for reconciliation. See [ADR 0054](adr/0054-owner-project-checks.md).
+
+### Planner context
+
+For a Coding order on the scoped Pi planner, mention the project specification by its repository-relative Markdown path. The planner can call `mm_read_project_document` for project instructions or specifications, at most four pages before proposing a plan. Each page uses the same pinned HEAD, up to 200 lines / 12,000 characters, from a regular UTF-8 Markdown file no larger than 512 KiB. This is not access to unrelated projects, dirty files, historical branches or a shell. Additional provider turns share the original 90-second deadline and are accounted individually. Keep secrets out of documents and requests; screening is not a guarantee. The persistent Home planner does not get this tool.
+
+### Writing and reviewing a check
+
+1. Use a normal tracked UTF-8 script (nonempty, at most 1 MiB) in the managed worktree. It can call existing project tools. Keep it small enough to review. Bound the actual test, supervise its children and stop them cleanly. Record measurements, thresholds, source and tool identities as appropriate. Never log secrets.
+2. Complete the ordinary reproduction gate if present. Commit the change and call `mm_project_check` with only `{"entry":"scripts/verify.sh"}`. The host requires a clean branch and a repository-relative ASCII path with simple directory names and extension `.sh`, `.mjs` or `.py`. Interpreters are Bash (no startup files), host Node or system Python 3 without bytecode writes. No caller arguments. The check runs from the worktree root with a minimal environment, not a login shell. PATH starts with the host Node directory and normalized absolute host PATH entries. HOME is not the daemon home. WSL interop is forwarded when present. Use explicit tool paths and project-local setup where necessary.
+3. Exit zero and write concise observations to stdout or stderr, at most 128 KiB combined, valid UTF-8. The host checks the script against the Git blob and index, observes the process, checks the worktree again, and seals the status and both streams. It does not interpret product results. The receipt is private but visible to the reviewer model.
+4. QC calls `mm_project_evidence` with `{}` for the inventory, `{"index":1}` for the JSON transcript, and subsequent byte offsets from `next` until null. Read the full entry with `read`. Submit a verdict only in a separate response after seeing all results. Independently verify the method and actual output. A changed receipt, fixtures alone, or exit zero alone cannot establish a pass.
+5. One check consumes one writer Run, even if HEAD changes. Do not automatically repeat failed or ambiguous work. A normal failed exit or empty output records a readable failure, not a verified measurement. A known pre-launch failure or joined exit releases the exclusive marker. The host supervises the local process group, not deliberately detached programs or other operating systems. After an uncertain exclusive check the workspace may retain `project-exclusive/active` in its private state directory. Reconcile the device, processes and matching ticket before clearing any interlock. Preserve original evidence.
+
+## Standalone Studio without Roam: installed checks
 
 [ADR 0053](adr/0053-project-neutral-verification.md) defines the separation between policy, an operator-installed worker and the independent reviewer. The default is **no external execution**. Ordinary projects need no configuration. A new procedure never requires adding a product-specific branch in the host.
 

@@ -71,6 +71,13 @@ const declinedUpdates = web.pageSlot<boolean>("declined-updates", {
 	stored: { version: 1, schema: bool() },
 });
 
+function resourceLabel(lane: string, ja: boolean) {
+	if (lane === "portable") return ja ? "隔離環境" : "Sandbox";
+	if (lane === "project-v1") return ja ? "ローカルマシン" : "Local machine";
+	if (lane === "project-exclusive-v1") return ja ? "ローカルマシン（排他）" : "Local machine (exclusive)";
+	return lane;
+}
+
 type Preview = { text: string; context: GoalContext; recall?: Recall };
 
 // New graphs inherit the project's Git policy at launch, even if it was
@@ -87,13 +94,20 @@ function GitPolicy({ localModes, project, ja }: Pick<Props, "localModes" | "proj
 						YOLO · <bdi>{automatic.join(ja ? "、" : ", ")}</bdi>
 					</strong>
 					{ja
-						? " では新しいグラフのローカルコミットと統合を自動承認します。QC は必須です。外部公開はありません。"
-						: " · Local commits and integration are automatically approved for new graphs. QC required. No publishing."}
+						? " では実装と検証を委任し、新しいグラフのローカルコミットと統合を自動承認します。QC は必須です。外部公開はありません。"
+						: " · Delegate implementation and verification. Local commits and integration are automatically approved for new graphs. QC required. No publishing."}
 				</>
 			) : ja ? (
 				"ローカルコミットと統合には承認が必要です。外部公開はありません。"
 			) : (
 				"Local commits and integration require your approval. No publishing."
+			)}
+			{project && (
+				<small>
+					{ja
+						? " プロジェクト試験はローカルアカウントの権限で実行されます。信頼できるコードのみを使用してください。"
+						: " Project checks run as your local account. Use trusted code only."}
+				</small>
 			)}
 		</div>
 	);
@@ -611,6 +625,10 @@ function Review({
 	const original = result.tasks.map((task) =>
 		task.steps.map((step) => ({ ...step, links: step.after.join(", "), lines: step.criteria.join("\n") })),
 	);
+	// The host freezes the resource and, for graphs with machine checks,
+	// all prerequisite edges. Keep the original marker in drafts and on the wire.
+	const resources = original.map((list) => list.map((s) => /^\[mm-lane:([a-z0-9-]+)\] /.exec(s.constraints)));
+	const fixedLinks = resources.map((row) => row.some((m) => m && m[1] !== "portable"));
 	const plans = original.map((list) => list.map((s) => ({ ...s })));
 	for (const patch of patches) {
 		const step = plans[patch.task]?.[patch.step];
@@ -653,11 +671,21 @@ function Review({
 					? `${limit}文字以内で入力してください。`
 					: `Use up to ${limit} characters.`
 				: "";
-	const problems = steps.map((list) =>
+	const problems = steps.map((list, k) =>
 		list.map((step, i) => ({
 			title: required(step.title, 150),
 			requirements: required(step.requirements, 750),
-			constraints: required(step.constraints, 350),
+			constraints:
+				resources[k][i] &&
+				(!step.constraints.startsWith(resources[k][i][0]) ||
+					/\[\s*mm-lane\s*:/i.test(step.constraints.slice(resources[k][i][0].length)))
+					? ja
+						? "実行環境の変更には再計画が必要です。"
+						: "Changing the environment requires a new plan."
+					: required(
+							step.constraints.slice(resources[k][i]?.[0].length ?? 0),
+							350 - (resources[k][i]?.[0].length ?? 0),
+						),
 			nonGoals: required(step.nonGoals, 350),
 			lines:
 				step.criteria.length < 2 ||
@@ -669,12 +697,16 @@ function Review({
 						: "Enter 2–6 different criteria, up to 350 characters per line."
 					: "",
 			links:
-				new Set(step.after).size !== step.after.length ||
-				step.after.some((n) => !Number.isInteger(n) || n <= 0 || n > i)
+				fixedLinks[k] && plans[k][i].links !== original[k][i].links
 					? ja
-						? "前の工程の番号だけを重複せずに指定してください。"
-						: "Use only earlier step numbers, without duplicates."
-					: "",
+						? "前提工程を変更するには再計画してください。"
+						: "Replan to change the prerequisites."
+					: new Set(step.after).size !== step.after.length ||
+							step.after.some((n) => !Number.isInteger(n) || n <= 0 || n > i)
+						? ja
+							? "前の工程の番号だけを重複せずに指定してください。"
+							: "Use only earlier step numbers, without duplicates."
+						: "",
 		})),
 	);
 	const valid = problems.every((list) => list.every((row) => !Object.values(row).some(Boolean)));
@@ -712,13 +744,22 @@ function Review({
 								<strong>
 									{i + 1}. {s.title}
 								</strong>
+								{resources[k][i] && (
+									<small>
+										{ja ? "実行環境：" : "Environment: "}
+										{resourceLabel(resources[k][i][1], ja)}
+									</small>
+								)}
 								{fields.map(([key, title]) => {
 									const problem = problems[k][i][key];
+									const marker = key === "constraints" ? (resources[k][i]?.[0] ?? "") : "";
+									const locked = key === "links" && fixedLinks[k];
 									const props = {
 										"data-mm-edit": key,
-										value: s[key],
-										disabled: busy,
-										onValueChange: (value: string) => {
+										value: s[key].startsWith(marker) ? s[key].slice(marker.length) : s[key],
+										disabled: busy || locked,
+										onValueChange: (text: string) => {
+											const value = marker + text;
 											const next = patches.filter((p) => p.task !== k || p.step !== i || p.name !== key);
 											if (value !== original[k][i][key]) next.push({ task: k, step: i, name: key, value });
 											change(next, declined);
@@ -735,13 +776,17 @@ function Review({
 											{(problem || key === "links") && (
 												<Field.Description>
 													{problem ||
-														(i === 0
+														(locked
 															? ja
-																? "最初の工程では空欄にします。"
-																: "Leave blank for the first step."
-															: ja
-																? "カンマで区切ります。前提工程がない場合は空欄にします。"
-																: "Separate numbers with commas. Leave blank for no prerequisites.")}
+																? "実機検証を含む計画の前提工程は固定です。"
+																: "Prerequisites are fixed for plans with machine checks."
+															: i === 0
+																? ja
+																	? "最初の工程では空欄にします。"
+																	: "Leave blank for the first step."
+																: ja
+																	? "カンマで区切ります。前提工程がない場合は空欄にします。"
+																	: "Separate numbers with commas. Leave blank for no prerequisites.")}
 												</Field.Description>
 											)}
 										</Field.Root>

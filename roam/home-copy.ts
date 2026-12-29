@@ -197,10 +197,31 @@ export function wording(c: HomeCard, ja: boolean, enabled: boolean) {
 export function requirements(text: string | undefined, ja: boolean) {
 	return ja ? text?.replace(/^Constraints: /m, "制約　").replace(/^Out of scope: /m, "対象外　") : text;
 }
+const scopeEn = "The full requirements and constraints hold. No out-of-scope changes or weakened checks.";
+const scopeJa = "すべての要件と制約を満たし、範囲外の変更や検証条件の緩和がない。";
+const checkEn = "Run the required project check on the clean commit. ";
+const exclusiveEn = "Hold exclusive access and apply project watchdogs. ";
+const reviewEn =
+	"Preserve limits and prohibitions. Never replay uncertainty. QC must inspect the script and observed output against all targets; exit zero alone is not proof. ";
+const checks = new Map([
+	[scopeEn, scopeJa],
+	[
+		`MM verification v2: portable. Use portable checks only. No external execution or claims of external results. ${scopeEn}`,
+		`隔離環境内でのみ検証し、外部での実行や外部結果の主張はしない。${scopeJa}`,
+	],
+]);
+for (const exclusive of [false, true]) {
+	const lane = exclusive ? "project-exclusive-v1" : "project-v1";
+	checks.set(
+		`MM verification v2: ${lane}. ${checkEn}${exclusive ? exclusiveEn : ""}${reviewEn}${scopeEn}`,
+		"未コミットの変更がない状態で必要なプロジェクト試験を実行する。" +
+			(exclusive ? "排他制御とプロジェクト指定の監視を行う。" : "") +
+			"制限と禁止事項を守り、実行状態が不明なら再実行しない。QC はスクリプトと実測出力を全目標と照合する。終了コード 0 だけでは合格にしない。" +
+			scopeJa,
+	);
+}
 export function criterion(text: string, ja: boolean) {
-	return ja && text === "The full requirements and constraints hold. No out-of-scope changes or weakened checks."
-		? "すべての要件と制約を満たし、範囲外の変更や検証条件の緩和がない。"
-		: text;
+	return ja ? (checks.get(text) ?? text) : text;
 }
 
 // Localize only the synthesis step created by the workflow. An owner's

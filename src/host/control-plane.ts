@@ -1,4 +1,4 @@
-import {externalAccess,isExternalLane,selectedLane,validVerification,type ExternalLane} from "../core/verification-lane.js";
+import {externalAccess,isExternalLane,isProjectLane,selectedLane,validVerification,type ExternalLane} from "../core/verification-lane.js";
 import {assertCurrentRequest,windowsSnapshot,windowsEvidence,verifyLocal,ticketFor} from "../security/windows-broker.js";
 import {mayRelayFact,maySuggestSearch} from "../core/clarification.js";
 import {spentRebuild} from "../automation/exhaustion.js";
@@ -118,17 +118,19 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   const {sessions, events:sessionEvents, workspaces}=options;
   const store=new WorkflowStore(join(host.dataDirectory,"workflows.sqlite"));
   const broker=options.localWindowsBuild;
-  const enrolled=options.requireVerificationLanes===true || !!broker;
+  const enrolled=options.requireVerificationLanes===true || (!!broker && broker.kind!=="project");
   function requireExternal(workflowId:string,lanes:readonly ExternalLane[]) {
     const policy=productionPolicy(host.dataDirectory);
-    // The plan cannot opt into execution, choose a different pin, or supply a
-    // repository. Recheck the host binding on admission and at each live fence.
-    if(policy?.mode==="local-owner" && policy.windowsBuild===true && options.studioPlans && options.reporting &&
+    // Only the private Roam host supplies project execution. A mode switch,
+    // project name or saved Windows policy cannot change the host's tools.
+    const owner=broker?.kind==="project";
+    if(policy?.mode==="local-owner" && (owner || policy.windowsBuild===true) && options.studioPlans && options.reporting &&
       broker && typeof broker==="object" && typeof broker.execute==="function" && typeof broker.verify==="function" &&
-      typeof broker.verificationTrust==="function" && lanes.every(lane=>externalAccess(true,lane,broker.profiles))){
+      typeof broker.verificationTrust==="function" && lanes.every(lane=>isProjectLane(lane)===owner && externalAccess(true,lane,broker.profiles))){
       try{
         const source=options.repositoryFor?.(workflowId);
-        if(source && broker.verificationReady(source)===true)return;
+        if(source && broker.verificationReady(source)===true &&
+          (!owner || options.reporting.ownerScope?.(workflowId)))return;
       }catch{ /* Never surface a private adapter path in public status. */ }
     }
     throw Error("Trusted local verification unavailable for the selected repository or profile");
@@ -607,9 +609,12 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   options.pool?.register(()=>durable.runCounts(),host.lifetimeSignal);
   autopilot=new AutopilotEngine(store,agents,ledger,{
     ...executor,
+    ...(broker?.kind==="project" && options.reporting?.ownerScope ? {ownerScope:options.reporting.ownerScope} : {}),
     async verifyLane(b,r,lane,sha){
       const policy=productionPolicy(host.dataDirectory);
-      if(!broker || !isExternalLane(lane) || policy?.mode!=="local-owner" || policy.windowsBuild!==true ||
+      const owner=isProjectLane(lane);
+      if(!broker || !isExternalLane(lane) || policy?.mode!=="local-owner" ||
+        owner!==(broker.kind==="project") || (!owner && policy.windowsBuild!==true) ||
         b.projectId!==r.projectId || b.orchestraWorkspaceId!==r.orchestraWorkspaceId || b.workflowId!==r.workflowId ||
         r.config.runtime!=="durable" || !r.config.managedWorktrees || r.config.workspaces[b.taskId]!==b.workspaceId ||
         b.phase!=="settled" || b.abortRequested || !isDurableSession(b.sessionId) || verificationLane(b)!==lane)return false;
@@ -622,10 +627,11 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
         (["projectId","orchestraWorkspaceId","workflowId","taskId","seat","workspaceId","runId"] as const)
           .some(k=>job[k]!==b[k]))return false;
       const producer=internalRunId("impl",b.taskId,job.contract.attempt);
-      const key=await windowsSnapshot(await durablePath(b),{...b,generation},policy,host.lifetimeSignal,lane);
+      const checkout=await durablePath(b);
+      const key=await windowsSnapshot(checkout,{...b,generation},policy,host.lifetimeSignal,lane);
       if(ledger.evidenceGeneration(b)!==generation ||
         key.sha!==sha || key.profile!==lane || key.generation!==generation || verificationLane(b)!==lane)return false;
-      const trust=broker.verificationTrust(key),root=join(host.dataDirectory,"windows-builds"),proof=windowsEvidence(root,key);
+      const trust=broker.verificationTrust(key),root=join(host.dataDirectory,owner?"project-checks":"windows-builds"),proof=windowsEvidence(root,key);
       if(!trust || proof.state!=="measured" || !proof.manifest || proof.ticket!==ticketFor(key))return false;
       assertCurrentRequest(root,key,producer);
       const manifest=proof.manifest;
@@ -634,7 +640,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       if(b.seat==="qc" ? ledger.qualityReceipt(b,"verification-v1")!==manifest ||
           ledger.qualityReceipt({...b,runId:producer},"verification-v1")!==manifest :
         b.seat!=="implementer" || b.runId!==producer)return false;
-      if(verifyLocal(root,key,manifest,trust)!==true || broker.verify(root,key,manifest,trust)!==true ||
+      if(verifyLocal(root,key,manifest,trust)!==true || broker.verify(root,key,manifest,trust,owner?checkout:undefined)!==true ||
         broker.verificationTrust(key)!==trust || verificationLane(b)!==lane)return false;
       assertCurrentRequest(root,key,producer);
       host.lifetimeSignal.throwIfAborted();
