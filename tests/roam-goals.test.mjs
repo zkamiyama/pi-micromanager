@@ -680,3 +680,21 @@ test("A replay after restart cannot announce a truncated launch as complete", as
   assert.deepEqual(replayed,{phase:"unknown"});
   assert.deepEqual(prior,{phase:"unknown"});
 });
+
+test("Scoped aspirin3d plans require a typed resource before any graph; portable admission survives restart",async t=>{
+  const project="aspirin3d";
+  const {open,calls}=await fixture(t,{project,single:true,respond:input=>({message:"Plan",tasks:[{project,goal:"Fixture",steps:[{...step,resource:input.request}]}]})});
+  let h=await open();t.after(()=>h.close());
+  for(const resource of ["unset","hyb-series","pt","stage-c","hyb-scg0","portable"]){
+    const input=await h.goal(resource);await h.call("goal.submit",input);await h.drain();
+    const result=await h.call("goal.status",{requestId:input.requestId});
+    assert.equal(result.phase,resource==="portable"?"complete":"failed");
+    const fields=calls.at(-1).tool.parameters.properties.tasks.items.properties.steps.items;
+    assert.ok(fields.required.includes("resource"));assert.ok(fields.properties.resource.enum.includes("hyb-scg0"));
+    assert.match(calls.at(-1).instructions,/100 ms/);
+    assert.equal((await h.dashboard.snapshot()).flows.length,resource==="portable"?1:0);
+  }
+  await h.close();h=await open();
+  const {projects}=await h.engine.execute("overview",{activity:{}});
+  assert.equal(projects[0].tasks[0].workflow.tasks["step-1"].spec.verification,"portable");
+});

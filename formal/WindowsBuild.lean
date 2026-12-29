@@ -35,6 +35,41 @@ theorem cpuReaderFrozen (t w f : Bool) (h : stageCAccess t w f = "reader") :
     t = true ∧ w = false ∧ f = true := by
   cases t <;> cases w <;> cases f <;> simp_all [stageCAccess]
 
+-- The task selector cannot confer trust. A CPU-selected run cannot
+-- reach the renderer, even when its shared goal mentions both profiles.
+def windowsAccess (trusted : Bool) (lane : String) (cpu : Bool) : String :=
+  if !trusted || lane == "portable" then "none"
+  else if lane == "hyb-scg0" && !cpu then "hyb"
+  else if cpu && (lane == "absent" || lane == "stage-c") then "cpu" else "none"
+
+theorem rendererOnly {trusted cpu : Bool} {lane : String}
+    (h : windowsAccess trusted lane cpu = "hyb") :
+    trusted = true ∧ lane = "hyb-scg0" ∧ cpu = false := by
+  unfold windowsAccess at h
+  split at h
+  · contradiction
+  · rename_i h1
+    split at h
+    · rename_i h2
+      simp at h1 h2
+      exact ⟨h1.1, h2.1, h2.2⟩
+    · split at h <;> contradiction
+
+def probeDecision (observed : String) (held : Bool) : String :=
+  if observed == "busy" then "wait" else if observed != "free" then "stop"
+  else if held then "execute" else "lock"
+
+theorem observedFree {s : String} {held : Bool} (h : probeDecision s held = "execute") :
+    s = "free" ∧ held = true := by
+  unfold probeDecision at h
+  split at h
+  · contradiction
+  · split at h
+    · contradiction
+    · rename_i h1
+      simp at h1
+      cases held <;> simp_all
+
 def main : IO Unit := do
   let bits := [false, true]
   for a in bits do
@@ -54,3 +89,9 @@ def main : IO Unit := do
     for w in bits do
       for f in bits do
         IO.println s!"cpu {t} {w} {f} {stageCAccess t w f}"
+  for t in bits do
+    for lane in ["absent", "portable", "stage-c", "hyb-scg0"] do
+      for cpu in bits do
+        IO.println s!"lane {t} {lane} {cpu} {windowsAccess t lane cpu}"
+    for observation in ["busy", "free", "unknown"] do
+      IO.println s!"probe {observation} {t} {probeDecision observation t}"

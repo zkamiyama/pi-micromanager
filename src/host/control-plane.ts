@@ -1,7 +1,8 @@
+import {selectedLane} from "../core/verification-lane.js";
 import {asksHostEligibility,explainCpuRefusal} from "../automation/host-eligibility.js";
 import {cpuContract,reviewedNotice} from "../automation/stage-c-notice.js";
 import {sealedFailure} from "../automation/approval-rework.js";
-import {windowsSnapshot,stageCProfile} from "../security/windows-broker.js";
+import {windowsSnapshot,stageCProfile,windowsProfile,windowsEvidence,verifyLocalHyb,verifyLocalCpu,readRequest} from "../security/windows-broker.js";
 import {mayRelayFact,maySuggestSearch} from "../core/clarification.js";
 import {spentRebuild} from "../automation/exhaustion.js";
 import {declinedStep} from "../automation/report-projection.js";
@@ -30,7 +31,7 @@ import { AutopilotLedger, parseAutopilotConfig } from "../automation/ledger.js";
 import { QuickLaunchLedger, quickProfileVersion, type QuickGoal } from "../automation/quick-launch.js";
 import {linearizeImplementationDag} from "../automation/dag-linearization.js";
 import {assertFinalizationCapacity,validateExecutionPlan} from "../automation/admission.js";
-import {newWorkflow} from "../core/workflow.js";
+import {newWorkflow,parseDefinition} from "../core/workflow.js";
 import {stopReceipt,treeSeal,type ReviewedStop} from "../runtime/generation-checkpoint.js";
 import { AutopilotEngine,workerAttempt,currentInputRun } from "../automation/engine.js";
 import { createHostExecutor } from "../automation/host-port.js";
@@ -118,6 +119,21 @@ export interface ControlOptions {
 export function createControlPlane(host:HostContext,options:ControlOptions):ControlPlane & {start():void} {
   const {sessions, events:sessionEvents, workspaces}=options;
   const store=new WorkflowStore(join(host.dataDirectory,"workflows.sqlite"));
+  function requireLanes(def:ReturnType<typeof parseDefinition>) {
+    const broker=options.localWindowsBuild;
+    if(broker?.stageC && def.tasks.some(t=>t.kind==="implementation"&&!t.systemPurpose&&!selectedLane(t)))
+      throw Error("Legacy workflow: review a new verification plan before starting");
+    if(def.tasks.some(t=>t.verification && t.verification!=="portable")){
+      const source=options.repositoryFor?.(def.id);
+      if(!source || !broker?.stageC || !broker.verificationReady?.(source))
+        throw Error("Trusted local verification unavailable for the selected repository");
+    }
+  }
+  function createWorkflow(p:string,o:string,input:unknown) {
+    const def=parseDefinition(input);
+    requireLanes(def);
+    return store.create(p,o,def);
+  }
   const agents=new AgentRegistry(join(host.dataDirectory,"agents.sqlite"));
   const ledger=new AutopilotLedger(join(host.dataDirectory,"autopilot.sqlite"));
   const quick=new QuickLaunchLedger(join(host.dataDirectory,"quick-launch.sqlite"));
@@ -170,6 +186,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   const durable=new DurableRunHost({
     ownerInput:!!(options.reporting&&options.studioPlans),
     appliedWriter:b=>store.wasApplied(b.projectId,b.orchestraWorkspaceId,b.workflowId,"auto:complete:"+b.runId),
+    verificationLane:b=>selectedLane(store.get(b.projectId,b.orchestraWorkspaceId,b.workflowId).tasks[b.taskId]?.spec),
     stageCTask:b=>{
       const spec=store.get(b.projectId,b.orchestraWorkspaceId,b.workflowId).tasks[b.taskId]?.spec;
       return cpuContract(spec);
@@ -530,6 +547,9 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
     }
     for(const cfg of list){
       try{
+        const saved=store.get(cfg.projectId,cfg.orchestraWorkspaceId,cfg.workflowId);
+        requireLanes(saved.definition);
+        if(saved.definition.tasks.some(t=>t.verification))validateExecutionPlan(saved,cfg.config);
         if(await restoreStoppedModel(cfg)||(!cfg.enabled&&!cfg.settling))continue;
         await reconcileWorkflow(cfg);
         if(cfg.enabled&&cfg.config.recovery&&ledger.recovery.interrupted(cfg))
@@ -560,6 +580,19 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   let noticeChecked=false;
   autopilot=new AutopilotEngine(store,agents,ledger,{
     ...executor,
+    async verifyLane(b,r,lane,sha){
+      const broker=options.localWindowsBuild,policy=productionPolicy(host.dataDirectory);
+      if(!broker?.stageC || !broker.verificationTrust || policy?.mode!=="local-owner" || !policy.windowsBuild ||
+        r.config.runtime!=="durable" || !r.config.managedWorktrees || r.config.workspaces[b.taskId]!==b.workspaceId)return false;
+      const key=await windowsSnapshot(await durablePath(b),{...b,generation:r.generation},policy,host.lifetimeSignal,
+        lane==="stage-c"?stageCProfile:windowsProfile);
+      if(key.sha!==sha)return false;
+      const trust=broker.verificationTrust(key),root=join(host.dataDirectory,"windows-builds"),proof=windowsEvidence(root,key);
+      if(proof.state!=="measured" || !("manifest" in proof) || !proof.manifest)return false;
+      if(b.seat==="qc" ? ledger.qualityReceipt(b,"verification-v1")!==proof.manifest :
+        b.seat!=="implementer" || readRequest(root,proof.ticket).run!==b.runId)return false;
+      return lane==="stage-c" ? verifyLocalCpu(root,key,proof.manifest,trust) : verifyLocalHyb(root,key,proof.manifest,trust);
+    },
     canReviewEvidence:r=>!!(automationReady&&r.config.managedWorktrees&&!r.config.publication&&
       reports?.owns(r.projectId,r.orchestraWorkspaceId)&&!reports.hasOwnerIntent(r.workflowId)&&
       !permissions.hasPending(r.projectId,r.orchestraWorkspaceId,r.workflowId)),
@@ -801,6 +834,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
               if(store.get(p,o,workflowId).revision!==workflow.revision)
                 throw Error("Workflow changed. Review the current steps before starting.");
             };
+            requireLanes(workflow.definition);
             validateExecutionPlan(workflow,configured.config);
             if(declinedStep(configured,permissions.list(p,o,workflowId,true)))
               throw Error("A declined attempt requires a reviewed plan change before restarting this DAG");
@@ -1001,7 +1035,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       const def=current.profile.config.convergenceMode==="linearized"?
         linearizeImplementationDag(proposed):proposed;
       validateExecutionPlan(newWorkflow(def,new Date().toISOString()),current.profile.config);
-      store.create(p,o,def); // Idempotent if we crashed after the DB commit.
+      createWorkflow(p,o,def); // Idempotent if we crashed after the DB commit.
       if(run.phase==="settled"){
         const evidence=ledger.sealEvidence(run,"one-command-proposal",
           ("Automatic DAG "+current.workflowId+" ("+def.tasks.length+
@@ -1097,7 +1131,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
         switch(ctx.operation){
           case "list":return j(store.list(p,o));
           case "get":return j(store.get(p,o,id(ctx.input)));
-          case "create":return j(store.create(p,o,ctx.input));
+          case "create":return j(createWorkflow(p,o,ctx.input));
           case "auto.report.ids":
           case "auto.report.summaries":{
             if(!reports?.owns(p,o))throw Error("No reporting authority for this workspace");
@@ -1159,7 +1193,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             const schedule=ledger.get(p,o,workflowId);
             const running=schedule?.enabled===true;
             const automatedRuns=agents.hasAutomatedRun(p,o,workflowId);
-            if((running||automatedRuns)&&
+            if((running||automatedRuns||store.get(p,o,workflowId).definition.tasks.some(t=>t.verification))&&
               !["request_intervention","cancel_amendment","resume_after_diagnosis","extend_qc_budget","resolve_cascade","decide_rebuild"].includes(action.type))
               throw new WorkflowError("autopilot_owns_transition",
                 "Autopilot owns real Task/QC transitions; simulation commands cannot overwrite its history");
@@ -1322,7 +1356,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             const report=ledger.report(binding);
             if(!report||report.kind!=="workflow_plan")
               throw new Error("Sol did not submit a valid typed Workflow proposal");
-            const created=store.create(p,o,report.definition);
+            const created=createWorkflow(p,o,report.definition);
             if(binding.phase==="settled"){
               const evidence=ledger.sealEvidence(binding,"workflow-proposal",
                 ("Approved "+created.definition.id+" ("+created.definition.tasks.length+
@@ -1524,6 +1558,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             if(missing.length&&!config.managedWorktrees)
               throw new WorkflowError("missing_worktrees",
                 "Configure a linked Worktree per Task or opt into managedWorktrees: "+missing.join(", "));
+            requireLanes(workflow.definition);
             validateExecutionPlan(workflow,config);
             if(reports?.owns(p,o))reports.bind(workflowId);
             const configured=ledger.save(p,o,workflowId,config,current?.generation);
@@ -1535,6 +1570,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             const reason=nonempty(input.reason,1000),workflowId=binding.workflowId;
             const config=ledger.get(p,o,workflowId);
             if(!config||config.enabled)throw new Error("Pause Autopilot before inspecting an unstarted Run");
+            requireLanes(store.get(p,o,workflowId).definition);
             const key=JSON.stringify([p,o,workflowId]);
             if(recoveryFlights.has(key)||startFlights.has(key))throw new Error("Workflow admission/recovery is already in progress");
             const job=ledger.launchFor(binding);

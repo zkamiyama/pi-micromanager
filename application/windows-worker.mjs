@@ -17,6 +17,7 @@ import {
 } from "../dist/security/windows-broker.js";
 import { localWindowsJob } from "./windows-trust.mjs";
 import { runStageC } from "./windows-stage-c.mjs";
+import { waitForSlot, contended, gpuProbe } from "./gpu-admission.mjs";
 import { runHyb } from "./windows-hyb.mjs";
 import { check, stageSource, UnreviewedHarness } from "./windows-source.mjs";
 
@@ -90,6 +91,17 @@ async function main(args) {
   }
   if (op === "local") {
     const local = await localWindowsJob(root, ticket, settings, pin);
+    if (settings.project === "aspirin3d" && key.orchestraWorkspaceId === "main" && key.profile === windowsProfile) {
+      local.validate();
+      const probe = gpuProbe(local.options.repo);
+      return waitForSlot({current: local.validate, probe, lock: fn => locked(root, fn, undefined, true), execute() {
+        local.claim();
+        // The Windows build can take minutes. Recheck before either series
+        // while still holding the broker lock. Never repeat a started series.
+        const beforeSeries = () => waitForSlot({current:local.validate, probe, lock:fn=>fn(), execute:local.validate});
+        if (!runHyb(local.options, key, local.validate, true, beforeSeries)) process.exitCode = 2;
+      }});
+    }
     return locked(root, () => {
       local.claim();
       if (key.profile === stageCProfile) return runStageC(local.options, local.key, local.validate);
@@ -111,12 +123,13 @@ async function main(args) {
     if (!runHyb(settings, key, validate)) process.exitCode = 2;
   });
 }
-export function locked(root, fn, onBusy) {
+export function locked(root, fn, onBusy, wait = false) {
   const fd = openSync(join(inbox(root), "windows.lock"), "a", 0o600);
   try {
     try {
       execFileSync("/usr/bin/flock", ["-n", "-E", "75", "3"], { stdio: ["ignore", "ignore", "ignore", fd] });
     } catch (error) {
+      if (error.status === 75 && wait) return contended;
       if (error.status === 75) onBusy?.();
       throw error;
     }

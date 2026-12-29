@@ -55,6 +55,13 @@ export function validateAudit(report, pairs, build, facts) {
     "Independent raw trial replay failed",
   );
 }
+// A Windows Stopwatch tick is 100 ns. Do not subtract binary fractions of
+// seconds: e.g. 0.7 - 0.2 rounds just below the forbidden 500 ms boundary.
+function ticks(seconds) {
+  const t = Math.round(seconds * 1e7);
+  check(Number.isSafeInteger(t) && t / 1e7 === seconds, "Invalid HYB clock");
+  return t;
+}
 export function validateMonitor(m, row) {
   check(
     m.exitCode === 0 &&
@@ -76,14 +83,14 @@ export function validateMonitor(m, row) {
         Number.isSafeInteger(freeBytes) &&
         freeBytes > 12 * 2 ** 30 &&
         Number.isFinite(seconds) &&
-        seconds > time &&
-        seconds - time < 0.5,
+        ticks(seconds) > time &&
+        ticks(seconds) - time < 5_000_000,
       "Unsafe HYB sample",
     );
-    time = seconds;
+    time = ticks(seconds);
   }
   check(
-    Number.isFinite(m.seconds) && m.seconds >= time && m.seconds - time < 0.5 && m.seconds < 600,
+    Number.isFinite(m.seconds) && ticks(m.seconds) >= time && ticks(m.seconds) - time < 5_000_000 && m.seconds < 600,
     "Incomplete HYB monitoring",
   );
 }
@@ -159,7 +166,7 @@ function inspectTrials(flag, dir, build, collect, local, memory) {
   return result.summary.candidate;
 }
 
-export function runHyb(options, key, assertLive, local = false) {
+export function runHyb(options, key, assertLive, local = false, beforeSeries) {
   check(key.profile === windowsProfile, "HYB profile required");
   const { work, evidence, logs, packet, sourceDigest, control, materialX, prefix, node22 } = options;
   for (const root of [work, evidence, logs]) {
@@ -297,6 +304,10 @@ export function runHyb(options, key, assertLive, local = false) {
     record("build.json", linked);
     const summaries = {}, memory = { off: [], on: [] };
     for (const flag of ["off", "on"]) {
+      if (beforeSeries) {
+        stage = "gpu-admission-" + flag;
+        beforeSeries();
+      }
       stage = "hyb-" + flag;
       const out = join(work, flag);
       const code = invoke(

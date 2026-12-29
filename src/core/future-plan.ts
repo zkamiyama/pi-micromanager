@@ -1,3 +1,4 @@
+import {verificationCriteria,fullScope} from "./verification-lane.js";
 import type { QCRecord, TaskSpec, TaskState, WorkflowInstance } from "./workflow.js";
 
 export interface FuturePlan {
@@ -107,6 +108,28 @@ export function reviseFuture(
       editable(g.tasks[id]) && !contestFor(g, id),
       id + " is missing, protected or already started",
     );
+  const guarded = g.definition.tasks.some(t => t.verification !== undefined);
+  // No future edit may drop an existing physical gate or its prerequisite,
+  // or turn owner-reviewed source work into a new Windows execution.
+  if (guarded) {
+    const protectedIds = new Set<string>();
+    const protect = (id: string) => {
+      if (protectedIds.has(id)) return;
+      protectedIds.add(id);
+      for (const dep of g.tasks[id]!.spec.dependsOn) protect(dep.taskId);
+    };
+    for (const t of g.definition.tasks) if (t.verification && t.verification !== "portable") protect(t.id);
+    // Preserve downstream edges too, including a transitive portable join.
+    const reachesWindows=(id:string,seen=new Set<string>()):boolean=>{
+      if (seen.has(id))return false;
+      seen.add(id);
+      const task=g.tasks[id]?.spec;
+      return !!task && ((!!task.verification && task.verification!=="portable") ||
+        task.dependsOn.some(d=>reachesWindows(d.taskId,seen)));
+    };
+    ensure(touched.every(id => !protectedIds.has(id) && !reachesWindows(id)),
+      "review a new plan to change verification, its inputs or consumers");
+  }
   const before = g.definition.tasks.filter((t) => touched.includes(t.id));
   for (const id of plan.remove) {
     delete g.tasks[id];
@@ -131,7 +154,10 @@ export function reviseFuture(
       id: item.id,
       title: item.title,
       description: item.requirements,
-      acceptanceCriteria: [...item.criteria],
+      ...(guarded && {verification: "portable" as const}),
+      acceptanceCriteria: guarded
+        ? [...(item.criteria.at(-1)===fullScope ? item.criteria.slice(0,-1) : item.criteria), ...verificationCriteria("portable")]
+        : [...item.criteria],
       role: "implementer",
       kind: "implementation",
       dependsOn: [],
@@ -373,6 +399,8 @@ export function changeContest(
       original && editable(original) && !contestFor(g, a.target),
       "expected an unstarted independent task",
     );
+    ensure(!original.spec.verification || original.spec.verification === "portable",
+      "do not duplicate a guarded Windows task");
     // Adoption must be able to redirect every existing dependent to either
     // winner. Check before the owner spends any attempts on alternatives.
     for (const child of Object.values(g.tasks))

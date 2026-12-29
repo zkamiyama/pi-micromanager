@@ -1,5 +1,6 @@
 import { boundedInput, type Question } from "../security/clarification.js";
 import { digest, stageCProfile, ticketFor, type BuildKey } from "../security/windows-broker.js";
+import { selectedLane } from "../core/verification-lane.js";
 import { pixelTest } from "../security/stage-c.js";
 import type { TaskState, WorkflowInstance } from "../core/workflow.js";
 import type { AgentBinding } from "../runtime/registry.js";
@@ -7,6 +8,8 @@ import type { AgentBinding } from "../runtime/registry.js";
 // A shared preamble is not a requirement to re-run the gate on every child.
 export function cpuContract(spec?: TaskState["spec"]) {
   if (!spec || spec.kind !== "implementation" || spec.systemPurpose) return;
+  const lane = selectedLane(spec);
+  if (lane) return lane === "stage-c" ? "required" : undefined;
   if (spec.acceptanceCriteria?.some(c => c.includes(pixelTest))) return "required";
   if (spec.title.includes(pixelTest) || spec.description?.includes(pixelTest)) return "available";
   return;

@@ -1,5 +1,6 @@
 /** The host owns the executable and every path. An opted-in project can run
  * arbitrary code through its build, but cannot select another project or tool. */
+import { gpuQueue, gpuProbe } from "./gpu-admission.mjs";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -83,7 +84,21 @@ export function windowsProjects(config, roots, excluded) {
     const initial = loadWindowsTrust(path, id);
     const projectRoot = roots.get(id);
     const enqueue = windowsQueue();
-    const execute = input => enqueue(input.assertCurrent, () => executeOne(input));
+    const wait = gpuQueue(enqueue);
+    const execute = async input => {
+      const {root,ticket,assertCurrent}=input;
+      assertCurrent();
+      const {key}=readRequest(root,ticket);
+      const job=()=>executeOne(input);
+      if(id!=="aspirin3d" || key.profile===stageCProfile || existsSync(join(root,ticket,"receipt")))
+        return enqueue(assertCurrent,job);
+      check(key.projectId===digest(projectRoot).slice(0,16) && key.orchestraWorkspaceId==="main" &&
+        !existsSync(join(root,ticket+".job")), "Invalid or previously reserved GPU job; reconcile before execution");
+      const trust=bindTrust(path,key,id);
+      check(trust.pin===initial.pin,"Windows trust changed");
+      const current=()=>{assertCurrent();trust.assertCurrent();};
+      return wait(current,gpuProbe(trust.profile.repo,true),job);
+    };
     const executeOne = async ({ root, cwd, ticket, assertCurrent }) => {
       const { key } = readRequest(root, ticket);
       check(
@@ -201,6 +216,14 @@ export function windowsProjects(config, roots, excluded) {
     // Only a standing code-trust binding, never an offline allowlist or YOLO.
     if (id === "aspirin3d") {
       Object.defineProperty(execute, "stageC", { value: true });
+      Object.defineProperty(execute, "verificationReady", { value(source) {
+        return source===initial.profile.repo && loadWindowsTrust(path,id).pin===initial.pin;
+      }});
+      Object.defineProperty(execute, "verificationTrust", { value(key) {
+        const trust=bindTrust(path,key,id);
+        check(key.projectId===digest(projectRoot).slice(0,16) && trust.pin===initial.pin,"Windows scope changed");
+        return trust.pin;
+      }});
       Object.defineProperty(execute, "stageCRefusal", { value(root,key,run,cwd) {
         check(key.profile === stageCProfile && key.projectId === digest(projectRoot).slice(0,16), "Wrong CPU scope");
         const trust=bindTrust(path,key,id);

@@ -1,3 +1,4 @@
+import { selectedLane } from "../core/verification-lane.js";
 import {MissingCompletion,wasInterrupted} from "../runtime/completion.js";
 import {referenceNote,verificationFinding} from "./verification-issue.js";
 import {verificationReview} from "./verification-review.js";
@@ -45,6 +46,7 @@ export interface Verification {
   testsCompleted?:boolean;
 }
 export interface ExecutorPort {
+  verifyLane?(binding:AgentBinding,record:AutopilotRecord,lane:"stage-c"|"hyb-scg0",sha:string):Promise<boolean>;
   canReviewEvidence?(record:AutopilotRecord):boolean;
   ownerFacts?(bindings:AgentBinding[]):string;
   waiting?(b:AgentBinding):boolean;
@@ -286,7 +288,13 @@ export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[
     const launch=launchCandidate();
     if(launch)return launch;
   }
-  for(const task of ordered){
+  // Prefer useful work over a second waiter. This is not the GPU lock:
+  // a parked writer or lack of other work must never manufacture a DAG edge.
+  const busyGpu = parallel && ordered.some(t => t.status === "running" &&
+    !parked.has(expectedRunId(t)) && selectedLane(t.spec) === "hyb-scg0");
+  const startOrder = busyGpu ? [...ordered].sort((a,b) =>
+    Number(selectedLane(a.spec) === "hyb-scg0") - Number(selectedLane(b.spec) === "hyb-scg0")) : ordered;
+  for(const task of startOrder){
     if(full)break;
     if(task.status!=="ready")continue;
     // A QC gate may be open before the approved Git transfer has completed.
@@ -1178,6 +1186,22 @@ export class AutopilotEngine {
       if(!sha||!this.port.checkSnapshot)
         throw new Error("Cannot reconcile prepared Run without Git snapshot proof");
       await this.checkSnapshot(binding,sha);
+    }
+    if(this.stopping)return;
+    // Apply the same check on recovery of a prepared CAS. A model report or a
+    // locally passing test suite is not a physical observation. Never run a job here.
+    const lane=selectedLane(task.spec),action=prepared.action;
+    if(lane && lane!=="portable" &&
+      ((action.type==="implementation_finished" && (action.testsPassed||lane==="hyb-scg0")) ||
+       (action.type==="qc_finalized" && action.verdict==="pass"))){
+      let verified=false;
+      try { verified=await this.port.verifyLane?.(binding,record,lane,action.headSha)===true; }
+      catch { /* Raw broker failures can contain private paths. */ }
+      if(!verified){
+        if(!this.stopping&&record.enabled&&record.config.recovery)
+          await this.port.anomaly?.(record,current,"verification-error",binding.taskId,binding.runId);
+        throw new MissingCompletion(binding.runId,"Missing or changed "+lane+" evidence. Investigate the original job; do not replay.");
+      }
     }
     if(this.stopping)return;
     const evidence=this.ledger.sealEvidence(binding,kind,prepared.details);

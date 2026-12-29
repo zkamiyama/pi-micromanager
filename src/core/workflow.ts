@@ -1,4 +1,5 @@
 /** Pure, deterministic workflow state machine. No model or filesystem I/O. */
+import {validVerification,type VerificationLane} from "./verification-lane.js";
 import {reviseFuture,canPropagate,hasCurrentPass,contestFor,sidelined,canStartRole,changeContest,type Contest,type PlanAction,type RevisionNote} from "./future-plan.js";
 import {canCloseFailedDiagnosis, implementationLimit, diagnosisDecisionReady, heldReviewMatches, interventionAllowsStart} from "./diagnosis.js";
 export {canCloseFailedAlternative, heldReviewMatches} from "./diagnosis.js";
@@ -19,6 +20,7 @@ export interface TaskSpec {
   /** Bounded instructions and acceptance criteria shared by implementation and QC. */
   description?: string;
   acceptanceCriteria?: string[];
+  verification?: VerificationLane;
   kind: TaskKind;
   role: Role;
   dependsOn: Dependency[];
@@ -147,6 +149,7 @@ export function validateDefinition(def: WorkflowDefinition): void {
   }
   invariant(Array.isArray(def.tasks) && def.tasks.length > 0 && def.tasks.length <= 512, "invalid_tasks", "Workflow must have 1..512 tasks");
   const tasks = new Map<string, TaskSpec>();
+  const guarded = def.tasks.some(t => t?.verification !== undefined);
   for (const task of def.tasks) {
     invariant(task !== null && validId(task.id) && !tasks.has(task.id), "duplicate_task", "Task IDs must be unique lowercase kebab-case");
     invariant(!task.id.startsWith("mm-")||
@@ -163,6 +166,7 @@ export function validateDefinition(def: WorkflowDefinition): void {
         task.acceptanceCriteria.length<=20&&task.acceptanceCriteria.every(x=>
           typeof x==="string"&&!!x.trim()&&x.length<=500),
         "invalid_acceptance","Acceptance criteria must be 1..20 nonempty lines <=500 characters");
+    invariant(validVerification(task,guarded),"invalid_verification",`Invalid verification contract for ${task.id}`);
     invariant(roles.includes(task.role) && ["implementation", "diagnosis", "synthesis"].includes(task.kind), "invalid_task", `Invalid kind or role for ${task.id}`);
     // The host's session identity and modifying Worktree admission depend on
     // exact kind/role pairs; malformed imported DAGs must not switch seats.
@@ -179,6 +183,8 @@ export function validateDefinition(def: WorkflowDefinition): void {
     invariant(gates.includes(dep.gate), "invalid_gate", `${task.id}: invalid dependency gate`);
     invariant(dep.taskId !== task.id, "cycle", `${task.id} depends on itself`);
     const upstream=tasks.get(dep.taskId)!;
+    invariant(!upstream.verification||task.kind!=="implementation"||dep.gate==="qc_passed"||dep.gate==="integrated",
+      "invalid_verification","An implementation may consume a guarded task only after QC PASS");
     invariant(upstream.kind==="implementation"||dep.gate==="completed",
       "unreachable_gate", `${task.id}: ${dep.gate} cannot be satisfied by ${upstream.kind} Task ${dep.taskId}`);
   }
@@ -764,6 +770,7 @@ export function parseDefinition(input: unknown): WorkflowDefinition {
     });
     return { id: t.id as string, title: t.title as string, kind: t.kind as TaskKind, role: t.role as Role, dependsOn: deps,
       ...(t.model === undefined ? {} : { model: t.model as string }),
+      ...(t.verification===undefined?{}:{verification:t.verification as VerificationLane}),
       ...(t.description===undefined?{}:{description:t.description as string}),
       ...(t.acceptanceCriteria===undefined?{}:{acceptanceCriteria:t.acceptanceCriteria as string[]}) };
   });

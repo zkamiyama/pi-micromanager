@@ -6,7 +6,7 @@ import {
   requestWindowsBuild,
   stageCProfile,
   windowsProfile,
-  windowsEvidence,
+  windowsEvidence, verifyLocalHyb, verifyLocalCpu,
   windowsSnapshot,
   type WindowsScope,
   type BuildKey,
@@ -20,6 +20,8 @@ export type LocalWindowsBuild = ((job: {
   assertCurrent: () => void;
 }) => Promise<void>) & {
   readonly stageC?: true;
+  readonly verificationReady?: (source:string)=>boolean;
+  readonly verificationTrust?: (key:BuildKey)=>string;
   readonly stageCHistory?: (root:string,key:BuildKey,run:string)=>ReturnType<typeof import("../security/windows-broker.js").historicalPixel>;
   readonly stageCReview?: import("./reference-move.js").MoveReview;
   readonly stageCRefusal?: (root:string,key:BuildKey,run:string,cwd:string)=>string[]|undefined;
@@ -42,8 +44,10 @@ export function windowsTools(
   fence: () => void,
   local?: LocalWindowsBuild,
   stageC = false,
-  observed?: (stillSaved: () => boolean) => void,
+  observed?: (stillSaved: () => boolean, manifest: string) => void,
+  requireHyb = false,
 ): ToolRegistration[] {
+  if (requireHyb && (stageC || !local?.stageC || !local.verificationTrust)) return [];
   if (stageC && stageCAccess(local?.stageC === true, access.kind === "implementation",
     access.kind === "qc" && /^[a-f0-9]{40}$/.test(access.headSha)) === "none") return [];
   const profile = stageC ? stageCProfile : windowsProfile;
@@ -75,12 +79,14 @@ export function windowsTools(
       async execute(args, _api, ctx) {
         const key = await snapshot(ctx.abortSignal);
         const proof = windowsEvidence(root, key, args.index, args.offset);
-        if (stageC && access.kind === "qc" && "manifest" in proof && proof.state === "measured") {
+        if ((stageC || requireHyb) && access.kind === "qc" && "manifest" in proof && proof.manifest && proof.state === "measured") {
           observed?.(() => {
             fence();
+            if (requireHyb) return !!proof.manifest && !!local?.verificationTrust && verifyLocalHyb(root, key, proof.manifest, local.verificationTrust(key));
+            if (local?.verificationTrust) return !!proof.manifest && verifyLocalCpu(root,key,proof.manifest,local.verificationTrust(key));
             const saved = windowsEvidence(root, key);
             return "manifest" in saved && saved.manifest === proof.manifest && saved.state === "measured";
-          });
+          }, proof.manifest);
         }
         return output(proof);
       },
@@ -103,7 +109,7 @@ export function windowsTools(
           const key = await snapshot(ctx.abortSignal);
           if (access.locked()) throw Error("Windows build is locked");
           mkdirSync(root, { recursive: true, mode: 0o700 });
-          const request = requestWindowsBuild(root, key, run);
+          const request = requestWindowsBuild(root, key, run, requireHyb);
           if (!local) return output(request);
           const assertCurrent = () => {
             ctx.abortSignal?.throwIfAborted();

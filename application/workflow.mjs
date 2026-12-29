@@ -1,3 +1,4 @@
+import { verificationCriteria, fullScope } from "../dist/core/verification-lane.js";
 import { newWorkflow, parseDefinition } from "../dist/core/workflow.js";
 import { validateExecutionPlan } from "../dist/automation/admission.js";
 import { localPermissions } from "../dist/core/permissions.js";
@@ -20,7 +21,7 @@ const clean = (s, n) => {
   );
   return s.trim();
 };
-export function definition(goal, steps, id, profile) {
+export function definition(goal, steps, id, profile, lanes) {
   check(
     Array.isArray(steps) && steps.length > 0 && steps.length <= 8,
     "Expected 1–8 steps",
@@ -50,6 +51,7 @@ export function definition(goal, steps, id, profile) {
         title,
         role: "implementer",
         kind: "implementation",
+        ...(lanes ? {verification: lanes[i]} : {}),
         description: [
           goal,
           title,
@@ -59,7 +61,7 @@ export function definition(goal, steps, id, profile) {
         ].join("\n"),
         acceptanceCriteria: [
           ...step.criteria,
-          "The full requirements and constraints hold. No out-of-scope changes or weakened checks.",
+          ...(lanes ? verificationCriteria(lanes[i]) : [fullScope]),
         ],
         dependsOn: deps.map((n) => ({
           taskId: "step-" + n,
@@ -83,8 +85,8 @@ export function preflight(def, profile) {
     ...runtimeProfile(profile),
   });
 }
-export function previewSteps(goal, steps, profile) {
-  const def = definition(goal, steps, "validate", profile);
+export function previewSteps(goal, steps, profile, lanes) {
+  const def = definition(goal, steps, "validate", profile, lanes);
   preflight(def, profile);
   return steps.map(normalizeStep);
 }

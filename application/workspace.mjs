@@ -1,4 +1,5 @@
 import {withCliModels} from "./cli-catalog.mjs";
+import { resourceField, resourceInstructions, admittedLanes, resourceSteps, reviewLanes, requireMeasurement } from "./verification-plan.mjs";
 import { windowsProjects } from "./windows-auto.mjs";
 import { repositorySettings } from "./repository.mjs";
 import {useCliModels,modelOptions} from "../dist/runtime/pi-cli-models.js";
@@ -88,7 +89,10 @@ const goalProposal = {
 };
 function scopedProposal(project) {
   const tasks = goalProposal.parameters.properties.tasks;
-  const item = fields({ ...tasks.items.properties, project: { type: "string", enum: [project] } });
+  const props = tasks.items.properties;
+  const item = fields({ ...props, project: { type: "string", enum: [project] },
+    ...(project === "aspirin3d" && {steps: list(fields({...props.steps.items.properties, resource: resourceField}))}),
+  });
   return { ...goalProposal, parameters: fields({ message: str, tasks: { ...tasks, items: item } }) };
 }
 const goalInstructions = [
@@ -355,6 +359,10 @@ export function createWorkspaceService({
         typeof v.updatedAt === "string" && Number.isSafeInteger(v.generation) && Number.isSafeInteger(v.revision) &&
         /^[0-9a-f]{64}$/.test(v.tree) && /^[0-9a-f]{64}$/.test(v.proof)))), "Invalid model recovery scope");
     const windowsLocal = windowsProjects(config.trustedWindowsProjects,roots,paths);
+    const trustedVerification = () => {
+      try { return windowsLocal.get("aspirin3d")?.verificationReady(repositories.read("aspirin3d").source) === true; }
+      catch { return false; }
+    };
     const windowsBuildProjects = config.windowsBuildProjects === undefined ? [] : config.windowsBuildProjects;
     check(Array.isArray(windowsBuildProjects) && windowsBuildProjects.every(id => roots.has(id)),
       "Windows build requires explicit project IDs");
@@ -826,7 +834,7 @@ export function createWorkspaceService({
         const makePlan = () => planner(
           config, planInput,
           newGoal ? (i.restrictProject && project ? scopedProposal(project) : goalProposal) : undefined,
-          newGoal ? goalInstructions + (i.restrictProject && project
+          newGoal ? goalInstructions + (project === "aspirin3d" ? "\n" + resourceInstructions : "") + (i.restrictProject && project
             ? `\nEvery task must use project "${project}" exactly. Put parallel work in steps of one task.`
             : "") : undefined,
           i.chat && !custom ? { ...contact, externalChat: true } : contact.homeSession ? contact : undefined,
@@ -868,13 +876,23 @@ export function createWorkspaceService({
             );
             mark?.("steps");
             const goal = clean(t.goal, 2000);
+            const guarded = t.project === "aspirin3d";
+            if (guarded) check(project === t.project && i.restrictProject && newGoal,
+              "Choose aspirin3d in New goal to plan its verification resources.");
+            const steps = guarded ? resourceSteps(t.steps, trustedVerification()) : t.steps;
+            if(guarded) {
+              check(result.tasks.length===1,"Aspirin3D verification requires one graph with explicit joins");
+              requireMeasurement(text,steps);
+              requireMeasurement(goal,steps);
+            }
             return {
               project: t.project,
               goal,
               steps: previewSteps(
                 goal,
-                t.steps,
+                steps,
                 profileFor(t.project),
+                guarded ? admittedLanes(steps, trustedVerification()) : undefined,
               ),
               create: !hosts.has(t.project),
             };
@@ -946,11 +964,13 @@ export function createWorkspaceService({
             !profile.quality.proof || process.env.MM_LEAN_ROOT,
             "Lean proof requires MM_LEAN_ROOT on the host",
           );
+          if (t.project === "aspirin3d") requireMeasurement(t.goal,t.steps);
           const def = definition(
             clean(t.goal, 2000),
             t.steps,
             "wk-" + i.batch + "-" + k,
             profile,
+            t.project === "aspirin3d" ? admittedLanes(t.steps, trustedVerification()) : undefined,
           );
           preflight(def, profile);
           return { project: t.project, profile, def };
@@ -1150,6 +1170,8 @@ export function createWorkspaceService({
           const policy = drafts.preferences();
           if (review.current) check(sameDestination(review.current,input.tasks) && hosts.has(review.current),
             "Project changed during review");
+          for (const [i, task] of input.tasks.entries())
+            if (task.project === "aspirin3d") reviewLanes(review.tasks[i].steps, task.steps);
           check(review.routing === routing(review.current) && review.version === policy.version &&
             (!input.follow || (policy.autoFollow && review.homeUpdates)),
             "The reviewed settings changed. Review the plan again.");

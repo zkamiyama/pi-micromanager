@@ -101,19 +101,26 @@ function readPrivate(path: string, max: number) {
     closeSync(fd);
   }
 }
-export function requestWindowsBuild(root: string, key: BuildKey, run: string) {
+export function requestWindowsBuild(root: string, key: BuildKey, run: string, singleUse = false) {
   const ticket = ticketFor(key);
   const file = join(inbox(root), ticket + ".request");
-  if (key.profile === stageCProfile && !existsSync(join(root,ticket,"receipt"))) {
+  if ((key.profile === stageCProfile || singleUse) && !existsSync(join(root,ticket,"receipt"))) {
     // Changing control generation cannot authorize replay of the same SHA.
     // Do not infer other tasks' outcomes, even for the same commit.
     for (const name of readdirSync(root)) {
       if (!/^[0-9a-f]{64}\.request$/.test(name)) continue;
       const earlier = readRequest(root,name.slice(0,64)).key;
-      if (earlier.profile === key.profile && earlier.repository === key.repository && earlier.sha === key.sha &&
-          earlier.projectId === key.projectId && earlier.orchestraWorkspaceId === key.orchestraWorkspaceId &&
-          earlier.workflowId === key.workflowId && earlier.taskId === key.taskId)
-        throw Error("CPU request already exists for this task and SHA. Inspect evidence; do not replay a prior job.");
+      if (earlier.profile !== key.profile || earlier.repository !== key.repository ||
+          earlier.projectId !== key.projectId || earlier.orchestraWorkspaceId !== key.orchestraWorkspaceId ||
+          earlier.workflowId !== key.workflowId || earlier.taskId !== key.taskId) continue;
+      if (earlier.sha === key.sha)
+        throw Error("Windows request already exists for this task and SHA. Inspect evidence; do not replay a prior job.");
+      // A new commit is not reconciliation of a lost claim or abnormal exit.
+      if (singleUse && key.profile===windowsProfile) {
+        const previous=windowsEvidence(root,earlier);
+        if(previous.state!=="measured" || [".stop",".busy",".refused"].some(ext=>existsSync(join(root,ticketFor(earlier)+ext))))
+          throw Error("Investigate the original HYB outcome before any further execution. Do not replay.");
+      }
     }
   }
   if (!existsSync(file)) putOnce(file, JSON.stringify({ key, run }));
@@ -349,4 +356,42 @@ export function historicalPixel(root:string,key:BuildKey,run:string,trust:string
   if(!('manifest' in proof)||proof.state!=="measured"||!proof.observations?.['build.json']||
      JSON.parse(proof.observations['build.json']).sourceDigest!==claim.sourceDigest)return;
   return {generation:key.generation,sha:key.sha,ticket,manifest:proof.manifest};
+}
+
+// Only a complete trusted, live comparison can satisfy the guarded QC gate.
+// Re-hash every payload, not just the small observations shown to the model.
+export function verifyLocalHyb(root:string,key:BuildKey,manifest:string,trust:string) {
+  if(key.profile!==windowsProfile||key.orchestraWorkspaceId!=="main"||key.generation<1)return false;
+  const ticket=ticketFor(key),dir=join(root,ticket);
+  readRequest(root,ticket);
+  if([".busy",".stop",".refused"].some(s=>existsSync(join(root,ticket+s))))return false;
+  const claim=JSON.parse(readPrivate(join(root,ticket+".claimed"),4096).toString());
+  if(claim.ticket!==ticket||claim.mode!=="trust-local-windows-project-code"||!hex.test(claim.sourceDigest)||claim.trustDigest!==trust||!hex.test(trust))return false;
+  const raw=readPrivate(join(inbox(dir),"receipt"),65536);
+  if(digest(raw)!==manifest)return false;
+  const receipt=parseReceipt(raw,key);
+  if(receipt.state!=="measured")return false;
+  const required=new Set(["audit.json","spirv.json","off/trials.json","on/trials.json"]);
+  for(const flag of ["off","on"])for(const side of ["control","candidate"])for(const series of ["a","b","c"])
+    for(const phase of ["Cold","Warm1","Warm2"])required.add(`${flag}/${side}-${series}/${phase}/live.json`);
+  for(const [i,f] of receipt.files.entries()){
+    const bytes=readPrivate(join(dir,String(i)),f.bytes);
+    if(bytes.length!==f.bytes||digest(bytes)!==f.sha256)return false;
+    if(f.bytes)required.delete(f.name);
+    if(f.name==="build.json"){
+      const build=JSON.parse(bytes.toString());
+      if(build.source!==key.sha || build.closure?.sourceDigest!==claim.sourceDigest || !hex.test(build.binary))return false;
+    }
+    if(f.name==="outcome.json"){
+      const result=JSON.parse(bytes.toString());
+      if(result.state!=="measured"||result.targetMet!==true||result.profile!==key.profile||result.sha!==key.sha||result.ticket!==ticket)return false;
+    }
+  }
+  return required.size===0;
+}
+
+export function verifyLocalCpu(root:string,key:BuildKey,manifest:string,trust:string){
+  if(!hex.test(trust))return false;
+  const {run}=readRequest(root,ticketFor(key));
+  return historicalPixel(root,key,run,trust)?.manifest===manifest;
 }

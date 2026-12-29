@@ -230,6 +230,12 @@ test("HYB supervision is strict at all limits, wrong mode, gaps and missing proc
     samples: [sample],
   };
   validateMonitor(m, row);
+  for(const last of [0.7,0.7000001]){
+    const r={...row,seconds:last}, start={...sample,seconds:0.2};
+    assert.throws(()=>validateMonitor({...m,...r,samples:[start,{...sample,seconds:last}]},r));
+    assert.throws(()=>validateMonitor({...m,...r,samples:[start]},r));
+  }
+  validateMonitor({...m,seconds:0.6999999,samples:[{...sample,seconds:0.2}]},{...row,seconds:0.6999999});
   const trace={...row,samples:[sample],lastTicks:1000000};
   validateLive(trace,m,row);
   for(const diff of [{pid:11},{lastTicks:1},{samples:[{...sample,privateBytes:1}]}])
@@ -611,15 +617,18 @@ test("a CPU writer learns about the fixed test boundary while its proposed repro
   assert.equal(view(false, true).limited.mm_red, undefined);
 });
 
-import {historicalPixel} from '../dist/security/windows-broker.js';
+import {historicalPixel,verifyLocalCpu} from '../dist/security/windows-broker.js';
 test('Reviewed history never rekeys a CPU observation or transfers it between writers', t=>{
   const root=temp(t),dir=temp(t),k=buildKey({...scope,orchestraWorkspaceId:'main'},key.repository,key.sha,stageCProfile);
   const producer='impl-work-4',trust=digest('reviewed'),ticket=ticketFor(k);
   requestWindowsBuild(root,k,producer);importEvidence(root,ticket,dir,cpuReceipt(dir,k));
   const file=join(root,ticket+'.claimed');
+  const valid=()=>verifyLocalCpu(root,k,windowsEvidence(root,k).manifest,trust);
+  assert.equal(valid(),false);
   assert.equal(historicalPixel(root,k,producer,trust),undefined);
   const claim={mode:'trust-local-windows-project-code',ticket,sourceDigest:digest('source'),trustDigest:trust};
   writeFileSync(file,JSON.stringify(claim),{mode:0o600});
+  assert.equal(valid(),true);
   assert.equal(historicalPixel(root,k,producer,trust).manifest,windowsEvidence(root,k).manifest);
   assert.equal(historicalPixel(root,k,'impl-work-3',trust),undefined);
   assert.equal(historicalPixel(root,k,producer,digest('other')),undefined);
@@ -628,6 +637,60 @@ test('Reviewed history never rekeys a CPU observation or transfers it between wr
   assert.equal(windowsEvidence(root,rotated).state,'no CPU request');
   writeFileSync(file,JSON.stringify({...claim,sourceDigest:digest('other')}));
   assert.equal(historicalPixel(root,k,producer,trust),undefined);
+  assert.equal(valid(),false);
   writeFileSync(file,JSON.stringify(claim));writeFileSync(join(root,ticket+'.stop'),'stop');
+  assert.equal(valid(),false);
   assert.equal(historicalPixel(root,k,producer,trust),undefined);
+});
+
+import {verifyLocalHyb} from "../dist/security/windows-broker.js";
+
+test("Guarded HYB cannot retry uncertain execution across generation or a cosmetic SHA change",t=>{
+  const root=temp(t), k=buildKey({...scope,orchestraWorkspaceId:"main"},key.repository,key.sha);
+  requestWindowsBuild(root,k,"first",true);
+  for(const change of [{},{generation:5},{sha:"d".repeat(40)}])
+    assert.throws(()=>requestWindowsBuild(root,{...k,...change},"second",true),/do not replay/i);
+  assert.equal(readRequest(root,ticketFor(k)).run,"first");
+});
+
+test("Local HYB PASS requires current trust, claim, target, live files and unchanged evidence bytes", t=>{
+  const root=temp(t), trust=digest("test-only"),sourceDigest=digest("packet");
+  const k=buildKey({...scope,orchestraWorkspaceId:"main"},key.repository,key.sha), id=ticketFor(k);
+  requestWindowsBuild(root,k,"first",true);
+  const dir=join(root,id);mkdirSync(dir,{mode:0o700});
+  const save=(path,text)=>writeFileSync(path,text,{mode:0o600});
+  const claim={ticket:id,trustDigest:trust,sourceDigest,mode:"trust-local-windows-project-code"};
+  save(dir+".claimed",JSON.stringify(claim));
+  // Synthetic private storage, not a renderer test. The worker is responsible
+  // for validating every trial before it publishes this measured inventory.
+  const fields={ticket:id,sha:k.sha,profile:k.profile,state:"measured"};
+  const files=[];
+  const add=(name,obj={})=>{
+    const bytes=JSON.stringify(obj);save(join(dir,String(files.length)),bytes);
+    files.push({name,bytes:bytes.length,sha256:digest(bytes)});
+  };
+  add("outcome.json",{...fields,targetMet:true});
+  add("build.json",{source:k.sha,binary:digest("exe"),closure:{sourceDigest}});
+  for(const name of ["audit.json","spirv.json","pair.json"])add(name);
+  for(const flag of ["on","off"]){
+    add(flag+"/result.json");add(flag+"/trials.json");
+    for(const side of ["control","candidate"])for(const series of ["a","b","c"])
+      for(const phase of ["Cold","Warm1","Warm2"])for(const f of ["monitor.json","request.json","image.png","err.txt","out.txt","live.json"])
+        add(`${flag}/${side}-${series}/${phase}/${f}`);
+  }
+  const receipt=()=>{
+    const raw=JSON.stringify({...fields,files});save(join(dir,"receipt"),raw);return digest(raw);
+  };
+  const pin=receipt();assert.equal(verifyLocalHyb(root,k,pin,trust),true);
+  assert.equal(verifyLocalHyb(root,k,pin,digest("withdrawn")),false);
+  save(dir+".claimed",JSON.stringify({...claim,sourceDigest:digest("stale")}));
+  assert.equal(verifyLocalHyb(root,k,pin,trust),false);
+  save(dir+".claimed",JSON.stringify(claim));
+  const last=files.pop();assert.equal(verifyLocalHyb(root,k,receipt(),trust),false);files.push(last);
+  assert.equal(receipt(),pin);save(join(dir,String(files.length-1)),"[]");
+  assert.equal(verifyLocalHyb(root,k,pin,trust),false);
+  save(join(dir,String(files.length-1)),"{}");
+  const failed=JSON.stringify({...fields,targetMet:false});save(join(dir,"0"),failed);
+  files[0]={name:"outcome.json",bytes:failed.length,sha256:digest(failed)};
+  assert.equal(verifyLocalHyb(root,k,receipt(),trust),false);
 });

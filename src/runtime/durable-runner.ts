@@ -1,3 +1,4 @@
+import {windowsAccess,type VerificationLane} from "../core/verification-lane.js";
 import {inspectStoredGeneration,inspectGeneration,resumeGate,stopReceipt,treeSeal,type ReviewedStop} from "./generation-checkpoint.js";
 import {isDeepStrictEqual} from "node:util";
 import {modelOptions} from "./pi-cli-models.js";
@@ -65,6 +66,7 @@ interface DurableCallbacks {
   localWindowsBuild?:import("./windows-tools.js").LocalWindowsBuild;
   ownerInput?:boolean;
   appliedWriter?(b:AgentBinding):boolean;
+  verificationLane?(b:AgentBinding):VerificationLane|undefined;
   stageCTask?(b:AgentBinding):"required"|"available"|undefined;
   dataDirectory:string;agents:AgentRegistry;ledger:AutopilotLedger;
   finalContracts?(binding:AgentBinding):FinalQcContract[];
@@ -376,8 +378,11 @@ export class DurableRunHost {
       const review=quality&&kind==="qc"?{count:quality.count,read:(file:string,line:number)=>
         !!ranges.get(file)?.some(([a,b])=>line>=a&&line<=b)}:undefined;
       const discovery=production?[]:readonlyDiscoveryTools(canonical);
-      let cpuReview=false, cpuSaved:(()=>boolean)|undefined;
-      const passBlocked=()=>cpuReview&&!cpuSaved?"Read the matching stored CPU result with mm_windows_stage_c_evidence before PASS":
+      const lane=(kind==="implementation"||kind==="qc")&&!finalQc ? this.options.verificationLane?.(binding) : undefined;
+      const hybReview=lane==="hyb-scg0" && kind==="qc";
+      let cpuReview=false, evidenceSaved:(()=>boolean)|undefined, evidenceManifest:string|undefined;
+      const passBlocked=()=>hybReview&&!evidenceSaved?"Inspect the exact live comparison with mm_windows_evidence before PASS":
+        cpuReview&&!evidenceSaved?"Read the matching stored CPU result with mm_windows_stage_c_evidence before PASS":
         contracts&&seen.size!==contracts.length?
         "Read every frozen source contract before PASS":quality?.testFile&&
         (!ranges.has(quality.testFile)||![...ranges.keys()].some(k=>k!==quality.testFile))?
@@ -388,7 +393,9 @@ export class DurableRunHost {
         if(!b?.sessionId||b.sessionId!==sid)throw new Error("Durable report not authorized by exact Run reservation");
         if(report.kind==="qc"&&report.verdict==="pass"){
           if(passBlocked())throw Error(passBlocked());
-          if(cpuReview&&!cpuSaved?.())throw Error("Stage C evidence changed before QC report");
+          if((cpuReview||hybReview)&&(!evidenceManifest||!evidenceSaved?.()))
+            throw Error(hybReview?"HYB evidence changed before QC report":"Stage C evidence changed before QC report");
+          if(lane && evidenceManifest) ledger.recordQuality(b,"verification-v1",evidenceManifest);
         }
         this.options.report(b,report);
       },Date.parse(binding.createdAt),contracts?()=>seen.size===contracts.length:undefined,review);
@@ -472,10 +479,12 @@ export class DurableRunHost {
         }catch{/* The normal supervisor remains responsible for terminal proof. */}
       });
       const inspected=new Set<string>();
-      cpuReview=stageC==="required"&&kind==="qc"&&this.options.localWindowsBuild?.stageC===true;
+      const trusted=this.options.localWindowsBuild?.stageC===true;
+      const access=trusted||lane ? windowsAccess(trusted,lane,!!stageC) : "legacy";
+      cpuReview=kind==="qc"&&(lane==="stage-c"||stageC==="required"&&trusted);
       // A read-only QC replacement has no clarification tool but still has to
       // read the same frozen evidence. It must never inherit a writer tool.
-      if((ask||cpuReview)&&production?.mode==="local-owner"&&production.windowsBuild&&job&&
+      if(access!=="none"&&(ask||cpuReview||hybReview)&&production?.mode==="local-owner"&&production.windowsBuild&&job&&
         (kind==="implementation"||kind==="qc"&&job.headSha)){
         const control=ledger.get(binding.projectId,binding.orchestraWorkspaceId,binding.workflowId);
         if(control) coding.push(...windowsTools(this.options.dataDirectory,canonical,
@@ -485,7 +494,7 @@ export class DurableRunHost {
             const current=this.current(binding);
             if(!current||current.phase!=="running"||current.sessionId!==sid||current.abortRequested||
               questions.current(key)||ledger.report(contractBinding))throw Error("Inactive Windows build scope");
-          },this.options.localWindowsBuild,!!stageC,check=>{cpuSaved=check;}));
+          },this.options.localWindowsBuild,!!stageC,(check,manifest)=>{evidenceSaved=check;evidenceManifest=manifest;},access==="hyb"));
       }
       const declared=new Set(coding.map(t=>t.name));
       let attemptedStageC=false;
