@@ -23,8 +23,22 @@ export async function chatFolder(
 		if (!info) return "";
 		const agent = await ctx.get(AgentKind.contract, { workspace: session, thing: info.agentThing });
 		try {
-			const { rows } = await until(agent.conversations, (x) => x !== undefined, ctx);
-			const location = rows.find((x) => x.conversation === origin.conversation)?.location;
+			// The report can still describe the last tool call after a move. Use
+			// the same chosen location as the main worker and the composer.
+			const main = await until(agent.main, (x) => x !== undefined, ctx);
+			const settings = await until(agent.settings, (x) => x !== undefined, ctx);
+			const base = await until(agent.location, (x) => x !== undefined, ctx);
+			if (!main || settings.moreAfter) return "";
+			// The main key is authoritative even before a new worker publishes its
+			// first activity report. Unknown non-main conversations never inherit it.
+			if (main !== origin.conversation) {
+				const { rows } = await until(agent.conversations, (x) => x !== undefined, ctx);
+				if (!rows.some((x) => x.conversation === origin.conversation)) return "";
+			}
+			const own = (key: string) => settings.rows.find((r) => r.conversation === key)?.location;
+			const selected = own(origin.conversation),
+				parent = own(main);
+			const location = selected === undefined ? (parent === undefined ? base : parent) : selected;
 			if (!location) return "";
 			const { machine, folder } = location;
 			const things = await ctx.get(Things, {});

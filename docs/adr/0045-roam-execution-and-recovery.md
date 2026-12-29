@@ -25,7 +25,7 @@ The original inventory still covers connection and owner changes, project select
 
 ## Verification boundary
 
-[RoamTransitions.lean](../../formal/RoamTransitions.lean) models structured dispatch decisions, launch ownership, retry identity, revision choices, eligibility for a new review, independent settlement, resume and live worker counts. [Its adapter](../../formal/roam-transitions.mjs) compares 964 rows against production functions, including both registry orders, dispatch boundaries, the dashboard and the activity feed. Run `npm run check` and `npm run test:lean` with the pinned Lean toolchain and the [Roam checks](../../roam/README.md#development).
+[RoamTransitions.lean](../../formal/RoamTransitions.lean) models structured dispatch decisions, launch ownership, retry identity, revision choices, eligibility for a new review, independent settlement, resume and live worker counts. [Its adapter](../../formal/roam-transitions.mjs) compares 1,028 rows against production functions, including both registry orders, dispatch boundaries, the dashboard and the activity feed. Run `npm run check` and `npm run test:lean` with the pinned Lean toolchain and the [Roam checks](../../roam/README.md#development).
 
 The theorems are about the model. The finite comparisons and integration tests check the mapping to code. They do not prove natural-language intent, every possible asynchronous interleaving, browser behavior on every device, or third-party model behavior. The browser suites use scripted model replies.
 

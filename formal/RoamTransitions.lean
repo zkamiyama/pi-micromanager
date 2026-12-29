@@ -53,6 +53,17 @@ theorem dispatch_requires_order (t : Target) (i : Intent) (w e c : String)
 theorem original_goal (w c : String) (h : c.isEmpty = true) :
     goal w c = w := by simp [goal, h]
 
+-- Only an independently witnessed, immediate and unchanged acceptance can
+-- use an offer. The bytes of the accepted work are not classifier input.
+-- These are abstract observations, not a proof of a language classifier.
+def confirmed (run reply visible unique agrees mode : Bool) : Bool :=
+  run && reply && visible && unique && agrees && mode
+
+theorem no_inferred_grant (run reply visible unique agrees mode : Bool)
+    (h : confirmed run reply visible unique agrees mode = true) :
+    run = true ∧ reply = true ∧ visible = true ∧ unique = true ∧ agrees = true ∧ mode = true := by
+  simpa [confirmed, and_assoc] using h
+
 inductive Launch where
   | restored | submitting | planning | dispatching | starting | review | answer
   | unknown | failed | complete
@@ -146,6 +157,10 @@ end RoamTransitions
 open RoamTransitions
 
 def main : IO Unit := do
+  for i in [:64] do
+    let accept := confirmed (i.testBit 0) (i.testBit 1) (i.testBit 2)
+      (i.testBit 3) (i.testBit 4) (i.testBit 5)
+    IO.println s!"confirmed {i} {accept}"
   for i in [:8] do
     let a := i.testBit 0
     let b := i.testBit 1

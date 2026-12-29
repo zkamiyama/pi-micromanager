@@ -436,3 +436,29 @@ test("Coding YOLO only grants local operations to this exact DAG and cannot chan
   }
   assert.equal(calls.length,2);
 });
+
+for (const mode of ["default", "review"]) test(`a saved YOLO switch governs new Coding orders after restart (${mode})`, async t => {
+  const { open, calls } = await fixture(t);
+  const first = await open();
+  try {
+    const off = first.engine.localModes().find(m => m.project === "alpha");
+    assert.equal(off.enabled, false);
+    const saved = await first.call("goal.yolo", { ...off, enabled: true });
+    assert.equal(saved.enabled, true);
+    assert.equal((await first.rpc("goal.yolo", off)).ok, false);
+  } finally { await first.close(); }
+  const h = await open();
+  t.after(() => h.close());
+  const input = { ...await h.goal(), codingMode: mode };
+  delete input.memoryDigest;
+  await h.call("goal.submit", input);
+  await h.drain();
+  const status = await h.call("goal.status", {requestId: input.requestId});
+  assert.equal(status.phase, "complete");
+  const host = h.engine.activityHost("alpha");
+  const graph = await host.request("get", status.results[0].workflowId);
+  const action = mode === "default" ? "allow" : "ask";
+  assert.deepEqual(graph.definition.permissions, {default:"deny", actions:{"git.commit":action,"git.integrate":action}});
+  assert.deepEqual(h.engine.localModes().filter(m => m.enabled).map(m => m.project), ["alpha"]);
+  assert.equal(calls.length, 1);
+});

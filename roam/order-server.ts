@@ -9,6 +9,7 @@ import { snapshot, work } from "./bridge.ts";
 import { codingStatus } from "./coding-status.ts";
 import { saveLesson } from "./dag-notify.ts";
 import { CodingOrder } from "./order.ts";
+import { confirmedProject, consistentDestination } from "./order-intent.ts";
 import { routeGoal } from "./return-server.ts";
 import type { GoalContext, Work } from "./workspace-api.ts";
 
@@ -52,9 +53,24 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 						: stop;
 				},
 				status: (query, ctx) => codingStatus(runtime.value.home, principal, query, ctx),
-				submit: async ({ person, entry, machine, folder, conversation, text, project: named, mode }, ctx) => {
+				submit: async (
+					{
+						person,
+						entry,
+						ownerUnits,
+						machine,
+						folder,
+						conversation,
+						text,
+						project: named,
+						mode,
+						confirmed,
+						requireFolder,
+					},
+					ctx,
+				) => {
 					const stop = "No launch. Unable to verify the owner or workspace. Do not resubmit.";
-					if (principal.kind !== "worker" || !text.trim()) return stop;
+					if (principal.kind !== "worker" || !text.trim() || ownerUnits > text.length) return stop;
 					const owner = await ctx.get(OwnerAccess, { callerKey: callerKeyOf({ kind: "person", person }) });
 					if (!owner.owner.value) return stop;
 					const home = runtime.value.home;
@@ -80,8 +96,15 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 					try {
 						let project = named;
 						const ask =
-							"No launch. Ask in this chat which registered project to use. No settings screen required.";
-						if (!project) {
+							"Nothing launched. Offer one specific registered project and task in a yes/no launch question if clear; otherwise ask which project. Do not repeat this request.";
+						if (confirmed) {
+							const separator = "\n\nReferenced work: ";
+							const boundary = ownerUnits;
+							if (requireFolder || !named || !text.startsWith(separator, boundary)) return ask;
+							project = confirmedProject(text.slice(boundary + separator.length), current.projects ?? [], named);
+							if (!project) return ask;
+						}
+						if (!project || requireFolder) {
 							if (!machine || !folder) return ask;
 							const things = await ctx.get(Things, {});
 							const info = await things.answerOf(
@@ -94,8 +117,11 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 							const scratch = join(scratchRootOf(local), session);
 							if (folder === scratch || folder.startsWith(`${scratch}/`)) return ask;
 							project = (await request("goal.match", { folder })).project;
+							if (requireFolder && (!named || project !== named)) return ask;
 						}
 						if (!project || !current.projects?.includes(project)) return ask;
+						if (!confirmed && !consistentDestination(text.slice(0, ownerUnits), current.projects, project))
+							return ask;
 						const context: GoalContext = await request("goal.context", { project });
 						if (!context.autoStart)
 							return "No launch. Automatic start is disabled by the owner. Review the plan in DAG.";

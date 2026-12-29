@@ -16,8 +16,9 @@ import {
 	useSheet,
 } from "@earendil-works/pi-roam/v1/web";
 import { commandsAt, useRoute } from "@earendil-works/pi-roam/v1/web/kit";
+import { useConversationLocation } from "@earendil-works/pi-roam/v1/web/sessions";
 import type { AnswerFootProps, ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Goal } from "./goal.tsx";
 import { useDashboard } from "./hook.ts";
 import styles from "./launch.module.css";
@@ -37,7 +38,7 @@ import { messages, useUiMessages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
 import type { Origin } from "./return-link.ts";
 import type { Snapshot } from "./wire.ts";
-import type { WorkspaceCall } from "./workspace-api.ts";
+import type { LocalMode, WorkspaceCall } from "./workspace-api.ts";
 
 const projectChoice = plugin(mmPlugin.name).pageSlot<string | null>("chat-destination", {
 	initial: null,
@@ -76,29 +77,44 @@ function useOpenGoal() {
 	};
 }
 
-// Always mounted in the "below" slot. Phone controls move into an overflow menu.
+// The "below" slot stays visible even when phone controls move into an overflow menu.
 export function ReturnSource({ where }: ComposerButtonProps) {
 	const open = useOpenGoal();
 	useCommand(FromAnswer, open ? (answer) => open(answer, originOf(where)) : undefined);
-	return open && where.session && where.conversation ? (
-		<InlineOrder key={JSON.stringify(originOf(where))} origin={originOf(where)} />
-	) : null;
+	const { workspace, session, conversation } = where;
+	if (!open || !session || !conversation) return null;
+	const origin = { workspace, session, conversation };
+	return <InlineOrder key={originKey(origin)} origin={origin} />;
 }
 
-export function LocalToggle({ project, changed }: { project?: string; changed?: () => void }) {
+type Conversation = Required<ComposerButtonProps["where"]>;
+
+export function LocalToggle({ project, changed }: { project: string; changed?: () => void }) {
 	const { snapshot, call } = useDashboard();
+	const mode = snapshot?.localModes?.find((m) => m.project === project);
+	if (!mode?.version || !call || !snapshot?.projects?.includes(project) || snapshot.truncated) return null;
+	// Retire pending writes and acknowledgements on a project, host or policy change.
+	return (
+		<ModeSwitch
+			key={JSON.stringify([snapshot.instance, project, mode.version])}
+			mode={mode}
+			call={call}
+			changed={changed}
+		/>
+	);
+}
+
+function ModeSwitch({ mode, call, changed }: { mode: LocalMode; call: WorkspaceCall; changed?: () => void }) {
 	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
-	const modes = snapshot?.localModes;
-	const current = modes?.find((m) => m.project === project);
-	const [ack, confirm] = useState<{ before: string; enabled: boolean; version: string }>();
-	const mode =
-		current && ack && ack.before === current.version
-			? { ...current, enabled: ack.enabled, version: ack.version }
-			: current;
-	const [saving, save] = useState(false);
-	const [error, fail] = useState(false);
-	if (!mode || !call || snapshot?.truncated) return null;
+	const [state, set] = useState<"idle" | "saving" | "saved" | "error">("idle");
+	const live = useRef(false);
+	useLayoutEffect(() => {
+		live.current = true;
+		return () => {
+			live.current = false;
+		};
+	}, []);
 	const label = ja
 		? "新しいグラフのコミットと統合を自動承認。QCは必須。外部公開なし。"
 		: "Auto-approve local commits and integration for new graphs. QC required. No publishing.";
@@ -107,50 +123,88 @@ export function LocalToggle({ project, changed }: { project?: string; changed?: 
 			<button
 				type="button"
 				role="switch"
-				aria-checked={mode.enabled}
+				aria-checked={state === "saved" ? !mode.enabled : mode.enabled}
 				aria-label={`YOLO · ${mode.project}. ${label}`}
 				title={label}
 				data-mm-yolo={mode.project}
-				disabled={saving}
+				disabled={state === "saving" || state === "saved"}
 				onClick={async () => {
-					save(true);
-					fail(false);
+					set("saving");
 					try {
 						const result = await call("goal.yolo", { ...mode, enabled: !mode.enabled });
-						if (current) confirm({ before: current.version, enabled: result.enabled, version: result.version });
+						if (
+							result.project !== mode.project ||
+							result.enabled !== !mode.enabled ||
+							typeof result.version !== "string" ||
+							!result.version ||
+							result.version === mode.version
+						)
+							throw Error();
+						if (!live.current) return;
+						// Show the confirmed change but don't reuse the old version while the dashboard catches up.
+						set("saved");
 						changed?.();
 					} catch {
-						fail(true);
-					} finally {
-						save(false);
+						set("error");
 					}
 				}}
 			>
 				<span aria-hidden="true" />
 				YOLO · <bdi>{mode.project}</bdi>
 			</button>
-			{error && <small role="alert">{ja ? "設定を確認してください" : "Check current settings"}</small>}
+			{state === "error" && <small role="alert">{ja ? "設定を確認してください" : "Check current settings"}</small>}
 		</span>
 	);
 }
 
-function InlineOrder({ origin }: { origin: Origin }) {
+// The location only invalidates the lookup. The owner remote verifies the folder;
+// neither a saved editor choice nor a single listed project binds ordinary chat.
+function ChatMode({ origin, ja, choose }: { origin: Conversation; ja: boolean; choose?: () => void }) {
+	const location = useConversationLocation(origin.session, origin.conversation);
+	const { snapshot, call } = useDashboard();
+	const projects = snapshot?.projects ?? [];
+	const modes = snapshot?.localModes ?? [];
+	const ready = call && projects.length && modes.length && !snapshot?.truncated && location.kind !== "loading";
+	const project = useTarget(null, origin, ready ? call : undefined, projects, location);
+	if (ready && project && projects.includes(project) && modes.some((m) => m.project === project && m.version))
+		return <LocalToggle project={project} />;
+	return (
+		<Button
+			type="button"
+			density="compact"
+			hierarchy="tertiary"
+			data-mm-chat="yolo-project"
+			disabled={!ready || !choose}
+			onClick={choose}
+		>
+			YOLO · {ja ? "プロジェクトを選択" : "Choose project"}
+		</Button>
+	);
+}
+
+function InlineOrder({ origin }: { origin: Conversation }) {
 	const [active, setActive] = useState(false);
 	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const [id] = usePageSlot(activity);
-	if (!active)
+	if (!active) {
+		const open = () => setActive(true);
 		return (
-			<Button
-				density="compact"
-				hierarchy="tertiary"
-				data-mm-chat="dag"
-				disabled={!!id}
-				onClick={() => setActive(true)}
-			>
-				DAG
-			</Button>
+			<span className={styles.bar} data-mm-chat="bar" lang={t("locale")}>
+				<Button
+					type="button"
+					density="compact"
+					hierarchy="tertiary"
+					data-mm-chat="dag"
+					disabled={!!id}
+					onClick={open}
+				>
+					DAG
+				</Button>
+				<ChatMode origin={origin} ja={ja} choose={id ? undefined : open} />
+			</span>
 		);
+	}
 	return (
 		<div className={styles.order} data-mm-order="composer">
 			<Button density="compact" hierarchy="tertiary" data-mm-order="back" onClick={() => setActive(false)}>
@@ -471,23 +525,34 @@ function useTarget(
 	origin: Origin | undefined,
 	call: WorkspaceCall | undefined,
 	projects: string[],
+	location?: ReturnType<typeof useConversationLocation>,
 ) {
-	const [match, set] = useState<{ key: string; project: string | null }>();
-	const key = JSON.stringify([origin, projects]);
+	const { workspace, session, conversation } = origin ?? {};
+	const key = JSON.stringify([projects, location?.kind === "ready" ? location.chosen : location?.kind]);
+	// Composer props and snapshot arrays can be recreated on every render. Only
+	// invalidate on a different address, location, project list or live transport.
+	const request = useMemo(
+		() =>
+			choice === null && workspace && session && conversation && call
+				? { key, call, origin: { workspace, session, conversation } }
+				: undefined,
+		[choice, workspace, session, conversation, call, key],
+	);
+	const [match, set] = useState<{ request: typeof request; project: string | null }>();
 	useEffect(() => {
+		if (!request) return;
 		let live = true;
-		if (choice === null && origin?.session && call)
-			void call("goal.destination", origin).then(
-				(result) => {
-					if (live) set({ key, project: result.project });
-				},
-				() => {},
-			);
+		void request.call("goal.destination", request.origin).then(
+			(result) => {
+				if (live) set({ request, project: result.project });
+			},
+			() => {},
+		);
 		return () => {
 			live = false;
 		};
-	}, [choice, origin, call, key]);
-	return choice ?? (match?.key === key ? match.project : null) ?? "";
+	}, [request]);
+	return choice ?? (request && match?.request === request ? match.project : null) ?? "";
 }
 function Target({
 	call,

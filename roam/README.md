@@ -75,13 +75,15 @@ Keep the terminal open. Look for **Micromanager workspace ready**, then open **N
 
 ### How Coding starts work
 
-In global chat, name your registered project directly. For example, “Run a task graph in invoices to check the parser. Use YOLO.” Coding can also use a project you named in a recent message in the same conversation. A project chat can use its verified local folder. If the destination is unclear, give the project ID in chat.
+The switch beside **DAG** shows the verified project and its saved local YOLO preference, even when the editor is closed. In a project conversation, just ask Coding to run a task graph. There is no need to name the project if the current local folder matches exactly one registered repository. **YOLO · Choose project** means there is no verified binding; open the editor to select a project. The editor's last selection does not silently redirect ordinary chat.
 
-YOLO in the current order allows local commits and integration for that graph. QC still runs and publishing stays disabled. The next order uses the saved project setting unless you specify another mode.
+In global chat you can name a registered project or refer to a recent request. If the destination is apparent from the discussion, Coding can offer a concrete graph for that project and ask whether to run it now. Reply naturally, for example “OK”, “Go ahead” or “それでお願い”. You need not restate the task, project or mode. Only a direct, prompt, unqualified reply to the last launch question can accept it. A queued, stale, qualified or ambiguous answer starts nothing. The plugin recognizes common English and Japanese confirmations; if it cannot verify an offer, ask Coding for a fresh proposal or use **DAG**.
+
+With YOLO on, new graphs for that project can commit and integrate locally without asking each time. Independent QC still runs. This does not authorize publication, change existing graphs, release a held step or permit a run by itself. A clear one-off mode in the order or confirmed question overrides the saved default only for that graph.
 
 Coding decides whether you want to run the graph now. For example, asking it to combine two results after both steps finish can start a graph immediately. Asking it to wait for your approval before starting should leave the graph unstarted.
 
-For an automatic start, the plugin checks that Coding quoted words from your latest message. Planner receives that message's text, plus any context Coding supplies to resolve references. If the combined goal exceeds 3,000 UTF-16 units, use **New goal** to shorten it. The model can misinterpret a request even with an exact quote. Disable automatic starts if you want to review every graph. Use **New goal** to preview project notes. Direct orders omit those notes.
+For an automatic start, the plugin checks that Coding quoted words from your latest message. For a direct order Planner receives that message's text, plus any context Coding supplies to resolve references. For a short confirmation it receives the actual reply and visible proposal instead, never a new summary supplied by the model. If the combined goal exceeds 3,000 UTF-16 units, use **New goal** to shorten it. The model can misinterpret a request even with an exact quote. Disable automatic starts if you want to review every graph. Use **New goal** to preview project notes. Direct orders omit those notes.
 
 ## Check the result
 

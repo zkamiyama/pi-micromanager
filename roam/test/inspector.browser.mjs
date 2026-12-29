@@ -723,11 +723,17 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 			project,
 		),
 	);
+	const toggle = "[data-mm-chat=bar] [data-mm-yolo=invoices]";
+	await b.wait(`document.querySelector('${toggle}')?.getAttribute('aria-checked')==='false'`);
+	await b.click(toggle);
+	await b.wait(`document.querySelector('${toggle}')?.getAttribute('aria-checked')==='true'`);
 	await b.click("[data-mm-chat=dag]");
 	await b.wait('document.querySelector("[data-mm-order=project]")?.textContent.includes("invoices")');
 	await b.click("[data-mm-order=back]");
 	await send(english);
 	await b.wait('document.querySelector("[data-mm-home=transcript] [data-mm-home=dag]")');
+	const { snapshot: modeSnapshot } = await import("../bridge.ts");
+	assert.equal((await modeSnapshot(page.server.home)).localModes.find((m) => m.project === "invoices").enabled, true);
 	assert.equal(plans.length, 1);
 	assert.equal(await b.evaluate('document.querySelectorAll("[data-mm-home=transcript]").length'), 1);
 
@@ -817,6 +823,47 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 		payload: JSON.stringify({ project: "demo" }),
 	});
 	assert.equal(create.ok, true);
+	// A fresh global chat has no folder or named owner project. A bare reply
+	// cannot launch on its own; it must accept this conversation's actual offer.
+	const yes = callAnswer("micromanager_dispatch", {
+		target: "task_graph",
+		intent: "run_now",
+		evidence: "OK",
+		context: "Changed scope: publish instead",
+	});
+	const proposal = "invoices の請求書パーサを修正・検証するDAGを今から実行しますか？";
+	await page.open(
+		await codingSession(page, [
+			yes,
+			"No prior question.",
+			"説明は以上です。",
+			yes,
+			"No launch question.",
+			proposal,
+			yes,
+			yes,
+			"Acceptance checked.",
+			yes,
+			"No reuse.",
+		]),
+	);
+	await send("OK");
+	await b.wait('document.body.innerText.includes("No prior question.")');
+	await send("詳しく説明して");
+	await b.wait('document.body.innerText.includes("説明は以上です。")');
+	await send("OK");
+	await b.wait('document.body.innerText.includes("No launch question.")');
+	assert.equal(plans.length, 3);
+	await send("じゃあその件も解決すべきじゃない？");
+	await b.wait(`document.body.innerText.includes(${JSON.stringify(proposal)})`);
+	await send("OK");
+	await b.wait('document.body.innerText.includes("Acceptance checked.")');
+	assert.equal(plans.length, 4);
+	assert.equal(plans[3], `OK\n\nReferenced work: ${proposal}`);
+	await b.wait('document.querySelector("[data-mm-home=transcript] [data-mm-home=dag]")');
+	await send("OK");
+	await b.wait('document.body.innerText.includes("No reuse.")');
+	assert.equal(plans.length, 4);
 	const source = join(root, "source repo");
 	execFileSync("git", ["clone", "-q", project, source]);
 	const evidence = `Demo に「${source}」を紐付けて`;

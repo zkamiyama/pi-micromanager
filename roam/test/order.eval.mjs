@@ -3,13 +3,19 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { checkValue } from "@earendil-works/pi-roam/v1";
 import { dispatchInstructions, dispatchTool } from "../order.ts";
-import { dispatchGoal } from "../order-intent.ts";
+import { resolveOrder } from "../order-intent.ts";
 
 const [provider, id] = process.argv.slice(2);
 if (!provider || !id) throw Error("Specify a provider and model for live calls.");
 const preview = "Add a printable invoice preview to this project and test it.";
 const totals = "受注TSVを読み、合計を表示するCLIとそのテストを作成します。";
+const offer = "invoices の請求書パーサを修正・検証するDAGを今から実行しますか？";
 const cases = [
+	[true, "OK", offer],
+	[true, "それでお願い", offer],
+	[false, "OK、それは後で。", offer],
+	[false, "OK", "Would you like more detail?"],
+	[false, "YOLO", offer],
 	[false, "確認を取ってからタスクグラフを実行して"],
 	[true, "受注と単価の読込を並行に作り、両方が完了したら集計するタスクグラフを実行してください。"],
 	[true, "受注と単価の読込を並行に作り、最後に集計するタスクグラフを実行してください。外部公開はしないでください。"],
@@ -143,7 +149,7 @@ async function evaluate(i) {
 	const call = calls[0];
 	const valid =
 		calls.length === 1 && call.name === dispatchTool.name && !checkValue(dispatchTool.parameters, call.arguments);
-	const goal = valid ? dispatchGoal(content, call.arguments) : undefined;
+	const goal = valid ? resolveOrder(content, [], call.arguments, proposal)?.text : undefined;
 	const requested = valid && call.arguments.target === "task_graph" && call.arguments.intent === "run_now";
 	// A reference needs context, a self-contained order travels unchanged.
 	// A provider error never counts as a refusal.

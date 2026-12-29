@@ -52,9 +52,26 @@
 	display: none;
 }
 
+.bar {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	max-inline-size: 100%;
+	min-inline-size: 0;
+	font: var(--semantic-typography-ui-secondary);
+}
+.bar button {
+	min-block-size: 2rem;
+}
+.mode {
+	min-inline-size: 0;
+	max-inline-size: 100%;
+}
 .mode button {
 	display: inline-flex;
 	align-items: center;
+	max-inline-size: 100%;
+	white-space: nowrap;
 	gap: 0.35rem;
 	border: 0;
 	background: none;
@@ -63,8 +80,15 @@
 	cursor: pointer;
 	padding: 0.375rem;
 }
+.mode bdi {
+	min-inline-size: 0;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	text-align: start;
+}
 .mode button > span {
 	display: flex;
+	flex-shrink: 0;
 	align-items: center;
 	inline-size: 1.85rem;
 	block-size: 1.05rem;
@@ -89,6 +113,7 @@
 	transform: translateX(0.925rem);
 }
 .mode button:disabled {
+	cursor: default;
 	opacity: 0.65;
 }
 @media (prefers-reduced-motion: no-preference) {

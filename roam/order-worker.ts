@@ -6,6 +6,8 @@ import {
 	GenerationTask,
 	hook,
 	hookTask,
+	InboxDoc,
+	LiveDoc,
 	ToolTask,
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -13,7 +15,8 @@ import { defineTool, HarnessPlugins, SessionHarness, SessionSettings } from "@ea
 import { DagEntry } from "./dag-event.ts";
 import { permitTool, terminate } from "./notify-policy.ts";
 import { CodingOrder, dispatchInstructions, dispatchTool, lessonTool, repositoryTool, statusTool } from "./order.ts";
-import { dispatchGoal, orderScope, repositoryOrder } from "./order-intent.ts";
+import { repositoryOrder, resolveOrder } from "./order-intent.ts";
+import { orderTurn } from "./order-turn.ts";
 import { mmPlugin } from "./plugin.ts";
 
 const stopNotice = defineTask<null, { phase: "done" }, AfterToolsDecision>({
@@ -230,52 +233,35 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 							const target = await open.durable.conversation(api.conversationId, ctx);
 							if (!target) return fail;
 							const entries = await target.entries({}, 32, undefined, ctx);
-							const entry = entries.items.find((e) => inputAuthor(e) || e.model?.some((m) => m.role === "user"));
-							const author = inputAuthor(entry);
-							const message = entry?.model?.find((m) => m.role === "user");
-							if (
-								!entry ||
-								entry.conversationId !== api.conversationId ||
-								author?.kind !== "person" ||
-								!message ||
-								typeof message.content === "string"
-							)
-								return fail;
-							const words = saidParts(message.content, entry)
-								.map((p) => (p.type === "text" ? p.text : ""))
-								.join(" ");
-							const goal = dispatchGoal(words, args);
-							if (!goal) return fail;
-							const prior = entries.items
-								.flatMap((e) => {
-									const a = inputAuthor(e);
-									if (
-										e === entry ||
-										e.conversationId !== api.conversationId ||
-										a?.kind !== "person" ||
-										a.person !== author.person
-									)
-										return [];
-									const m = e.model?.find((m) => m.role === "user");
-									if (!m || typeof m.content === "string") return [];
-									return [
-										saidParts(m.content, e)
-											.map((p) => (p.type === "text" ? p.text : ""))
-											.join(" "),
-									];
-								})
-								.slice(0, 6);
-							const scope = orderScope(words, prior, args);
-							if (!scope)
+							const turn = orderTurn(entries.items, api.conversationId, api.now());
+							if (!turn) return fail;
+							const order = resolveOrder(turn.words, turn.prior, args, turn.offer);
+							if (!order)
 								return {
+									isError: true,
 									output: [
 										{
 											type: "text" as const,
-											text: "Nothing launched. Ask the owner in chat to name the project and mode explicitly, e.g. <project> でこの DAG を YOLO で実行して. Do not guess a destination.",
+											text: "Nothing launched. If the owner wants to run work, offer the specific project, task and a single start-now question in chat. Ask only for missing details; never require a formula or retry this turn.",
 										},
 									],
-									isError: true,
 								};
+							// Reject replays from a continue, a newer queued input, or a
+							// different submission which merely inherited the same history.
+							const live = await open.durable.snapshot(LiveDoc, api.conversationId, ctx);
+							if (live?.run?.inputs.length !== 1) return fail;
+							const submission = await open.durable.submission(live.run.inputs[0]!, ctx);
+							const placed = await submission?.status(ctx);
+							if (
+								placed?.type !== "input" ||
+								placed.status !== "placed" ||
+								placed.conversationId !== api.conversationId ||
+								String(placed.entry) !== turn.entry
+							)
+								return fail;
+							const inbox = await open.durable.snapshot(InboxDoc, api.conversationId, ctx);
+							if (inbox?.items.some((item) => item.mode !== "write" || item.entry.head !== undefined))
+								return fail;
 							const override = session.conversations.get(conversation)?.location;
 							const location = override === undefined ? session.location : override;
 
@@ -283,13 +269,13 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 								async (c) =>
 									(await c.get(CodingOrder, {})).submit(
 										{
-											person: author.person,
+											person: turn.person,
 											conversation,
-											...scope,
+											...order,
 											...(location ? { machine: location.machine } : {}),
 											folder: location?.folder ?? "",
-											entry: String(entry.id),
-											text: goal,
+											entry: turn.entry,
+											ownerUnits: turn.words.length,
 										},
 										c,
 									),

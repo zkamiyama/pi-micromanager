@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { hasSettlementSibling, recheckTransition, recoveryRunId } from "../dist/automation/report-recovery.js";
 import { questions } from "../dist/automation/report-projection.js";
 import { launchState, reviewForRetry, revisionChoices } from "../roam/draft-state.ts";
-import { dispatchGoal } from "../roam/order-intent.ts";
+import { confirmedProject, dispatchGoal, resolveOrder } from "../roam/order-intent.ts";
 import { roamDashboard } from "../studio/roam.mjs";
 
 const rows = execFileSync("lean", ["-DwarningAsError=true", "--run", "RoamTransitions.lean"], {
@@ -96,6 +96,20 @@ for (const row of rows) {
   assert(!seen.has(key), row);
   seen.add(key);
   switch (kind) {
+    case "confirmed": {
+      const proposal = "Shall I run the invoices parser DAG now with YOLO?";
+      const words = bit(a,1) ? "OK" : "OK, but wait";
+      const accepted = resolveOrder(words, [], {
+        target: "task_graph", intent: bit(a,0) ? "run_now" : "deferred", evidence: words,
+        context: "Not this task", mode: bit(a,5) ? "yolo" : "review", modeEvidence: words,
+        project: bit(a,4) ? "invoices" : "other",
+      }, bit(a,2) ? proposal : undefined);
+      const projects = bit(a,3) ? ["invoices"] : ["invoices", "parser"];
+      const selected = accepted?.confirmed && confirmedProject(proposal, projects, accepted.project);
+      assert.equal(selected, yes(b) ? "invoices" : undefined, row);
+      if (selected) assert.equal(accepted.text, "OK\n\nReferenced work: " + proposal, row);
+      break;
+    }
     case "dispatch":
       checkDispatch(a, b, Number(c), Number(d), e, yes(f), row);
       break;
@@ -131,5 +145,5 @@ for (const row of rows) {
     default: assert.fail(row);
   }
 }
-assert.equal(seen.size, 8 + 8 + 4 * 4 * 6 * 2 * 3 + 10 + 48 + 66 + 88 + 160);
+assert.equal(seen.size, 64 + 8 + 8 + 4 * 4 * 6 * 2 * 3 + 10 + 48 + 66 + 88 + 160);
 console.log(seen.size, "Lean / Roam dispatch, consent, live work, recovery and scheduling cases passed");

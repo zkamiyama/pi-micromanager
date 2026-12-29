@@ -124,6 +124,8 @@ export default defineFacet((host, facet) => {
 						lifetime && ctx.abortSignal
 							? AbortSignal.any([lifetime, ctx.abortSignal])
 							: (lifetime ?? ctx.abortSignal);
+					if (command.op === "goal.yolo" && principal.kind !== "person")
+						return { ok: false as const, error: "Owner only." };
 					if (command.op === "home.lesson") return { ok: false as const, error: "Worker only." };
 					if ((command.op === "repository.set" || command.op === "repository.get") && principal.kind !== "person")
 						return { ok: false as const, error: "Owner only." };

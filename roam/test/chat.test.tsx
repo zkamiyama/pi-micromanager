@@ -2,11 +2,14 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { Machine } from "@earendil-works/pi-roam/v1/environments";
+import type { Location } from "@earendil-works/pi-roam/v1/harness";
+import { AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
-import { pageStandIns, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
+import { pageStandIns, type StandInValue, standIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import { CommandScope, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { useRoute } from "@earendil-works/pi-roam/v1/web/kit";
-import type { ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
+import { Composer, type ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor } from "@testing-library/dom";
 import { Dashboard as Desk } from "../app.tsx";
 import { ReturnBar } from "../chat-cards.tsx";
@@ -16,28 +19,67 @@ import { goalPart } from "../draft-state.ts";
 import { words } from "../drafts.ts";
 import { useDashboard } from "../hook.ts";
 import { attachment, expectsEvidence } from "../launch.tsx";
+import type { Origin } from "../return-link.ts";
 import web from "../web.tsx";
-import type { GoalInput } from "../workspace-api.ts";
+import type { GoalInput, LocalMode } from "../workspace-api.ts";
 
-function chatPage(requests: GoalInput[], noPlan = false) {
-	const viewer = { person: ids.person("lea"), name: "Lea", owner: true };
-	const feed = standInValue<Feed>({
-		status: "ready",
-		snapshot: {
-			version: 1,
-			mode: "workspace",
-			instance: "desk",
-			projects: ["app", "web"],
-			truncated: false,
-			flows: [],
-		},
-	});
+const viewer = { person: ids.person("lea"), name: "Lea", owner: true };
+const folder = (name: string): Location => ({ machine: ids.thing("here", Machine), folder: ids.folder(`/${name}`) });
+
+type ChatOptions = {
+	noPlan?: boolean;
+	feed?: StandInValue<Feed>;
+	location?: StandInValue<Location>;
+	destination?: (origin: Origin) => string | null | Promise<string | null>;
+	yolo?: (request: LocalMode) => LocalMode | Promise<LocalMode>;
+};
+
+function chatPage(requests: GoalInput[], options: ChatOptions = {}) {
+	const feed =
+		options.feed ??
+		standInValue<Feed>({
+			status: "ready",
+			snapshot: {
+				version: 1,
+				mode: "workspace",
+				instance: "desk",
+				projects: ["app", "web"],
+				truncated: false,
+				flows: [],
+			},
+		});
+	const location = options.location ?? standInValue(folder("scratch"));
+	const unused = async () => {
+		throw Error("Unexpected session write");
+	};
 	return pageStandIns(
 		{
 			as: viewer,
+			tree: {
+				workspace: ids.session("home"),
+				kind: SessionWorkspace.name,
+				name: "Coding",
+				things: [{ thing: ids.thing("agent", AgentKind), kind: AgentKind.name, name: "Agent", ticks: ["read"] }],
+			},
 			builtIns: ["things", "transcript", "mentions", "preferences"],
 			facets: [{ name: "micromanager.studio", facet: web }],
 			serve: [
+				standIn(AgentKind, ({ self }) => ({
+					main: constant(ids.conversation("1")),
+					location: location.watch(self),
+					model: constant(null),
+					conversations: constant({ rows: [], moreAfter: false }),
+					settings: constant({ rows: [], moreAfter: false }),
+					subagents: constant({ rows: [], moreAfter: false }),
+					archivedSubagents: constant({ rows: [], moreAfter: false }),
+					setModel: unused,
+					setMain: unused,
+					setCompaction: unused,
+					moveLocation: unused,
+					addAgent: unused,
+					setTools: unused,
+					archiveAgent: unused,
+				})),
 				{
 					serve: (host) =>
 						host.serve(
@@ -49,7 +91,10 @@ function chatPage(requests: GoalInput[], noPlan = false) {
 									const ok = (response: unknown) => ({ ok: true as const, value: JSON.stringify(response) });
 									switch (op) {
 										case "goal.destination":
-											return ok({ project: null });
+											return ok({ project: (await options.destination?.(JSON.parse(payload))) ?? null });
+										case "goal.yolo":
+											if (!options.yolo) throw Error(op);
+											return ok(await options.yolo(JSON.parse(payload)));
 										case "goal.context":
 											return ok({
 												routing: "r",
@@ -68,7 +113,7 @@ function chatPage(requests: GoalInput[], noPlan = false) {
 											return ok({ phase: "planning" });
 										case "goal.status":
 											assert.equal(JSON.parse(payload).requestId, requests.at(-1)?.requestId);
-											if (noPlan) return ok({ phase: "answer", message: "What should I build?" });
+											if (options.noPlan) return ok({ phase: "answer", message: "What should I build?" });
 											return ok({
 												phase: "complete",
 												results: [{ project: "app", workflowId: "report", started: true, existing: false }],
@@ -169,6 +214,184 @@ const where = (id: string): ComposerButtonProps => {
 		insert: () => {},
 	};
 };
+
+const app = { project: "app", version: "v1", enabled: false };
+const site = { project: "web", version: "v1", enabled: false };
+const workspace = (...localModes: LocalMode[]): Feed => ({
+	status: "ready",
+	snapshot: {
+		version: 1,
+		mode: "workspace",
+		instance: "desk",
+		truncated: false,
+		flows: [],
+		projects: localModes.map((mode) => mode.project),
+		localModes,
+	},
+});
+
+function MainChat({ id = "1" }: { id?: string }) {
+	return (
+		<CommandScope>
+			<Composer
+				draft={`home/${id}`}
+				where={where(id).where}
+				slots={["below"]}
+				send={async () => assert.fail("Unexpected chat send")}
+			/>
+		</CommandScope>
+	);
+}
+
+it("keeps the verified project's YOLO switch beside DAG across desktop and phone chats, with no optimistic grants", async () => {
+	const feed = standInValue<Feed>(workspace(app, site));
+	const reads: Origin[] = [];
+	const writes: LocalMode[] = [];
+	const reply = Promise.withResolvers<LocalMode>();
+	const page = await chatPage([], {
+		feed,
+		destination: (origin) => {
+			reads.push(origin);
+			return origin.conversation === "1" ? "app" : "web";
+		},
+		yolo: (request) => {
+			writes.push(request);
+			return writes.length === 1 ? reply.promise : { ...request, version: "v3" };
+		},
+	});
+	const saved = { ...app, enabled: true, version: "v2" };
+	try {
+		const { screen, user } = page;
+		page.render(<MainChat />);
+		const button = await screen.findByRole("switch", {
+			name: /^YOLO · app.*QC required.*No publishing/,
+			checked: false,
+		});
+		const dag = screen.getByRole("button", { name: "DAG" });
+		assert.ok(button.closest("[data-mm-chat=bar]")?.contains(dag));
+		assert.deepEqual(reads, [where("1").where]);
+		await user.click(button);
+		await waitFor(() => assert.deepEqual(writes, [{ ...app, enabled: true }]));
+		assert.equal(button.getAttribute("aria-checked"), "false");
+		assert.ok(button.hasAttribute("disabled"));
+		await user.click(button);
+		reply.resolve(saved);
+		await screen.findByRole("switch", { checked: true });
+		feed.set(workspace(saved, site));
+		await waitFor(() => assert.ok(!screen.getByRole("switch", { checked: true }).hasAttribute("disabled")));
+		page.behavior.setViewport(PHONE);
+		page.render(<MainChat />);
+		assert.ok(screen.getByRole("switch").closest("[data-mm-chat=bar]")?.contains(screen.getByText("DAG")));
+		assert.equal(reads.length, 1, "no lookup loop on snapshot or composer rerender");
+		page.render(<MainChat id="2" />);
+		await screen.findByRole("switch", { name: /^YOLO · web/, checked: false });
+		page.render(<MainChat />);
+		await user.click(await screen.findByRole("switch", { name: /^YOLO · app/, checked: true }));
+		await screen.findByRole("switch", { checked: false });
+		assert.deepEqual(writes, [
+			{ ...app, enabled: true },
+			{ ...saved, enabled: false },
+		]);
+		assert.deepEqual(page.errors, []);
+	} finally {
+		reply.resolve(saved);
+		await page.close(context);
+	}
+});
+
+it("opens a project choice when unbound and rechecks moves without borrowing the editor's remembered choice", async () => {
+	const location = standInValue(folder("scratch"));
+	const feed = standInValue<Feed>(workspace(site));
+	const old = Promise.withResolvers<string>();
+	const reads: string[] = [];
+	const page = await chatPage([], {
+		feed,
+		location,
+		destination: () => {
+			const path = location.value.folder;
+			reads.push(path);
+			return path === "/first" ? old.promise : path === "/second" ? "app" : null;
+		},
+	});
+	try {
+		const { screen, user } = page;
+		page.behavior.setViewport(PHONE);
+		page.render(<MainChat />);
+		const choose = () => screen.getByRole("button", { name: /YOLO · Choose project/ });
+		await waitFor(() => assert.deepEqual(reads, ["/scratch"]));
+		assert.equal(!!screen.queryByRole("switch"), false, "no singleton fallback");
+		await user.click(choose());
+		await user.click(await screen.findByText("DAG project"));
+		await user.click(await screen.findByText("web"));
+		await screen.findByRole("switch", { name: /^YOLO · web/ });
+		await user.click(screen.getByRole("button", { name: /← Chat/ }));
+		await waitFor(() => assert.ok(!choose().hasAttribute("disabled")));
+		assert.equal(!!screen.queryByRole("switch"), false);
+		feed.set(workspace(app, site));
+		location.set(folder("first"));
+		await waitFor(() => assert.equal(reads.at(-1), "/first"));
+		location.set(folder("second"));
+		await screen.findByRole("switch", { name: /^YOLO · app/ });
+		old.resolve("web");
+		await user.click(screen.getByRole("button", { name: "DAG" }));
+		await screen.findByRole("switch", { name: /^YOLO · web/ });
+		await user.click(screen.getByRole("button", { name: /← Chat/ }));
+		await screen.findByRole("switch", { name: /^YOLO · app/ });
+		location.set(folder("scratch"));
+		await waitFor(() => assert.ok(!choose().hasAttribute("disabled")));
+		assert.equal(!!screen.queryByRole("switch"), false);
+		assert.deepEqual(page.errors, []);
+	} finally {
+		old.resolve("web");
+		await page.close(context);
+	}
+});
+
+it("rejects stale or mismatched YOLO acknowledgements and withdraws the live control offline or without ownership", async () => {
+	const feed = standInValue<Feed>(workspace(app, site));
+	const first = Promise.withResolvers<LocalMode>();
+	const writes: LocalMode[] = [];
+	const wrong = { ...app, enabled: true, version: "v2" };
+	const page = await chatPage([], {
+		feed,
+		destination: (origin) => (origin.conversation === "1" ? "app" : "web"),
+		yolo: (request) => {
+			writes.push(request);
+			return writes.length === 1 ? first.promise : wrong;
+		},
+	});
+	try {
+		const { screen, user } = page;
+		page.render(<MainChat />);
+		await user.click(await screen.findByRole("switch", { name: /^YOLO · app/ }));
+		await waitFor(() => assert.equal(writes.length, 1));
+		page.render(<MainChat id="2" />);
+		const other = await screen.findByRole("switch", { name: /^YOLO · web/, checked: false });
+		first.resolve(wrong);
+		await user.click(other);
+		await screen.findByRole("alert");
+		assert.ok(screen.getByRole("switch", { name: /^YOLO · web/, checked: false }));
+		assert.deepEqual(writes, [
+			{ ...app, enabled: true },
+			{ ...site, enabled: true },
+		]);
+		feed.set(workspace(app, { ...site, enabled: true, version: "new" }));
+		await screen.findByRole("switch", { checked: true });
+		feed.set({ status: "offline" });
+		await waitFor(() => assert.equal(!!screen.queryByRole("switch"), false));
+		assert.ok(screen.getByRole("button", { name: /YOLO/ }).hasAttribute("disabled"));
+		feed.set(workspace(app, site));
+		await screen.findByRole("switch", { name: /^YOLO · web/, checked: false });
+		page.behavior.setPiPeople([{ ...viewer, owner: false, machineOwner: false, firstRole: null, roleCount: 0 }]);
+		await waitFor(() => assert.equal(!!screen.queryByText("DAG"), false));
+		assert.equal(!!screen.queryByRole("switch"), false);
+		assert.equal(writes.length, 2);
+		assert.deepEqual(page.errors, []);
+	} finally {
+		first.resolve(wrong);
+		await page.close(context);
+	}
+});
 
 const follow = "Follow progress and respond to requests in this conversation.";
 it("routes answers through the clicked pane on a phone, never through a parent or ambiguous composer", async () => {
@@ -387,7 +610,7 @@ it("keeps each sheet draft in its own conversation when returning to the same pr
 
 it("revises a planless inline goal with its project, text and conversation intact", async () => {
 	const requests: GoalInput[] = [];
-	const page = await chatPage(requests, true);
+	const page = await chatPage(requests, { noPlan: true });
 	function Scene() {
 		const route = useRoute();
 		const dashboard = useDashboard();

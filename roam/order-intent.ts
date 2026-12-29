@@ -60,3 +60,150 @@ export function repositoryOrder(words: string, args: Static<typeof repositoryToo
 		return;
 	return { project, source };
 }
+
+// Resolve a visible offer against the *current* registry. Neither a model hint
+// nor a single-entry project list can supply a missing address.
+export function confirmedProject(offer: string, projects: readonly string[], hint?: string) {
+	const matches = projects.filter((id) => namedProject(id, offer));
+	if (matches.length === 1 && (!hint || hint === matches[0])) return matches[0];
+}
+
+// A reference to an earlier project, or a folder hint, must not overrule
+// an explicit current destination. Only owner words, never resolved context.
+export function consistentDestination(words: string, projects: readonly string[], project: string) {
+	return namedProject(project, words) || !projects.some((id) => namedProject(id, words));
+}
+
+type Decision = Static<typeof dispatchTool.parameters>;
+type Order = { text: string; project?: string; mode?: "yolo" | "review"; confirmed?: true; requireFolder?: true };
+
+// A reply is not a source of arbitrary instructions. Require the whole reply
+// to be affirmative, not just a positive substring of a qualified answer.
+const acknowledgements = [
+	/^(?:ok(?:ay|です)?|yes|yep|yeah|sure|absolutely|agreed|approved|sounds good|looks good|let's do it)$/u,
+	/^(?:please )?(?:go ahead|go for it|do it|proceed|carry on|go|run it)(?: please)?$/u,
+	/^(?:👍[🏻-🏿]?|👌[🏻-🏿]?|はい|うん|ええ|了解(?:です|しました)?|承認(?:します)?|賛成(?:です)?|もちろん|オッケー?|いい(?:よ|です|ね|ですよ)|大丈夫(?:です)?|それで(?:いいよ|いいです|いこう|行こう))$/u,
+	/^(?:じゃあ|では)?(?:このまま|そのまま|その方針で|その内容で|それで|それを|両方とも?)?(?:お願い(?:します|いたします)?|(?:進|すす)めて(?:ください|下さい|いいよ)?|やって(?:ください)?|頼む|実行して(?:ください)?|行こう|いこう)$/u,
+];
+function assent(words: string) {
+	const reply = words.normalize("NFKC").trim().toLowerCase();
+	if (!reply || reply.length > 128 || /[\r\n]/.test(reply)) return false;
+	const parts = reply
+		.replaceAll(/ +/gu, " ")
+		.split(/[、,。.!]+/u)
+		.map((p) => p.trim())
+		.filter(Boolean);
+	return (
+		parts.length > 0 &&
+		parts.every(
+			(p, i) =>
+				(i > 0 && /^(?:please|thanks|thank you)$/u.test(p)) || acknowledgements.some((pattern) => pattern.test(p)),
+		)
+	);
+}
+
+// The assistant, not the owner, supplies a clear address and one launch
+// question. Parse only the visible launch form. Never select a project just
+// because a task noun happens to match the registry.
+const slug = /^[a-z][a-z0-9-]{0,38}$/u;
+const graph = /(?:\bdag\b|\btask[ -]graph\b|\bmulti[ -]?agent\b|タスクグラフ|マルチエージェント)/iu;
+const dispatch = /(?:ディスパッチ|\bdispatch\b|multiple agents|複数エージェント)/iu;
+const review =
+	/(?:手動(?:の)?承認|個別承認|承認制|確認制|手動で承認|manual (?:commit )?approval|review mode|require (?:my )?(?:commit )?approval)/iu;
+const negativeMode =
+	/(?:\b(?:no|not|without|disable|never|don't) (?:use )?(?:local )?yolo\b|\byolo\s*(?:is )?(?:disabled|off|false|なし|無し|禁止|は?無効|は?オフ|は?不要|ではなく|を?使わ|にしな|でな))/iu;
+const qualified =
+	/(?:\b(?:if|unless|later|before|when|wait|pending|until|tomorrow|instead|cancel|stop|hold)\b|しない|しません|せず|前に|中止|保留|待って|後で|まで待|明日|もし|なら|場合|たら|それとも|無効|ではなく|か手動|かレビュー|テストだけ)/iu;
+
+function proposal(offer: string) {
+	if (offer.length > 3000 || !/^[^?？]+[?？]$/u.test(offer) || negativeMode.test(offer)) return;
+	// No links with invisible destinations, code blocks, quotations or controls.
+	if (/(?:^\s*>|[[\]<>`「」『』“”]|~~~|\p{Cf}|\b(?:example|translate|quotation)\b|例文|引用|翻訳)/imu.test(offer))
+		return;
+	const visible = offer.replaceAll("**", "");
+	const q = visible
+		.split(/[\n。]|\.\s+/u)
+		.at(-1)!
+		.trim();
+	if (qualified.test(q) || /\b(?:or|after|without (?!publishing)|not|off|tests? for)\b/iu.test(q)) return;
+	const en =
+		/^(?:shall|should|may|can) (?:I|we) (?:start|run|launch|dispatch) (?:the )?([a-z][a-z0-9-]{0,38}) (.+?) (?:dag|task graph|multi-agent job) now(?: (?:with|in|using) (yolo|review mode|manual (?:commit )?approval))?(?: without publishing)?\?$/iu.exec(
+			q,
+		);
+	const ja =
+		/^([a-z][a-z0-9-]{0,38})\s*(?:の|で|：|:)\s*(.+?)(?:DAG|タスクグラフ|マルチエージェント)\s*(?:を|で|として)\s*(?:(YOLO(?:モード)?|手動承認|個別承認|承認制)で)?(?:今から|今すぐ)?(?:実行|起動|開始|ディスパッチ)(?:して(?:も)?(?:いい|よい|よろしい)ですか|しますか|しましょうか)[?？]$/iu.exec(
+			q,
+		);
+	const match = en ?? ja;
+	let target = match?.[1],
+		work = match?.[2],
+		choice = match?.[3];
+	if (!match) {
+		// One concrete proposal followed by a short, explicitly linked question.
+		const link =
+			/^(?:この方針で、)?(?:このまま|両方とも|この案を|このDAGを)(?:(YOLO(?:モード)?|手動承認|個別承認|承認制)で)?(?:今から|今すぐ)(?:実行|起動)(?:して(?:も)?(?:いい|よい|よろしい)ですか|しますか|しましょうか)[?？]$/iu.exec(
+				q,
+			);
+		if (!link) return;
+		const lines = [
+			...visible.matchAll(
+				/(?:^|、)([a-z][a-z0-9-]{0,38})\s*(?:の|で|：|:)([^\n、]*?(?:DAG|タスクグラフ)[^\n]+)/gimu,
+			),
+		];
+		if (lines.length !== 1) return;
+		target = lines[0]?.[1];
+		work = lines[0]?.[2];
+		choice = link[1];
+	}
+	const project = target?.toLowerCase();
+	if (
+		!project ||
+		!slug.test(project) ||
+		!work?.trim() ||
+		/^(?:the|this|that|current|その|この|例の|続きの|確認の|後続)$/iu.test(work.trim()) ||
+		/^(?:this|the|an?|my|our|your|current|project|in|tests?)$/iu.test(project)
+	)
+		return;
+	const mode: Order["mode"] = choice === undefined ? undefined : namedProject("yolo", choice) ? "yolo" : "review";
+	// The label must account for every mention of the mode. Never inherit a
+	// permissive default on a question that actually proposes manual review.
+	if (
+		(offer.match(/\byolo\b/giu)?.length ?? 0) !== (mode === "yolo" ? 1 : 0) ||
+		review.test(offer) !== (mode === "review")
+	)
+		return;
+	return { project, mode };
+}
+
+export function resolveOrder(words: string, prior: string[], args: Decision, offer?: string): Order | undefined {
+	const project = args.project?.trim().toLowerCase();
+	if (args.project !== undefined && (!project || !slug.test(project))) return;
+	if (assent(words)) {
+		if (!offer || words.trim() !== args.evidence.trim()) return;
+		const accepted = proposal(offer);
+		if (
+			!accepted ||
+			(project && project !== accepted.project) ||
+			(args.mode && args.mode !== accepted.mode) ||
+			(args.modeEvidence !== undefined && args.modeEvidence.trim() !== words.trim())
+		)
+			return;
+		const text = dispatchGoal(words, { ...args, context: offer });
+		if (!text) return;
+		return { text, confirmed: true, project: accepted.project, ...(accepted.mode ? { mode: accepted.mode } : {}) };
+	}
+	// Do not turn a qualified answer into a new direct order by selecting a
+	// positive substring, or by mentioning a graph only in generated context.
+	if (!graph.test(args.evidence) && !dispatch.test(args.evidence)) return;
+	if (offer && proposal(offer) && (qualified.test(words) || /^(?:ok|yes|はい|うん|了解|承認)/iu.test(words.trim())))
+		return;
+	if ((negativeMode.test(words) || review.test(words)) && args.mode !== "review") return;
+	const text = dispatchGoal(words, args);
+	if (!text) return;
+	const scope = orderScope(words, prior, args);
+	if (scope) return { text, ...scope };
+	// A matching hint is harmless for a project chat. It must never become
+	// authority for a different address or bypass the original mode check.
+	if (project && orderScope(words, [], { ...args, project: undefined }))
+		return { text, project, requireFolder: true, ...(args.mode ? { mode: args.mode } : {}) };
+}
