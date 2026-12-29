@@ -65,10 +65,12 @@ export function orderTurn(items: readonly Entry[], conversation: Entry["conversa
 			.slice(i + 2, previous)
 			.some((e) => e.model?.some((p) => p.role === "assistant" && p.stopReason !== "toolUse"))
 	) {
+		// Match the public transcript's text-block boundaries. Leading spaces
+		// can mark an indented code block and are not decorative here.
 		offer = m.content
-			.map((p) => (p.type === "text" ? p.text : ""))
-			.join("")
-			.trim();
+			.flatMap((p) => (p.type === "text" ? [p.text] : []))
+			.join("\n\n")
+			.trimEnd();
 	}
 	return { ...current, prior, offer };
 }

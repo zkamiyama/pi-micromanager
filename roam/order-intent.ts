@@ -80,6 +80,7 @@ type Order = { text: string; project?: string; mode?: "yolo" | "review"; confirm
 // A reply is not a source of arbitrary instructions. Require the whole reply
 // to be affirmative, not just a positive substring of a qualified answer.
 const acknowledgements = [
+	/^(?:(?:please )?(?:go ahead|proceed) with (?:that|this|the) (?:dag|task graph)|(?:その|この)(?:dag|タスクグラフ)(?:で|を)(?:お願い(?:します)?|進めて(?:ください)?|実行して(?:ください)?))$/u,
 	/^(?:ok(?:ay|です)?|yes|yep|yeah|sure|absolutely|agreed|approved|sounds good|looks good|let's do it)$/u,
 	/^(?:please )?(?:go ahead|go for it|do it|proceed|carry on|go|run it)(?: please)?$/u,
 	/^(?:👍[🏻-🏿]?|👌[🏻-🏿]?|はい|うん|ええ|了解(?:です|しました)?|承認(?:します)?|賛成(?:です)?|もちろん|オッケー?|いい(?:よ|です|ね|ですよ)|大丈夫(?:です)?|それで(?:いいよ|いいです|いこう|行こう))$/u,
@@ -116,7 +117,13 @@ const qualified =
 	/(?:\b(?:if|unless|later|before|when|wait|pending|until|tomorrow|instead|cancel|stop|hold)\b|しない|しません|せず|前に|中止|保留|待って|後で|まで待|明日|もし|なら|場合|たら|それとも|無効|ではなく|か手動|かレビュー|テストだけ)/iu;
 
 function proposal(offer: string) {
-	if (offer.length > 3000 || !/^[^?？]+[?？]$/u.test(offer) || negativeMode.test(offer)) return;
+	if (
+		/^(?: {4}| *\t)/mu.test(offer) ||
+		offer.length > 3000 ||
+		!/^[^?？]+[?？]$/u.test(offer) ||
+		negativeMode.test(offer)
+	)
+		return;
 	// No links with invisible destinations, code blocks, quotations or controls.
 	if (/(?:^\s*>|[[\]<>`「」『』“”]|~~~|\p{Cf}|\b(?:example|translate|quotation)\b|例文|引用|翻訳)/imu.test(offer))
 		return;
@@ -145,12 +152,16 @@ function proposal(offer: string) {
 				q,
 			);
 		if (!link) return;
+		const scope = visible.slice(0, visible.lastIndexOf(q)).trimEnd().split("\n").at(-1);
+		if (!scope || qualified.test(scope) || /(?:完了|終了|中断|済み|中止|だけを|だった|しました)/u.test(scope)) return;
 		const lines = [
-			...visible.matchAll(
-				/(?:^|、)([a-z][a-z0-9-]{0,38})\s*(?:の|で|：|:)([^\n、]*?(?:DAG|タスクグラフ)[^\n]+)/gimu,
-			),
+			...scope.matchAll(/(?:^|、)([a-z][a-z0-9-]{0,38})\s*(?:の|で|：|:)([^\n、]*?(?:DAG|タスクグラフ)[^\n]+)/giu),
 		];
-		if (lines.length !== 1) return;
+		if (
+			lines.length !== 1 ||
+			!/(?:進める|実行する|行います|進めます|実行します|起動します)(?:のが適切です)?。?$/u.test(scope)
+		)
+			return;
 		target = lines[0]?.[1];
 		work = lines[0]?.[2];
 		choice = link[1];
@@ -194,9 +205,10 @@ export function resolveOrder(words: string, prior: string[], args: Decision, off
 	}
 	// Do not turn a qualified answer into a new direct order by selecting a
 	// positive substring, or by mentioning a graph only in generated context.
-	if (!graph.test(args.evidence) && !dispatch.test(args.evidence)) return;
-	if (offer && proposal(offer) && (qualified.test(words) || /^(?:ok|yes|はい|うん|了解|承認)/iu.test(words.trim())))
-		return;
+	// After a concrete launch question, treat a change as a new discussion,
+	// not as a free-standing order that could silently take the folder default.
+	if (offer && proposal(offer)) return;
+	if (assent(args.evidence) || (!graph.test(words) && !dispatch.test(words))) return;
 	if ((negativeMode.test(words) || review.test(words)) && args.mode !== "review") return;
 	const text = dispatchGoal(words, args);
 	if (!text) return;

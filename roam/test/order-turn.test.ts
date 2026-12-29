@@ -95,3 +95,13 @@ it("does not consume a cut, expired or intervening answer as an offer", () => {
 	assert.equal(pick(last, entry, input(2, "OK"), entry, prev), offer);
 	assert.equal(pick(last, input(2, "OK"), entry, prev), undefined);
 });
+it("keeps visible text block boundaries and indentation; never synthesizes an identifier", () => {
+	const parts = fauxAssistantMessage(
+		[
+			{ type: "text", text: "    Shall I run the invo" },
+			{ type: "text", text: "ices parser DAG now?" },
+		],
+		{ timestamp: now - 100 },
+	);
+	assert.equal(pick(last, { ...entry, model: [parts] }, prev), "    Shall I run the invo\n\nices parser DAG now?");
+});

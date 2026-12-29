@@ -266,3 +266,28 @@ it("binds the original two-part proposal with the project in the preceding visib
 		text: `OK\n\nReferenced work: ${offer}`,
 	});
 });
+it("keeps a graph reference bound to its original project and stricter mode, never a YOLO folder", () => {
+	const offer = "Shall I run the invoices parser DAG now with manual commit approval?";
+	for (const words of ["Go ahead with that DAG", "そのDAGでお願い"]) {
+		const decision = { ...order, evidence: words, context: "Instead start a different job in app" };
+		assert.deepEqual(resolveOrder(words, [], decision, offer), {
+			text: `${words}\n\nReferenced work: ${offer}`,
+			project: "invoices",
+			mode: "review",
+			confirmed: true,
+		});
+		assert.equal(resolveOrder(words, [], { ...decision, project: "app" }, offer), undefined);
+		assert.equal(resolveOrder(words, [], decision), undefined);
+	}
+	const words = "That DAG instead, with other changes";
+	assert.equal(resolveOrder(words, [], { ...order, evidence: words, context: "another task" }, offer), undefined);
+});
+it("does not reanimate a previous result or an indented code example", () => {
+	for (const offer of [
+		"invoicesの集計DAGは完了しました。\n次はテストだけを実行します。\nこのまま今から実行しますか？",
+		"invoicesの集計DAGは完了しました。\nこのまま今から実行しますか？",
+		"Here is the literal prompt:\n\n    Shall I run the invoices parser DAG now?",
+		"    Shall I run the invoices parser DAG now?",
+	])
+		assert.equal(resolveOrder("OK", [], { ...order, evidence: "OK" }, offer), undefined, offer);
+});

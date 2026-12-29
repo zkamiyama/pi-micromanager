@@ -89,7 +89,8 @@ export function ReturnSource({ where }: ComposerButtonProps) {
 
 type Conversation = Required<ComposerButtonProps["where"]>;
 
-export function LocalToggle({ project, changed }: { project: string; changed?: () => void }) {
+type ToggleProps = { changed?: () => void; recheck?: () => Promise<boolean> };
+export function LocalToggle({ project, changed, recheck }: { project: string } & ToggleProps) {
 	const { snapshot, call } = useDashboard();
 	const mode = snapshot?.localModes?.find((m) => m.project === project);
 	if (!mode?.version || !call || !snapshot?.projects?.includes(project) || snapshot.truncated) return null;
@@ -100,11 +101,12 @@ export function LocalToggle({ project, changed }: { project: string; changed?: (
 			mode={mode}
 			call={call}
 			changed={changed}
+			recheck={recheck}
 		/>
 	);
 }
 
-function ModeSwitch({ mode, call, changed }: { mode: LocalMode; call: WorkspaceCall; changed?: () => void }) {
+function ModeSwitch({ mode, call, changed, recheck }: { mode: LocalMode; call: WorkspaceCall } & ToggleProps) {
 	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const [state, set] = useState<"idle" | "saving" | "saved" | "error">("idle");
@@ -131,6 +133,7 @@ function ModeSwitch({ mode, call, changed }: { mode: LocalMode; call: WorkspaceC
 				onClick={async () => {
 					set("saving");
 					try {
+						if (recheck && (!(await recheck()) || !live.current)) return;
 						const result = await call("goal.yolo", { ...mode, enabled: !mode.enabled });
 						if (
 							result.project !== mode.project ||
@@ -165,9 +168,16 @@ function ChatMode({ origin, ja, choose }: { origin: Conversation; ja: boolean; c
 	const projects = snapshot?.projects ?? [];
 	const modes = snapshot?.localModes ?? [];
 	const ready = call && projects.length && modes.length && !snapshot?.truncated && location.kind !== "loading";
-	const project = useTarget(null, origin, ready ? call : undefined, projects, location);
+	const [revision, invalidate] = useState(0);
+	const project = useTarget(null, origin, ready ? call : undefined, projects, location, revision);
+	// Repository rebindings can preserve both the project list and the mode version.
+	const recheck = async () => {
+		if (call && (await call("goal.destination", origin)).project === project) return true;
+		invalidate((n) => n + 1);
+		return false;
+	};
 	if (ready && project && projects.includes(project) && modes.some((m) => m.project === project && m.version))
-		return <LocalToggle project={project} />;
+		return <LocalToggle project={project} recheck={recheck} />;
 	return (
 		<Button
 			type="button"
@@ -526,9 +536,10 @@ function useTarget(
 	call: WorkspaceCall | undefined,
 	projects: string[],
 	location?: ReturnType<typeof useConversationLocation>,
+	revision = 0,
 ) {
 	const { workspace, session, conversation } = origin ?? {};
-	const key = JSON.stringify([projects, location?.kind === "ready" ? location.chosen : location?.kind]);
+	const key = JSON.stringify([projects, revision, location?.kind === "ready" ? location.chosen : location?.kind]);
 	// Composer props and snapshot arrays can be recreated on every render. Only
 	// invalidate on a different address, location, project list or live transport.
 	const request = useMemo(

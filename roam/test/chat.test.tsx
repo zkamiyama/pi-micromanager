@@ -282,7 +282,7 @@ it("keeps the verified project's YOLO switch beside DAG across desktop and phone
 		page.behavior.setViewport(PHONE);
 		page.render(<MainChat />);
 		assert.ok(screen.getByRole("switch").closest("[data-mm-chat=bar]")?.contains(screen.getByText("DAG")));
-		assert.equal(reads.length, 1, "no lookup loop on snapshot or composer rerender");
+		assert.equal(reads.length, 2, "one read and one recheck, no lookup loop on snapshot or composer rerender");
 		page.render(<MainChat id="2" />);
 		await screen.findByRole("switch", { name: /^YOLO · web/, checked: false });
 		page.render(<MainChat />);
@@ -655,6 +655,29 @@ it("revises a planless inline goal with its project, text and conversation intac
 		assert.deepEqual(requests[1].replyTo, where("4").where);
 		assert.notEqual(requests[1].requestId, requests[0].requestId);
 		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(context);
+	}
+});
+it("rechecks the actual repository match before toggling in an already open project chat", async () => {
+	let destination = "app";
+	const writes: LocalMode[] = [];
+	const page = await chatPage([], {
+		feed: standInValue<Feed>(workspace(app, site)),
+		destination: () => destination,
+		yolo: (value) => {
+			writes.push(value);
+			return { ...value, version: "v2" };
+		},
+	});
+	try {
+		const { user, screen } = page;
+		page.render(<MainChat />);
+		const toggle = await screen.findByRole("switch", { name: /^YOLO · app/ });
+		destination = "web";
+		await user.click(toggle);
+		await screen.findByRole("switch", { name: /^YOLO · web/, checked: false });
+		assert.deepEqual(writes, []);
 	} finally {
 		await page.close(context);
 	}
