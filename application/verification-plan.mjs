@@ -88,8 +88,23 @@ export function requireMeasurement(request, steps) {
   );
   // A negative clause may veto a lane but cannot cause a different one to
   // be admitted. Conflicting clauses therefore reject rather than downgrade.
-  for (const clause of request.split(/[.。,、;；!?！？\n]|\band\b/iu)) {
+  // Contrast starts a new directive. Keep a bare coordinated resource list
+  // together: "do not run CPU and GPU" must not become a positive GPU order.
+  const boundary =
+    /[.。,、;；!?！？\n]|\b(?:but|however|yet)\b|ただし|一方で|\band\s+(?=(?:do not|don['’]t|never|skip|avoid|no)\b)|(?=\bwithout\b)/iu;
+  for (const clause of request.split(boundary)) {
     const deny = negated.test(clause);
+    if (deny && cpu.test(clause)) {
+      // Only an unambiguous denial of this check can remove it. An unrelated
+      // restriction or a mixed clause must not turn a named test into prose.
+      check(
+        !gpu.test(clause) &&
+          /(?:\b(?:do not|don['’]t|never|avoid|skip|no|without)\s+(?:(?:run|execute|the|test)\s+)*[`"']?stage_c_pixel_layout_contract\b|stage_c_pixel_layout_contract[`"']?\s*(?:は|を)?\s*(?:実行|検証)?(?:禁止|不要|しない|せず|なし))/iu.test(
+            clause,
+          ),
+        "Ambiguous Stage C exclusion; keep the original measurement explicit.",
+      );
+    }
     if (cpu.test(clause))
       check(
         lanes.includes("stage-c") === !deny,

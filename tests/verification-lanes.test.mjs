@@ -398,3 +398,29 @@ test("An explicit CPU test cannot disappear, and a negated GPU comparison cannot
     assert.throws(() => requireMeasurement(text, hyb));
   assert.doesNotThrow(() => requireMeasurement("Do not run SCG-0", offline));
 });
+
+test("A separate GPU exclusion never negates an affirmative CPU measurement", () => {
+  const cpu = resourceSteps([step("stage-c")], true);
+  const wrong = [
+    resourceSteps([step("portable")], true),
+    resourceSteps([step(gpu)], true),
+    resourceSteps([step("stage-c"), step(gpu)], true),
+  ];
+  for (const request of [
+    "Run stage_c_pixel_layout_contract but do not run SCG-0.",
+    "Do not run SCG-0 but run stage_c_pixel_layout_contract.",
+    "Run stage_c_pixel_layout_contract and do not run SCG-0.",
+    "Run stage_c_pixel_layout_contract without SCG-0.",
+    "stage_c_pixel_layout_contract は実行するが、SCG-0 は実行しない。",
+  ]) {
+    assert.doesNotThrow(() => requireMeasurement(request, cpu));
+    for (const steps of wrong) assert.throws(() => requireMeasurement(request, steps));
+  }
+  for (const steps of [cpu, ...wrong])
+    for (const request of [
+      "Do not run stage_c_pixel_layout_contract and SCG-0.",
+      "stage_c_pixel_layout_contract 実行 SCG-0禁止",
+      "Run stage_c_pixel_layout_contract. Do not run stage_c_pixel_layout_contract.",
+    ])
+      assert.throws(() => requireMeasurement(request, steps));
+});

@@ -703,7 +703,9 @@ test("Aspirin3D scoped launch checks the owner request separately from the rewri
   const project="aspirin3d";
   const {open}=await fixture(t,{project,single:true,respond:()=>({message:"A test plan",tasks:[{project,goal:"Portable test change",steps:[{...step,resource:"portable"}]}]})});
   const h=await open();t.after(()=>h.close());
-  for(const text of ["Run stage_c_pixel_layout_contract","Run SCG-0", "Do not run SCG-0"]){
+  for(const text of ["Run stage_c_pixel_layout_contract","Run SCG-0",
+    "Run stage_c_pixel_layout_contract but do not run SCG-0.",
+    "SCG-0 は実行しない。ただし stage_c_pixel_layout_contract は実行する。", "Do not run SCG-0"]){
     const input=await h.goal(text);await h.call("goal.submit",input);await h.drain();
     const result=await h.call("goal.status",{requestId:input.requestId});
     const allowed=text==="Do not run SCG-0";
