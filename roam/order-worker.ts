@@ -1,4 +1,4 @@
-import { contribute, type FacetHost, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
+import { arr, contribute, type FacetHost, int, json, type PiRoamPrincipal, str } from "@earendil-works/pi-roam/v1";
 import { conversationKey, drawnInput, inputAuthor, saidParts } from "@earendil-works/pi-roam/v1/harness";
 import {
 	type AfterToolsDecision,
@@ -16,8 +16,21 @@ import { DagEntry } from "./dag-event.ts";
 import { permitTool, terminate } from "./notify-policy.ts";
 import { CodingOrder, dispatchInstructions, dispatchTool, lessonTool, repositoryTool, statusTool } from "./order.ts";
 import { checkOrder, repositoryOrder } from "./order-intent.ts";
-import { type AnswerRun, deliveredAnswer, orderTurn, visibleAnswer } from "./order-turn.ts";
+import { type AnswerRun, deliveredAnswer, MAX_ANSWER_INPUTS, orderTurn, visibleAnswer } from "./order-turn.ts";
 import { mmPlugin } from "./plugin.ts";
+
+// One slot in the session worker's store, not in the browser or workspace.
+// The pre-commit hook can only contribute lookup keys, never an approval.
+const LatestAnswer = mmPlugin.table("latest-answer", {
+	version: 1,
+	columns: {
+		slot: str(),
+		conversation: int<AnswerRun["conversation"]>(),
+		task: int<AnswerRun["task"]>(),
+		inputs: json(arr(int<AnswerRun["inputs"][number]>(), { max: MAX_ANSWER_INPUTS }), { version: 1 }),
+	},
+	key: ["slot"],
+});
 
 const stopNotice = defineTask<null, { phase: "done" }, AfterToolsDecision>({
 	name: mmPlugin.id("stop-notice"),
@@ -50,8 +63,8 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 		const runtime = self.registry(WorkerRuntime),
 			harness = self.registry(SessionHarness),
 			settings = self.registry(SessionSettings);
-		// A final answer is a delivery witness, not a launch proposal by itself.
-		let offered: AnswerRun | undefined;
+		const latest = self.table(LatestAnswer);
+		let writeFailed = false;
 		self.contribute(HarnessPlugins, [
 			{
 				name: "micromanager.studio.orders",
@@ -77,15 +90,24 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 							const session = settings.value;
 							if (!session?.known || session.ended || session.main !== conversationKey(api.conversationId))
 								return;
-							offered = undefined;
-							if (answer.stopReason !== "stop" || !visibleAnswer(answer.content)) return;
-							const run = (await api.snapshot(LiveDoc, api.conversationId, ctx))?.run;
-							if (run?.taskId === api.taskId)
-								offered = {
-									conversation: api.conversationId,
-									task: api.taskId,
-									inputs: run.inputs.length <= 32 ? [...run.inputs] : [],
-								};
+							try {
+								const run = (await api.snapshot(LiveDoc, api.conversationId, ctx))?.run;
+								const inputs =
+									answer.stopReason === "stop" &&
+									visibleAnswer(answer.content) &&
+									run?.taskId === api.taskId &&
+									run.inputs.length <= MAX_ANSWER_INPUTS
+										? [...run.inputs]
+										: [];
+								await self.tx((tx) => {
+									tx.put(latest, { slot: "main", conversation: api.conversationId, task: api.taskId, inputs });
+								}, ctx);
+								writeFailed = false;
+							} catch {
+								// Storage trouble cannot turn an older answer into this one or break ordinary chat.
+								ctx.abortSignal?.throwIfAborted();
+								writeFailed = true;
+							}
 						},
 						afterTools: async (_a, _r, api, ctx) => {
 							const { items } = await api.entries({}, 64, undefined, ctx);
@@ -261,23 +283,30 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 							const target = await open.durable.conversation(api.conversationId, ctx);
 							if (!target) return stopped("conversation");
 							const entries = await target.entries({}, 32, undefined, ctx);
-							const observed = offered;
 							let delivery: Awaited<ReturnType<typeof deliveredAnswer>>;
-							if (
-								args.basis === "accept" &&
-								observed?.conversation === api.conversationId &&
-								entries.items.some((e) => e.byTaskId === observed.task)
-							) {
-								delivery = await deliveredAnswer(
-									observed,
-									async (id) => (await open.durable.submission(id, ctx))?.status(ctx),
-									async (id) =>
-										(await target.entries({ minEntryId: id, maxEntryId: id }, 1, undefined, ctx)).items[0],
-								);
+							if (args.basis === "accept") {
+								if (writeFailed) return stopped("offer_store");
+								try {
+									const observed = await self.tx((tx) => tx.get(latest, { slot: "main" }), ctx);
+									if (!observed || observed.conversation !== api.conversationId)
+										return stopped("offer_witness_missing");
+									if (!entries.items.some((e) => e.byTaskId === observed.task))
+										return stopped("offer_interrupted");
+									delivery = await deliveredAnswer(
+										observed,
+										async (id) => (await open.durable.submission(id, ctx))?.status(ctx),
+										async (id) =>
+											(await target.entries({ minEntryId: id, maxEntryId: id }, 1, undefined, ctx)).items[0],
+									);
+								} catch {
+									ctx.abortSignal?.throwIfAborted();
+									return stopped("offer_store");
+								}
 								if (!delivery) return stopped("offer_delivery");
 							}
 							const turn = orderTurn(entries.items, api.conversationId, api.now(), delivery);
 							if (!turn) return stopped("owner_turn");
+							if (args.basis === "accept" && turn.offerIssue) return stopped(turn.offerIssue);
 							const result = checkOrder(turn.words, turn.prior, args, turn.offer);
 							if (!result.order) return stopped(result.reason);
 							const order = result.order;

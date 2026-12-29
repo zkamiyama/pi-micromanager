@@ -50,25 +50,30 @@ const entry: Entry = {
 	kind: AssistantEntry.kind,
 	model: [answer],
 };
-const pick = (...rows: Entry[]) => orderTurn(rows, here, now)?.offer;
+// Even a short exchange needs settled input records, not transcript proximity.
+async function pick(...rows: Entry[]) {
+	const source = rows.find((e) => e.id === prev.id);
+	const proof = source && (await checkDelivery([source], [completed(1, source, entry.id)]));
+	return orderTurn(rows, here, now, proof)?.offer;
+}
 
-it("requires a committed answer to the same person, never a digest, report, drawn input or fork", () => {
-	assert.equal(pick(last, entry, prev), offer);
-	assert.equal(pick(last, entry), undefined);
-	assert.equal(pick({ ...last, byTaskId: entry.byTaskId! }, entry, prev), undefined);
-	assert.equal(orderTurn([last, entry, prev], here, now + 1800001)?.offer, undefined);
+it("requires a committed answer to the same person, never a digest, report, drawn input or fork", async () => {
+	assert.equal(await pick(last, entry, prev), offer);
+	assert.equal(await pick(last, entry), undefined);
+	assert.equal(await pick({ ...last, byTaskId: entry.byTaskId! }, entry, prev), undefined);
+	assert.equal(orderTurn([last, entry, prev], here, now)?.offerIssue, "offer_witness_missing");
 	for (const sender of alternative) {
 		if (sender.kind !== "person")
 			assert.equal(orderTurn([input(3, "OK", sender), entry, prev], here, now), undefined);
-		assert.equal(pick(input(3, "OK", sender), entry, prev), undefined);
-		assert.equal(pick(last, entry, input(1, "OK", sender)), undefined);
+		assert.equal(await pick(input(3, "OK", sender), entry, prev), undefined);
+		assert.equal(await pick(last, entry, input(1, "OK", sender)), undefined);
 	}
 	for (const invalid of [
 		input(3, "OK", owner, true),
 		input(3, "OK", owner, false, true),
 		{ ...last, conversationId: conversationId(ids.conversation("10")) },
 	])
-		assert.equal(pick(invalid, entry, prev), undefined);
+		assert.equal(await pick(invalid, entry, prev), undefined);
 	for (const invalid of [
 		{ ...entry, conversationId: conversationId(ids.conversation("10")) },
 		{ ...entry, head: entry.id },
@@ -78,25 +83,27 @@ it("requires a committed answer to the same person, never a digest, report, draw
 		{ ...entry, kind: ToolResultEntry.kind },
 		input(2, "OK"),
 	]) {
-		assert.equal(pick(last, invalid, entry, prev), undefined);
-		assert.equal(pick(last, invalid, prev), undefined);
+		assert.equal(await pick(last, invalid, entry, prev), undefined);
+		assert.equal(await pick(last, invalid, prev), undefined);
 	}
 });
 
-it("does not consume a cut, expired or intervening answer as an offer", () => {
+it("does not consume a cut, expired or intervening answer as an offer", async () => {
 	for (const changed of [
 		{ ...answer, stopReason: "aborted" as const },
 		{ ...answer, endTurn: false },
-		{ ...answer, timestamp: now - 1800001 },
+		{ ...answer, timestamp: now - 3600001 },
+		{ ...answer, timestamp: NaN },
+		{ ...answer, content: [] },
 		{ ...answer, timestamp: now + 1 },
 		{ ...answer, stopReason: "toolUse" as const },
 	])
-		assert.equal(pick(last, { ...entry, model: [changed] }, prev), undefined);
-	assert.equal(pick(last, entry, entry, prev), undefined);
-	assert.equal(pick(last, entry, input(2, "OK"), entry, prev), offer);
-	assert.equal(pick(last, input(2, "OK"), entry, prev), undefined);
+		assert.equal(await pick(last, { ...entry, model: [changed] }, prev), undefined);
+	assert.equal(await pick(last, entry, entry, prev), undefined);
+	assert.equal(await pick(last, entry, input(2, "OK"), entry, prev), undefined);
+	assert.equal(await pick(last, input(2, "OK"), entry, prev), undefined);
 });
-it("keeps visible text block boundaries and indentation; never synthesizes an identifier", () => {
+it("keeps visible text block boundaries and indentation; never synthesizes an identifier", async () => {
 	const parts = fauxAssistantMessage(
 		[
 			{ type: "text", text: "    Shall I run the invo" },
@@ -104,18 +111,21 @@ it("keeps visible text block boundaries and indentation; never synthesizes an id
 		],
 		{ timestamp: now - 100 },
 	);
-	assert.equal(pick(last, { ...entry, model: [parts] }, prev), "    Shall I run the invo\n\nices parser DAG now?");
+	assert.equal(
+		await pick(last, { ...entry, model: [parts] }, prev),
+		"    Shall I run the invo\n\nices parser DAG now?",
+	);
 });
 
 const deliveredEntry = { ...entry, id: ids.entry(75) };
 const reply = input(76, "それでお願い");
 const report = input(66, "another project with YOLO", alternative[3]);
-const completed = (id: number, source: Entry): SubmissionRecord => ({
+const completed = (id: number, source: Entry, answerId = deliveredEntry.id): SubmissionRecord => ({
 	id: id as SubmissionId,
 	type: "input",
 	status: "done",
 	entry: source.id,
-	answer: deliveredEntry.id,
+	answer: answerId,
 	conversationId: here,
 });
 const checkDelivery = (sources: Entry[], records = sources.map((source, i) => completed(i + 1, source))) =>
@@ -124,6 +134,22 @@ const checkDelivery = (sources: Entry[], records = sources.map((source, i) => co
 		async (id) => records.find((r) => r.id === id),
 		async (id) => sources.find((e) => e.id === id),
 	);
+
+it("bounds the verified answer and the actual reply separately, including across idle restarts", async () => {
+	const proof = await checkDelivery([prev]);
+	assert.ok(proof);
+	const check = (age: number, lag = 0) =>
+		orderTurn([reply, { ...deliveredEntry, model: [{ ...answer, timestamp: now - age }] }], here, now + lag, proof);
+	const minute = 60_000;
+	assert.equal(check(40 * minute + 36_307, 938)?.offer, offer);
+	assert.equal(check(60 * minute)?.offer, offer);
+	assert.equal(check(30 * minute, 30 * minute)?.offer, offer);
+	assert.equal(check(60 * minute, 1)?.offerIssue, "offer_expired");
+	assert.equal(check(0, 30 * minute + 1)?.offerIssue, "reply_expired");
+	assert.equal(check(-1)?.offerIssue, "offer_clock");
+	assert.equal(check(1000, -1)?.offerIssue, "offer_clock");
+	assert.equal(check(0, NaN)?.offerIssue, "offer_clock");
+});
 
 it("binds the preceding committed question to the same person after a long tool run", async () => {
 	const proof = await checkDelivery([prev, report]);
@@ -144,6 +170,7 @@ it("binds the preceding committed question to the same person after a long tool 
 		{ ...proof, answer: ids.entry(70) },
 		{ ...proof, person: "someone" },
 		{ ...proof, task: 88 as typeof proof.task },
+		{ ...proof, conversation: conversationId(ids.conversation("77")) },
 	])
 		assert.equal(orderTurn(rows, here, now, changed)?.offer, undefined);
 	for (const row of [

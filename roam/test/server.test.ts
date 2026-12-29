@@ -8,7 +8,19 @@ import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { checkValue, BACKGROUND_CONTEXT as context, type PiRoamPrincipal, until } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
-import { ids, owner, person, refused, testPlugin, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
+import {
+	ids,
+	owner,
+	person,
+	refused,
+	TEST_MODEL_PROVIDER,
+	testHarness,
+	testPlugin,
+	testServer,
+	thingsStore,
+	within,
+} from "@earendil-works/pi-roam/v1/testing";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { Activity, Batch, ParticipantPage } from "../activity.ts";
 import { Dashboard } from "../contract.ts";
 import { Routes } from "../return-server.ts";
@@ -59,6 +71,107 @@ async function listen(t: TestContext, studio: Server, home: string) {
 	await chmod(file, 0o600);
 	return true;
 }
+
+it("binds 発注して to one delivered proposal after long tool work and a cold worker restart", async (t) => {
+	const plugin = await installedPlugin(t);
+	const app = await testServer({ plugins: [plugin, TEST_MODEL_PROVIDER] }, context);
+	const submitted: { project: string; text: string; codingMode: string; intentUnits: number }[] = [];
+	const studio = createServer(async (req, res) => {
+		res.setHeader("content-type", "application/json");
+		if (req.url === "/v1/snapshot") return res.end(JSON.stringify({ ...snapshot, projects: ["website"], flows: [] }));
+		if (req.url !== "/v1/workspace") return res.destroy();
+		let body = "";
+		for await (const chunk of req) body += chunk;
+		const command = JSON.parse(body);
+		const reply = (value: unknown) => res.end(JSON.stringify({ ok: true, value: JSON.stringify(value) }));
+		if (command.op === "goal.diagnostics") return reply({ items: [], partial: false });
+		if (command.op === "goal.context")
+			return reply({ autoStart: true, autoFollow: false, version: "test", routing: "test" });
+		if (command.op === "goal.submit") {
+			submitted.push(JSON.parse(command.payload));
+			return reply({ phase: "answer", message: "Fixture only, no work." });
+		}
+		return res.destroy();
+	});
+	try {
+		if (!(await listen(t, studio, app.home))) return;
+		const h = await testHarness(app, { plugins: [plugin] }, context);
+		try {
+			const contextQuote = "**website の修正と検証をYOLOで発注しますか？**";
+			const proposal = `先行作業は完了。外部公開なし。\n\n${contextQuote}`;
+			const idle = async () => (await h.harness(context)).durable.waitForIdle(context);
+			const accept = () =>
+				fauxAssistantMessage(
+					fauxToolCall("micromanager_dispatch", {
+						target: "task_graph",
+						intent: "run_now",
+						basis: "accept",
+						project: "website",
+						evidence: "発注して",
+						context: contextQuote,
+						mode: "yolo",
+						modeEvidence: "YOLO",
+					}),
+					{ stopReason: "toolUse" },
+				);
+			const reply = async () => {
+				h.respond([accept(), fauxAssistantMessage("完了")]);
+				assert.equal((await h.ask("発注して", context)).status, "done");
+				await idle();
+			};
+			await reply();
+			assert.match(h.results().at(-1)?.text ?? "", /before Home: offer_witness_missing\./);
+			assert.equal(submitted.length, 0);
+
+			h.respond([
+				...Array.from({ length: 17 }, () =>
+					fauxAssistantMessage(fauxToolCall("micromanager_status", { evidence: "調査して" }), {
+						stopReason: "toolUse",
+					}),
+				),
+				fauxAssistantMessage(proposal, { timestamp: Date.now() - 40 * 60_000 }),
+			]);
+			const original = await h.ask("調査して", context);
+			assert.ok(original.status === "done" && original.type === "input");
+			await idle();
+			const main = await (await h.harness(context)).durable.root(context);
+			const history = (await main.entries({}, 32, undefined, context)).items;
+			assert.equal(history[0]?.id, original.answer);
+			assert.ok(!history.some((item) => item.id === original.entry));
+
+			// Let the worker finish resuming before typing. A queued input is not approval.
+			await h.reload(context);
+			await h.restart(context);
+			await idle();
+			await reply();
+			assert.equal(submitted.length, 1, h.results().at(-1)?.text);
+			const expected = `発注して\n\nReferenced work: ${proposal}`;
+			assert.equal(submitted[0]?.text, expected);
+			assert.equal(submitted[0]?.intentUnits, expected.length);
+			assert.equal(submitted[0]?.project, "website");
+			assert.equal(submitted[0]?.codingMode, "yolo");
+			await h.restart(context);
+			await idle();
+			await reply();
+			assert.match(h.results().at(-1)?.text ?? "", /before Home: offer_quote\./);
+			assert.equal(submitted.length, 1);
+
+			h.respond([fauxAssistantMessage(proposal, { timestamp: Date.now() - 61 * 60_000 })]);
+			assert.equal((await h.ask("調査して", context)).status, "done");
+			await idle();
+			await reply();
+			assert.match(h.results().at(-1)?.text ?? "", /before Home: offer_expired\./);
+			assert.equal(submitted.length, 1);
+			assert.deepEqual(h.errors, []);
+			assert.deepEqual(app.errors, []);
+		} finally {
+			await h.close(context);
+		}
+	} finally {
+		if (studio.listening) studio.close();
+		await app.close(context);
+	}
+});
 
 it("accepts only the versioned projection and the four bounded operations", () => {
 	assert.equal(checkValue(Snapshot, snapshot), undefined);

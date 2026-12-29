@@ -6,6 +6,10 @@ import type { SubmissionId, SubmissionRecord } from "@earendil-works/pi-roam/v1/
 
 type Entry = NonNullable<Parameters<typeof AssistantEntry.is>[0]>;
 
+export const MAX_ANSWER_INPUTS = 32;
+const MAX_ANSWER_AGE_MS = 60 * 60_000;
+const MAX_REPLY_AGE_MS = 30 * 60_000;
+
 // Match the public transcript's text-block boundaries. Leading spaces
 // can mark an indented code block and are not decorative here.
 export function visibleAnswer(parts: readonly { type: string; text?: string }[]) {
@@ -31,7 +35,7 @@ function ownerInput(entry: Entry) {
 }
 
 // A long run can push its owner's message out of the small history window.
-// Keep only a single run's opaque input IDs in the worker. They are NOT proof
+// Keep only a single run's opaque input IDs in the worker store. They are NOT proof
 // until Durable reports the exact committed answer for each submission.
 export type AnswerRun = {
 	conversation: Entry["conversationId"];
@@ -39,13 +43,19 @@ export type AnswerRun = {
 	inputs: readonly SubmissionId[];
 };
 
-type Receipt = { task: AnswerRun["task"]; answer: Entry["id"]; person: string; entries: readonly Entry["id"][] };
+type Receipt = Pick<AnswerRun, "conversation" | "task"> & {
+	answer: Entry["id"];
+	person: string;
+	entries: readonly Entry["id"][];
+};
+
 export async function deliveredAnswer(
 	run: AnswerRun,
 	status: (id: SubmissionId) => Promise<SubmissionRecord | undefined>,
 	read: (id: Entry["id"]) => Promise<Entry | undefined>,
 ): Promise<Receipt | undefined> {
-	if (!run.inputs.length || run.inputs.length > 32 || new Set(run.inputs).size !== run.inputs.length) return;
+	if (!run.inputs.length || run.inputs.length > MAX_ANSWER_INPUTS || new Set(run.inputs).size !== run.inputs.length)
+		return;
 	let recipient: Receipt | undefined;
 	const entries: Entry["id"][] = [];
 	for (const id of run.inputs) {
@@ -80,7 +90,13 @@ export async function deliveredAnswer(
 			continue;
 		}
 		if (author?.kind !== "person" || (recipient && recipient.person !== author.person)) return;
-		recipient = { task: run.task, answer: row.answer, person: author.person, entries };
+		recipient = {
+			conversation: run.conversation,
+			task: run.task,
+			answer: row.answer,
+			person: author.person,
+			entries,
+		};
 	}
 	return recipient;
 }
@@ -115,43 +131,57 @@ export function orderTurn(
 	}
 	const answer = tail[i + 1],
 		m = answer?.model?.[0];
-	// Validate the visible part of the originating run too. A compaction
-	// before a fresh answer may shorten it, never extend it to an old offer.
-	const during = tail
-		.slice(i + 2, previous < 0 ? undefined : previous)
-		.filter((e) => !delivered || e.id >= delivered.entries[0]!);
-	let offer: string | undefined;
+	const refused = (offerIssue: string) => ({ ...current, prior, offer: undefined, offerIssue });
+	if (!delivered) return refused("offer_witness_missing");
+	if (delivered.person !== current.person) return refused("offer_recipient");
 	if (
-		(delivered
-			? delivered.person === current.person &&
-				delivered.answer === answer?.id &&
-				delivered.task === answer?.byTaskId &&
-				(previous < 0 || delivered.entries.includes(tail[previous]!.id))
-			: previous > i + 1) &&
-		entry.byTaskId === undefined &&
-		now >= current.timestamp &&
-		answer?.kind === AssistantEntry.kind &&
-		answer.byTaskId !== undefined &&
-		answer.model?.length === 1 &&
-		m?.role === "assistant" &&
-		m.stopReason === "stop" &&
-		m.endTurn !== false &&
-		!m.content.some((p) => p.type === "toolCall") &&
-		current.timestamp >= m.timestamp &&
-		now - m.timestamp <= 30 * 60_000 &&
-		!inputChat(entry) &&
-		!inputMentions(entry).length &&
-		during.every(
-			(e) =>
-				e.kind === ToolResultEntry.kind ||
-				(e.kind === AssistantEntry.kind &&
-					e.model?.length === 1 &&
-					e.model[0]?.role === "assistant" &&
-					e.model[0].stopReason === "toolUse") ||
-				(e.kind === INPUT_ENTRY && delivered?.entries.includes(e.id)),
+		delivered.conversation !== conversation ||
+		answer?.kind !== AssistantEntry.kind ||
+		answer.byTaskId === undefined ||
+		delivered.answer !== answer.id ||
+		delivered.task !== answer.byTaskId ||
+		(previous >= 0 && !delivered.entries.includes(tail[previous]!.id))
+	)
+		return refused("offer_interrupted");
+	if (entry.byTaskId !== undefined) return refused("reply_queued");
+	if (inputChat(entry) || inputMentions(entry).length) return refused("reply_context");
+	if (
+		answer.model?.length !== 1 ||
+		m?.role !== "assistant" ||
+		m.stopReason !== "stop" ||
+		m.endTurn === false ||
+		m.content.some((p) => p.type === "toolCall")
+	)
+		return refused("offer_turn");
+
+	// Review only the visible part of the witnessed run. A compaction before
+	// the answer can shorten this window, but cannot bridge a later boundary.
+	const during = tail.slice(i + 2, previous < 0 ? undefined : previous).filter((e) => e.id >= delivered.entries[0]!);
+	for (const e of during) {
+		if (e.kind === ToolResultEntry.kind) continue;
+		if (
+			e.kind === AssistantEntry.kind &&
+			e.model?.length === 1 &&
+			e.model[0]?.role === "assistant" &&
+			e.model[0].stopReason === "toolUse"
 		)
-	) {
-		offer = visibleAnswer(m.content);
+			continue;
+		if (e.kind === INPUT_ENTRY && delivered.entries.includes(e.id)) continue;
+		return refused("offer_interrupted");
 	}
-	return { ...current, prior, offer };
+
+	// A fresh acceptance can follow an idle worker restart. Bound the age of
+	// both the verified answer and the owner's actual reply at dispatch.
+	if (
+		!Number.isSafeInteger(now) ||
+		!Number.isSafeInteger(current.timestamp) ||
+		!Number.isSafeInteger(m.timestamp) ||
+		now < current.timestamp ||
+		current.timestamp < m.timestamp
+	)
+		return refused("offer_clock");
+	if (now - m.timestamp > MAX_ANSWER_AGE_MS) return refused("offer_expired");
+	if (now - current.timestamp > MAX_REPLY_AGE_MS) return refused("reply_expired");
+	const offer = visibleAnswer(m.content);
+	return offer ? { ...current, prior, offer, offerIssue: undefined } : refused("offer_turn");
 }
