@@ -13,7 +13,7 @@ import { serveInbox, syncInbox } from "./inbox-server.ts";
 import { serveOrders } from "./order-server.ts";
 import { mmPlugin } from "./plugin.ts";
 import { approveAndResume } from "./rebuild-server.ts";
-import { returnIndex, routeGoal, serveRoutes } from "./return-server.ts";
+import { archiveCommand, returnIndex, routeGoal, serveRoutes } from "./return-server.ts";
 import { spatialEnabled } from "./voice-config.ts";
 import type { Outcome } from "./wire.ts";
 
@@ -124,6 +124,30 @@ export default defineFacet((host, facet) => {
 						lifetime && ctx.abortSignal
 							? AbortSignal.any([lifetime, ctx.abortSignal])
 							: (lifetime ?? ctx.abortSignal);
+					if (command.op === "archive.save" || command.op === "archive.page") {
+						const saving = command.op === "archive.save";
+						const unavailable = { ok: false as const, error: "Archive unavailable. Check the current goal." };
+						if (principal.kind !== "person" || writing) return unavailable;
+						if (saving) writing = true;
+						try {
+							await reading;
+							const live = feed.value;
+							if (
+								!signal ||
+								signal.aborted ||
+								live.status !== "ready" ||
+								live.snapshot.instance !== command.instance
+							)
+								return unavailable;
+							const reply = await archiveCommand(home, command, principal.person, ctx, live.links ?? [], signal);
+							if (saving && !signal.aborted) await refresh();
+							return reply;
+						} catch {
+							return unavailable;
+						} finally {
+							if (saving) writing = false;
+						}
+					}
 					if (command.op === "goal.yolo" && principal.kind !== "person")
 						return { ok: false as const, error: "Owner only." };
 					if (command.op === "home.lesson") return { ok: false as const, error: "Worker only." };

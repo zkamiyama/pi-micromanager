@@ -98,10 +98,11 @@ export class ManagedWorktreeProvisioner {
   }
   private validateTask(projectId:string,orchestraWorkspaceId:string,
     workflowId:string,taskId:string){
-    if(this.options.ledger.get(projectId,orchestraWorkspaceId,workflowId)?.enabled)
-      throw new Error("Pause Autopilot before modifying Git Worktrees");
+    const schedule=this.options.ledger.get(projectId,orchestraWorkspaceId,workflowId);
+    if(schedule?.archive)throw Error("Archived workflow is read-only");
+    if(schedule?.enabled)throw new Error("Pause Autopilot before modifying Git Worktrees");
     const workflow=this.options.workflows.get(projectId,orchestraWorkspaceId,workflowId);
-    const config=this.options.ledger.get(projectId,orchestraWorkspaceId,workflowId)?.config;
+    const config=schedule?.config;
     const isFinal=taskId==="mm-final-integration"&&
       config?.managedWorktrees===true&&config.finalization?.workspaceId==="auto"&&
       !Object.hasOwn(workflow.tasks,taskId);
@@ -221,6 +222,8 @@ export class ManagedWorktreeProvisioner {
     // Persist reservation BEFORE the non-atomic native Git action. Never
     // repeat git worktree add after uncertain completion or a restart.
     assertAdmitted?.();
+    if(this.options.ledger.get(projectId,orchestraWorkspaceId,row.workflowId)?.archive)
+      throw Error("Archived workflow is read-only");
     const capacityPolicy=productionPolicy(this.options.dataDirectory);
     if(capacityPolicy)assertStorageAdmission(this.options.dataDirectory,capacityPolicy.storage);
     const reserved=this.db.prepare("UPDATE worktree_plans SET stage='reserved'"+

@@ -616,6 +616,7 @@ export function createWorkspaceService({
             version: auto?.config?.quality?.version,
             tdd: auto?.config?.quality?.tdd,
             enabled: auto?.enabled,
+            ...(auto?.archive && { archive: auto.archive }),
             ...(auto?.settling && { settling: true }),
             ...(preparing && !auto?.enabled ? { starting: true } : {}),
             generation: auto?.generation,
@@ -1143,6 +1144,12 @@ export function createWorkspaceService({
       close,
       // Kept off the generic HTTP execute route. Only the owner socket can invoke it.
       launchDiagnostics: batches.diagnostics,
+      async archive({project, ...input}) {
+        check(!isStarting(project, input.workflowId), "Launch in progress");
+        const result = await hosts.get(project).request("auto.report.archive", input);
+        notify();
+        return result;
+      },
       planCoding(input, mode, onClaim) {
         check(input.current && hosts.has(input.current) && input.restrictProject === true &&
           input.autoStart === true && input.intent==="new-goal" && ["default","review","yolo"].includes(mode),

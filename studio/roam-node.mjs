@@ -101,7 +101,7 @@ async function capabilities(host, i, state, home, bindings, task) {
   const { spec } = task;
   const readable = visible(g.definition.title, 500) && visible(spec.title, 200) &&
     visible(spec.description ?? "", 4000) && (spec.acceptanceCriteria ?? []).every((c) => visible(c, 500));
-  if (!readable || spec.systemPurpose || declinedStep(auto, approvals))
+  if (auto.archive || !readable || spec.systemPurpose || declinedStep(auto, approvals))
     return { actions, targets, amendment, post, summary };
 
   for (const r of active) {
@@ -214,7 +214,7 @@ async function inspect(h, i, task, state, bindings, allowed) {
       profile:publicText([plan.model.provider,plan.model.model,plan.model.effort].filter(Boolean).join(" / "),200)}}:{}),
     description: publicText(spec.description ?? "", 4000),
     criteria: (spec.acceptanceCriteria ?? []).map((s) => publicText(s, 500)),
-    ...(spec.kind==="implementation"&&!spec.systemPurpose&&!["passed","cancelled","closed"].includes(task.status)&&h.attempt?{canTune:true}:{}),
+    ...(!state.auto?.archive&&spec.kind==="implementation"&&!spec.systemPurpose&&!["passed","cancelled","closed"].includes(task.status)&&h.attempt?{canTune:true}:{}),
     qcBudget: task.qcBudget ?? state.workflow.definition.maxQcRounds,
     actions: runs.some((r) => r.target) ? actions : actions.filter((a) => !live.includes(a)),
     runs, activity,
@@ -271,6 +271,7 @@ export function nodeOperations(hosts, home, isStarting, notify, catalogFor) {
       if (op === "node.act") return { requestId, status: "stale" };
       throw Error("Task or schedule changed");
     }
+    if(auto.archive && op !== "node.info" && op !== "node.errors") throw Error("Archived workflow is read-only");
     if(op==="node.errors"){
       const rows=await h.request("auto.permissions",{workflowId,incidents:{taskId,before:i.before}});
       return rows.map(({seq,runId,seat,at,incident,tool})=>({

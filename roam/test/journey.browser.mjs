@@ -409,6 +409,17 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await has("[data-mm-home=verified]");
 		assert.ok((await b.text("[data-mm-home=verified]")).includes(fixedCommit));
 		await observe("report");
+		await click("[data-mm-home=open]");
+		await click("[data-mm-home=archive-review]");
+		await click(confirm);
+		await b.wait('!document.querySelector("[data-mm-home=open]")');
+		await page.open(chat);
+		await click("[data-mm-home=archive]");
+		await click("[data-mm-home=archive-history] summary");
+		const history = await b.text("[data-mm-home=archive-history]");
+		assert.match(history, /完了/);
+		assert.ok(history.includes(fixedCommit));
+		await observe("archive");
 		console.log("FILES", git("log", "--all", "--format=%s", "--name-only"));
 		assert.equal(plans, 1);
 	} catch (e) {

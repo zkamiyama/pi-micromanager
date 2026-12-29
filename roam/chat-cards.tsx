@@ -12,6 +12,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import type { ComposerButtonProps, EntryRendererProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { ArchiveAction, ArchiveHistory, archiveLabel } from "./archive.tsx";
 import styles from "./chat-cards.module.css";
 import { originOf, ReturnSource } from "./chat-goal.tsx";
 import type { DagNotification } from "./dag-event.ts";
@@ -91,14 +92,17 @@ export function RebuildEntry({ entry, committed, session, conversation }: EntryR
 
 export function ReturnBar(props: ComposerButtonProps) {
 	const origin = originOf(props.where);
-	const { links } = useDashboard();
+	const { links, snapshot, call } = useDashboard();
 	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const { open, close, isOpen } = useSheet();
 	const targets =
 		links?.filter(
-			({ origin: o }) =>
-				o.workspace === origin.workspace && o.session === origin.session && o.conversation === origin.conversation,
+			({ origin: o, project, workflowId }) =>
+				o.workspace === origin.workspace &&
+				o.session === origin.session &&
+				o.conversation === origin.conversation &&
+				!snapshot?.flows.some((f) => f.archive && f.project === project && f.id === workflowId),
 		) ?? [];
 	const count = targets.reduce((n, l) => n + l.attention, 0);
 	const label = ja ? "この会話の案件" : "Conversation goals";
@@ -120,21 +124,50 @@ export function ReturnBar(props: ComposerButtonProps) {
 				</Button>
 			))}
 			{targets.length > 0 && (
+				<Button
+					type="button"
+					hierarchy="tertiary"
+					density="compact"
+					lang={t("locale")}
+					data-mm-home="open"
+					aria-haspopup="dialog"
+					onClick={() => open("goals")}
+				>
+					{ja ? `案件 ${targets.length} 件` : `Goals (${targets.length})`}
+					{count > 0 && <strong> · {ja ? `要対応 ${count} 件` : `${count} pending`}</strong>}
+				</Button>
+			)}
+			{call && snapshot?.mode === "workspace" && (
 				<>
 					<Button
 						type="button"
 						hierarchy="tertiary"
 						density="compact"
-						lang={t("locale")}
-						data-mm-home="open"
+						data-mm-home="archive"
 						aria-haspopup="dialog"
-						onClick={() => open("goals")}
+						onClick={() => open("archive")}
 					>
-						{ja ? `案件 ${targets.length} 件` : `Goals (${targets.length})`}
-						{count > 0 && <strong> · {ja ? `要対応 ${count} 件` : `${count} pending`}</strong>}
+						{ja ? "アーカイブ" : "Archive"}
 					</Button>
+					{isOpen("archive") && (
+						<SheetFrame title={ja ? "この会話のアーカイブ" : "Conversation archive"} onClose={close}>
+							<ArchiveHistory
+								key={JSON.stringify([snapshot.instance, origin])}
+								origin={origin}
+								call={call}
+								ja={ja}
+							/>
+						</SheetFrame>
+					)}
 					{isOpen("goals") && (
 						<SheetFrame title={label} onClose={close}>
+							{targets.length === 0 && (
+								<div>
+									{ja
+										? "現在の案件はありません。保管した案件はアーカイブで確認できます。"
+										: "No current goals. See Archive for saved graphs."}
+								</div>
+							)}
 							{targets.map((l) => (
 								<ChatCard key={l.binding} binding={l.binding} onNavigate={close} />
 							))}
@@ -373,21 +406,23 @@ function LiveCard({
 			<strong>{flow.title}</strong>
 			<div className={styles.row}>
 				<span className={styles.meta}>
-					{link.complete
-						? ja
-							? "完了"
-							: "Complete"
-						: flow.scheduling === "paused"
+					{flow.archive
+						? archiveLabel(flow.archive, ja)
+						: link.complete
 							? ja
-								? "一時停止中"
-								: "Paused"
-							: link.attention
+								? "完了"
+								: "Complete"
+							: flow.scheduling === "paused"
 								? ja
-									? "要対応"
-									: "Needs attention"
-								: ja
-									? "進行中"
-									: "In progress"}{" "}
+									? "一時停止中"
+									: "Paused"
+								: link.attention
+									? ja
+										? "要対応"
+										: "Needs attention"
+									: ja
+										? "進行中"
+										: "In progress"}{" "}
 					· QC {current?.passed ?? flow.steps.filter((s) => s.qc?.verdict === "pass").length}/
 					{current?.total ?? flow.steps.filter((s) => s.qcEligible !== false).length}
 					{current && current.running > 0 && ` · ${ja ? "実行中" : "Running"} ${current.running}`}
@@ -460,6 +495,16 @@ function LiveCard({
 							ask={ask}
 						/>
 					))}
+			{current && onNavigate && !decision && !busy && !review && (
+				<ArchiveAction
+					key={JSON.stringify([token, current.cards[0]?.id])}
+					call={call}
+					ja={ja}
+					link={link}
+					flow={flow}
+					frame={current}
+				/>
+			)}
 			{current?.truncated && (
 				<small>
 					{ja ? "ほかの依頼は Studio の Home で確認できます。" : "See Studio Home for remaining requests."}

@@ -1,3 +1,5 @@
+import type { WorkflowInstance } from "../core/workflow.js";
+import { archivePage, decision, recordedArchive, recordArchive } from "./workflow-archive.js";
 import { questionKey } from "../core/incident-policy.js";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -439,9 +441,28 @@ export class WorkflowReports {
       else this.send(w, this.row(w)!);
     }
   }
+  archives(channel: unknown, before: unknown) {
+    return archivePage(this.db, this.scope, channel, before);
+  }
+  archive(input: Record<string, unknown>, inspectCurrent: () => WorkflowInstance) {
+    const i = decision(input), w = i.workflowId;
+    return this.serial(w, async () => {
+      const prior = recordedArchive(this.db, this.scope, i);
+      if (prior) return prior;
+      if (!this.acknowledged(w) || this.hasOwnerIntent(w)) throw Error("Report is reconciling");
+      // Recompute from the same sealed evidence as Home. Never trust a badge,
+      // status string, cached UI or the absence of an actionable question.
+      const packet = await this.project(w);
+      if (this.acknowledged(w) !== packet.sequence || this.hasOwnerIntent(w))
+        throw Error("Report delivery changed");
+      return recordArchive(this.db, this.scope, i, packet, inspectCurrent());
+    });
+  }
   answer(i: Reply, apply: Apply) {
     const w = i.workflowId;
     return this.serial(w, async () => {
+      if (this.db.prepare("SELECT 1 FROM workflow_archives WHERE scope=? AND workflow_id=?").get(this.scope,w))
+        throw Error("Archived workflow is read-only");
       this.reconcile(w);
       const answerDigest = i.choice === "clarify" ? digest(boundedOwnerReply(i.answer)) : undefined;
       const previous = this.db

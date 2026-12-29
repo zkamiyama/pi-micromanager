@@ -11,6 +11,7 @@ import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { ids, owner, person, refused, testPlugin, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
 import { Activity, Batch, ParticipantPage } from "../activity.ts";
 import { Dashboard } from "../contract.ts";
+import { Routes } from "../return-server.ts";
 import { Command, Snapshot } from "../wire.ts";
 import { installedPlugin } from "./installed.ts";
 
@@ -282,4 +283,121 @@ it("rejects extra participant fields, invented verdicts and oversized history pa
 	])
 		assert.ok(checkValue(ParticipantPage, { ...page, items: [{ ...item, ...change }] }));
 	assert.ok(checkValue(ParticipantPage, { ...page, items: Array(129).fill(item) }));
+});
+
+it("binds archive writes and pages to the original owner, not a browser-supplied channel or another chat", async (t) => {
+	const app = await testPlugin(await installedPlugin(t), { kind: "server" }, context);
+	const receipt = crypto.randomUUID(),
+		project = "site",
+		workflowId = `wk-b${receipt}-0`;
+	const session = ids.session("archive"),
+		origin = { workspace: session, session, conversation: ids.conversation("1") };
+	const frame = {
+		project,
+		workflowId,
+		title: "Check invoices",
+		revision: 2,
+		generation: 3,
+		enabled: false,
+		running: 0,
+		passed: 0,
+		total: 1,
+		complete: false,
+		truncated: false,
+		cards: [{ kind: "exhausted", id: "a".repeat(64), key: "last", options: [] }],
+	};
+	const sent: { op: string; payload: string }[] = [];
+	const studio = createServer(async (req, res) => {
+		res.setHeader("content-type", "application/json");
+		if (req.method === "GET")
+			return res.end(
+				JSON.stringify({
+					...snapshot,
+					flows: [
+						{ ...snapshot.flows[0], project, id: workflowId, revision: 2, generation: 3, scheduling: "paused" },
+					],
+				}),
+			);
+		let body = "";
+		for await (const chunk of req) body += chunk;
+		const command = JSON.parse(body);
+		const reply = (value: unknown) => res.end(JSON.stringify({ ok: true, value: JSON.stringify(value) }));
+		if (command.op === "goal.status")
+			return reply({ phase: "complete", results: [{ project, workflowId, started: true }] });
+		if (command.op === "home.cards") return reply(frame);
+		sent.push(command);
+		const entry = {
+			project,
+			workflowId,
+			title: "Check invoices",
+			revision: 2,
+			generation: 3,
+			disposition: "retired",
+			archivedAt: 1,
+			steps: [],
+		};
+		if (command.op === "archive.page") return reply({ entries: [entry], next: null });
+		return reply({ workflowId, disposition: "retired", archivedAt: 1 });
+	});
+	try {
+		const me = await owner(app, context);
+		const home = (await app.host.registry(ServerRuntime, context)).value.home;
+		if (!(await listen(t, studio, home))) return;
+		await app.host.root(
+			async (ctx) => {
+				const routes = await ctx.get(Routes, {});
+				await routes.reserve({ person: me.person, receipt, origin }, ctx);
+				await routes.placed({ person: me.person, receipt, origin }, ctx);
+				const ref = await ctx.get(Dashboard, {});
+				await until(ref.feed, (v) => v.status === "ready" && !!v.links?.length, within("archive link", ctx));
+				const live = ref.feed.value;
+				assert.ok(live.status === "ready" && live.links?.[0]);
+				const invoke = (op: "archive.save" | "archive.page", payload: object) =>
+					ref.work({ instance: "live", op, payload: JSON.stringify(payload) }, ctx);
+				const decision = {
+					binding: live.links[0].binding,
+					project,
+					workflowId,
+					revision: 2,
+					generation: 3,
+					id: "a".repeat(64),
+					disposition: "retired",
+				};
+				for (const change of [
+					{ binding: "unknown" },
+					{ project: "other" },
+					{ disposition: "completed" },
+					{ channel: "forged" },
+				])
+					assert.equal((await invoke("archive.save", { ...decision, ...change })).ok, false);
+				assert.equal(sent.length, 0);
+				assert.equal((await invoke("archive.save", decision)).ok, true);
+				assert.equal((await invoke("archive.page", { origin, cursor: null })).ok, true);
+				assert.equal(
+					(
+						await invoke("archive.page", {
+							origin: { ...origin, conversation: ids.conversation("other") },
+							cursor: null,
+						})
+					).ok,
+					false,
+				);
+				assert.deepEqual(
+					sent.map((s) => s.op),
+					["archive.save", "archive.page", "archive.page"],
+				);
+				const channels = sent.map((s) => JSON.parse(s.payload).channel);
+				assert.match(channels[0], /^[0-9a-f]{64}$/);
+				assert.equal(channels[0], channels[1]);
+				assert.notEqual(channels[1], channels[2]);
+				assert.doesNotMatch(JSON.stringify(sent), /binding|session|conversation|person/);
+			},
+			context,
+			{ principal: me },
+		);
+		assert.deepEqual(app.errors, []);
+	} finally {
+		if (studio.listening) await new Promise<void>((resolve) => studio.close(() => resolve()));
+		await app.close(context);
+	}
 });

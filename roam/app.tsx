@@ -33,6 +33,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Activity } from "./activity.ts";
 import styles from "./app.module.css";
 import { integrationTarget } from "./approval-status.ts";
+import { archiveLabel } from "./archive.tsx";
 import { useWorkspaceTransfer } from "./chat-goal.tsx";
 import { DagEditor } from "./dag.tsx";
 import { exampleText } from "./demo-text.ts";
@@ -343,7 +344,8 @@ function Workflow({
 	const { t } = useUiMessages();
 	const { id: workflowId, project, revision, generation, steps, approvals } = flow;
 	const [review, ask] = useState<Review>();
-	const [editing, edit] = useState(false);
+	const [editorOpen, edit] = useState(false);
+	const editing = editorOpen && !flow.archive;
 	const [graphControls, attachControls] = useState<HTMLDivElement | null>(null);
 	const [selection, select] = useState<string>();
 	const chosen = steps.find((s) => s.id === selection);
@@ -437,9 +439,11 @@ function Workflow({
 							{!demo && (
 								<span className={styles.badge} data-state={flow.complete ? "completed" : flow.scheduling}>
 									<span className={styles.dot} />
-									{flow.complete
-										? t("status", "completed")
-										: t(flow.scheduling === "running" ? "active" : flow.scheduling)}
+									{flow.archive
+										? archiveLabel(flow.archive, ja)
+										: flow.complete
+											? t("status", "completed")
+											: t(flow.scheduling === "running" ? "active" : flow.scheduling)}
 								</span>
 							)}
 						</div>
@@ -466,7 +470,7 @@ function Workflow({
 								{t("resume")}
 							</Button>
 						)}
-						{call && generation !== null && !editing && (
+						{call && generation !== null && !editing && !flow.archive && (
 							<Button
 								hierarchy="tertiary"
 								iconStart={<EditIcon />}

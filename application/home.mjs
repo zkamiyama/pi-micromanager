@@ -272,6 +272,7 @@ export function homeDesk({
         const b = brief(adviceId) ?? brief(hash(scope, m));
         return {
           ...m,
+          ...(auto.archive && { options: [] }),
           ...(m.kind==="clarification"?{previousAnswer:db.prepare("SELECT reply FROM clarifications WHERE scope=? AND question=? ORDER BY at DESC LIMIT 1").get(scope,m.question)?.reply}:{}),
           id,
           revision,
@@ -280,7 +281,7 @@ export function homeDesk({
           supervisor: !!auto.config.recovery?.supervisor,
           planner: planner.label ?? planner.provider + "/" + planner.model,
           automatic:
-            planner.studioChat === true && !!route?.automatic &&
+            !auto.archive && planner.studioChat === true && !!route?.automatic &&
             !b &&
             !["paused", "review", "exhausted"].includes(m.kind) &&
             (m.kind !== "permission" || auto.enabled) &&

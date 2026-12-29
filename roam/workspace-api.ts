@@ -1,5 +1,6 @@
 // The browser has no access to arbitrary Studio methods, URLs or credentials.
 import { lit, obj, oneOf, type Static, str, union } from "@earendil-works/pi-roam/v1";
+import type { ArchiveApi } from "./archive-api.ts";
 import type { DagApi } from "./dag-api.ts";
 import type { HomeApi } from "./home-api.ts";
 import type { KnowledgeApi } from "./knowledge-api.ts";
@@ -58,7 +59,7 @@ interface GoalsApi {
 	"goal.status": [{ requestId: string }, Progress];
 	"goal.start": [{ requestId: string; ticket: string; steps: PlanStep[][]; homeUpdates: boolean }, Progress];
 }
-export type WorkspaceApi = GoalsApi & HomeApi & KnowledgeApi & RolesApi & DagApi & NodeApi;
+export type WorkspaceApi = GoalsApi & ArchiveApi & HomeApi & KnowledgeApi & RolesApi & DagApi & NodeApi;
 export type WorkspaceCall = <K extends keyof WorkspaceApi>(
 	op: K,
 	input: WorkspaceApi[K][0],
@@ -66,6 +67,8 @@ export type WorkspaceCall = <K extends keyof WorkspaceApi>(
 export const Work = obj({
 	instance: str({ min: 1, max: 128 }),
 	op: oneOf(
+		"archive.save",
+		"archive.page",
 		"goal.context",
 		"goal.match",
 		"repository.get",

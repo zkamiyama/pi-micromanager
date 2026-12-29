@@ -1,5 +1,6 @@
 // Only the trusted account's owner facet can reach this socket. Project the
 // specific owner operations here, never hand a browser the Studio control plane.
+import { archiveOperation } from "./roam-archive.mjs";
 import { dagOperation } from "./roam-dag.mjs";
 import { knowledgeOperation } from "./roam-knowledge.mjs";
 import { rolesOperation } from "./roam-roles.mjs";
@@ -23,6 +24,8 @@ export function ownerOperations(engine, instance, notify, projectFlow) {
       if (!input || typeof input !== "object" || Array.isArray(input)) return denied;
       let result;
       switch (op) {
+        case "archive.page": case "archive.save":
+          result = await archiveOperation(engine, goals, home, op, input); break;
         case "goal.yolo": result = engine.setLocalMode(input); break;
         case "repository.get":
           if (Object.keys(input).length !== 1 || typeof input.project !== "string") return denied;

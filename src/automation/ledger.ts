@@ -1,4 +1,5 @@
 import { nextAttempt, type AttemptPolicy } from "./attempt.js";
+import {installArchive, type Disposition} from "./workflow-archive.js";
 import {RecoveryLog} from "./recovery-log.js";
 /** Durable opt-in autonomous execution settings and evidence. No credentials are stored. */
 import {parseQuality,type Quality} from "./quality.js";
@@ -62,6 +63,7 @@ export interface AutopilotRecord {
   projectId:string; orchestraWorkspaceId:string; workflowId:string;
   /** Close already-admitted work after a refusal or exhausted cascade. */
   settling?:true;
+  archive?:Disposition;
   enabled:boolean; status:string; updatedAt:string; config:AutopilotConfig;
   /** Monotone operator control/configuration generation, independent of progress text. */
   generation:number;
@@ -264,6 +266,7 @@ export class AutopilotLedger {
       this.db.exec("ALTER TABLE autopilots ADD COLUMN settling INTEGER NOT NULL DEFAULT 0");
     if(!columns.some(c=>c.name==="generation"))
       this.db.exec("ALTER TABLE autopilots ADD COLUMN generation INTEGER NOT NULL DEFAULT 0");
+    installArchive(this.db);
   }
   close():void{this.db.close();}
   /** Preserve the original runtime of pre-Durable records so Studio can reject
@@ -298,17 +301,26 @@ export class AutopilotLedger {
   }
   get(projectId:string,workspaceId:string,workflowId:string):AutopilotRecord|undefined {
     const scope=automationScope(projectId,workspaceId);
-    const row=this.db.prepare(`SELECT config_json,enabled,settling,status,updated_at,generation FROM autopilots
-      WHERE scope=? AND workflow_id=?`).get(scope,workflowId) as
-      {config_json:string;enabled:number;settling:number;status:string;updated_at:string;generation:number}|undefined;
-    return row?{projectId,orchestraWorkspaceId:workspaceId,workflowId,
+    const row=this.db.prepare(`SELECT config_json,enabled,settling,status,updated_at,a.generation,h.disposition
+      FROM autopilots a LEFT JOIN workflow_archives h USING(scope,workflow_id)
+      WHERE a.scope=? AND a.workflow_id=?`).get(scope,workflowId) as
+      {config_json:string;enabled:number;settling:number;status:string;updated_at:string;generation:number;disposition:Disposition|null}|undefined;
+    return row?{projectId,orchestraWorkspaceId:workspaceId,workflowId,...(row.disposition && {archive:row.disposition}),
       enabled:row.enabled===1,...(row.settling?{settling:true as const}:{}),status:row.status,updatedAt:row.updated_at,generation:row.generation,
       config:this.persisted(JSON.parse(row.config_json))}:undefined;
   }
-  /** Scheduler inventory, unlike the bounded UI list: every enabled workflow. */
+  archived(project:string,workspace:string,workflow:string):boolean {
+    return !!this.db.prepare("SELECT 1 FROM workflow_archives WHERE scope=? AND workflow_id=?")
+      .get(automationScope(project,workspace),workflow);
+  }
+  assertMutable(project:string,workspace:string,workflow:string) {
+    if(this.archived(project,workspace,workflow))throw Error("Archived workflow is read-only");
+  }
   listMaintenanceCandidates():AutopilotRecord[]{
     const rows=this.db.prepare(`SELECT scope,workflow_id,config_json,enabled,status,updated_at,generation
-      FROM autopilots WHERE enabled=0 ORDER BY updated_at ASC`).all() as
+      FROM autopilots a WHERE enabled=0 AND NOT EXISTS(
+        SELECT 1 FROM workflow_archives h WHERE h.scope=a.scope AND h.workflow_id=a.workflow_id)
+      ORDER BY updated_at ASC`).all() as
       {scope:string;workflow_id:string;config_json:string;enabled:number;status:string;updated_at:string;generation:number}[];
     return rows.map(row=>{
       const [projectId,orchestraWorkspaceId]=JSON.parse(row.scope) as [string,string];
@@ -360,7 +372,7 @@ export class AutopilotLedger {
   }
   assertCurrent(record:AutopilotRecord,requireEnabled=true):void {
     const latest=this.get(record.projectId,record.orchestraWorkspaceId,record.workflowId);
-    if(!latest||latest.generation!==record.generation||(requireEnabled&&!latest.enabled))
+    if(!latest||latest.archive||latest.generation!==record.generation||(requireEnabled&&!latest.enabled))
       throw new StaleControlError();
   }
   contractReads(binding:AgentBinding,manifestSha:string):number[]{
@@ -421,6 +433,7 @@ export class AutopilotLedger {
   saveAttempt(project:string,workspace:string,workflow:string,task:string,generation:number,policy:AttemptPolicy){
     this.db.exec("BEGIN IMMEDIATE");
     try{
+      this.assertMutable(project,workspace,workflow);
       if(this.get(project,workspace,workflow)?.generation!==generation ||
          this.attemptPolicy(project,workspace,workflow,task).version!==policy.version)
         throw new StaleControlError();
@@ -434,6 +447,7 @@ export class AutopilotLedger {
     if(seat!=="implementer"&&seat!=="qc")throw Error("Unexpected attempt seat");
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      this.assertMutable(p,o,w);
       const prior=this.findLaunch(job);
       const policy=this.attemptPolicy(p,o,w,t);
       const {model,after}=nextAttempt(policy,seat,job.model,failures);

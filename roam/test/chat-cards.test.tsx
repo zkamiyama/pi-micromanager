@@ -5,7 +5,7 @@ import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { pageStandIns, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import type { EntryRendererProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor, within } from "@testing-library/dom";
-import { ChatCard, ChatEntry, RebuildEntry } from "../chat-cards.tsx";
+import { ChatCard, ChatEntry, RebuildEntry, ReturnBar } from "../chat-cards.tsx";
 import { Dashboard, type Feed } from "../contract.ts";
 import { eventFacts } from "../dag-event.ts";
 import type { HomeCard, HomeCards } from "../home-api.ts";
@@ -685,4 +685,108 @@ for (const mode of ["stale", "unknown"] as const)
 		assert.equal(screen.queryByText(/Approved and resumed/), null);
 		assert.deepEqual(writes, [target]);
 		assert.deepEqual(page.errors, []);
+	});
+
+for (const disposition of ["retired", "completed"] as const)
+	it(`separates Goals and Archive and confirms an explicit ${disposition} decision`, async () => {
+		const completed = disposition === "completed",
+			label = completed ? "Archive as completed" : "Retire and archive";
+		const step = {
+			id: "invoice",
+			title: "Check input",
+			status: completed ? "passed" : "exhausted",
+			role: "implementer",
+			attempts: 6,
+			qcRounds: 6,
+			dependsOn: [],
+			qc: { runId: "qc-invoice", headSha: "a".repeat(40), verdict: completed ? "pass" : "inconclusive" },
+		};
+		const saves: unknown[] = [];
+		const { page, props, frame, state, feed } = await setup((op, payload) => {
+			if (op === "archive.save") {
+				saves.push(JSON.parse(payload));
+				return { workflowId: "report", disposition, archivedAt: 1 };
+			}
+			assert.equal(op, "archive.page");
+			const input = JSON.parse(payload);
+			assert.equal(input.origin.conversation, ids.conversation("1"));
+			assert.equal(input.cursor, null);
+			return {
+				entries: [
+					{
+						project: "site",
+						title: "Check invoices",
+						workflowId: "report",
+						revision: 1,
+						generation: 0,
+						disposition,
+						archivedAt: 1,
+						steps: [{ ...step, ...step.qc }],
+					},
+				],
+				next: null,
+			};
+		});
+		try {
+			const { screen, user } = page;
+			const where = { workspace: props.session, session: props.session, conversation: props.conversation };
+			frame.enabled = false;
+			frame.complete = completed;
+			frame.passed = completed ? 1 : 0;
+			frame.cards = [
+				{
+					key: "final",
+					id: "sealed",
+					kind: completed ? "complete" : "exhausted",
+					title: step.title,
+					taskId: completed ? undefined : step.id,
+					question: "Final result",
+					advice: "Inspect the commit.",
+					options: [],
+				},
+			];
+			const make = (archived: boolean) => {
+				const f = state(archived ? "archived" : "before");
+				assert.ok(f.status === "ready" && f.links?.[0] && f.snapshot.flows[0]);
+				f.links[0].attention = 0;
+				f.snapshot.flows[0].complete = completed;
+				f.snapshot.flows[0].steps = [step];
+				if (archived) f.snapshot.flows[0].archive = disposition;
+				return f;
+			};
+			feed.set(make(false));
+			page.render(<ReturnBar where={where} focus={() => {}} insert={() => {}} />);
+			await user.click(await screen.findByRole("button", { name: "Goals (1)" }));
+			await user.click(await screen.findByRole("button", { name: label }));
+			assert.equal(saves.length, 0);
+			const confirm = await screen.findByText(/prevent further edits/);
+			const dialog = confirm.closest('[role="dialog"]');
+			assert.ok(dialog instanceof HTMLElement);
+			await user.click(within(dialog).getByRole("button", { name: label }));
+			await waitFor(() => assert.equal(saves.length, 1));
+			assert.deepEqual(saves, [
+				{
+					binding: "link",
+					project: "site",
+					workflowId: "report",
+					revision: 1,
+					generation: 0,
+					id: "sealed",
+					disposition,
+				},
+			]);
+			feed.set(make(true));
+			await screen.findByText(/No current goals/);
+			await user.keyboard("{Escape}");
+			await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
+			assert.equal(screen.queryByRole("button", { name: /Goals/ }), null);
+			await user.click(screen.getByRole("button", { name: "Archive" }));
+			await screen.findByText(completed ? /Completed · site/ : /Retired · not verified · site/);
+			await user.click(screen.getByText(/Steps and verdicts/));
+			await screen.findByText(completed ? /QC 6 pass/ : /QC 6 inconclusive/);
+			assert.equal(screen.queryByRole("button", { name: /Resume|Retire and archive|Archive as completed/ }), null);
+			assert.deepEqual(page.errors, []);
+		} finally {
+			await page.close(context);
+		}
 	});

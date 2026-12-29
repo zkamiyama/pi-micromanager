@@ -18,6 +18,7 @@ import {
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import type { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { ArchivePage } from "./archive-api.ts";
 import { work } from "./bridge.ts";
 import type { HomeCards } from "./home-api.ts";
 import { actionable } from "./inbox-policy.ts";
@@ -119,6 +120,55 @@ export async function routeGoal(command: Work, person: PersonId, ctx: Caller): P
 
 function digest(data: string) {
 	return createHash("sha256").update(data).digest("hex");
+}
+
+// An archive is private to the owner and original conversation. Do not send
+// Pi addresses to Studio or accept a channel supplied by a browser.
+export async function archiveCommand(
+	home: string,
+	command: Work,
+	person: PersonId,
+	ctx: Caller,
+	links: readonly ReturnLink[],
+	signal: AbortSignal,
+) {
+	const input = JSON.parse(command.payload);
+	const channel = (origin: Origin) =>
+		digest(JSON.stringify([person, origin.workspace, origin.session, origin.conversation]));
+	if (command.op === "archive.save") {
+		const { binding, ...fields } = input;
+		const link = links.find(
+			(l) => l.binding === binding && l.project === fields.project && l.workflowId === fields.workflowId,
+		);
+		if (
+			!link ||
+			link.attention ||
+			link.rebuild ||
+			link.complete !== (fields.disposition === "completed") ||
+			Object.hasOwn(fields, "channel")
+		)
+			throw Error("Review the current goal");
+		return work(home, { ...command, payload: JSON.stringify({ ...fields, channel: channel(link.origin) }) }, signal);
+	}
+	const { origin, cursor } = input;
+	if (command.op !== "archive.page" || Object.keys(input).length !== 2 || checkValue(Origin, origin))
+		throw Error("Invalid archive origin");
+	const result = await work(
+		home,
+		{ ...command, payload: JSON.stringify({ channel: channel(origin), cursor }) },
+		signal,
+	);
+	if (!result.ok) return result;
+	const page: ArchivePage = JSON.parse(result.value);
+	if (checkValue(ArchivePage, page) || page.entries.length > 8) throw Error("Invalid archive page");
+	const routes = await ctx.get(Routes, {});
+	for (const row of page.entries) {
+		const receipt = row.workflowId.slice(4, -2);
+		if (checkValue(Receipt, receipt)) throw Error("Invalid archive receipt");
+		const saved = await routes.lookup({ person, receipt }, ctx);
+		if (!saved || channel(saved.origin) !== channel(origin)) throw Error("Archive origin changed");
+	}
+	return result;
 }
 
 export function eventKey(receipt: string, project: string, workflow: string, identity: string) {

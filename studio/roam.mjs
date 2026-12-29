@@ -67,7 +67,7 @@ function projectFlow(instance, project, data, workspace, questions) {
   const current = new Map(qc.map((q) => [q.taskId, q.verdict]));
   const live = Map.groupBy(active, (r) => r.taskId);
   const configured = version(generation) && typeof enabled === "boolean";
-  const controls = configured && !starting && !declinedStep;
+  const controls = configured && !starting && !declinedStep && !data.archive;
   const posts = data.home?.posts ?? [];
   const outcome = posts.length === 1 && posts[0].kind === "exhausted" ? posts[0] : undefined;
   const stopped = outcome && workflow.tasks[outcome.taskId];
@@ -80,6 +80,7 @@ function projectFlow(instance, project, data, workspace, questions) {
   const flow = {
     project, id: definition.id, title: publicText(definition.title, 500), revision,
     generation: configured ? generation : null,
+    ...(data.archive && { archive: data.archive }),
     scheduling: configured ? (enabled ? "running" : "paused") : "off",
     canPause: controls && enabled,
     canResume: controls && !outcome && !publication && schedulingState(data).canResume &&
@@ -170,7 +171,7 @@ async function standalone(engine) {
     const { approvals, declinedStep } = await engine.request("auto.permissions", scope);
     tasks.push({
       workflow, approvals, declinedStep,
-      enabled: auto?.enabled, generation: auto?.generation, settling: auto?.settling, status: auto?.status,
+      archive: auto?.archive, enabled: auto?.enabled, generation: auto?.generation, settling: auto?.settling, status: auto?.status,
       publication: !!(auto?.config.publication || auto?.config.finalization?.autoMerge),
       runs: runs.filter((r) => r.workflowId === scope.workflowId),
     });
@@ -199,7 +200,7 @@ export function roamDashboard(engine, mode, notify) {
       tasks.map((data) => ({ id, data, pending: data.approvals.some((a) => a.state === "pending") })));
     // A pending review takes precedence over history. Omit entire DAGs so a
     // partially transported graph can never be approved.
-    entries.sort((a, b) => Number(b.pending) - Number(a.pending));
+    entries.sort((a, b) => Number(b.pending) - Number(a.pending) || Number(!!a.data.archive) - Number(!!b.data.archive));
     for (const { id, data } of entries) {
       const flow = projectFlow(instance, id, data, workspace, questions);
       const size = Buffer.byteLength(JSON.stringify(flow)) + 1;

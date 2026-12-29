@@ -213,7 +213,7 @@ function Details({ step, flow, instance, call, activity, sources }: Props & { so
 				) : call && scope && !info ? (
 					<output>{ja ? "工程を確認中…" : "Checking step…"}</output>
 				) : null}
-				{call && scope && (
+				{call && scope && !flow.archive && (
 					<Controls
 						activity={activity}
 						id={key}
@@ -249,7 +249,7 @@ function Details({ step, flow, instance, call, activity, sources }: Props & { so
 							</IconButton>
 						)}
 					</div>
-					{call && scope && info?.rebuild && flow.scheduling === "paused" && (
+					{call && scope && !flow.archive && info?.rebuild && flow.scheduling === "paused" && (
 						<Proposal
 							key={JSON.stringify([scope, info.rebuild])}
 							instance={instance}
@@ -260,7 +260,9 @@ function Details({ step, flow, instance, call, activity, sources }: Props & { so
 							plan={info.rebuild}
 						/>
 					)}
-					{call && scope && <Attempt key={key} scope={scope} call={call} ja={ja} enabled={!!info?.canTune} />}
+					{call && scope && !flow.archive && (
+						<Attempt key={key} scope={scope} call={call} ja={ja} enabled={!!info?.canTune} />
+					)}
 					{sources && (
 						<div>
 							{t("integrationFrom")} · {prerequisiteNames({ ...step, dependsOn: sources }, flow.steps, ja)}

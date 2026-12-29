@@ -103,6 +103,12 @@ Launch from an existing Coding conversation to receive one live Task Graph card 
 
 If you start from Coding before a conversation exists, use **Goals** on that start screen and **Inbox**. A goal created directly in Micromanager has no originating chat. A goal never attaches itself to whichever conversation you open next.
 
+### Archive a finished graph
+
+Open **Goals** in the original conversation. A verified result offers **Archive as completed**. After a rebuild uses the last permitted attempt and the host verifies that no work remains executable, **Retire and archive** records an unsuccessful outcome instead. Check the project, graph, revision, scheduling generation and result before confirming. Both choices are permanent: the graph cannot be restarted or edited. A pause, a missing report, a pending approval or an unanswered question is not a reason to archive.
+
+**Archive** remains available even when Goals is empty. Expand an entry for the steps, attempts, QC verdicts and commit references. If a confirmation is lost, check Archive before trying again. Archiving neither deletes evidence nor certifies the wider goal. It does not start a follow-up. See [the archive decision](../docs/adr/0052-conversation-archive.md).
+
 ## Manage the workspace
 
 On a narrow screen, **Overview**, **New goal** and **Memory & search** appear as **All**, **Goal** and **Memory**.

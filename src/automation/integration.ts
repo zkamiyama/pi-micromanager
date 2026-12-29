@@ -160,6 +160,8 @@ export class IntegrationVerifier {
     if(this.options.ledger.get(projectId,orchestraWorkspaceId,row.workflowId)?.enabled)
       throw new Error("Pause Autopilot before confirming Git integration");
     this.options.host.lifetimeSignal.throwIfAborted();
+    if(this.options.ledger.get(projectId,orchestraWorkspaceId,row.workflowId)?.archive)
+      throw Error("Archived workflow is read-only");
     const next=this.options.workflows.act(projectId,orchestraWorkspaceId,row.workflowId,
       row.revision,commandId,{type:"integrate",taskId:row.taskId});
     this.db.prepare("UPDATE integration_previews SET state='confirmed' WHERE id=?").run(id);

@@ -163,7 +163,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   const retention=new ActivityRetention({
     path:join(host.dataDirectory,"activity-retention.sqlite"),
     workflows:store,agents,ledger,
-    externallyPinned:(p,o,w)=>permissions.hasPending(p,o,w)||publisher.hasIncomplete(p,o,w),
+    externallyPinned:(p,o,w)=>ledger.archived(p,o,w)||permissions.hasPending(p,o,w)||publisher.hasIncomplete(p,o,w),
   });
   const provisioner=new ManagedWorktreeProvisioner({
     path:join(host.dataDirectory,"worktree-provisions.sqlite"),
@@ -240,7 +240,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   const localPolicy=productionPolicy(host.dataDirectory)?.localRetention;
   const localJournal:LocalJournal|undefined=localPolicy?new LocalJournal({dataDirectory:host.dataDirectory,workflows:store,agents,ledger,host,
     policy:localPolicy,workspaces:()=>workspaces,
-    externallyPinned:(p,o,w)=>permissions.hasPending(p,o,w)||publisher.hasIncomplete(p,o,w),
+    externallyPinned:(p,o,w)=>ledger.archived(p,o,w)||permissions.hasPending(p,o,w)||publisher.hasIncomplete(p,o,w),
     retirementPending:(p,o,w)=>durable.hasUnconfirmedRetirement(p,o,w)||worktreeRetention?.hasUnconfirmed(p,o,w)===true}):undefined;
   const maintenance=localJournal?new LocalMaintenance(join(host.dataDirectory,"local-maintenance.sqlite"),host.lifetimeSignal):undefined;
   const maintenanceStatus=(p:string,o:string,w:string)=>maintenance?.latest(p,o,w)??{phase:"not-run",message:"No completion claim"};
@@ -420,7 +420,9 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
     }finally{bridge.stop();}
   }
   function registered(ctx:ControlRequest,sessionId:string):AgentBinding {
-    return agents.get(ctx.project.id,ctx.workspace.id,sessionId);
+    const binding=agents.get(ctx.project.id,ctx.workspace.id,sessionId);
+    ledger.assertMutable(ctx.project.id,ctx.workspace.id,binding.workflowId);
+    return binding;
   }
   async function reservation(ctx:ControlRequest,input:Record<string,unknown>):Promise<Reservation> {
     const workflowId=id(input.workflowId),taskId=id(input.taskId);
@@ -824,6 +826,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   }
   async function startConfiguredOnce(p:string,o:string,
     workflowId:string,projectRoot:string):Promise<AutopilotRecord>{
+            ledger.assertMutable(p,o,workflowId);
             if(options.repositoryFor)projectRoot=options.repositoryFor(workflowId);
             const workflow=store.get(p,o,workflowId);
             const configured=ledger.get(p,o,workflowId);
@@ -1143,6 +1146,30 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             const pending=permissions.pendingCounts(p,o,new Map(recent.map(r=>[r.id,r.revision])));
             return j(recent.map(({id,title})=>({id,title,enabled:status.get(id)?.enabled,status:status.get(id)?.status,pending:pending.get(id)??0})));
           }
+          case "auto.report.archives":
+          case "auto.report.archive":{
+            if(!reports?.owns(p,o)||!autopilot||!plans)throw Error("Workspace reporting required");
+            await bootstrap;
+            const input=object(ctx.input);
+            if(ctx.operation==="auto.report.archives")return j(reports.archives(input.channel,input.before));
+            const w=id(input.workflowId),record=ledger.get(p,o,w);
+            if(!record)throw Error("Missing archive target");
+            const key=JSON.stringify([p,o,w]),router=reports;
+            return j(await autopilot.withAdmissionLock(record,()=>router.archive(input,()=>{
+              ctx.signal.throwIfAborted();host.lifetimeSignal.throwIfAborted();
+              ledger.assertCurrent(record,false);
+              const current=ledger.get(p,o,w)!;
+              if(current.enabled||current.settling||current.config.runtime!=="durable"||
+                current.config.publication||current.config.finalization?.autoMerge||
+                /manual reconciliation/i.test(current.status)||startFlights.has(key)||recoveryFlights.has(key)||
+                supervisor.busy(current)||plans!.consulting(current)||agents.hasUnsealedWorkflow(p,o,w)||
+                permissions.hasPending(p,o,w)||publisher.hasIncomplete(p,o,w)||
+                durable.hasUnconfirmedRetirement(p,o,w)||worktreeRetention?.hasUnconfirmed(p,o,w)||
+                ["running","uncertain"].includes(maintenanceStatus(p,o,w).phase))
+                throw Error("Wait for all work and pending decisions to settle");
+              return store.get(p,o,w);
+            })));
+          }
           case "auto.report.answer":
           case "auto.report.inspect":
           case "auto.report.state":{
@@ -1180,12 +1207,14 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
           case "auto.plan.apply":{
             if(!plans)throw Error("Workspace Studio only");
             const input=object(ctx.input);
+            ledger.assertMutable(p,o,id(input.workflowId));
             const result=await plans.execute(ctx.operation,p,o,id(input.workflowId),ctx.project.path,input);
             if(ctx.operation==="auto.plan.apply")reportChange(p,o,id(input.workflowId));
             return j(result);
           }
           case "act":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
+            ledger.assertMutable(p,o,workflowId);
             if(input.expectedGeneration!==undefined&&input.expectedGeneration!==ledger.get(p,o,workflowId)?.generation)
               throw Error("Scheduling changed. Review the latest Home question.");
             const action=object(input.action) as unknown as WorkflowAction;
@@ -1403,6 +1432,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
               (ledger.get(p,o,id(input.workflowId))?.generation!==input.expectedGeneration||
                store.get(p,o,id(input.workflowId)).revision!==input.expectedRevision))
               throw Error("Workflow changed. Review the latest Home question.");
+            ledger.assertMutable(p,o,id(input.workflowId));
             const approved=permissions.decide(p,o,approvalId,input.decision,id(input.workflowId));
             reportChange(p,o,approved.workflowId);
             scheduleAutopilot(p,o,approved.workflowId);
@@ -1545,6 +1575,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
           }
           case "auto.configure":{
             const input=object(ctx.input),workflowId=id(input.workflowId);
+            ledger.assertMutable(p,o,workflowId);
             const workflow=store.get(p,o,workflowId);
             const config=parseAutopilotConfig(input.config);
             const current=ledger.get(p,o,workflowId);
@@ -1643,6 +1674,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             const provider=nonempty(input.provider,120),model=nonempty(input.model);
             const effort=input.effort===undefined?undefined:nonempty(input.effort,32);
             const run=await reservation(ctx,input);
+            ledger.assertMutable(p,o,run.workflowId);
             const existing=agents.getRun(p,o,run.workflowId,run.runId);
             if(existing){
               if(existing.requestId!==run.requestId)throw new Error("Run already reserved for another command");
@@ -1678,6 +1710,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
           case "agents.attach":{
             const input=object(ctx.input);
             const run=await reservation(ctx,input);
+            ledger.assertMutable(p,o,run.workflowId);
             const sessionId=id(input.sessionId);
             const existing=agents.getRun(p,o,run.workflowId,run.runId);
             if(!existing||existing.phase!=="reserved"||existing.sessionId!==null||
