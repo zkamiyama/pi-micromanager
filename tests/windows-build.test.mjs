@@ -592,8 +592,8 @@ test("only this producer's exact immutable pre-claim local CPU rejection support
     const {ticket}=requestWindowsBuild(root,k,"writer"),prefix=join(root,ticket);
     const proof=()=>provedStageRefusal(root,k,"writer",cwd,repo);
     assert.equal(proof(),false);
-    writeFileSync(prefix+".job",JSON.stringify({repo,workspace:cwd,packet:join(repo,"_tmp","mm","w"+ticket.slice(0,12),"cache"),localProject:true}));
-    writeFileSync(prefix+".refused",ticket);
+    writeFileSync(prefix+".job",JSON.stringify({repo,workspace:cwd,packet:join(repo,"_tmp","mm","w"+ticket.slice(0,12),"cache"),localProject:true}),{mode:0o600});
+    writeFileSync(prefix+".refused",ticket,{mode:0o600});
     recordStageRefusal(root,ticket,join(root,"evidence"),()=>{});
     assert.equal(proof(),true);
     assert.equal(provedStageRefusal(root,k,"other",cwd,repo),false);
