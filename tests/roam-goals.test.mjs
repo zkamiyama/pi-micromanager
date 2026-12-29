@@ -650,3 +650,33 @@ test("Stale and replayed failures cannot rewrite an interrupted order",async t=>
   assert.deepEqual(await read(),original);
   assert.equal(calls.length,1);
 });
+
+test("A replay after restart cannot announce a truncated launch as complete", async t => {
+  const {DatabaseSync}=await import("node:sqlite");
+  const {open,calls,state}=await fixture(t,{respond:()=>({message:"ready",tasks:[1,2].map(i=>
+    ({project:"alpha",goal:`Goal ${i}`,steps:[step]}))})});
+  let h=await open(); t.after(()=>h.close());
+  const input={...await h.goal(),chat:true,codingMode:"default"};
+  delete input.memoryDigest;
+  const {requestId}=input;
+  const status=()=>h.call("goal.status",{requestId});
+  await h.call("goal.submit",input); await h.drain();
+  const result=await status();
+  assert.equal(result.results.length,2);
+  assert.equal(result.results[0].started,true);
+  await h.close();
+  const db=new DatabaseSync(join(state,"batches.sqlite"));
+  const {receipt}=db.prepare("SELECT receipt FROM home_requests WHERE id=?").get(requestId);
+  const broken=JSON.parse(receipt);
+  broken.launch.results.pop();
+  db.prepare("UPDATE home_requests SET receipt=? WHERE id=?").run(JSON.stringify(broken),requestId);
+  db.close();
+  h=await open();
+  const prior=await status();
+  await h.call("goal.submit",input); await h.drain();
+  const replayed=await status();
+  assert.equal(calls.length,1);
+  assert.equal((await h.call("goal.diagnostics",{requestId})).items[0].launch,"unconfirmed");
+  assert.deepEqual(replayed,{phase:"unknown"});
+  assert.deepEqual(prior,{phase:"unknown"});
+});

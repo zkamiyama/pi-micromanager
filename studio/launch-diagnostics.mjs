@@ -11,6 +11,15 @@ const phases = new Set(["planning", "starting", "failed", "unknown", "answer", "
 // At most six destinations, even when each reaches the scheduler.
 const maxSteps = 64;
 
+// The immutable approved profile list retains one slot per DAG even after
+// every destination has been configured and pending was cleared.
+export function admissionCount(raw) {
+  try {
+    const versions = JSON.parse(raw);
+    if (Array.isArray(versions)) return versions.length;
+  } catch { /* No verified cardinality. */ }
+}
+
 // Check the receipt independently of every progress marker and in-memory job.
 // A batch is not a registered workflow. A registered workflow may not be running.
 export function launchOutcome(requestId, count, saved) {
@@ -32,14 +41,7 @@ function project(row, progress, active) {
   try { saved = JSON.parse(row.receipt); }
   catch { /* A missing or damaged receipt cannot prove a start. */ }
   const batch = !!row.admitted;
-  let count;
-  try {
-    // The immutable approved profile list retains one slot per DAG even
-    // after every destination has been configured and pending was cleared.
-    const versions = JSON.parse(row.versions);
-    if (Array.isArray(versions)) count = versions.length;
-  } catch { /* No verified cardinality. */ }
-  const outcome = launchOutcome(row.id, batch ? count : undefined, saved);
+  const outcome = launchOutcome(row.id, admissionCount(row.versions), saved);
   const failedAt = timeline.includes(row.failedAt) ? row.failedAt : undefined;
   let phase = phases.has(progress?.phase) ? progress.phase : "unknown";
   let launch = outcome ?? (batch ? "unconfirmed" : "not_recorded");

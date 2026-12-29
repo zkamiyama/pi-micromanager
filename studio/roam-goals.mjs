@@ -1,6 +1,7 @@
 // Home owns the durable claim, selected providers, memory, planner and launch.
 // This small cache only keeps in-flight state and recent review sheets. It is
 // never the authority for deciding whether an interrupted submission can run.
+import { UnconfirmedLaunchReceipt } from "./batches.mjs";
 import { randomUUID } from "node:crypto";
 import { digest } from "../dist/automation/quality.js";
 import { confirmedLaunch } from "../packages/renderer/workspace-state.js";
@@ -36,7 +37,7 @@ export function goalOperations(engine, notify) {
     job.progress = { phase };
     const work = Promise.resolve().then(operation).then(
       result => { job.progress = result; },
-      () => { job.progress = { phase: "failed" }; },
+      error => { job.progress = error instanceof UnconfirmedLaunchReceipt ? unknown : { phase: "failed" }; },
     ).finally(() => {
       pending.delete(work);
       job.finished = Date.now();

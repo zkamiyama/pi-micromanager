@@ -1,8 +1,10 @@
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { digest } from "../dist/automation/quality.js";
-import { launchDiagnostics } from "./launch-diagnostics.mjs";
+import { admissionCount, launchDiagnostics, launchOutcome } from "./launch-diagnostics.mjs";
 import { normalizeStep } from "./profiles.mjs";
+
+export class UnconfirmedLaunchReceipt extends Error {}
 
 function requestId(id) {
   if (
@@ -80,7 +82,12 @@ export function batchStore(state) {
     }
   }
   const find = db.prepare("SELECT * FROM home_requests WHERE id=?");
+  const admission = db.prepare("SELECT versions FROM batches WHERE id=?");
   function replay(id, saved) {
+    // On replay there are no original task bodies to compare. Require all
+    // admitted destinations before projecting success on *any* read path.
+    if (saved.launch && !launchOutcome(id, admissionCount(admission.get("b" + id)?.versions), saved))
+      throw new UnconfirmedLaunchReceipt("Incomplete launch receipt. Check the original request.");
     return {
       ...saved,
       requestId: id,
