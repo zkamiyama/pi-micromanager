@@ -1,7 +1,8 @@
 import {withCliModels} from "./cli-catalog.mjs";
 import { planCheck, planTask } from "./plan-rejection.mjs";
-import { resourceField, resourceInstructions, admittedLanes, resourceSteps, reviewLanes, requireMeasurement } from "./verification-plan.mjs";
+import { resourceField, resourceInstructions, admittedLanes, resourceSteps, reviewLanes, requireMeasurement, unguardedSteps } from "./verification-plan.mjs";
 import { windowsProjects } from "./windows-auto.mjs";
+import { loadWindowsTrust } from "./windows-trust.mjs";
 import { repositorySettings } from "./repository.mjs";
 import {useCliModels,modelOptions} from "../dist/runtime/pi-cli-models.js";
 import { folderTarget, sameDestination } from "./destination.mjs";
@@ -88,11 +89,11 @@ const goalProposal = {
     tasks: { ...proposal.parameters.properties.tasks, minItems: 1, maxItems: 6 },
   }),
 };
-function scopedProposal(project) {
+function scopedProposal(project, catalog) {
   const tasks = goalProposal.parameters.properties.tasks;
   const props = tasks.items.properties;
   const item = fields({ ...props, project: { type: "string", enum: [project] },
-    ...(project === "aspirin3d" && {steps: list(fields({...props.steps.items.properties, resource: resourceField}))}),
+    ...(catalog && {steps: list(fields({...props.steps.items.properties, resource: resourceField(catalog)}))}),
   });
   return { ...goalProposal, parameters: fields({ message: str, tasks: { ...tasks, items: item } }) };
 }
@@ -361,14 +362,41 @@ export function createWorkspaceService({
         typeof v.workflowId === "string" && typeof v.runId === "string" && typeof v.sessionId === "string" &&
         typeof v.updatedAt === "string" && Number.isSafeInteger(v.generation) && Number.isSafeInteger(v.revision) &&
         /^[0-9a-f]{64}$/.test(v.tree) && /^[0-9a-f]{64}$/.test(v.proof)))), "Invalid model recovery scope");
-    const windowsLocal = windowsProjects(config.trustedWindowsProjects,roots,paths);
-    const trustedVerification = () => {
-      try { return windowsLocal.get("aspirin3d")?.verificationReady(repositories.read("aspirin3d").source) === true; }
-      catch { return false; }
+    // Enrollment is explicit and independent of a project's name. Removing a
+    // worker does not remove the requirement to review a scoped resource plan.
+    const enrolled = config.verificationProjects === undefined ? [] : config.verificationProjects;
+    check(Array.isArray(enrolled) && new Set(enrolled).size === enrolled.length && enrolled.every(id => roots.has(id)),
+      "Expected registered verification projects");
+    check(config.windowsBuildProjects === undefined ||
+      (Array.isArray(config.windowsBuildProjects) && !config.windowsBuildProjects.length),
+      "Old external build queues require an explicit operator migration");
+    const windowsLocal = windowsProjects(config.trustedWindowsProjects, roots, paths);
+    for (const id of windowsLocal.keys()) check(enrolled.includes(id), "Enroll the verification project first");
+    // A migration may preserve named obligations before the operator trusts
+    // a new executable. Do not construct a runner for a pending policy.
+    const pending = config.pendingVerificationProjects === undefined ? {} : config.pendingVerificationProjects;
+    check(pending && typeof pending==="object" && !Array.isArray(pending), "Expected pending verification map");
+    const inactive = new Map();
+    for (const [id, pin] of Object.entries(pending)) {
+      check(enrolled.includes(id) && !windowsLocal.has(id), "A pending policy cannot be enabled");
+      const { catalog, unavailable } = loadWindowsTrust(pin, id, paths);
+      inactive.set(id, {
+        profiles: [], unavailable: [...unavailable, ...catalog.flatMap(p=>[p.name,...p.terms])],
+        ready: () => false,
+      });
+    }
+    const catalogFor = id => {
+      if (inactive.has(id)) return inactive.get(id);
+      if (!enrolled.includes(id)) return;
+      const broker = windowsLocal.get(id);
+      return {
+        profiles: broker?.catalog ?? [], unavailable: broker?.unavailable ?? [],
+        ready() {
+          try { return broker?.verificationReady(repositories.read(id).source) === true; }
+          catch { return false; }
+        },
+      };
     };
-    const windowsBuildProjects = config.windowsBuildProjects === undefined ? [] : config.windowsBuildProjects;
-    check(Array.isArray(windowsBuildProjects) && windowsBuildProjects.every(id => roots.has(id)),
-      "Windows build requires explicit project IDs");
     const worker =
       config.agyWorker === undefined
         ? undefined
@@ -392,14 +420,14 @@ export function createWorkspaceService({
       const host = await localHost(
         {
           project: roots.get(id), repository,
-          requireVerificationLanes: id === "aspirin3d",
+          requireVerificationLanes: enrolled.includes(id),
           studioPlans: true,
           pool,
           reporting: home.receiver(id),
           state: privateDir(join(state, "host-" + id)),
           models: config.models,
           ...(worker ? { agyWorker: worker } : {}),
-          ...(windowsBuildProjects.includes(id) || windowsLocal.has(id) ? { windowsBuild: true } : {}),
+          ...(windowsLocal.has(id) ? { windowsBuild: true } : {}),
           ...(Object.hasOwn(recovery,id) ? { modelRecovery: recovery[id] } : {}),
           ...(windowsLocal.has(id) ? { localWindowsBuild: windowsLocal.get(id) } : {}),
           limits,
@@ -666,7 +694,7 @@ export function createWorkspaceService({
     }
     // The private argument is only supplied by the owner Coding route. A
     // generic HTTP input or Planner-generated task cannot grant local YOLO.
-    async function execute(op, i, codingMode, mark) {
+    async function execute(op, i, codingMode, mark, scopedReview = false) {
       const profileFor=(id,options)=>{
         if(!codingMode||codingMode==="default")return projectProfile(config,id,options);
         const profiles={...config.profiles,[id]:{...config.profiles?.[id],localYolo:codingMode==="yolo"}};
@@ -836,10 +864,11 @@ export function createWorkspaceService({
             },
           },
         };
+        const catalog = catalogFor(project);
         const makePlan = () => planner(
           config, planInput,
-          newGoal ? (i.restrictProject && project ? scopedProposal(project) : goalProposal) : undefined,
-          newGoal ? goalInstructions + (project === "aspirin3d" ? "\n" + resourceInstructions : "") + (i.restrictProject && project
+          newGoal ? (i.restrictProject && project ? scopedProposal(project, catalog) : goalProposal) : undefined,
+          newGoal ? goalInstructions + (catalog ? "\n" + resourceInstructions(catalog) : "") + (i.restrictProject && project
             ? `\nEvery task must use project "${project}" exactly. Put parallel work in steps of one task.`
             : "") : undefined,
           i.chat && !custom ? { ...contact, externalChat: true } : contact.homeSession ? contact : undefined,
@@ -882,14 +911,16 @@ export function createWorkspaceService({
             );
             mark?.("steps");
             const goal = clean(t.goal, 2000);
-            const guarded = t.project === "aspirin3d";
+            const guarded = catalogFor(t.project);
             if (guarded) planCheck(project === t.project && i.restrictProject && newGoal,
-              "invalid_scope", "Choose aspirin3d in New goal to plan its verification resources.");
-            const steps = guarded ? resourceSteps(t.steps, trustedVerification()) : t.steps;
-            if(guarded) {
-              planCheck(result.tasks.length===1, "multiple_graphs", "Aspirin3D verification requires one graph with explicit joins");
-              requireMeasurement(text,steps);
-              requireMeasurement(goal,steps);
+              "invalid_scope", "Select the project in New goal to plan its verification resources.");
+            const steps = guarded ? resourceSteps(t.steps, guarded) : unguardedSteps(t.steps);
+            if (guarded) {
+              planCheck(result.tasks.length===1, "multiple_graphs", "Scoped verification requires one graph with explicit joins");
+              // Resolved work can veto a plan, never provide missing explicit intent.
+              const intent = codingMode ? text.slice(0, i.intentUnits ?? 0) : text;
+              requireMeasurement(text, steps, guarded, intent);
+              requireMeasurement(goal, steps, guarded);
             }
             return {
               project: t.project,
@@ -898,7 +929,7 @@ export function createWorkspaceService({
                 goal,
                 steps,
                 profileFor(t.project),
-                guarded ? admittedLanes(steps, trustedVerification()) : undefined,
+                guarded ? admittedLanes(steps, guarded) : undefined,
               ),
               create: !hosts.has(t.project),
             };
@@ -926,7 +957,7 @@ export function createWorkspaceService({
           sourceVersion: i.draftVersion,
           origin: plan.origin,
           follow: i.follow === true,
-        }, codingMode, mark);
+        }, codingMode, mark, true);
         const launch = newGoal ? await queueLaunch(async () => {
           await verifyNotes();
           checkConsent();
@@ -970,13 +1001,20 @@ export function createWorkspaceService({
             !profile.quality.proof || process.env.MM_LEAN_ROOT,
             "Lean proof requires MM_LEAN_ROOT on the host",
           );
-          if (t.project === "aspirin3d") requireMeasurement(t.goal,t.steps);
+          const guarded = catalogFor(t.project);
+          const goal = clean(t.goal, 2000);
+          if (guarded) {
+            planCheck(scopedReview && !retry && !!i.origin, "invalid_scope",
+              "A scoped plan must be launched with the original reviewed request.");
+            planCheck(i.tasks.length === 1, "multiple_graphs", "A single scoped graph is required");
+            requireMeasurement(goal, t.steps, guarded);
+          } else unguardedSteps(t.steps);
           const def = definition(
-            clean(t.goal, 2000),
+            goal,
             t.steps,
             "wk-" + i.batch + "-" + k,
             profile,
-            t.project === "aspirin3d" ? admittedLanes(t.steps, trustedVerification()) : undefined,
+            guarded ? admittedLanes(t.steps, guarded) : undefined,
           );
           preflight(def, profile);
           return { project: t.project, profile, def };
@@ -1182,12 +1220,18 @@ export function createWorkspaceService({
           const policy = drafts.preferences();
           if (review.current) check(sameDestination(review.current,input.tasks) && hosts.has(review.current),
             "Project changed during review");
-          for (const [i, task] of input.tasks.entries())
-            if (task.project === "aspirin3d") reviewLanes(review.tasks[i].steps, task.steps);
+          for (const [i, task] of input.tasks.entries()) {
+            const guarded = catalogFor(task.project);
+            if (!guarded) continue;
+            check(review.current===task.project && input.origin===review.origin &&
+              task.goal===review.tasks[i]?.goal && typeof review.text==="string", "Review the original scoped plan.");
+            reviewLanes(review.tasks[i].steps, task.steps);
+            requireMeasurement(review.text, task.steps, guarded);
+          }
           check(review.routing === routing(review.current) && review.version === policy.version &&
             (!input.follow || (policy.autoFollow && review.homeUpdates)),
             "The reviewed settings changed. Review the plan again.");
-          return execute("launch", input);
+          return execute("launch", input, undefined, undefined, true);
         });
       },
       recordReviewed: batches.recordReviewed,

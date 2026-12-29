@@ -1,5 +1,5 @@
 /** Pure, deterministic workflow state machine. No model or filesystem I/O. */
-import {validVerification,type VerificationLane} from "./verification-lane.js";
+import {isVerificationLane,validVerification,type VerificationLane} from "./verification-lane.js";
 import {reviseFuture,canPropagate,hasCurrentPass,contestFor,sidelined,canStartRole,changeContest,type Contest,type PlanAction,type RevisionNote} from "./future-plan.js";
 import {canCloseFailedDiagnosis, implementationLimit, diagnosisDecisionReady, heldReviewMatches, interventionAllowsStart} from "./diagnosis.js";
 export {canCloseFailedAlternative, heldReviewMatches} from "./diagnosis.js";
@@ -152,8 +152,8 @@ export function validateDefinition(def: WorkflowDefinition): void {
   const guarded = def.tasks.some(t => t?.verification !== undefined);
   for (const task of def.tasks) {
     invariant(task !== null && validId(task.id) && !tasks.has(task.id), "duplicate_task", "Task IDs must be unique lowercase kebab-case");
-    invariant(!task.id.startsWith("mm-")||
-      (task.id==="mm-final-integration"&&task.systemPurpose==="final-integration"),
+    invariant(task.systemPurpose===undefined ? !task.id.startsWith("mm-") :
+      task.id==="mm-final-integration"&&task.systemPurpose==="final-integration"&&task.kind==="implementation",
       "reserved_id", "mm-* Task identities are reserved for internal Tasks");
     invariant(typeof task.title === "string" && !!task.title.trim() && task.title.length <= 200,
       "invalid_task", `Title must be 1..200 characters for ${task.id}`);
@@ -199,6 +199,26 @@ export function validateDefinition(def: WorkflowDefinition): void {
     visited.add(id);
   }
   for (const task of def.tasks) visit(task.id);
+}
+
+/** Stored graphs have two independently deserialized copies of each spec.
+ * Never repair a missing field from its peer, infer a lane from prose, or
+ * authorize a transition on a stale version of the verification contract. */
+export function assertVerificationPlan(instance: WorkflowInstance): void {
+  const declared = instance.definition.tasks;
+  const stored = Object.values(instance.tasks);
+  const guarded = declared.some(t => t.verification !== undefined) ||
+    stored.some(t => t.spec.verification !== undefined);
+  if (!guarded) {
+    invariant(declared.every(t => validVerification(t, false)) &&
+      stored.every(t => validVerification(t.spec, false)),
+      "verification_changed", "Unexpected verification criterion on an untagged task");
+    return;
+  }
+  invariant(stored.length === declared.length && declared.every(t =>
+    JSON.stringify(instance.tasks[t.id]?.spec) === JSON.stringify(t)),
+    "verification_changed", "Persisted verification plan differs from its task records");
+  validateDefinition(instance.definition);
 }
 
 function satisfies(task: TaskState, gate: Gate): boolean {
@@ -341,6 +361,7 @@ function normalPostQcStatus(instance: WorkflowInstance, task: TaskState, amendme
 /** The host supplies its current attempt cap separately from the owner's command.
  * Simulations without a host know only the pinned cascade and comparison limits. */
 export function applyAction(current: WorkflowInstance, action: WorkflowAction, at: string, maxAttempts?: number): WorkflowInstance {
+  assertVerificationPlan(current);
   const instance = structuredClone(current);
   let message = "";
   if(instance.rebuild?.phase==="pending"&&action.type!=="decide_rebuild")
@@ -763,6 +784,8 @@ export function parseDefinition(input: unknown): WorkflowDefinition {
     invariant(item !== null && typeof item === "object" && !Array.isArray(item), "invalid_task", "Every task must be an object");
     const t = item as Record<string, unknown>;
     invariant(Array.isArray(t.dependsOn), "invalid_dependencies", "Task dependsOn must be an array");
+    invariant(t.verification===undefined||isVerificationLane(t.verification),
+      "invalid_verification", "Invalid verification lane");
     const deps: Dependency[] = t.dependsOn.map((d: unknown) => {
       invariant(d !== null && typeof d === "object" && !Array.isArray(d), "invalid_dependency", "Dependency must be an object");
       const dep = d as Record<string, unknown>;
@@ -770,7 +793,7 @@ export function parseDefinition(input: unknown): WorkflowDefinition {
     });
     return { id: t.id as string, title: t.title as string, kind: t.kind as TaskKind, role: t.role as Role, dependsOn: deps,
       ...(t.model === undefined ? {} : { model: t.model as string }),
-      ...(t.verification===undefined?{}:{verification:t.verification as VerificationLane}),
+      ...(t.verification===undefined?{}:{verification:t.verification}),
       ...(t.description===undefined?{}:{description:t.description as string}),
       ...(t.acceptanceCriteria===undefined?{}:{acceptanceCriteria:t.acceptanceCriteria as string[]}) };
   });

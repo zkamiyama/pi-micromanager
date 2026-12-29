@@ -4,69 +4,98 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
+  chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import {
-  buildKey,
-  windowsSnapshot,
-  requestWindowsBuild,
-  windowsEvidence,
-  readRequest,
-  importEvidence,
-  parseReceipt,
-  ticketFor,
-  digest,
+  buildKey, digest, importEvidence, inbox, parseReceipt, putOnce, readRequest,
+  requestWindowsBuild, ticketFor, verifyLocal, windowsEvidence, windowsSnapshot,
 } from "../dist/security/windows-broker.js";
 import { windowsTools } from "../dist/runtime/windows-tools.js";
+import { capabilities } from "../dist/runtime/capabilities.js";
 import { parseProductionPolicy } from "../dist/security/policy.js";
-import { copyPacket, inventory, exportTree, validateName } from "../application/windows-source.mjs";
-import { claim, permit } from "../application/windows-worker.mjs";
-import {moduleBytes} from "../application/windows-inspect.mjs";
-import { validateLive, validateMonitor, validateShadow } from "../application/windows-hyb.mjs";
+import { windowsQueue } from "../application/gpu-admission.mjs";
 
-const scope = {
-  projectId: "p",
-  orchestraWorkspaceId: "o",
-  workflowId: "wf",
-  taskId: "step-2",
-  generation: 1,
-};
+const scope = { projectId: "example", orchestraWorkspaceId: "main", workflowId: "flow", taskId: "step", generation: 1 };
 const limits = { maxCommandMs: 5000, maxWorkspaceBytes: 1024 * 1024 };
-const git = (cwd, ...args) =>
-  execFileSync("/usr/bin/git", args, {
-    cwd,
-    encoding: "utf8",
-    env: { PATH: "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
-  }).trim();
+const trust = digest("test policy");
+const check = "check-report-" + trust;
+const exclusive = "exclusive-device-" + trust;
+const key = buildKey(scope, digest("repository"), "a".repeat(40), check);
+const ticket = ticketFor(key);
+const writer = { kind: "implementation", locked: () => false };
+const qc = (headSha) => ({ kind: "qc", headSha });
+const context = { abortSignal: new AbortController().signal };
+const noop = () => {};
+const ask = async (tool, args = {}, ctx = context) => JSON.parse((await tool.execute(args, null, ctx)).output[0].text);
+const git = (cwd, ...args) => execFileSync("/usr/bin/git", args, {
+  cwd, encoding: "utf8",
+  env: { PATH: "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+}).trim();
 function temp(t) {
-  const path = mkdtempSync(join(tmpdir(), "mm-windows-"));
+  const path = mkdtempSync(join(tmpdir(), "mm-verification-"));
   t.after(() => rmSync(path, { recursive: true, force: true }));
   return path;
 }
 function linked(t) {
-  const root = temp(t),
-    repo = join(root, "repo"),
-    group = digest(JSON.stringify([scope.projectId, scope.orchestraWorkspaceId])).slice(0, 16),
-    cwd = join(root, "managed-worktrees", group, "wf", "step-2");
+  const root = temp(t), repo = join(root, "repo");
+  const group = digest(JSON.stringify([scope.projectId, scope.orchestraWorkspaceId])).slice(0, 16);
+  const cwd = join(root, "managed-worktrees", group, scope.workflowId, scope.taskId);
   mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
-  writeFileSync(join(repo, "source"), "approved");
+  writeFileSync(join(repo, "source"), "committed");
   git(repo, "add", ".");
-  git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "source");
-  git(repo, "worktree", "add", "-q", "-b", `mm/${group}/wf/step-2`, cwd);
-  return { root, repo, cwd, head: git(cwd, "rev-parse", "HEAD") };
+  git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "source");
+  git(repo, "worktree", "add", "-q", "-b", `mm/${group}/${scope.workflowId}/${scope.taskId}`, cwd);
+  return { root, repo, cwd, head: git(cwd, "rev-parse", "HEAD"), store: join(root, "windows-builds") };
 }
-const key = buildKey(scope, "a".repeat(64), "b".repeat(40));
-const ticket = ticketFor(key);
-const context = { abortSignal: new AbortController().signal };
 
-test("Windows profile requires explicit local-owner opt-in", (t) => {
+// Portable fixture: the adapter writes synthetic data, never runs project code.
+function claimFor(k) {
+  return { mode: "trust-local-windows-project-code", ticket: ticketFor(k), sourceDigest: digest(k.sha), trustDigest: trust };
+}
+function packet(t, k, { state = "measured", outcome = {}, extra = {} } = {}) {
+  const source = temp(t);
+  const header = { ticket: ticketFor(k), sha: k.sha, profile: k.profile, state };
+  const data = { ...header, sourceDigest: digest(k.sha), targetMet: state === "measured", ...outcome };
+  const files = Object.entries({ "outcome.json": JSON.stringify(data), "logs/details.txt": "valid", ...extra })
+    .map(([name, body]) => {
+      mkdirSync(join(source, name, ".."), { recursive: true });
+      writeFileSync(join(source, name), body);
+      return { name, bytes: Buffer.byteLength(body), sha256: digest(body) };
+    });
+  const receipt = { ...header, files };
+  const raw = JSON.stringify(receipt);
+  writeFileSync(join(source, "receipt.json"), raw);
+  return { source, receipt, pin: digest(raw) };
+}
+function publish(t, root, k, options = {}) {
+  const id = ticketFor(k);
+  const { source, pin } = packet(t, k, options);
+  if (options.state !== "failed") putOnce(join(root, id + ".claimed"), JSON.stringify(claimFor(k)));
+  importEvidence(root, id, source, pin);
+  return pin;
+}
+function adapter(t, overrides = {}) {
+  return {
+    profiles: [check, exclusive], verificationReady: () => true, verificationTrust: () => trust,
+    async execute({ root, ticket, assertCurrent }) {
+      assertCurrent();
+      putOnce(join(root, ticket + ".job"), "reserved");
+      publish(t, root, readRequest(root, ticket).key);
+      assertCurrent();
+    },
+    verify: () => true,
+    ...overrides,
+  };
+}
+function tools({ root, cwd }, local, access = writer,
+  { lane = check, run = access.kind === "qc" ? "reviewer" : "producer", observed = noop,
+    fence = noop, deadline = () => Date.now() + 30000, binding = scope } = {}) {
+  return windowsTools(root, cwd, binding, run, limits, access, fence, local, lane, observed, deadline);
+}
+
+test("Windows verification requires explicit local-owner opt-in", (t) => {
   const policy = { mode: "local-owner", projectRoots: [temp(t)], models: [{ provider: "p", model: "m" }] };
   assert.equal(parseProductionPolicy(policy).windowsBuild, undefined);
   assert.equal(parseProductionPolicy({ ...policy, windowsBuild: true }).windowsBuild, true);
@@ -74,631 +103,436 @@ test("Windows profile requires explicit local-owner opt-in", (t) => {
     assert.throws(() => parseProductionPolicy({ ...policy, windowsBuild }));
   assert.throws(() => parseProductionPolicy({ ...policy, mode: "production", windowsBuild: true }));
 });
-test("only an active unlocked writer can enqueue its own clean snapshot; QC reads only", async (t) => {
-  const { root, cwd, head } = linked(t);
-  let locked = true,
-    checks = 0;
-  const tools = windowsTools(
-    root,
-    cwd,
-    scope,
-    "impl",
-    limits,
-    { kind: "implementation", locked: () => locked },
-    () => {
-      checks++;
-    },
-  );
-  const build = tools.find((tool) => tool.name === "mm_windows_build");
-  await assert.rejects(build.execute({}, null, context), /unlocked/);
-  locked = false;
-  await assert.rejects(build.execute({ command: "powershell" }, null, context), /argument-free/);
-  assert.equal(build.replay, "unsafe");
-  const result = JSON.parse((await build.execute({}, null, context)).output[0].text);
-  assert.equal(result.sha, head);
-  assert.equal(checks, 2);
-  assert.equal(result.ticket, JSON.parse((await build.execute({}, null, context)).output[0].text).ticket);
-  const qc = (sha) => windowsTools(root, cwd, scope, "qc", limits, { kind: "qc", headSha: sha }, () => {});
-  assert.deepEqual(
-    qc(head).map((t) => t.name),
-    ["mm_windows_evidence"],
-  );
-  assert.match((await qc(head)[0].execute({}, null, context)).output[0].text, /awaiting operator/);
-  await assert.rejects(qc("f".repeat(40))[0].execute({}, null, context), /snapshot changed/);
-  writeFileSync(join(cwd, "source"), "dirty");
-  await assert.rejects(build.execute({}, null, context), /clean/);
-});
-test("generation, cancellation and post-Git fences fail closed", async (t) => {
-  const { root, cwd } = linked(t);
-  let n = 0;
-  const build = windowsTools(
-    root,
-    cwd,
-    scope,
-    "impl",
-    limits,
-    { kind: "implementation", locked: () => false },
-    () => {
-      if (++n === 2) throw Error("stale");
-    },
-  )[1];
-  await assert.rejects(build.execute({}, null, context), /stale/);
-  await assert.rejects(build.execute({}, null, { abortSignal: AbortSignal.abort() }));
-  assert.equal(existsSync(join(root, "windows-builds")), false);
-  await assert.rejects(windowsSnapshot(cwd, { ...scope, taskId: "step-1" }, limits), /exact/);
-  for (const field of [
-    "projectId",
-    "taskId",
-    "workflowId",
-    "orchestraWorkspaceId",
-    "generation",
-    "repository",
-    "sha",
-  ]) {
-    const changed = { ...key, [field]: field === "generation" ? 2 : "other" };
-    assert.notEqual(ticketFor(changed), ticket);
-  }
-  assert.throws(() => buildKey(scope, key.repository, "abc"));
-});
-test("claims are create-once, including after interruption, and approvals are bounded", (t) => {
-  const root = temp(t),
-    approval = { ticket, reviewed: true, sha: key.sha, generation: 1, expiresAt: 500 };
+
+test("tickets bind the whole live key; missing or malformed lanes never select a default", () => {
+  assert.equal(ticket, digest(JSON.stringify(key)));
+  assert.ok(Object.isFrozen(key));
   for (const delta of [
-    { sha: "x" },
-    { ticket: "x" },
-    { generation: 2 },
-    { expiresAt: 100 },
-    { expiresAt: 9 * 3600_000 },
-    { reviewed: 1 },
-  ])
-    assert.throws(() => claim(root, key, { ...approval, ...delta }, 100));
-  assert.equal(permit(key, approval, true, 100), false);
-  claim(root, key, approval, 100);
-  assert.throws(() => claim(root, key, approval, 100));
+    { projectId: "other" }, { taskId: "other" }, { workflowId: "other" }, { generation: 2 },
+    { repository: digest("elsewhere") }, { sha: "b".repeat(40) },
+    { profile: exclusive }, { profile: "check-report-" + digest("replacement") },
+  ]) assert.notEqual(ticketFor({ ...key, ...delta }), ticket);
+  for (const delta of [
+    { orchestraWorkspaceId: "other" }, { generation: 0 }, { generation: NaN }, { taskId: "../bad" },
+    { projectId: "" }, { workflowId: "a/b" }, { repository: "bad" }, { sha: "bad" }, { sha: "0".repeat(40) },
+    ...[undefined, "portable", "retired-v1", "check-short", exclusive.toUpperCase(), [check]].map(profile => ({ profile })),
+  ]) assert.throws(() => ticketFor({ ...key, ...delta }));
+  assert.throws(() => buildKey(scope, key.repository, key.sha));
 });
-test("export uses exact Git objects, rejects aliases, unpinned links and Windows devices", (t) => {
-  const { repo, cwd, head, root } = linked(t);
-  writeFileSync(join(cwd, "source"), "untrusted");
-  const out = join(root, "export");
-  exportTree(repo, head, out);
-  assert.equal(readFileSync(join(out, "source"), "utf8"), "approved");
-  assert.equal(existsSync(join(out, ".git")), false);
-  assert.throws(() => exportTree(repo, head, join(root, "bad"), { missing: "deadbeef" }), /Incomplete/);
-  symlinkSync("source", join(repo, "alias"));
-  git(repo, "add", ".");
-  git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "alias");
-  assert.throws(() => exportTree(repo, git(repo, "rev-parse", "HEAD"), join(root, "symlink")), /symlink/);
-  for (const name of [
-    "../x",
-    "a/.GIT/config",
-    "a/b.",
-    "bad:x",
-    "NUL.txt",
-    "COM1",
-    "a\\.",
-    "C:/x",
-    "/absolute",
-  ])
-    assert.throws(() => validateName(name));
-});
-test("QC cannot read partial, symlinked, changed, wrong-ticket or incomplete evidence", (t) => {
-  const root = temp(t),
-    evidence = temp(t),
-    body = "{}";
-  requestWindowsBuild(root, key, "writer");
-  assert.equal(readRequest(root, ticket).run, "writer");
-  assert.throws(() => readRequest(root, "../bad"));
-  const receipt = {
-    ticket,
-    sha: key.sha,
-    profile: key.profile,
-    state: "failed",
-    files: [{ name: "outcome.json", bytes: body.length, sha256: digest(body) }],
-  };
-  const manifest = JSON.stringify(receipt);
-  for (const change of [
-    { state: "measured" },
-    { sha: "x" },
-    { ticket: "x" },
-    { files: [{ ...receipt.files[0], name: "../x.json" }] },
-  ])
-    assert.throws(() => parseReceipt(Buffer.from(JSON.stringify({ ...receipt, ...change })), key));
-  writeFileSync(join(evidence, "receipt.json"), manifest);
-  writeFileSync(join(evidence, "outcome.json"), body);
-  assert.throws(() => importEvidence(root, ticket, evidence, "x"), /digest/);
-  importEvidence(root, ticket, evidence, digest(manifest));
-  assert.equal(windowsEvidence(root, key).state, "failed");
-  assert.equal(windowsEvidence(root,key).observations["outcome.json"],body);
-  assert.equal(windowsEvidence(root, key, 0).base64, Buffer.from(body).toString("base64"));
-  assert.throws(() => windowsEvidence(root, key, 0, -1));
-  assert.throws(() => windowsEvidence(root, key, "../x"));
-  assert.throws(() => windowsEvidence(root, { ...key, generation: 2 }));
-  writeFileSync(join(root, ticket, "0"), "xx");
-  assert.throws(() => windowsEvidence(root, key, 0), /changed/);
-  assert.throws(() => windowsEvidence(root, key), /changed/);
-  const other = temp(t);
-  symlinkSync(join(root, ticket + ".request"), join(other, ticket + ".request"));
-  assert.throws(() => readRequest(other, ticket));
-});
-test("HYB supervision is strict at all limits, wrong mode, gaps and missing process evidence", () => {
-  const sample = { privateBytes: 10 * 2 ** 30, freeBytes: 20 * 2 ** 30, seconds: 0.1 };
-  const row = { pid: 100, seconds: 0.2 };
-  const m = {
-    ...row,
-    exitCode: 0,
-    arguments: '--scene "s" --mode 2 --frames 1 --width 64 --height 64 --output "o"',
-    samples: [sample],
-  };
-  validateMonitor(m, row);
-  for(const last of [0.7,0.7000001]){
-    const r={...row,seconds:last}, start={...sample,seconds:0.2};
-    assert.throws(()=>validateMonitor({...m,...r,samples:[start,{...sample,seconds:last}]},r));
-    assert.throws(()=>validateMonitor({...m,...r,samples:[start]},r));
-  }
-  validateMonitor({...m,seconds:0.6999999,samples:[{...sample,seconds:0.2}]},{...row,seconds:0.6999999});
-  const trace={...row,samples:[sample],lastTicks:1000000};
-  validateLive(trace,m,row);
-  for(const diff of [{pid:11},{lastTicks:1},{samples:[{...sample,privateBytes:1}]}])
-    assert.throws(()=>validateLive({...trace,...diff},m,row));
-  assert.throws(()=>validateMonitor({...m,seconds:0.6},{...row,seconds:0.6}));
-  for (const x of [
-    { pid: 1 },
-    { exitCode: 1 },
-    { samples: [] },
-    { arguments: m.arguments.replace("mode 2", "mode 1") },
-    ...[{ freeBytes: 12 * 2 ** 30 }, { privateBytes: 14 * 2 ** 30 }, { seconds: 0.51 }, { seconds: NaN }].map(
-      (d) => ({ samples: [{ ...sample, ...d }] }),
-    ),
-  ])
-    assert.throws(() => validateMonitor({ ...m, ...x }, row));
-  assert.throws(() => validateMonitor({ ...m, seconds: 600 }, { ...row, seconds: 600 }));
-});
-test("both shader shadow files must match", (t) => {
+
+test("retained envelopes are validated but never executed, re-keyed or accepted as evidence", t => {
   const root = temp(t);
-  for (const p of ["patches", "overlays"]) {
-    const dir = join(root, p, "vk_gltf_renderer/src");
-    mkdirSync(dir, { recursive: true });
-    for (const name of ["renderer_rasterizer.cpp", "raster_shader_cache.hpp"])
-      writeFileSync(join(dir, name), name);
-  }
-  assert.equal(Object.keys(validateShadow(root, root)).length, 2);
-  writeFileSync(join(root, "overlays/vk_gltf_renderer/src/raster_shader_cache.hpp"), "stale");
-  assert.throws(() => validateShadow(root, root), /mismatch/);
+  const legacy = { ...key, workflowId: "previous", profile: "retired-v1" };
+  const id = digest(JSON.stringify(legacy));
+  const bytes = JSON.stringify({ key: legacy, run: "original" });
+  putOnce(join(root, id + ".request"), bytes);
+  assert.throws(() => readRequest(root, id));
+  assert.throws(() => requestWindowsBuild(root, legacy, "new"));
+  assert.throws(() => windowsEvidence(root, legacy));
+  assert.equal(verifyLocal(root, legacy, digest("receipt"), trust), false);
+  assert.throws(() => requestWindowsBuild(root, { ...key, workflowId: "previous" }, "different"));
+  requestWindowsBuild(root, key, "fresh");
+  assert.equal(readFileSync(join(root, id + ".request"), "utf8"), bytes);
+  assert.equal(readRequest(root, ticket).run, "fresh");
+  writeFileSync(join(root, id + ".request"), JSON.stringify({ key: { ...legacy, generation: 3 }, run: "changed" }));
+  assert.throws(() => requestWindowsBuild(root, { ...key, taskId: "different" }, "fresh"), /mismatch/);
 });
 
-test("source transfer requires an independently pinned complete inventory before executing anything", (t) => {
-  const packet = temp(t),
-    src = join(packet, "s"),
-    out = join(packet, "out");
-  mkdirSync(src);
-  writeFileSync(join(src, "source"), "one");
-  const manifest = JSON.stringify({ files: inventory(src), key });
-  writeFileSync(join(packet, "source.json"), manifest);
-  assert.throws(() => copyPacket(packet, "bad", key, out), /digest/);
-  assert.throws(() => copyPacket(packet, digest(manifest), { ...key, generation: 2 }, out), /ticket/);
-  writeFileSync(join(src, "source"), "two");
-  assert.throws(() => copyPacket(packet, digest(manifest), key, out), /inventory/);
-  symlinkSync(join(src, "source"), join(src, "alias"));
-  assert.throws(() => inventory(src));
-  assert.equal(existsSync(out), false);
+test("no trust, incomplete adapter, mismatched profile, portable or unfrozen seat means no tools", t => {
+  const paths = { root: temp(t), cwd: temp(t) };
+  const local = adapter(t);
+  for (const incomplete of [undefined, null, async () => {}, { ...local, profiles: [exclusive] },
+    ...["verificationReady", "verificationTrust", "execute", "verify"].map(k => ({ ...local, [k]: undefined }))])
+    assert.deepEqual(tools(paths, incomplete), []);
+  for (const lane of ["portable", "retired-v1", "check-short", check + "0", null])
+    assert.deepEqual(tools(paths, { ...local, profiles: [lane] }, writer, { lane }), []);
+  for (const role of [qc(), qc("0".repeat(40)), { kind: "planning" }, { kind: "implementation" }])
+    assert.deepEqual(tools(paths, local, role), []);
+  assert.deepEqual(windowsTools(paths.root, paths.cwd, scope, "producer", limits, writer, noop, local), []);
+  assert.deepEqual(tools(paths, local, writer, { binding: { ...scope, generation: 0 } }), []);
 });
 
-test("offline qualification cannot replace a live request, execute a shell or bypass owner review", async (t) => {
-  const { root, cwd, head } = linked(t);
-  const settings = join(root, "settings.json");
-  writeFileSync(settings, JSON.stringify({ ...scope, workspace: cwd }), { mode: 0o600 });
-  const cli = (...args) =>
-    execFileSync(process.execPath, ["application/windows-worker.mjs", ...args], {
-      encoding: "utf8",
-      stdio: "pipe",
+for (const lane of [check, exclusive]) {
+  test(`${lane.split("-")[0]}: only the clean writer can request once, only frozen QC can witness an inventory`, async t => {
+    const paths = linked(t);
+    const expires = Date.now() + 60000;
+    let calls = 0, checks = 0, domain = true, witness, retained, observedManifest;
+    const base = adapter(t);
+    const local = adapter(t, {
+      async execute(input) {
+        assert.deepEqual(Object.keys(input).sort(), ["assertCurrent", "cwd", "deadline", "root", "ticket"]);
+        assert.equal(input.deadline, expires);
+        assert.equal(input.root, paths.store);
+        assert.equal(input.cwd, paths.cwd);
+        const { key: current, run } = readRequest(input.root, input.ticket);
+        assert.equal(run, "producer");
+        assert.equal(current.profile, lane);
+        assert.equal(current.sha, paths.head);
+        assert.equal(current.repository, digest(join(paths.repo, ".git")));
+        calls++;
+        retained = input.assertCurrent;
+        await base.execute(input);
+      },
+      verify(root, k, pin, actualTrust) {
+        checks++;
+        assert.equal(actualTrust, trust);
+        assert.equal(k.profile, lane);
+        assert.equal(windowsEvidence(root, k).manifest, pin);
+        return domain;
+      },
     });
-  assert.match(cli("offline", root, head, settings), /requested/);
-  const live = await windowsSnapshot(cwd, scope, limits);
-  assert.throws(() => readRequest(root, ticketFor(live)));
-  const offline = ticketFor({ ...live, orchestraWorkspaceId: "offline", generation: 0 });
-  assert.equal(readRequest(root, offline).key.sha, head);
-  assert.throws(() => cli("run", root, offline, settings, digest(readFileSync(settings))), /withdrawn/);
-  assert.equal(existsSync(join(root, offline + ".claimed")), false);
-  assert.throws(() => cli("powershell", root, offline, settings));
-});
-
-test("local trust is never inferred from YOLO, a workflow, a path or a different project", async (t) => {
-  const { windowsProjects } = await import("../application/windows-auto.mjs");
-  const { loadWindowsTrust } = await import("../application/windows-trust.mjs");
-  const dir = temp(t),
-    roots = new Map([["example", dir]]),
-    path = join(dir, "local.json");
-  assert.equal(windowsProjects(undefined, roots, []).size, 0);
-  for (const value of [true, null, [], { other: path }, { example: true }])
-    assert.throws(() => windowsProjects(value, roots, []));
-  writeFileSync(path, JSON.stringify({ mode: "trust-local-windows-project-code", project: "example" }), {
-    mode: 0o600,
+    const options = { lane, deadline: () => expires, observed: (check, pin) => { witness = check; observedManifest = pin; } };
+    const worker = tools(paths, local, writer, options);
+    const reviewer = tools(paths, local, qc(paths.head), options);
+    assert.deepEqual(worker.map(x => x.name), ["mm_windows_evidence", "mm_windows_build"]);
+    assert.deepEqual(reviewer.map(x => x.name), ["mm_windows_evidence"]);
+    assert.equal(worker[1].replay, "unsafe");
+    assert.equal(reviewer[0].replay, "safe");
+    assert.equal((await ask(reviewer[0])).state, "no request");
+    assert.equal(existsSync(paths.store), false);
+    await assert.rejects(ask(worker[1], { command: "other" }), /argument-free/);
+    await assert.rejects(ask(worker[1], { profile: exclusive }), /argument-free/);
+    await assert.rejects(ask(reviewer[0], { path: "internal" }), /page/);
+    assert.equal(calls, 0);
+    const result = await ask(worker[1]);
+    assert.equal(result.state, "measured");
+    assert.equal(result.profile, lane);
+    assert.ok(checks > 0);
+    assert.throws(retained, /Inactive/);
+    await assert.rejects(ask(worker[1]), /do not replay/i);
+    await assert.rejects(ask(tools(paths, local, writer, { ...options, run: "replacement" })[1]), /do not replay/i);
+    assert.equal((await ask(worker[0])).manifest, result.manifest);
+    assert.equal((await ask(reviewer[0], { index: 1 })).base64, Buffer.from("valid").toString("base64"));
+    assert.equal(witness, undefined);
+    await assert.rejects(ask(tools(paths, local, qc(paths.head), { ...options, run: "producer" })[0]), /producer/);
+    await assert.rejects(ask(tools(paths, local, qc("f".repeat(40)), options)[0]), /snapshot changed/);
+    domain = false;
+    await assert.rejects(ask(reviewer[0]), /verified/);
+    assert.equal(witness, undefined);
+    domain = true;
+    assert.deepEqual(await ask(reviewer[0]), result);
+    assert.equal(observedManifest, result.manifest);
+    assert.equal(witness(), true);
+    domain = false;
+    assert.equal(witness(), false);
+    domain = true;
+    local.verificationTrust = () => digest("withdrawn");
+    assert.equal(witness(), false);
+    local.verificationTrust = () => trust;
+    const dir = join(paths.store, result.ticket);
+    const receipt = readFileSync(join(dir, "receipt"));
+    writeFileSync(join(dir, "receipt"), receipt + "\n");
+    assert.equal(witness(), false, "the original manifest, not just equivalent parsed data, was observed");
+    writeFileSync(join(dir, "receipt"), receipt);
+    assert.equal(witness(), true);
+    writeFileSync(join(dir, "1"), "stale");
+    assert.equal(witness(), false);
+    await assert.rejects(ask(reviewer[0]));
+    await assert.rejects(ask(reviewer[0], { index: 0 }));
+    assert.equal(calls, 1);
   });
-  assert.throws(() => windowsProjects({ example: path }, roots, [dir]), /outside/);
-  assert.throws(() => loadWindowsTrust(path, "elsewhere"), /Explicit/);
-  assert.throws(() => loadWindowsTrust(path, "example"), /input/);
-  writeFileSync(path, JSON.stringify({ mode: "local-owner", project: "example", yolo: true }));
-  assert.throws(() => loadWindowsTrust(path, "example"), /Explicit/);
-  const alias = join(dir, "alias");
-  symlinkSync(path, alias);
-  assert.throws(() => loadWindowsTrust(alias, "example"), /Unsafe/);
-});
-
-test("only the host can bind automatic execution; identities are rechecked after the job", async (t) => {
-  const { root, cwd, head } = linked(t);
-  let calls = 0;
-  const run = async ({ root: inbox, cwd: workspace, ticket, assertCurrent }) => {
-    assertCurrent();
-    calls++;
-    assert.equal(cwd, workspace);
-    const { key } = readRequest(inbox, ticket);
-    assert.equal(key.sha, head);
-    writeFileSync(join(cwd, "source"), "post-job mutation");
-  };
-  const writer = windowsTools(
-    root,
-    cwd,
-    scope,
-    "impl",
-    limits,
-    { kind: "implementation", locked: () => false },
-    () => {},
-    run,
-  )[1];
-  await assert.rejects(writer.execute({ powershell: "other project" }, null, context));
-  assert.equal(calls, 0);
-  await assert.rejects(writer.execute({}, null, context), /clean/);
-  assert.equal(calls, 1);
-  const qc = windowsTools(root, cwd, scope, "qc", limits, { kind: "qc", headSha: head }, () => {}, run);
-  assert.deepEqual(
-    qc.map((t) => t.name),
-    ["mm_windows_evidence"],
-  );
-});
-
-test("local cancellation does not deliver evidence or run another operation", async (t) => {
-  const { root, cwd } = linked(t);
-  const ac = new AbortController();
-  let calls = 0;
-  const tools = windowsTools(
-    root,
-    cwd,
-    scope,
-    "impl",
-    limits,
-    { kind: "implementation", locked: () => false },
-    () => {},
-    async (job) => {
-      calls++;
-      job.assertCurrent();
-      ac.abort();
-      assert.throws(job.assertCurrent);
-    },
-  );
-  await assert.rejects(tools[1].execute({}, null, { abortSignal: ac.signal }), /abort/i);
-  assert.equal(calls, 1);
-});
-
-test("Slang header extraction keeps exact little-endian word bytes",()=>{
- const header="const uint32_t a[] = { 0x07230203, 0x00000001, }; const size_t a_sizeInBytes = 8;";
- assert.equal(moduleBytes(Buffer.from(header),true).toString("hex"),"0302230701000000");
- for(const h of [header.replace("= 8","= 4"),header.replace("07230203","00000000"),header.replace("a_size","x_size")])
-   assert.throws(()=>moduleBytes(Buffer.from(h),true));
-});
-
-// The CPU workflow has its own identity and no way to request the HYB profile.
-import { stageCProfile } from "../dist/security/windows-broker.js";
-import { stableTools, checkCpuPlan, checkCpuLog, checkGuardLog, pixelTest } from "../dist/security/stage-c.js";
-const buildDir = "F:\\fresh\\build";
-const target = "aspirin3d_stage_c_skeleton";
-const conf = ["-S", "F:\\fresh\\s", "-B", buildDir, "-DASPIRIN3D_BUILD_STAGE_C_CONTRACT_TESTS=ON", "-DASPIRIN3D_BUILD_CABI_LIFECYCLE_TESTS=ON"];
-const guardLog = [
-  "[Guardrail] Configure argv: " + JSON.stringify(conf),
-  "[Guardrail] Verify patch mirrors (patches -> build/overlays, patches -> third_party)",
-  "[Guardrail] Patch mirrors are synchronized",
-  "[Guardrail] Build argv: " + JSON.stringify(["--build",buildDir,"--config","Release","--target",target,"--parallel","8"]),
-  "[Guardrail] OK: " + target + " build finished",
-].join("\r\n");
-const planItem = {name:pixelTest,config:"Release",command:[buildDir + "/output/_bin/Release/" + pixelTest + ".exe"],
-  properties:[{name:"WORKING_DIRECTORY",value:buildDir}]};
-const planDoc = (tests = [planItem]) => JSON.stringify({kind:"ctestInfo",version:{major:1},tests});
-const rawCtest = `Test project F:/fresh/build
-    Start 3: ${pixelTest}
-1/1 Test #3: ${pixelTest} ...   Passed    0.01 sec
-
-100% tests passed, 0 tests failed out of 1
-
-Total Test time (real) =   0.01 sec
-`;
-function cpuReceipt(dir,k,modify = () => {}) {
-  const binding = {ticket:ticketFor(k),sha:k.sha,profile:k.profile};
-  const docs = {"build.txt":guardLog,"plan.json":planDoc(),"ctest.txt":rawCtest};
-  const platform = {target:"Windows x64 /arch:AVX2",materialX:"1.39.5",openUSD:"26.08",
-    lock:digest("lock"),manifest:digest("manifest"),mxHeader:digest("mx"),usdHeader:digest("usd"),ninja:digest("ninja")};
-  const info = {...binding,platform,build:buildDir,source:k.sha,toolchain:"clang-cl/Ninja/Release",compiler:digest("cc"),
-    binary:digest("exe"),cache:digest("cache"),ctest:stableTools.ctest,cmake:stableTools.cmake,cmakeVersion:stableTools.version,shadow:digest("patches"),sourceDigest:digest("source"),
-    patchCount:3,fullBuildLog:digest(guardLog),logs:Object.fromEntries(Object.entries(docs).map(([n,b])=>[n,digest(b)]))};
-  const out = {...binding,test:pixelTest,state:"measured",targetMet:true,stage:"ctest",buildExit:0,ctestExit:0,planExit:0,binary:info.binary};
-  modify(info,out,docs);
-  docs["build.json"] = JSON.stringify(info);
-  docs["outcome.json"] = JSON.stringify({...out,buildHash:digest(docs["build.json"])});
-  const files = Object.entries(docs).map(([name,body])=>{
-    writeFileSync(join(dir,name),body);
-    return {name,bytes:Buffer.byteLength(body),sha256:digest(body)};
-  });
-  const receipt = JSON.stringify({...binding,state:"measured",files});
-  writeFileSync(join(dir,"receipt.json"),receipt);
-  return digest(receipt);
 }
 
-test("CPU evidence uses an isolated ticket; guard and CTest must prove exactly the named CPU program", () => {
-  const cpu = buildKey(scope,key.repository,key.sha,stageCProfile);
-  assert.notEqual(ticketFor(cpu),ticket);
-  assert.throws(()=>buildKey(scope,key.repository,key.sha,"other"));
-  assert.equal(permit(cpu,{ticket:ticketFor(cpu),sha:cpu.sha,generation:cpu.generation,reviewed:true,expiresAt:50},false,0),false);
-  checkCpuPlan(Buffer.from(planDoc()),buildDir);
-  checkGuardLog(Buffer.from(guardLog),buildDir);
-  checkCpuLog(Buffer.from(rawCtest),buildDir);
-  const change = "Internal ctest changing into directory: F:/fresh/build\n";
-  checkCpuLog(Buffer.from(change+rawCtest),buildDir);
-  assert.throws(()=>checkCpuLog(Buffer.from(change.replace("fresh","other")+rawCtest),buildDir));
-  assert.throws(()=>checkCpuPlan(Buffer.from(planDoc([{...planItem,config:"Debug"}])),buildDir));
-  for(const items of [[],[planItem,planItem],[{...planItem,name:"other"}],[{...planItem,command:["render_cli.exe"]}],
-    [{...planItem,command:[...planItem.command,"--mode","1"]}],[{...planItem,properties:[]}],
-    [{...planItem,properties:[...planItem.properties,{name:"FIXTURES_SETUP",value:"other"}]}]])
-    assert.throws(()=>checkCpuPlan(Buffer.from(planDoc(items)),buildDir));
-  for(const patch of [rawCtest.replace("Passed","Skipped"),rawCtest.replace("Start 3","Start 2"),
-    rawCtest.replace("1/1","1/2"),rawCtest.replace("0 tests failed","1 tests failed"),
-    rawCtest.replaceAll(pixelTest,"other"),rawCtest+"Not Run",rawCtest+rawCtest])
-    assert.throws(()=>checkCpuLog(Buffer.from(patch),buildDir));
-  for (const patch of [guardLog.replace(target,"all"),guardLog.replace("synchronized","not synchronized"),
-    guardLog.replace("=ON","=OFF"),guardLog+"\n[Guardrail] Skip configure requested"])
-    assert.throws(()=>checkGuardLog(Buffer.from(patch),buildDir));
+test("generation, authority, checkout, cancellation, lock and deadline are fenced before reservation", async t => {
+  const paths = linked(t), { cwd, root } = paths;
+  let calls = 0, checks = 0;
+  const local = adapter(t, { execute: async () => { calls++; } });
+  const make = (options, role = writer) => tools(paths, local, role, options)[1];
+  await assert.rejects(ask(make({}, { ...writer, locked: () => true })), /unlocked/);
+  await assert.rejects(ask(make({ deadline: () => 1 })), /deadline/);
+  await assert.rejects(ask(make({ deadline: () => Infinity })), /deadline/);
+  await assert.rejects(ask(make({}), {}, { abortSignal: AbortSignal.abort() }));
+  await assert.rejects(ask(make({ fence() { if (++checks === 2) throw Error("stale"); } })), /stale/);
+  await assert.rejects(ask(tools({ root: temp(t), cwd }, local)[1]), /managed/);
+  await assert.rejects(windowsSnapshot(cwd, { ...scope, taskId: "other" }, limits, undefined, check), /exact/);
+  await assert.rejects(windowsSnapshot(cwd, { ...scope, projectId: "other" }, limits, undefined, check), /exact/);
+  await assert.rejects(windowsSnapshot(cwd, scope, limits, undefined), /exact/);
+  await assert.rejects(windowsSnapshot(cwd, scope, limits, undefined, "portable"), /exact/);
+  local.verificationTrust = () => "invalid";
+  await assert.rejects(ask(make({})), /trust/);
+  writeFileSync(join(cwd, "source"), "dirty");
+  await assert.rejects(ask(make({})), /clean/);
+  assert.equal(calls, 0);
+  assert.equal(existsSync(join(root, "windows-builds")), false);
 });
 
-test("guarded CPU: only the trusted clean writer can launch; QC re-reads every file and fails on lost evidence", async t => {
-  const {root, cwd, head} = linked(t);
-  const access = {kind:"implementation",locked:()=>false};
-  let recheck;
-  const make = (role, executor) => windowsTools(root,cwd,scope,"writer",limits,role,()=>{},executor,true,fn=>{recheck=fn;});
-  assert.deepEqual(make(access),[]);
-  assert.deepEqual(make(access,async()=>{}),[]);
-  let launches = 0;
-  const run = Object.assign(async({ticket,root:inbox,assertCurrent})=>{
-    assertCurrent();launches++;
-    const {key:k} = readRequest(inbox,ticket);
-    assert.equal(k.profile,stageCProfile);assert.equal(k.sha,head);
-    const dir = temp(t);
-    importEvidence(inbox,ticket,dir,cpuReceipt(dir,k));
-  },{stageC:true});
-  const writer = make(access,run), qc = make({kind:"qc",headSha:head},run);
-  assert.deepEqual(writer.map(x=>x.name),["mm_windows_stage_c_evidence","mm_windows_stage_c"]);
-  assert.equal(writer[1].replay,"unsafe");
-  assert.deepEqual(qc.map(x=>x.name),["mm_windows_stage_c_evidence"]);
-  await assert.rejects(writer[1].execute({target:"devapp"},null,context),/argument-free/);
-  await assert.rejects(make({...access,locked:()=>true},run)[1].execute({},null,context),/unlocked/);
-  const ask = tool=>tool.execute({},null,context).then(r=>JSON.parse(r.output[0].text));
-  const a = await ask(writer[1]);
-  assert.equal(a.state,"measured");
-  assert.equal(JSON.parse(a.observations["build.json"]).platform.openUSD,"26.08");
-  assert.match(a.observations["ctest.txt"], /1\/1 Test/);
-  assert.equal(recheck,undefined);
-  assert.deepEqual(await ask(qc[0]),a);
-  assert.equal(recheck(),true);
-  assert.equal(launches,1);
-  await assert.rejects(ask(make({kind:"qc",headSha:"c".repeat(40)},run)[0]),/snapshot changed/);
-  const file = join(root,"windows-builds",a.ticket,"2");
-  writeFileSync(file,"changed");
-  assert.throws(recheck,/digest/);
-  await assert.rejects(ask(qc[0]),/digest/);
-  await assert.rejects(qc[0].execute({index:0},null,context),/digest/);
+test("a changed producer before handoff cannot spend the reservation", async t => {
+  const paths = linked(t);
+  let calls = 0;
+  const local = adapter(t, {
+    verificationTrust(k) {
+      const path = join(paths.store, ticketFor(k) + ".request");
+      if (existsSync(path)) writeFileSync(path, JSON.stringify({ key: k, run: "other" }));
+      return trust;
+    },
+    execute: async () => { calls++; },
+  });
+  await assert.rejects(ask(tools(paths, local)[1]), /producer/);
+  assert.equal(calls, 0);
+});
+
+for (const change of ["trust", "cancel", "lock", "producer", "domain", "dirty", "new commit", "no receipt"]) {
+  test(`no late success or replay when the writer loses the original binding: ${change}`, async t => {
+    const paths = linked(t), controller = new AbortController();
+    let calls = 0, locked = false, id, currentKey, pin;
+    const local = adapter(t, {
+      async execute({ root, cwd, ticket, assertCurrent }) {
+        calls++;
+        assertCurrent();
+        id = ticket;
+        currentKey = readRequest(root, ticket).key;
+        if (change === "no receipt") return;
+        pin = publish(t, root, currentKey);
+        if (change === "trust") local.verificationTrust = () => digest("new policy");
+        if (change === "cancel") controller.abort();
+        if (change === "lock") locked = true;
+        if (change === "producer") writeFileSync(join(root, id + ".request"), JSON.stringify({ key: currentKey, run: "other" }));
+        if (change === "domain") local.verify = () => false;
+        if (change === "dirty") writeFileSync(join(cwd, "source"), "mutated");
+        if (change === "new commit")
+          git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "later");
+        if (["trust", "cancel", "lock", "producer"].includes(change)) assert.throws(assertCurrent);
+      },
+    });
+    const worker = tools(paths, local, { ...writer, locked: () => locked });
+    await assert.rejects(ask(worker[1], {}, { abortSignal: controller.signal }));
+    assert.equal(calls, 1);
+    assert.ok(existsSync(join(paths.store, id + ".stop")));
+    assert.equal(verifyLocal(paths.store, currentKey, pin, trust), false);
+    assert.throws(() => requestWindowsBuild(paths.store, currentKey, "replacement"), /do not replay/i);
+  });
+}
+
+test("missing results are status only; same-source requests never cross a generation", t => {
+  const root = temp(t);
+  assert.equal(windowsEvidence(root, key).state, "no request");
+  requestWindowsBuild(root, key, "writer");
+  assert.equal(readRequest(root, ticket).run, "writer");
+  for (const [suffix, phase] of [["", "requested"], [".job", "reserved"], [".job.local", "staged"],
+    [".claimed", "claimed"], [".busy", "busy"], [".refused", "refused"], [".stop", "revoked"]]) {
+    if (suffix) putOnce(join(root, ticket + suffix), "marker");
+    const status = windowsEvidence(root, key);
+    assert.equal(status.state, "no receipt");
+    assert.equal(status.phase, phase);
+    assert.equal(status.manifest, undefined);
+    assert.throws(() => windowsEvidence(root, key, 0));
+    for (const generation of [1, 2])
+      assert.throws(() => requestWindowsBuild(root, { ...key, generation }, "replacement"), /do not replay/i);
+  }
+  assert.notEqual(requestWindowsBuild(root, { ...key, sha: "e".repeat(40) }, "new").ticket, ticket);
+  assert.equal(windowsEvidence(root, { ...key, generation: 2 }).state, "no request");
+});
+
+test("an exclusive request needs a resolved predecessor even after a commit or generation change", t => {
+  const root = temp(t), first = { ...key, profile: exclusive };
+  const next = { ...first, generation: 3, sha: "b".repeat(40) };
+  requestWindowsBuild(root, first, "first");
+  const approve = (previous, manifest, pin) => pin === trust && verifyLocal(root, previous, manifest, trust);
+  const request = (k, verify = approve) => requestWindowsBuild(root, k, "next", verify);
+  for (const k of [first, { ...first, generation: 2 }, next, { ...next, profile: check }])
+    assert.throws(() => request(k), /do not replay/i);
+  request({ ...first, taskId: "sibling" });
+  publish(t, root, first);
+  assert.throws(() => request(next, () => false), /do not replay/i);
+  assert.throws(() => requestWindowsBuild(root, next, "next"), /do not replay/i);
+  assert.throws(() => request({ ...first, generation: 3 }), /do not replay/i);
+  const marker = join(root, ticketFor(first) + ".stop");
+  putOnce(marker, "revoked");
+  assert.throws(() => request(next));
+  rmSync(marker);
+  assert.equal(request(next).ticket, ticketFor(next));
+  assert.equal(readRequest(root, ticketFor(first)).run, "first");
+});
+
+test("a failed observation is never a measurement, a fresh exclusive authorization or QC credit", async t => {
+  const paths = linked(t);
+  let seen = false;
+  const local = adapter(t, { async execute({ root, ticket }) {
+    publish(t, root, readRequest(root, ticket).key, { state: "failed" });
+  } });
+  const options = { lane: exclusive, observed: () => { seen = true; } };
+  const proof = await ask(tools(paths, local, writer, options)[1]);
+  assert.equal(proof.state, "failed");
+  assert.equal((await ask(tools(paths, local, qc(paths.head), options)[0])).state, "failed");
+  assert.equal(seen, false);
+  const { key: current } = readRequest(paths.store, proof.ticket);
+  assert.equal(verifyLocal(paths.store, current, proof.manifest, trust), false);
+  assert.throws(() => requestWindowsBuild(paths.store, { ...current, sha: "d".repeat(40) }, "new", () => true));
+});
+
+test("private storage rejects aliases, broad permissions, orphan reservations and duplicate claims", t => {
+  const root = temp(t), file = join(root, ticket + ".request");
+  assert.throws(() => readRequest(root, "../bad"));
+  assert.throws(() => requestWindowsBuild(root, key, ""));
+  assert.throws(() => requestWindowsBuild(root, key, "x".repeat(129)));
+  assert.equal(existsSync(file), false);
+  for (const suffix of [".claimed", ".job", ".job.local", ".refused", ".busy", ".stop"]) {
+    const previous = temp(t), marker = join(previous, ticket + suffix);
+    putOnce(marker, "previous");
+    assert.throws(() => putOnce(marker, "overwrite"));
+    assert.throws(() => requestWindowsBuild(previous, key, "new"));
+    assert.equal(readFileSync(marker, "utf8"), "previous");
+  }
+  const alias = join(temp(t), "inbox");
+  symlinkSync(root, alias);
+  assert.throws(() => inbox(alias));
+  chmodSync(root, 0o755);
+  assert.throws(() => requestWindowsBuild(root, key, "writer"));
+  chmodSync(root, 0o700);
+  requestWindowsBuild(root, key, "writer");
+  const target = join(temp(t), ticket + ".request");
+  symlinkSync(file, target);
+  assert.throws(() => readRequest(join(target, ".."), ticket));
+  linkSync(file, join(root, "alias"));
+  assert.throws(() => readRequest(root, ticket));
+  rmSync(join(root, "alias"));
+  chmodSync(file, 0o644);
+  assert.throws(() => readRequest(root, ticket));
+});
+
+test("receipt schema rejects unsafe names, aliases, unbounded inventories and mismatched identities", t => {
+  const { receipt } = packet(t, key);
+  const [outcome, details] = receipt.files;
+  const parse = (delta) => parseReceipt(Buffer.from(JSON.stringify({ ...receipt, ...delta })), key);
+  assert.deepEqual(parse({}), receipt);
+  for (const delta of [
+    { state: "success" }, { profile: exclusive }, { ticket: digest("other") }, { sha: "b".repeat(40) },
+    { files: [] }, { files: [details] }, { files: [{ ...outcome, bytes: 0 }] }, { files: [outcome, outcome] },
+    { files: [outcome, { ...outcome, name: "OUTCOME.json" }] },
+    { files: Array.from({ length: 257 }, (_, i) => ({ ...details, name: i + ".txt" })) },
+    { files: [outcome, ...Array.from({ length: 8 }, (_, i) => ({ ...details, name: i + ".txt", bytes: 16 * 1024 * 1024 }))] },
+  ]) assert.throws(() => parse(delta));
+  for (const change of [
+    { sha256: [details.sha256] }, { sha256: "bad" }, { bytes: -1 }, { bytes: 1.5 }, { bytes: 16 * 1024 * 1024 + 1 },
+    ...["../x.txt", "/root.json", "a\\b.txt", "C:/x.txt", "a/.git/x.txt", "a/b/c/d/e.json",
+      "nul.txt", "com1/a.txt", "x".repeat(100) + ".txt", "program.exe"].map(name => ({ name })),
+  ]) assert.throws(() => parse({ files: [outcome, { ...details, ...change }] }));
+  assert.throws(() => parseReceipt(Buffer.alloc(65537), key), /Oversize/);
+});
+
+test("import verifies pins, data and ownership before writing a final receipt", t => {
+  for (const change of ["pin", "source", "symlink", "hardlink", "folder", "unclaimed", "wrong claim"]) {
+    const root = temp(t), { source, pin } = packet(t, key);
+    requestWindowsBuild(root, key, "writer");
+    const claimed = claimFor(key);
+    if (change === "wrong claim") claimed.sourceDigest = digest("other");
+    if (change !== "unclaimed") putOnce(join(root, ticket + ".claimed"), JSON.stringify(claimed));
+    const logs = join(source, "logs"), detail = join(logs, "details.txt");
+    if (change === "source") writeFileSync(detail, "stale");
+    if (change === "symlink") { rmSync(detail); symlinkSync(join(source, "outcome.json"), detail); }
+    if (change === "hardlink") linkSync(detail, join(source, "copy"));
+    if (change === "folder") {
+      rmSync(logs, { recursive: true });
+      const other = temp(t);
+      writeFileSync(join(other, "details.txt"), "valid");
+      symlinkSync(other, logs);
+    }
+    assert.throws(() => importEvidence(root, ticket, source, change === "pin" ? digest("bad pin") : pin));
+    assert.equal(existsSync(join(root, ticket, "receipt")), false);
+    assert.equal(verifyLocal(root, key, pin, trust), false);
+  }
+});
+
+test("matching file hashes cannot repair a contradictory or unbound outcome", t => {
+  for (const outcome of [
+    { ticket: digest("other") }, { profile: exclusive }, { sha: "b".repeat(40) }, { state: "failed" },
+    { targetMet: false }, { targetMet: 1 }, { targetMet: undefined },
+    { sourceDigest: undefined }, { sourceDigest: digest("other") },
+  ]) {
+    const root = temp(t);
+    requestWindowsBuild(root, key, "writer");
+    assert.throws(() => publish(t, root, key, { outcome }));
+    assert.equal(existsSync(join(root, ticket, "receipt")), false);
+  }
+});
+
+test("manifest, revocation, claimed source and current trust are revalidated on every gate", t => {
+  const root = temp(t), prefix = join(root, ticket);
+  requestWindowsBuild(root, key, "producer");
+  const pin = publish(t, root, key);
+  const valid = () => verifyLocal(root, key, pin, trust);
+  assert.ok(valid());
+  assert.equal(verifyLocal(root, key, pin, digest("withdrawn")), false);
+  assert.equal(verifyLocal(root, key, digest("other"), trust), false);
+  assert.equal(verifyLocal(root, { ...key, generation: 2 }, pin, trust), false);
+  assert.equal(verifyLocal(root, { ...key, profile: exclusive }, pin, trust), false);
+  const claim = claimFor(key);
+  for (const delta of [
+    { mode: "other" }, { ticket: digest("other") }, { sourceDigest: digest("new") },
+    { sourceDigest: [claim.sourceDigest] }, { trustDigest: digest("other") }, { trustDigest: "bad" },
+  ]) {
+    writeFileSync(prefix + ".claimed", JSON.stringify({ ...claim, ...delta }));
+    assert.equal(valid(), false);
+  }
+  writeFileSync(prefix + ".claimed", JSON.stringify(claim));
+  assert.ok(valid());
+  for (const ext of [".stop", ".busy", ".refused"]) {
+    symlinkSync(join(root, "absent"), prefix + ext);
+    assert.equal(valid(), false);
+    rmSync(prefix + ext);
+  }
+  const extra = join(prefix, "unlisted");
+  putOnce(extra, "extra");
+  assert.equal(valid(), false);
+  rmSync(extra);
+  rmSync(prefix + ".claimed");
+  assert.equal(valid(), false);
+});
+
+test("every page verifies all stored bytes, not just the requested file or summary", t => {
+  const root = temp(t), dir = join(root, ticket), data = Buffer.alloc(24005, 42);
+  requestWindowsBuild(root, key, "producer");
+  const pin = publish(t, root, key, { extra: { "logs/large.txt": data } });
+  const proof = windowsEvidence(root, key);
+  assert.equal(proof.manifest, pin);
+  assert.deepEqual(Object.keys(proof.observations), ["outcome.json"]);
+  assert.equal(JSON.parse(proof.observations["outcome.json"]).ticket, ticket);
+  const page = windowsEvidence(root, key, 2);
+  assert.equal(page.next, 24000);
+  assert.deepEqual(Buffer.from(page.base64, "base64"), data.subarray(0, 24000));
+  const tail = windowsEvidence(root, key, 2, page.next);
+  assert.equal(tail.next, null);
+  assert.deepEqual(Buffer.from(tail.base64, "base64"), data.subarray(24000));
+  for (const [index, offset] of [[-1], ["../bad"], [3], [256], [0, -1], [2, 24006], [0, NaN], [undefined, 1]])
+    assert.throws(() => windowsEvidence(root, key, index, offset));
+  const file = join(dir, "2");
+  writeFileSync(file, Buffer.alloc(data.length));
+  assert.throws(() => windowsEvidence(root, key), /changed/);
+  assert.throws(() => windowsEvidence(root, key, 0), /changed/);
+  assert.equal(verifyLocal(root, key, pin, trust), false);
   rmSync(file);
-  await assert.rejects(ask(qc[0]));assert.equal(launches,1);
+  assert.throws(() => windowsEvidence(root, key, 0));
+  const other = join(root, "copy");
+  putOnce(other, data);
+  symlinkSync(other, file);
+  assert.throws(() => windowsEvidence(root, key, 0));
 });
 
-test("CPU result cannot be published from torn, contradictory, wrong SHA or nonzero observations",t=>{
-  const k=buildKey(scope,key.repository,key.sha,stageCProfile);
-  for(const change of [info=>info.cmakeVersion="3.31.0-rc3",info=>info.ctest=digest("other"),info=>info.platform.openUSD="26.03",info=>info.platform.target="x86",info=>delete info.platform.ninja,
-    info=>info.source="e".repeat(40),(_,out)=>out.ctestExit=1,(_,out)=>out.buildExit=1,
-    (_,out)=>out.planExit=1,(_,out)=>out.targetMet=false,(_,out)=>out.binary=digest("other"),
-    (_,out)=>out.profile=key.profile,(_,out)=>out.sha=key.repository,(_,out,docs)=>delete docs["ctest.txt"],
-    (_,out,docs)=>docs["plan.json"]=planDoc([]),(_,out,docs)=>docs["build.txt"]=""]){
-    const root=temp(t),dir=temp(t);
-    const {ticket}=requestWindowsBuild(root,k,"producer");
-    const pin=cpuReceipt(dir,k,change);
-    assert.throws(()=>importEvidence(root,ticket,dir,pin));
-    assert.equal(existsSync(join(root,ticket,"receipt")),false);
-  }
-});
-
-import {stageCPlatform} from "../application/windows-stage-c.mjs";
-test("the CPU worker verifies the installed header versions, lock, Release object flags and actual PE target", t=>{
-  const dir=temp(t);
-  const put=(name,data)=>{const path=join(dir,name);mkdirSync(join(path,".."),{recursive:true});writeFileSync(path,data);};
-  const mx="include/MaterialXCore/Generated.h",usd="usd/include/pxr/pxr.h";
-  const rule=`build CMakeFiles\\${pixelTest}.dir\\tests\\${pixelTest}.cpp.obj: CC input\n  FLAGS = /EHsc /arch:AVX2\n`;
-  const image=Buffer.alloc(120);
-  image.writeUInt16LE(0x5a4d);image.writeUInt32LE(64,60);image.writeUInt32LE(0x4550,64);image.writeUInt16LE(0x8664,68);
-  const versions={materialx:{version:"1.39.5",ref:"7".repeat(40)},openusd:{version:"26.08",ref:"e".repeat(40)}};
-  const inputs={
-    [mx]:"#define MATERIALX_MAJOR_VERSION 1\n#define MATERIALX_MINOR_VERSION 39\n#define MATERIALX_BUILD_VERSION 5",
-    [usd]:"#define PXR_VERSION 2608\n",
-    "build.ninja":rule,
-    "contracts/native_dependencies.lock.json":JSON.stringify({source_identity:versions}),
-    "revision-manifest.json":"\ufeff"+JSON.stringify({materialx:{version:"v1.39.5",revision:versions.materialx.ref},
-      openusd:{version:"26.08",revision:versions.openusd.ref}}),
-    [`output/_bin/Release/${pixelTest}.exe`]:image,
-  };
-  for(const [name,data] of Object.entries(inputs))put(name,data);
-  const verify=()=>stageCPlatform(dir,dir,dir,dir);
-  assert.equal(verify().ninja,digest(rule));
-  for (const [name,bad] of [[mx,inputs[mx].replace("VERSION 5","VERSION 4")],[usd,"#define PXR_VERSION 2603"],
-    ["build.ninja",rule.replace("AVX2","AVX")],["build.ninja",rule.replace("AVX2","AVX2 /arch:AVX")],
-    ["revision-manifest.json",inputs["revision-manifest.json"].replace(versions.openusd.ref,"d".repeat(40))],
-    [`output/_bin/Release/${pixelTest}.exe`,Buffer.alloc(120)]]){
-    put(name,bad);assert.throws(verify);put(name,inputs[name]);
-  }
-});
-
-test("trusted lane is FIFO before reservation, cancels queued jobs, releases after failure and never replays", async () => {
-  const {windowsQueue} = await import("../application/windows-auto.mjs");
-  const enqueue=windowsQueue(), seen=[], first=Promise.withResolvers();
-  const active=()=>{};
-  let live=true;
-  const start=enqueue(active,async()=>{seen.push(1);await first.promise;throw Error("first failed");});
-  const cancel=enqueue(()=>{if(!live)throw Error("stale");},()=>seen.push(2));
-  const third=enqueue(active,async()=>{seen.push(3);return 3;});
-  const fourth=enqueue(active,async()=>seen.push(4));
-  live=false;
-  await assert.rejects(cancel,/stale/);
-  assert.deepEqual(seen,[1]);
-  first.resolve();await assert.rejects(start,/first failed/);
-  assert.equal(await third,3);await fourth;assert.deepEqual(seen,[1,3,4]);
-});
-
-test("parallel local jobs share the OS lock; a foreign holder still vetoes claim",async t=>{
-  const {windowsQueue}=await import("../application/windows-auto.mjs");
-  const {locked}=await import("../application/windows-worker.mjs");
-  const enqueue=windowsQueue(),root=temp(t),claims=[];
-  const jobs=Array.from({length:5},(_,i)=>enqueue(()=>{},()=>locked(root,()=>{
-    claims.push(i);
-    let busy=false;
-    assert.throws(()=>locked(root,()=>assert.fail(),()=>{busy=true;}));
-    assert.equal(busy,true);
-  })));
-  await Promise.all(jobs);assert.deepEqual(claims,[0,1,2,3,4]);
-});
-
-test("missing CPU evidence is not an operator handoff, source replay or an observation",t=>{
-  const root=temp(t),k=buildKey(scope,key.repository,key.sha,stageCProfile);
-  assert.equal(windowsEvidence(root,k).state,"no CPU request");
-  const {ticket}=requestWindowsBuild(root,k,"writer");
-  for(const [ext,phase] of [["","requested"],[".job","reserved"],[".job.local","staged"],[".busy","busy before claim"],[".claimed","claimed"],[".stop","revoked"]]){
-    if(ext)writeFileSync(join(root,ticket+ext),ticket,{flag:"wx"});
-    const state=windowsEvidence(root,k);assert.equal(state.phase,phase);
-    assert.equal(state.state,"no CPU receipt");assert.equal(state.manifest,undefined);
-    assert.throws(()=>windowsEvidence(root,k,0));
-    for(const generation of [1,2])assert.throws(()=>requestWindowsBuild(root,{...k,generation},"later"),/already exists/);
-  }
-  assert.notEqual(requestWindowsBuild(root,{...k,sha:"c".repeat(40)},"new").ticket,ticket);
-});
-
-test("only this producer's exact immutable pre-claim local CPU rejection supports a diagnosis",async t=>{
-  const {provedStageRefusal}=await import("../dist/security/windows-broker.js");
-  const {recordStageRefusal}=await import("../application/windows-auto.mjs");
-  for(const extra of [".claimed",".job.local",".busy",".stop","tamper"]){
-    const {root,repo,cwd,head}=linked(t);
-    const k=buildKey({...scope,orchestraWorkspaceId:"main"},digest(join(repo,".git")),head,stageCProfile);
-    const {ticket}=requestWindowsBuild(root,k,"writer"),prefix=join(root,ticket);
-    const proof=()=>provedStageRefusal(root,k,"writer",cwd,repo);
-    assert.equal(proof(),false);
-    writeFileSync(prefix+".job",JSON.stringify({repo,workspace:cwd,packet:join(repo,"_tmp","mm","w"+ticket.slice(0,12),"cache"),localProject:true}),{mode:0o600});
-    writeFileSync(prefix+".refused",ticket,{mode:0o600});
-    recordStageRefusal(root,ticket,join(root,"evidence"),()=>{});
-    assert.equal(proof(),true);
-    assert.equal(provedStageRefusal(root,k,"other",cwd,repo),false);
-    assert.equal(provedStageRefusal(root,k,"writer",cwd+"2",repo),false);
-    assert.throws(()=>provedStageRefusal(root,{...k,generation:2},"writer",cwd,repo));
-    if(extra==="tamper"){
-      writeFileSync(join(prefix,"0"),"not a receipt");assert.throws(proof);
-    }else{writeFileSync(prefix+extra,ticket);assert.equal(proof(),false);}
-  }
-});
-
-test("a CPU writer learns about the fixed test boundary while its proposed reproduction is still editable", async () => {
-  const {capabilities} = await import("../dist/runtime/capabilities.js");
-  const view = (cpu, locked) => capabilities({messages:[], tools: ["mm_red", ...(cpu ? ["mm_windows_stage_c"] : [])].map(name => ({name}))},
-    {kind:"implementation", isolated:true, submitted:false, ...(locked ? {writeTestOnly:"test/mm-example.test.mjs"} : {})});
+test("a restricted writer sees the protected-input boundary before its reproduction freezes", () => {
+  const view = (enabled, locked) => capabilities({ messages: [], tools:
+    ["mm_red", ...(enabled ? ["mm_windows_build"] : [])].map(name => ({ name })) },
+    { kind: "implementation", isolated: true, submitted: false, ...(locked ? { writeTestOnly: "test/mm-example.test.mjs" } : {}) });
   const before = view(true, true);
-  assert.match(before.limited.mm_red, /pinned Stage C/);
-  assert.ok(before.unavailable.mm_windows_stage_c);
-  assert.ok(view(true, false).available.includes("mm_windows_stage_c"));
+  assert.match(before.limited.mm_red, /protected/i);
+  assert.ok(before.unavailable.mm_windows_build);
+  assert.ok(view(true, false).available.includes("mm_windows_build"));
   assert.equal(view(true, false).limited.mm_red, undefined);
   assert.equal(view(false, true).limited.mm_red, undefined);
 });
 
-import {historicalPixel,verifyLocalCpu} from '../dist/security/windows-broker.js';
-test('Reviewed history never rekeys a CPU observation or transfers it between writers', t=>{
-  const root=temp(t),dir=temp(t),k=buildKey({...scope,orchestraWorkspaceId:'main'},key.repository,key.sha,stageCProfile);
-  const producer='impl-work-4',trust=digest('reviewed'),ticket=ticketFor(k);
-  requestWindowsBuild(root,k,producer);importEvidence(root,ticket,dir,cpuReceipt(dir,k));
-  const file=join(root,ticket+'.claimed');
-  const valid=()=>verifyLocalCpu(root,k,windowsEvidence(root,k).manifest,trust);
-  assert.equal(valid(),false);
-  assert.equal(historicalPixel(root,k,producer,trust),undefined);
-  const claim={mode:'trust-local-windows-project-code',ticket,sourceDigest:digest('source'),trustDigest:trust};
-  writeFileSync(file,JSON.stringify(claim),{mode:0o600});
-  assert.equal(valid(),true);
-  assert.equal(historicalPixel(root,k,producer,trust).manifest,windowsEvidence(root,k).manifest);
-  assert.equal(historicalPixel(root,k,'impl-work-3',trust),undefined);
-  assert.equal(historicalPixel(root,k,producer,digest('other')),undefined);
-  const rotated={...k,generation:k.generation+1};
-  assert.equal(historicalPixel(root,rotated,producer,trust),undefined);
-  assert.equal(windowsEvidence(root,rotated).state,'no CPU request');
-  writeFileSync(file,JSON.stringify({...claim,sourceDigest:digest('other')}));
-  assert.equal(historicalPixel(root,k,producer,trust),undefined);
-  assert.equal(valid(),false);
-  writeFileSync(file,JSON.stringify(claim));writeFileSync(join(root,ticket+'.stop'),'stop');
-  assert.equal(valid(),false);
-  assert.equal(historicalPixel(root,k,producer,trust),undefined);
-});
-
-import {verifyLocalHyb} from "../dist/security/windows-broker.js";
-
-test("Guarded HYB cannot retry uncertain execution across generation or a cosmetic SHA change",t=>{
-  const root=temp(t), k=buildKey({...scope,orchestraWorkspaceId:"main"},key.repository,key.sha);
-  requestWindowsBuild(root,k,"first",true);
-  for(const change of [{},{generation:5},{sha:"d".repeat(40)}])
-    assert.throws(()=>requestWindowsBuild(root,{...k,...change},"second",true),/do not replay/i);
-  assert.equal(readRequest(root,ticketFor(k)).run,"first");
-});
-
-test("Local HYB PASS requires current trust, claim, target, live files and unchanged evidence bytes", t=>{
-  const root=temp(t), trust=digest("test-only"),sourceDigest=digest("packet");
-  const k=buildKey({...scope,orchestraWorkspaceId:"main"},key.repository,key.sha), id=ticketFor(k);
-  requestWindowsBuild(root,k,"first",true);
-  const dir=join(root,id);mkdirSync(dir,{mode:0o700});
-  const save=(path,text)=>writeFileSync(path,text,{mode:0o600});
-  const claim={ticket:id,trustDigest:trust,sourceDigest,mode:"trust-local-windows-project-code"};
-  save(dir+".claimed",JSON.stringify(claim));
-  // Synthetic private storage, not a renderer test. The worker is responsible
-  // for validating every trial before it publishes this measured inventory.
-  const fields={ticket:id,sha:k.sha,profile:k.profile,state:"measured"};
-  const files=[];
-  const add=(name,obj={})=>{
-    const bytes=JSON.stringify(obj);save(join(dir,String(files.length)),bytes);
-    files.push({name,bytes:bytes.length,sha256:digest(bytes)});
-  };
-  add("outcome.json",{...fields,targetMet:true});
-  add("build.json",{source:k.sha,binary:digest("exe"),closure:{sourceDigest}});
-  for(const name of ["audit.json","spirv.json","pair.json"])add(name);
-  for(const flag of ["on","off"]){
-    add(flag+"/result.json",{summary:{candidate:{targetMet:true}}});add(flag+"/trials.json");
-    for(const side of ["control","candidate"])for(const series of ["a","b","c"])
-      for(const phase of ["Cold","Warm1","Warm2"])for(const f of ["monitor.json","request.json","image.png","err.txt","out.txt","live.json"])
-        add(`${flag}/${side}-${series}/${phase}/${f}`);
-  }
-  const receipt=()=>{
-    const raw=JSON.stringify({...fields,files});save(join(dir,"receipt"),raw);return digest(raw);
-  };
-  const pin=receipt();assert.equal(verifyLocalHyb(root,k,pin,trust),true);
-  assert.equal(verifyLocalHyb(root,k,pin,digest("withdrawn")),false);
-  for(const flag of ["on","off"]){
-    const index=files.findIndex(f=>f.name===flag+"/result.json");
-    const file=join(dir,String(index)),before=readFileSync(file),entry=files[index];
-    const missed=JSON.stringify({summary:{candidate:{targetMet:false}}});
-    save(file,missed);files[index]={...entry,bytes:missed.length,sha256:digest(missed)};
-    assert.equal(verifyLocalHyb(root,k,receipt(),trust),false);
-    save(file,before);files[index]=entry;assert.equal(receipt(),pin);
-  }
-  save(dir+".claimed",JSON.stringify({...claim,sourceDigest:digest("stale")}));
-  assert.equal(verifyLocalHyb(root,k,pin,trust),false);
-  save(dir+".claimed",JSON.stringify(claim));
-  const last=files.pop();assert.equal(verifyLocalHyb(root,k,receipt(),trust),false);files.push(last);
-  assert.equal(receipt(),pin);save(join(dir,String(files.length-1)),"[]");
-  assert.equal(verifyLocalHyb(root,k,pin,trust),false);
-  save(join(dir,String(files.length-1)),"{}");
-  const failed=JSON.stringify({...fields,targetMet:false});save(join(dir,"0"),failed);
-  files[0]={name:"outcome.json",bytes:failed.length,sha256:digest(failed)};
-  assert.equal(verifyLocalHyb(root,k,receipt(),trust),false);
+test("the shared FIFO removes revoked waiters and releases after failure without replay", async () => {
+  const enqueue = windowsQueue(), seen = [], first = Promise.withResolvers();
+  let live = true;
+  const start = enqueue(noop, async () => { seen.push(1); await first.promise; throw Error("first failed"); });
+  const cancel = enqueue(() => { if (!live) throw Error("stale"); }, () => seen.push(2));
+  const third = enqueue(noop, async () => { seen.push(3); return 3; });
+  const fourth = enqueue(noop, async () => seen.push(4));
+  live = false;
+  await assert.rejects(cancel, /stale/);
+  assert.deepEqual(seen, [1]);
+  first.resolve();
+  await assert.rejects(start, /first failed/);
+  assert.equal(await third, 3);
+  await fourth;
+  assert.deepEqual(seen, [1, 3, 4]);
 });

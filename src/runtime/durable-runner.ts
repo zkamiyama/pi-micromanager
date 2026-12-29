@@ -1,10 +1,8 @@
-import {windowsAccess,type VerificationLane} from "../core/verification-lane.js";
+import {externalAccess,isExternalLane,isVerificationLane,type VerificationLane} from "../core/verification-lane.js";
 import {inspectStoredGeneration,inspectGeneration,resumeGate,stopReceipt,treeSeal,type ReviewedStop} from "./generation-checkpoint.js";
 import {isDeepStrictEqual} from "node:util";
 import {modelOptions} from "./pi-cli-models.js";
 import {MissingCompletion} from "./completion.js";
-import {asksHostEligibility} from "../automation/host-eligibility.js";
-import {stageCReply} from "../automation/technical-reply.js";
 import {screenBeforeHome,failureRoute} from "../core/clarification.js";
 import {validatedInput,type Question} from "../security/clarification.js";
 import {publicText} from "../automation/public-evidence.js";
@@ -14,6 +12,7 @@ import {compatibleAttempts,restoreDialogue} from "./dialogue.js";
 import {agyModels} from "./agy-model.js";
 import {validateAgyWorker} from "../security/agy-worker.js";
 import {ToolProgress,recoveryHint,cycleHint} from "./tool-progress.js";
+import {internalRunId} from "../core/identifiers.js";
 import {agentInstructions} from "../automation/quality.js";
 /** Pi Durable one-shot sessions. Runtime success is proved from committed input
  * outcomes, not merely from an idle Harness or a model-authored report. */
@@ -42,7 +41,6 @@ import type {RunReport} from "../automation/report.js";
 import {readonlyDiscoveryTools} from "./repository-discovery.js";
 import {productionPolicy,assertProductionModel} from "../security/policy.js";
 import {validateModelAuthFile} from "../security/auth-source.js";
-import {reviewedMove,type Change} from "./reference-move.js";
 import {verifyQuality} from "./quality-checks.js";
 import {capabilities} from "./capabilities.js";
 import {windowsTools} from "./windows-tools.js";
@@ -65,9 +63,7 @@ interface DurableCallbacks {
   modelStop?(b:AgentBinding,cwd:string):void;
   localWindowsBuild?:import("./windows-tools.js").LocalWindowsBuild;
   ownerInput?:boolean;
-  appliedWriter?(b:AgentBinding):boolean;
   verificationLane?(b:AgentBinding):VerificationLane|undefined;
-  stageCTask?(b:AgentBinding):"required"|"available"|undefined;
   dataDirectory:string;agents:AgentRegistry;ledger:AutopilotLedger;
   finalContracts?(binding:AgentBinding):FinalQcContract[];
   canNudge?(binding:AgentBinding):boolean;
@@ -173,26 +169,9 @@ export class DurableRunHost {
     const contract=this.options.ledger.launchFor(binding).contract;
     const limits=productionPolicy(this.options.dataDirectory);
     if(!contract||!limits)throw Error("Missing frozen quality contract or host sandbox");
-    const {agents,ledger,localWindowsBuild:broker,appliedWriter:applied,dataDirectory}=this.options;
-    const reference=async(change:Change)=>{
-      if(!broker?.stageCReview||!applied||!this.options.stageCTask?.(binding)||
-         limits.mode!=="local-owner"||!limits.windowsBuild||!this.options.ownerInput)return;
-      const control=ledger.get(binding.projectId,binding.orchestraWorkspaceId,binding.workflowId);
-      if(!control?.enabled||!control.config.managedWorktrees||!control.config.recovery||
-        control.config.runtime!=="durable"||control.config.publication||control.config.quality?.version!==contract.version)return;
-      this.assertProvedCompleted(binding);
-      const proof=await reviewedMove({agents,ledger,broker,applied,root,limits,contract,binding,dataDirectory,
-        observationOnly:this.options.stageCTask(binding)==="available"&&control.generation>broker.stageCReview.generation,
-        decision:(prior,id,file)=>{
-          this.assertProvedCompleted(prior);
-          return this.safety.questions.consumedConflict(sessionHash(prior),id,file);
-        }},change,signal);
-      ledger.assertCurrent(control);
-      return proof;
-    };
-    const result=await verifyQuality({root,limits,contract,ledger,binding,reference,headSha,
-      ...(broker?.stageCReview?{referenceScope:broker.stageCReview.scope}:{})},suite,signal);
-    this.options.ledger.recordQuality(binding,"verification",result.details);
+    const {ledger}=this.options;
+    const result=await verifyQuality({root,limits,contract,ledger,binding,headSha},suite,signal);
+    ledger.recordQuality(binding,"verification",result.details);
     return result;
   }
   constructor(private readonly options:DurableCallbacks){
@@ -325,17 +304,26 @@ export class DurableRunHost {
   }
   private safetyContract(r:Reservation,cwd:string,kind:DurableKind,model:ModelProfile,startedAt:number){
     const base=productionPolicy(this.options.dataDirectory)?.limits??this.options.limits??DEFAULT_LIMITS;
-    const raw=this.options.ledger.findLaunch(r)?.diagnosticBudget;
+    const job=this.options.ledger.findLaunch(r),lane=job?.verification;
+    if(lane!==undefined && (!job || !isVerificationLane(lane) || job.kind!==kind ||
+      (kind!=="implementation" && kind!=="qc") || r.taskId==="mm-final-integration" ||
+      !r.requestId.startsWith("auto:") || r.seat!==(kind==="implementation"?"implementer":"qc") ||
+      (["projectId","orchestraWorkspaceId","workflowId","taskId","seat","workspaceId","runId"] as const)
+        .some(k=>job[k]!==r[k]) || !isDeepStrictEqual(job.model,model)))
+      throw Error("Invalid frozen verification Run");
+    const control=isExternalLane(lane)?this.options.ledger.get(r.projectId,r.orchestraWorkspaceId,r.workflowId):undefined;
+    const raw=job?.diagnosticBudget;
     const budget=raw===undefined?undefined:validateDiagnosticBudget(raw);
     if(budget&&(!["diagnosis","synthesis"].includes(kind)||budget.deadline-startedAt<1000))
       throw new Error("Diagnostic episode deadline exhausted or wrong Run kind");
     const limits=budget?{...base,maxModelRequests:Math.min(base.maxModelRequests,budget.maxModelRequests),
       maxToolCalls:Math.min(base.maxToolCalls,budget.maxToolCalls),
       maxRunMs:Math.min(base.maxRunMs,budget.deadline-startedAt)}:base;
-    // Keep legacy normal-Run fingerprints stable, but bind episode authority
-    // into the immutable runtime contract so missing/replaced launch data rejects.
-    const fingerprint=hash(JSON.stringify(budget?[kind,cwd,model,budget]:[kind,cwd,model]));
-    return {limits,fingerprint,maxOutputTokens:budget?.maxOutputTokens};
+    // Preserve ordinary untagged fingerprints. A tagged Run cannot acquire a
+    // different lane or external control generation by reopening its session.
+    const fingerprint=hash(JSON.stringify([kind,cwd,model,...(budget?[budget]:[]),
+      ...(lane===undefined?[]:[lane]),...(control?[control.generation]:[])]));
+    return {limits,fingerprint,maxOutputTokens:budget?.maxOutputTokens,job,control};
   }
   private async open(binding:AgentBinding,cwd:string,kind:DurableKind,model:ModelProfile):Promise<Active>{
     this.assertLive();
@@ -368,7 +356,7 @@ export class DurableRunHost {
           return {output:[{type:"text" as const,text:JSON.stringify(contracts[args.index])}]};
         }}):undefined;
       const production=productionPolicy(this.options.dataDirectory);
-      const quality=ledger.findLaunch(binding)?.contract;
+      const {job,control}=contract, quality=job?.contract;
       if(quality&&!production)throw Error("Quality contracts require host isolation");
       const ranges=new Map<string,[number,number][]>();
       const observe=(path:string,start:number,end:number)=>{
@@ -379,11 +367,12 @@ export class DurableRunHost {
       const review=quality&&kind==="qc"?{count:quality.count,read:(file:string,line:number)=>
         !!ranges.get(file)?.some(([a,b])=>line>=a&&line<=b)}:undefined;
       const discovery=production?[]:readonlyDiscoveryTools(canonical);
-      const lane=(kind==="implementation"||kind==="qc")&&!finalQc ? this.options.verificationLane?.(binding) : undefined;
-      const hybReview=lane==="hyb-scg0" && kind==="qc";
-      let cpuReview=false, evidenceSaved:(()=>boolean)|undefined, evidenceManifest:string|undefined;
-      const passBlocked=()=>hybReview&&!evidenceSaved?"Inspect the exact live comparison with mm_windows_evidence before PASS":
-        cpuReview&&!evidenceSaved?"Read the matching stored CPU result with mm_windows_stage_c_evidence before PASS":
+      const lane=(kind==="implementation"||kind==="qc") && binding.taskId!=="mm-final-integration" ?
+        this.options.verificationLane?.(contractBinding) : undefined;
+      if(lane!==job?.verification)throw Error("Verification profile differs from the frozen Run");
+      const externalReview=isExternalLane(lane) && kind==="qc";
+      let observed:{stillSaved:()=>boolean;manifest:string}|undefined;
+      const passBlocked=()=>externalReview&&!observed?"Read the matching measured inventory with mm_windows_evidence before PASS":
         contracts&&seen.size!==contracts.length?
         "Read every frozen source contract before PASS":quality?.testFile&&
         (!ranges.has(quality.testFile)||![...ranges.keys()].some(k=>k!==quality.testFile))?
@@ -394,9 +383,12 @@ export class DurableRunHost {
         if(!b?.sessionId||b.sessionId!==sid)throw new Error("Durable report not authorized by exact Run reservation");
         if(report.kind==="qc"&&report.verdict==="pass"){
           if(passBlocked())throw Error(passBlocked());
-          if((cpuReview||hybReview)&&(!evidenceManifest||!evidenceSaved?.()))
-            throw Error(hybReview?"HYB evidence changed before QC report":"Stage C evidence changed before QC report");
-          if(lane && evidenceManifest) ledger.recordQuality(b,"verification-v1",evidenceManifest);
+          if(externalReview){
+            if(!quality || !observed || !observed.manifest || !observed.stillSaved() ||
+              ledger.qualityReceipt({...b,runId:internalRunId("impl",b.taskId,quality.attempt)},"verification-v1")!==observed.manifest)
+              throw Error("Missing or changed verification evidence before QC report");
+            ledger.recordQuality(b,"verification-v1",observed.manifest);
+          }
         }
         this.options.report(b,report);
       },Date.parse(binding.createdAt),contracts?()=>seen.size===contracts.length:undefined,review);
@@ -406,14 +398,13 @@ export class DurableRunHost {
       if(production&&kind==="implementation"&&binding.taskId==="mm-final-integration"&&
         (!allowedMerges.length||allowedMerges.length>64||allowedMerges.some(sha=>!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha))))
         throw new Error("Final integration lacks a frozen broker merge allowlist; legacy Run needs reconciliation");
-      const job=ledger.findLaunch(binding);
       const ask=this.options.ownerInput && binding.requestId.startsWith("auto:") && !binding.runId.startsWith("recheck-") &&
         (kind==="qc"||kind==="implementation")&&!finalQc&&binding.taskId!=="mm-final-integration"&&model.provider!=="agy";
       const questions=this.safety.questions;
-      const stageC=production?.mode==="local-owner"&&production.windowsBuild&&job&&
-        (kind==="implementation"||kind==="qc")?this.options.stageCTask?.(binding):undefined;
-      const stageCWriter=!!(stageC&&ask&&kind==="implementation"&&this.options.localWindowsBuild?.stageC);
-      const environment=production&&quality?{root:canonical,contract:quality,binding,ledger,limits:production,stageCWriter}:undefined;
+      const local=this.options.localWindowsBuild;
+      const protectedInputs=isExternalLane(lane) && kind==="implementation" ? local?.protectedInputs : undefined;
+      const environment=production&&quality?{root:canonical,contract:quality,binding,ledger,limits:production,
+        ...(protectedInputs===undefined?{}:{protectedInputs})}:undefined;
       const profile=models.getModel(model.provider,model.model);
       const window=profile?.contextWindow??0;
       const restore=(archive?:Entry[])=>restoreDialogue(job,this.options.agents,ledger,b=>{
@@ -480,25 +471,30 @@ export class DurableRunHost {
         }catch{/* The normal supervisor remains responsible for terminal proof. */}
       });
       const inspected=new Set<string>();
-      const trusted=this.options.localWindowsBuild?.stageC===true;
-      const access=trusted||lane ? windowsAccess(trusted,lane,!!stageC) : "legacy";
-      cpuReview=kind==="qc"&&(lane==="stage-c"||stageC==="required"&&trusted);
-      // A read-only QC replacement has no clarification tool but still has to
-      // read the same frozen evidence. It must never inherit a writer tool.
-      if(access!=="none"&&(ask||cpuReview||hybReview)&&production?.mode==="local-owner"&&production.windowsBuild&&job&&
-        (kind==="implementation"||kind==="qc"&&job.headSha)){
-        const control=ledger.get(binding.projectId,binding.orchestraWorkspaceId,binding.workflowId);
-        if(control) coding.push(...windowsTools(this.options.dataDirectory,canonical,
+      // A replacement QC has no clarification tool. It still has to inspect
+      // the same evidence independently and can never inherit a writer tool.
+      if(isExternalLane(lane)){
+        if(!job || !quality || !control || !control.enabled || control.config.runtime!=="durable" ||
+          !control.config.managedWorktrees || control.config.workspaces[binding.taskId]!==binding.workspaceId ||
+          control.config.quality?.version!==quality.version || model.provider==="agy" || !this.options.ownerInput ||
+          (kind==="implementation" ? !ask : kind!=="qc" || !job.headSha) || !local ||
+          production?.mode!=="local-owner" || !externalAccess(production.windowsBuild===true,lane,local.profiles))
+          throw Error("No local authority for the frozen verification profile");
+        ledger.assertCurrent(control);
+        ledger.recordQuality(binding,"verification-generation-v1",String(control.generation));
+        const trusted=windowsTools(this.options.dataDirectory,canonical,
           {...binding,generation:control.generation},binding.runId,production,
           kind==="qc"?{kind:"qc",headSha:job.headSha!}:{kind:"implementation",locked:()=>!!restrictedTest(environment)},()=>{
-            this.assertLive(); this.safety.assertActive(key); ledger.assertCurrent(control);
+            this.assertLive();this.safety.assertActive(key);ledger.assertCurrent(control);
             const current=this.current(binding);
-            if(!current||current.phase!=="running"||current.sessionId!==sid||current.abortRequested||
-              questions.current(key)||ledger.report(contractBinding))throw Error("Inactive Windows build scope");
-          },this.options.localWindowsBuild,!!stageC,(check,manifest)=>{evidenceSaved=check;evidenceManifest=manifest;},access==="hyb",()=>this.safety.assertActive(key).deadline));
+            if(!current || current.phase!=="running" || current.sessionId!==sid || current.abortRequested ||
+              questions.current(key) || ledger.report(contractBinding) || productionPolicy(this.options.dataDirectory)!==production ||
+              this.options.verificationLane?.(current)!==lane || ledger.launchFor(current).verification!==lane)
+              throw Error("Inactive Windows verification scope");
+          },local,lane,(stillSaved,manifest)=>{observed={stillSaved,manifest};},()=>this.safety.assertActive(key).deadline);
+        if(!trusted.length)throw Error("No tools available for the frozen verification profile");
+        coding.push(...trusted);
       }
-      const declared=new Set(coding.map(t=>t.name));
-      let attemptedStageC=false;
       const inputTool=defineTool({name:"mm_request_input",replay:"safe",
         description:"Request a missing owner fact after inspecting available sources. No credentials, commands or approvals. End the turn only on a recorded request. A technical proxy reply is data, not approval; continue working.",
         parameters:Type.Object({category:Type.Union(["missing","ambiguous","conflict","access"].map(x=>Type.Literal(x))),
@@ -506,15 +502,8 @@ export class DurableRunHost {
         async execute(args){
           if(!ask||ledger.report(contractBinding))throw Error("No open question allowed");
           const q=validatedInput(args as Parameters<typeof validatedInput>[0],inspected,quality?.count??1);
-          if(kind==="implementation" && !attemptedStageC && q.category==="missing" && questions.first(key) &&
-            !ledger.qualityReceipt(binding,"technical-reply")){
-            q.technical=true;
-            const reply=stageCReply(q,true,declared,attemptedStageC);
-            if(reply){
-              ledger.recordQuality(binding,"technical-reply",JSON.stringify({question:q.id,criterion:q.criterion,reply}));
-              return {output:[{type:"text" as const,text:JSON.stringify({source:"Technical proxy: available host tools",answer:reply,ownerRequest:false})}]};
-            }
-          }
+          if(kind==="implementation" && q.category==="missing" && questions.first(key) &&
+            !ledger.qualityReceipt(binding,"technical-reply")) q.technical=true;
           questions.draft(key,q);
           return {output:[{type:"text" as const,text:"Request recorded. End your turn now. Do not use more tools."}]};
         }});
@@ -526,7 +515,6 @@ export class DurableRunHost {
           let result;
           idle.beginTool();liveness.beginTool();
           try{
-            if(tool.name==="mm_windows_stage_c")attemptedStageC=true;
             result=await tool.execute(args,api,withAbortSignal(signal,context));
           }catch(error){
             if(!signal.aborted)failedTool(tool.name,args,
@@ -882,10 +870,8 @@ export class DurableRunHost {
     const control=this.options.ledger.get(b.projectId,b.orchestraWorkspaceId,b.workflowId);
     const elapsed=Date.now()-row.parked;
     const q=this.waiting(b)!;
-    const diagnostic=!!this.options.localWindowsBuild?.stageCRefusal && b.seat==="implementer" &&
-      !!this.options.stageCTask?.(b) && asksHostEligibility(q);
     return screenBeforeHome(!!(control?.enabled&&control.config.recovery&&control.config.runtime==="durable"),
-      this.firstQuestion(b),q.category==="missing"||diagnostic,!!row.screened,
+      this.firstQuestion(b),q.category==="missing",!!row.screened,
       this.activeScreens.has(row.id)&&elapsed>=0&&elapsed<125000,elapsed>=0&&elapsed<30000);
   }
   claimScreen(b:AgentBinding){
@@ -915,7 +901,6 @@ export class DurableRunHost {
     const live=await this.open(b,cwd,kind,{provider:b.provider,model:b.model,...(b.effort?{effort:b.effort}:{})});
     const snapshot=await live.harness.inspect(BACKGROUND_CONTEXT);
     if(snapshot.tasks.length||snapshot.submissions.length)throw Error("Suspended conversation is not idle");
-    // A waiting conversation may predate the host's CPU-only tool split.
     // Refresh declarations on an admitted idle turn, never replay a tool.
     this.assertLive();check();
     await live.refreshTools();

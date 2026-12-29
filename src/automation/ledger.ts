@@ -375,6 +375,16 @@ export class AutopilotLedger {
     if(!latest||latest.archive||latest.generation!==record.generation||(requireEnabled&&!latest.enabled))
       throw new StaleControlError();
   }
+  /** Only for reading the evidence of a finished sibling. Never admit a
+   * process or tool with a settlement-only generation. */
+  evidenceGeneration(binding:AgentBinding):number {
+    const r=this.get(binding.projectId,binding.orchestraWorkspaceId,binding.workflowId);
+    if(!r || r.archive || (!r.enabled && !r.settling))throw new StaleControlError();
+    const original=r.enabled?r.generation:r.generation-1;
+    if(original<1 || this.qualityReceipt(binding,"verification-generation-v1")!==String(original))
+      throw new StaleControlError();
+    return original;
+  }
   contractReads(binding:AgentBinding,manifestSha:string):number[]{
     if(!binding.sessionId||!/^[a-f0-9]{64}$/.test(manifestSha))throw new Error("Invalid final contract identity");
     return (this.db.prepare("SELECT contract_index AS n FROM autopilot_contract_reads WHERE scope=? AND workflow_id=? AND run_id=? AND session_id=? AND manifest_sha=? ORDER BY contract_index")

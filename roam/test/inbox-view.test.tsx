@@ -213,7 +213,7 @@ it("uses the original chat form to answer just the selected Inbox question throu
 		assert.ok(!JSON.stringify(window.localStorage).includes(answer));
 		assert.ok(screen.getByRole("button", act).hasAttribute("disabled"));
 		assert.equal(replies.length, 1);
-		const corrected = "Read `_tmp/mm/wb2/evidence/qualification.md`";
+		const corrected = "Read `docs/deployment/regions/selection-guide.md`";
 		await user.clear(rejected);
 		await user.type(rejected, corrected);
 		assert.equal(screen.queryByText(/Answer not sent/), null);

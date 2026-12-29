@@ -1,4 +1,4 @@
-import {verificationCriteria,fullScope} from "./verification-lane.js";
+import {isExternalLane,verificationCriteria,fullScope} from "./verification-lane.js";
 import type { QCRecord, TaskSpec, TaskState, WorkflowInstance } from "./workflow.js";
 
 export interface FuturePlan {
@@ -71,6 +71,24 @@ export function planBarrier(g: WorkflowInstance): string | undefined {
     return "Resolve the human intervention first";
   return undefined;
 }
+/** Changing an input or redirecting a consumer to a contest winner can
+ * change what was reviewed just as surely as editing the check itself. */
+function verificationBoundary(g: WorkflowInstance) {
+  const fixed = new Set(g.definition.tasks.filter(t => isExternalLane(t.verification)).map(t => t.id));
+  if (!fixed.size) return fixed;
+  const consumers = new Map<string, string[]>();
+  for (const task of g.definition.tasks) for (const { taskId } of task.dependsOn) {
+    const children = consumers.get(taskId) ?? [];
+    children.push(task.id);
+    consumers.set(taskId, children);
+  }
+  // Set iteration visits newly added IDs. First include all downstream joins,
+  // then freeze their inputs and the checks' own transitive prerequisites.
+  for (const id of fixed) for (const child of consumers.get(id) ?? []) fixed.add(child);
+  for (const id of fixed) for (const dep of g.tasks[id]!.spec.dependsOn) fixed.add(dep.taskId);
+  return fixed;
+}
+
 /** Only the host supplies the source and revision. Dependency gates cannot be
  * weakened by re-listing an existing edge. No agent chooses a role or tool. */
 export function reviseFuture(
@@ -109,27 +127,9 @@ export function reviseFuture(
       id + " is missing, protected or already started",
     );
   const guarded = g.definition.tasks.some(t => t.verification !== undefined);
-  // No future edit may drop an existing physical gate or its prerequisite,
-  // or turn owner-reviewed source work into a new Windows execution.
-  if (guarded) {
-    const protectedIds = new Set<string>();
-    const protect = (id: string) => {
-      if (protectedIds.has(id)) return;
-      protectedIds.add(id);
-      for (const dep of g.tasks[id]!.spec.dependsOn) protect(dep.taskId);
-    };
-    for (const t of g.definition.tasks) if (t.verification && t.verification !== "portable") protect(t.id);
-    // Preserve downstream edges too, including a transitive portable join.
-    const reachesWindows=(id:string,seen=new Set<string>()):boolean=>{
-      if (seen.has(id))return false;
-      seen.add(id);
-      const task=g.tasks[id]?.spec;
-      return !!task && ((!!task.verification && task.verification!=="portable") ||
-        task.dependsOn.some(d=>reachesWindows(d.taskId,seen)));
-    };
-    ensure(touched.every(id => !protectedIds.has(id) && !reachesWindows(id)),
-      "review a new plan to change verification, its inputs or consumers");
-  }
+  const fixed = verificationBoundary(g);
+  ensure(touched.every(id => !fixed.has(id)),
+    "review a new plan to change verification, its inputs or consumers");
   const before = g.definition.tasks.filter((t) => touched.includes(t.id));
   for (const id of plan.remove) {
     delete g.tasks[id];
@@ -194,6 +194,11 @@ export function reviseFuture(
     // SQLite round trips break object aliasing between these projections.
     g.tasks[id]!.spec = spec;
     g.definition.tasks[g.definition.tasks.findIndex((t) => t.id === id)] = spec;
+  }
+  if (fixed.size && g.contests?.length) {
+    const next = verificationBoundary(g);
+    ensure(!g.contests.some(c => !c.winner && next.has(c.target)),
+      "resolve the comparison before adding a verification dependency");
   }
   const after = g.definition.tasks.filter((t) => touched.includes(t.id));
   ensure(JSON.stringify(before) !== JSON.stringify(after), "no change");
@@ -399,8 +404,8 @@ export function changeContest(
       original && editable(original) && !contestFor(g, a.target),
       "expected an unstarted independent task",
     );
-    ensure(!original.spec.verification || original.spec.verification === "portable",
-      "do not duplicate a guarded Windows task");
+    ensure(!verificationBoundary(g).has(a.target),
+      "do not duplicate a verification task, its inputs or consumers");
     // Adoption must be able to redirect every existing dependent to either
     // winner. Check before the owner spends any attempts on alternatives.
     for (const child of Object.values(g.tasks))
@@ -467,6 +472,8 @@ export function changeContest(
     c && !c.winner && c.candidates.some((x) => x.id === a.winner),
     "unknown or decided comparison",
   );
+  ensure(!verificationBoundary(g).has(a.target),
+    "do not redirect a verification task, its inputs or consumers");
   ensure(settledComparison(g, c), "wait for all candidate reviews");
   const t = g.tasks[a.winner]!;
   ensure(

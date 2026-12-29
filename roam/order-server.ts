@@ -143,6 +143,8 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 									routing: context.routing,
 									version: context.version,
 									codingMode: mode ?? "default",
+									// Only a verified, unchanged acceptance includes the proposal itself.
+									intentUnits: confirmed ? text.length : ownerUnits,
 									replyTo: { workspace: session, session, conversation },
 								}),
 							},

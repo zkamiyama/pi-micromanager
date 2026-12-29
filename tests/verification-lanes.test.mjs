@@ -1,86 +1,241 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import test from "node:test";
-import { newWorkflow, applyAction } from "../dist/core/workflow.js";
+import { applyAction, newWorkflow, parseDefinition } from "../dist/core/workflow.js";
+import {
+  externalAccess, fullScope, isExclusiveLane, isExternalLane, isVerificationLabel,
+  probeDecision, selectedLane, validVerification, verificationCriteria,
+} from "../dist/core/verification-lane.js";
+import { validateExecutionPlan } from "../dist/automation/admission.js";
 import { planNext } from "../dist/automation/engine.js";
-import { cpuContract } from "../dist/automation/stage-c-notice.js";
-import { definition } from "../application/workflow.mjs";
-import { resourceSteps, reviewLanes, admittedLanes } from "../application/verification-plan.mjs";
-import { selectedLane, windowsAccess } from "../dist/core/verification-lane.js";
-import { waitForSlot } from "../application/gpu-admission.mjs";
-const step = (resource, after = []) => ({
-  resource,
-  title: "Work",
-  requirements: "Fix code",
-  constraints: "No publication",
-  nonGoals: "Other features",
-  criteria: ["Regression", "Boundary"],
-  after,
+import { contended, gpuQueue, waitForSlot, windowsQueue } from "../application/gpu-admission.mjs";
+import { serveFence, requireDeadline } from "../application/windows-fence.mjs";
+
+const pin = "a1".repeat(32);
+const check = "check-format-2-" + pin;
+const exclusive = "exclusive-lab-" + pin;
+const portable = "portable";
+const source = (id, verification, after = []) => ({
+  id, title: "Implement " + id, kind: "implementation", role: "implementer",
+  ...(verification === undefined ? {} : { verification }),
+  acceptanceCriteria: [
+    "Check boundaries", "Cover regressions",
+    ...(verification === undefined ? [fullScope] : verificationCriteria(verification)),
+  ],
+  dependsOn: after.map(taskId => ({ taskId, gate: "qc_passed" })),
 });
-const gpu = "hyb-scg0";
-const graph = () => {
-  const steps = resourceSteps([step(gpu), step(gpu), step("portable"), step("stage-c", [2, 3])], true);
-  return newWorkflow(
-    definition(
-      "Goal including stage_c_pixel_layout_contract",
-      steps,
-      "fixture",
-      undefined,
-      admittedLanes(steps, true),
-    ),
-    "now",
-  );
+const graph = (tasks = [
+  source("first", exclusive), source("second", "exclusive-other-" + pin),
+  source("docs", portable), source("join", check, ["second", "docs"]),
+]) => newWorkflow({
+  id: "fixture", title: "A shared goal mentioning " + exclusive, maxQcRounds: 3,
+  maxParallelByRole: { planner: 1, architect: 1, implementer: 3, reviewer: 3 },
+  tasks,
+}, "now");
+const config = {
+  runtime: "durable", managedWorktrees: true, convergenceMode: "parallel",
+  quality: {}, models: { implementer: { provider: "normal" }, qc: { provider: "normal" } },
+  maxAttempts: 3, maxConcurrentRuns: 3, workspaces: {},
 };
-test("No implicit renderer, unsupported profile or relabeling of reviewed resources", () => {
-  for (const lane of [undefined, "", "gpu", "pt", "hyb-series", "HYB", "offline"])
-    assert.throws(() => resourceSteps([step(lane)], true));
-  for (const lane of [gpu, "stage-c"]) assert.throws(() => resourceSteps([step(lane)], false));
-  const a = resourceSteps([step("portable")], false),
-    b = resourceSteps([step(gpu)], true);
-  assert.throws(() => admittedLanes([step(gpu)], true));
-  assert.throws(() => admittedLanes(b, false));
-  assert.throws(() => reviewLanes(a, b));
-  assert.throws(() => resourceSteps([{ ...step("portable"), constraints: b[0].constraints }], true));
-  assert.throws(() =>
-    resourceSteps([{ ...step("portable"), criteria: ["stage_c_pixel_layout_contract", "extra"] }], true),
-  );
-  assert.doesNotThrow(() => reviewLanes(a, a));
+const roundTrip = x => JSON.parse(JSON.stringify(x));
+
+test("Only an exact registered external lane plus trust can select an external capability", () => {
+  for (const mode of ["check", "exclusive"]) {
+    for (const id of ["a", "audit-23-sample", "a".repeat(39)]) {
+      const lane = mode + "-" + id + "-" + pin;
+      assert.equal(isExternalLane(lane), true);
+      assert.equal(isExclusiveLane(lane), mode === "exclusive");
+      assert.equal(externalAccess(true, lane, [lane]), true);
+      assert.equal(externalAccess(false, lane, [lane]), false);
+      assert.equal(externalAccess("yes", lane, [lane]), false);
+      assert.equal(externalAccess(true, lane, []), false);
+      assert.equal(externalAccess(true, lane, [mode + "-" + id + "-" + "0".repeat(64)]), false);
+      assert.equal(externalAccess(true, lane, [(mode === "check" ? "exclusive" : "check") + "-" + id + "-" + pin]), false);
+      const [criterion] = verificationCriteria(lane);
+      assert.ok(criterion.startsWith("MM verification v2: " + lane + ". "));
+      assert.ok(criterion.endsWith(fullScope) && criterion.length <= 500);
+      assert.match(criterion, /never replay.*independent QC/);
+      assert.equal(criterion.includes("under lock"), mode === "exclusive");
+    }
+  }
+  for (const invalid of [
+    undefined, null, 1, {}, [exclusive], "", "offline", "check", "exclusive",
+    "other-lab-" + pin, "check--" + pin, "check-0-" + pin, "check-a_b-" + pin,
+    "exclusive-" + "a".repeat(40) + "-" + pin, "check-A-" + pin, exclusive.toUpperCase(),
+    "exclusive-lab-" + pin.toUpperCase(), exclusive.slice(0, -1), exclusive + "1",
+    check + "\n", " " + check, check + "\0", check + "/tool",
+  ]) {
+    assert.equal(isExternalLane(invalid), false);
+    assert.equal(isExclusiveLane(invalid), false);
+    assert.equal(externalAccess(true, invalid, [invalid]), false);
+    assert.throws(() => verificationCriteria(invalid), /verification/);
+    assert.throws(() => parseDefinition({ ...graph().definition, tasks: [{ ...source("one", check), verification: invalid }] }), /verification/);
+  }
+  assert.equal(externalAccess(true, portable, [portable]), false);
+  assert.equal(externalAccess(true, check, check), false);
 });
-test("Guarded DAG keeps the fork and QC join, constrains each task independently of the shared goal", () => {
+
+test("Typed verification survives serialization, leaves room for six user criteria and is not inferred from prose", () => {
   const w = graph();
-  const [a, b, c, d] = w.definition.tasks;
-  assert.deepEqual([a, b, c, d].map(selectedLane), [gpu, gpu, "portable", "stage-c"]);
-  assert.deepEqual([a, b, c, d].map(cpuContract), [undefined, undefined, undefined, "required"]);
-  assert.deepEqual(
-    [a, b, c].map((t) => t.dependsOn),
-    [[], [], []],
-  );
-  assert.deepEqual(d.dependsOn, [
-    { taskId: "step-2", gate: "qc_passed" },
-    { taskId: "step-3", gate: "qc_passed" },
+  assert.deepEqual(parseDefinition(roundTrip(w.definition)), w.definition);
+  assert.deepEqual(w.definition.tasks.map(selectedLane), [exclusive, "exclusive-other-" + pin, portable, check]);
+  assert.deepEqual(w.tasks.join.spec.dependsOn, [
+    { taskId: "second", gate: "qc_passed" }, { taskId: "docs", gate: "qc_passed" },
   ]);
-  const contract = a.acceptanceCriteria.join("\n");
-  for (const fact of ["100 ms", "500 ms", "14 GiB", "12 GiB", "600 s", "PID", "QC", "never replay", "PT"])
-    assert.ok(contract.includes(fact), fact);
-  assert.equal(windowsAccess(true, selectedLane(c), false), "none");
-  assert.equal(windowsAccess(true, undefined, false), "none");
-  assert.equal(windowsAccess(false, gpu, false), "none");
-  assert.equal(windowsAccess(true, gpu, false), "hyb");
-  assert.equal(windowsAccess(true, "stage-c", true), "cpu");
+  for (const lane of [portable, check, exclusive]) {
+    const spec = source("task", lane);
+    spec.acceptanceCriteria.unshift("One", "Two", "Three", "Four");
+    assert.equal(spec.acceptanceCriteria.length, 7);
+    assert.equal(selectedLane(parseDefinition(graph([spec]).definition).tasks[0]), lane);
+  }
+  const plain = source("legacy");
+  plain.description = "An example: " + check;
+  assert.equal(selectedLane(plain), undefined);
+  assert.equal(validVerification(plain, false), true);
+  assert.equal(validVerification(plain, true), false);
+  assert.deepEqual(parseDefinition(graph([plain]).definition).tasks[0], plain);
+  assert.throws(() => graph([plain, source("other", portable)]), /verification/);
+  assert.throws(() => graph([{ ...source("reader", check), kind: "diagnosis", role: "reviewer" }]), /verification/);
 });
-test("A running GPU writer defers a second GPU writer behind runnable portable work, without adding a join", () => {
-  const w = graph(),
-    cfg = {
-      convergenceMode: "parallel",
-      maxConcurrentRuns: 3,
-      maxAttempts: 3,
-      workspaces: { "step-1": "a", "step-2": "b", "step-3": "c", "step-4": "d" },
-    };
-  const first = applyAction(w, { type: "start", taskId: "step-1" }, "now");
-  const live = [{ workflowId: "fixture", runId: "impl-step-1-1", phase: "running", seat: "implementer" }];
-  assert.equal(planNext(first, live, cfg).taskId, "step-3");
-  assert.equal(planNext(first, live, cfg, new Set(["step-3"])).taskId, "step-2");
-  assert.equal(planNext(first, live, { ...cfg, maxConcurrentRuns: 1 }), undefined);
+
+test("Missing, edited, duplicate, stale and untyped host labels fail closed", () => {
+  for (const mutate of [
+    t => delete t.verification,
+    t => { t.verification = check; },
+    t => { t.verification = exclusive.replace(pin, "0".repeat(64)); },
+    t => t.acceptanceCriteria.pop(),
+    t => { t.acceptanceCriteria[2] += " unless unavailable"; },
+    t => t.acceptanceCriteria.push(t.acceptanceCriteria[2]),
+    t => t.acceptanceCriteria.push(...verificationCriteria(portable)),
+  ]) {
+    const spec = source("task", exclusive);
+    mutate(spec);
+    assert.equal(selectedLane(spec), undefined);
+    assert.throws(() => graph([spec]), /verification/);
+  }
+  for (const label of ["MM verification v1: portable", " MM verification v2:", "MM verification v9: test",
+    "note\nmm verification: check", "  MM   verification", ...verificationCriteria(check)]) {
+    assert.equal(isVerificationLabel(label), true);
+    for (const lane of [undefined, portable, exclusive]) {
+      const spec = source("task", lane);
+      spec.acceptanceCriteria.push(label);
+      assert.throws(() => graph([spec]), /verification/);
+    }
+  }
 });
+
+test("Admission and transitions reject divergent projections and retired contracts without rewriting them", () => {
+  const w = graph();
+  assert.doesNotThrow(() => validateExecutionPlan(roundTrip(w), config));
+  for (const mutate of [
+    g => { g.tasks.first.spec = source("first", portable); },
+    g => { g.tasks.first.spec = source("first"); },
+    g => { g.definition.tasks[0] = source("first", check); },
+    g => { g.tasks.join.spec.dependsOn = []; },
+    g => { g.tasks.join.spec.acceptanceCriteria[0] = "Different"; },
+    g => { delete g.tasks.first; },
+    g => { g.tasks.first.spec = g.definition.tasks[0] = { ...source("first", portable), acceptanceCriteria: ["MM verification v1: portable"] }; },
+    g => { g.tasks.first.spec = g.definition.tasks[0] = { ...source("first"), verification: "retired" }; },
+  ]) {
+    const changed = roundTrip(w);
+    mutate(changed);
+    const before = roundTrip(changed);
+    assert.throws(() => validateExecutionPlan(changed, config), /verification/i);
+    assert.throws(() => applyAction(changed, { type: "start", taskId: "first" }, "later"), /verification/i);
+    assert.deepEqual(changed, before);
+  }
+  const stale = graph([source("plain")]);
+  stale.tasks.plain.spec.acceptanceCriteria.push("MM verification v1: portable");
+  assert.throws(() => validateExecutionPlan(stale, config), /verification/);
+});
+
+test("External admission requires compatible managed writers and independent QC", () => {
+  for (const lane of [check, exclusive]) {
+    const w = graph([source("task", lane)]);
+    for (const override of [
+      { runtime: "pi-web" }, { managedWorktrees: false }, { quality: undefined },
+      { workspaces: { task: "writer" }, reviewWorkspaces: { task: "other" } },
+      ...["implementer", "qc"].map(seat => ({ models: { ...config.models, [seat]: { provider: "agy" } } })),
+    ]) assert.throws(() => validateExecutionPlan(w, { ...config, ...override }), /Durable/);
+    assert.throws(() => validateExecutionPlan(graph([{ ...source("task", lane), model: "agy/example" }]), config), /Durable/);
+    assert.doesNotThrow(() => validateExecutionPlan(w, { ...config, workspaces: { task: "writer" } }));
+  }
+});
+
+test("QC gates and human holds still guard external inputs and consumers", () => {
+  let w = graph([source("build", check), source("consumer", portable, ["build"])]);
+  for (const gate of ["qc_finalized", "completed"]) {
+    const changed = roundTrip(w.definition);
+    changed.tasks[1].dependsOn[0].gate = gate;
+    assert.throws(() => parseDefinition(changed), /QC PASS/);
+  }
+  const act = action => { w = applyAction(w, action, "later"); };
+  const taskId = "build", headSha = "a".repeat(40);
+  act({ type: "start", taskId });
+  act({ type: "implementation_finished", taskId, headSha, criteriaRevision: 0, testsPassed: true });
+  act({ type: "request_intervention", interventionId: "hold", targetTaskId: taskId, afterQcRunId: "next", instruction: "Review results" });
+  const qc = { type: "qc_finalized", taskId, runId: "review", headSha, criteriaRevision: 0, attempt: 1, verdict: "pass" };
+  assert.throws(() => act({ ...qc, criteriaRevision: 1 }), /evidence/);
+  act(qc);
+  assert.equal(w.tasks.build.status, "held");
+  assert.equal(w.tasks.consumer.status, "blocked");
+  act({ type: "cancel_amendment", amendmentId: "hold" });
+  assert.equal(w.tasks.consumer.status, "ready");
+});
+
+test("Revisions preserve transitive inputs, checks and dependent joins; new work can only be portable", () => {
+  const w = graph([
+    source("base", portable), source("input", portable, ["base"]), source("verify", check, ["input"]),
+    source("peer", portable), source("join", portable, ["verify", "peer"]), source("end", portable, ["join"]),
+    source("side", portable),
+  ]);
+  const revise = (plan, initial = w) => applyAction(initial, {
+    type: "revise_future", source: "home", plan: { add: [], remove: [], rewire: [], reason: "Revision", ...plan },
+  }, "later");
+  const compare = target => applyAction(w, {
+    type: "compare_future", target, source: "supervisor", approaches: ["one", "two"], attemptLimit: 2, reason: "Compare",
+  }, "later");
+  for (const id of ["base", "input", "verify", "peer", "join", "end"]) {
+    assert.throws(() => revise({ remove: [id] }), /verification/);
+    assert.throws(() => revise({ rewire: [{ id, after: ["side"] }] }), /verification/);
+    assert.throws(() => compare(id), /verification/);
+  }
+  const extra = { id: "more", title: "More", requirements: "Test", criteria: ["one", "two", fullScope], after: ["verify"] };
+  assert.throws(() => revise({ add: [{ ...extra, verification: check }] }), /unexpected/);
+  assert.throws(() => revise({ add: [{ ...extra, criteria: verificationCriteria(exclusive) }] }), /verification/);
+  const changed = revise({ add: [extra] });
+  assert.equal(selectedLane(changed.tasks.more.spec), portable);
+  assert.equal(changed.tasks.more.spec.acceptanceCriteria.length, 3);
+  assert.deepEqual(changed.tasks.more.spec.dependsOn, [{ taskId: "verify", gate: "qc_passed" }]);
+  const compared = compare("side");
+  assert.equal(selectedLane(compared.tasks["side-alt-2"].spec), portable);
+  assert.throws(() => revise({ add: [{ ...extra, after: ["verify", "side"] }] }, compared), /comparison/);
+});
+
+test("A running exclusive writer defers a second behind ready work, without adding dependencies or capacity", () => {
+  for (const lane of [portable, check]) {
+    const tasks = graph().definition.tasks;
+    tasks[2] = source("docs", lane);
+    const first = applyAction(graph(tasks), { type: "start", taskId: "first" }, "now");
+    const cfg = { ...config, workspaces: { first: "a", second: "b", docs: "c", join: "d" } };
+    const live = [{ workflowId: "fixture", runId: "impl-first-1", phase: "running", seat: "implementer" }];
+    assert.equal(planNext(first, live, cfg).taskId, "docs");
+    assert.equal(planNext(first, live, cfg, new Set(["docs"])).taskId, "second");
+    assert.equal(planNext(first, live, cfg, undefined, new Set(["impl-first-1"])).taskId, "second");
+    assert.equal(planNext(first, live, { ...cfg, maxConcurrentRuns: 1 }), undefined);
+    assert.deepEqual(first.tasks.second.spec.dependsOn, []);
+  }
+});
+
+test("Only exact observations can permit lock acquisition or a protected callback", () => {
+  for (const locked of [true, false]) {
+    assert.equal(probeDecision("busy", locked), "wait");
+    assert.equal(probeDecision("free", locked), locked ? "execute" : "lock");
+    for (const value of [undefined, null, true, ["free"], "busy\nfree", "unknown", " free", "free\n"])
+      assert.equal(probeDecision(value, locked), "stop");
+  }
+});
+
 function fixture(sequence) {
   const calls = [];
   let now = 0;
@@ -158,10 +313,25 @@ test("Unknown state, timeout, revoked authority and failure never become retries
   assert.equal(x.calls.at(-1), "release");
 });
 
-import { gpuQueue, contended } from "../application/gpu-admission.mjs";
-import { windowsQueue } from "../application/windows-auto.mjs";
-import { parseDefinition } from "../dist/core/workflow.js";
-import { verificationCriteria } from "../dist/core/verification-lane.js";
+test("Transfer queue enforces FIFO, bounds waiters, rechecks revocation and never retries a failed callback", async () => {
+  const fifo = windowsQueue(), first = Promise.withResolvers(), seen = [];
+  const active = () => {};
+  let live = true;
+  const started = fifo(active, async () => {
+    seen.push(0);
+    await first.promise;
+    throw Error("failed");
+  });
+  const cancelled = fifo(() => { if (!live) throw Error("revoked"); }, () => seen.push(1));
+  const others = Array.from({ length: 31 }, (_, i) => fifo(active, () => seen.push(i + 2)));
+  await assert.rejects(fifo(active, () => assert.fail()), /capacity/);
+  live = false;
+  first.resolve();
+  await assert.rejects(started, /failed/);
+  await assert.rejects(cancelled, /revoked/);
+  await Promise.all(others);
+  assert.deepEqual(seen, [0, ...Array.from({ length: 31 }, (_, i) => i + 2)]);
+});
 
 test("A busy GPU does not hold the Windows transfer/build FIFO while sleeping", async () => {
   const fifo = windowsQueue(),
@@ -219,98 +389,6 @@ test("A busy GPU does not hold the Windows transfer/build FIFO while sleeping", 
   assert.equal(f.calls.filter((x) => x === "execute").length, 1);
 });
 
-test("Typed verification survives serialization, cannot be forged from prose, dropped or cloned on revision", () => {
-  const w = graph();
-  const round = () => JSON.parse(JSON.stringify(w.definition));
-  assert.deepEqual(parseDefinition(round()), w.definition);
-  for (const mutate of [
-    (a) => delete a.verification,
-    (a) => (a.verification = "stage-c"),
-    (a) => a.acceptanceCriteria.splice(2, 1),
-    (a) => (a.verification = "PT"),
-  ]) {
-    const def = round();
-    mutate(def.tasks[0]);
-    assert.throws(() => parseDefinition(def), /verification/);
-  }
-  const def = round();
-  def.tasks[3].dependsOn[0].gate = "qc_finalized";
-  assert.throws(() => parseDefinition(def));
-  const revise = (add = [], remove = [], rewire = []) =>
-    applyAction(
-      w,
-      { type: "revise_future", source: "home", plan: { add, remove, rewire, reason: "test" } },
-      "later",
-    );
-  assert.throws(() => revise([], ["step-1"]));
-  assert.throws(() => revise([], [], [{ id: "step-4", after: [] }]));
-  assert.throws(() =>
-    applyAction(
-      w,
-      {
-        type: "compare_future",
-        target: "step-1",
-        source: "home",
-        approaches: ["a", "b"],
-        attemptLimit: 2,
-        reason: "test",
-      },
-      "later",
-    ),
-  );
-  const extra = { id: "more", title: "More", requirements: "Test", criteria: ["one", "two"], after: [] };
-  assert.throws(() => revise([{ ...extra, criteria: verificationCriteria(gpu) }]));
-  assert.equal(revise([extra]).tasks.more.spec.verification, "portable");
-  for (const resource of [gpu, "portable", "stage-c"]) {
-    const steps = resourceSteps([{ ...step(resource), criteria: ["a", "b", "c", "d", "e", "f"] }], true);
-    const spec = definition("Goal", steps, "six", undefined, admittedLanes(steps, true)).tasks[0];
-    assert.equal(spec.acceptanceCriteria.length, 7);
-    assert.equal(spec.verification, resource);
-  }
-});
-
-import { requireMeasurement } from "../application/verification-plan.mjs";
-import { validateExecutionPlan } from "../dist/automation/admission.js";
-
-test("Original hardware work cannot be silently rewritten as a different admitted verification", () => {
-  for (const lane of ["portable", "stage-c", gpu]) {
-    const steps = resourceSteps([step(lane)], true);
-    for (const text of [
-      "HYB 同一PIDの反復を実測",
-      "Measure DirectScene pair/repeat",
-      "scripts/hyb_series.py pair PLAN NEW_ROOT",
-      "HYBを実測して",
-    ])
-      assert.throws(() => requireMeasurement(text, steps));
-    if (lane !== gpu) assert.throws(() => requireMeasurement("Run SCG-0", steps));
-    else assert.doesNotThrow(() => requireMeasurement("Run SCG-0", steps));
-  }
-  const steps = resourceSteps([step(gpu), step("portable", [1])], true);
-  assert.throws(() => reviewLanes(steps, [steps[0], { ...steps[1], after: [] }]));
-  const w = newWorkflow(
-    definition("Run SCG-0", steps, "guard", undefined, admittedLanes(steps, true)),
-    "now",
-  );
-  const plan = { add: [], remove: [], rewire: [{ id: "step-2", after: [] }], reason: "detach" };
-  assert.throws(() => applyAction(w, { type: "revise_future", source: "home", plan }, "later"), /consumers/);
-  const config = {
-    runtime: "durable",
-    managedWorktrees: true,
-    convergenceMode: "parallel",
-    quality: {},
-    models: { implementer: { provider: "normal" }, qc: { provider: "normal" } },
-    maxAttempts: 3,
-    workspaces: {},
-  };
-  assert.doesNotThrow(() => validateExecutionPlan(w, config));
-  for (const role of ["implementer", "qc"])
-    assert.throws(
-      () =>
-        validateExecutionPlan(w, { ...config, models: { ...config.models, [role]: { provider: "agy" } } }),
-      /Durable/,
-    );
-});
-
 test("Known contention can outlive a sibling without consuming an execution or resetting owner fences", async () => {
   let time = 0,
     polls = 0,
@@ -346,9 +424,6 @@ test("Known contention can outlive a sibling without consuming an execution or r
   assert.equal(runs, 1);
 });
 
-import { spawn } from "node:child_process";
-import { serveFence, requireDeadline } from "../application/windows-fence.mjs";
-
 test("A worker requires fresh admission on a private pipe, even if a stop file could not be written", async () => {
   assert.throws(() => requireDeadline());
   assert.throws(() => requireDeadline(Date.now()));
@@ -378,49 +453,4 @@ test("A worker requires fresh admission on a private pipe, even if a stop file c
   assert.equal(n, 2);
   assert.equal(await child(null), 42);
   assert.equal(await child(() => assert.fail(), -1), 42);
-});
-
-test("An explicit CPU test cannot disappear, and a negated GPU comparison cannot select the renderer", () => {
-  const offline = resourceSteps([step("portable")], true),
-    win = resourceSteps([step("stage-c")], true),
-    hyb = resourceSteps([step(gpu)], true);
-  for (const text of ["Run stage_c_pixel_layout_contract", "stage_c_pixel_layout_contract を実行"]) {
-    assert.throws(() => requireMeasurement(text, offline));
-    assert.throws(() => requireMeasurement(text, hyb));
-    assert.doesNotThrow(() => requireMeasurement(text, win));
-  }
-  for (const text of [
-    "Do not run SCG-0",
-    "SCG-0 は実行しないで",
-    "Never run SCG-0",
-    "Run SCG-0. No GPU work.",
-  ])
-    assert.throws(() => requireMeasurement(text, hyb));
-  assert.doesNotThrow(() => requireMeasurement("Do not run SCG-0", offline));
-});
-
-test("A separate GPU exclusion never negates an affirmative CPU measurement", () => {
-  const cpu = resourceSteps([step("stage-c")], true);
-  const wrong = [
-    resourceSteps([step("portable")], true),
-    resourceSteps([step(gpu)], true),
-    resourceSteps([step("stage-c"), step(gpu)], true),
-  ];
-  for (const request of [
-    "Run stage_c_pixel_layout_contract but do not run SCG-0.",
-    "Do not run SCG-0 but run stage_c_pixel_layout_contract.",
-    "Run stage_c_pixel_layout_contract and do not run SCG-0.",
-    "Run stage_c_pixel_layout_contract without SCG-0.",
-    "stage_c_pixel_layout_contract は実行するが、SCG-0 は実行しない。",
-  ]) {
-    assert.doesNotThrow(() => requireMeasurement(request, cpu));
-    for (const steps of wrong) assert.throws(() => requireMeasurement(request, steps));
-  }
-  for (const steps of [cpu, ...wrong])
-    for (const request of [
-      "Do not run stage_c_pixel_layout_contract and SCG-0.",
-      "stage_c_pixel_layout_contract 実行 SCG-0禁止",
-      "Run stage_c_pixel_layout_contract. Do not run stage_c_pixel_layout_contract.",
-    ])
-      assert.throws(() => requireMeasurement(request, steps));
 });

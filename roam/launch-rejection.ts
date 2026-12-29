@@ -7,8 +7,8 @@ const planWide = new Set([
 	"invalid_scope",
 	"multiple_graphs",
 	"invalid_step_count",
-	"ambiguous_stage_c",
-	"stage_c_conflict",
+	"ambiguous_profile",
+	"profile_conflict",
 	"physical_missing",
 	"verification_unavailable",
 ]);
@@ -137,19 +137,19 @@ const reasons = {
 		stage: "steps",
 		field: "resource",
 		en: "Missing or unknown verification profile. Specify one that matches the required verification.",
-		ja: "検証区分が未指定または不正です。必要な検証に合う区分を1つ指定してください。",
+		ja: "検証プロファイルが未指定または不明です。必要な検証に合うプロファイルを1つ指定してください。",
 	},
 	invalid_lane: {
 		stage: "steps",
 		field: "constraints",
-		en: "The verification label is missing or changed. Review the original verification requirements.",
-		ja: "検証ラベルが不明または変更されています。元の検証条件を確認してください。",
+		en: "The verification label is missing or invalid for this plan. Review the original verification requirements.",
+		ja: "検証ラベルがないか、この計画では使用できません。元の検証条件を確認してください。",
 	},
-	hyb_series_unavailable: {
+	profile_unavailable: {
 		stage: "steps",
 		field: "resource",
-		en: "DirectScene HYB pair/repeat requires the unavailable hyb-series profile. Add dedicated support; do not substitute SCG-0 or CPU.",
-		ja: "DirectScene HYBの比較・反復に必要なhyb-seriesが未対応です。専用の検証機能が必要で、SCG-0やCPUでは代替できません。",
+		en: "The required verification profile is unavailable. Check the project’s setup. Do not substitute another profile.",
+		ja: "必要な検証プロファイルが利用できません。別のプロファイルで代替せず、プロジェクトの設定を確認してください。",
 	},
 	windows_unavailable: {
 		stage: "steps",
@@ -163,29 +163,29 @@ const reasons = {
 		en: "Verification criteria are supplied by the host. Remove reserved labels.",
 		ja: "ホスト専用の検証基準が含まれています。予約済みのラベルを外してください。",
 	},
-	stage_c_separate: {
+	profile_separate: {
 		stage: "steps",
 		field: "criteria",
-		en: "Put the CPU pixel contract in a separate Stage C step.",
-		ja: "CPU画素試験は専用のStage C工程に分けてください。",
+		en: "An acceptance criterion needs a different verification profile. Put that check in a separate step.",
+		ja: "合格基準に別の検証プロファイルが必要です。その検証は別の工程に分けてください。",
 	},
-	ambiguous_stage_c: {
+	ambiguous_profile: {
 		stage: "steps",
 		field: "resource",
-		en: "Ambiguous Stage C exclusion. State CPU and GPU restrictions separately.",
-		ja: "Stage Cの除外条件が曖昧です。CPUとGPUの制約を分けてください。",
+		en: "The verification request is ambiguous. List required and excluded profiles separately.",
+		ja: "検証条件が曖昧です。必須のプロファイルと除外するプロファイルを分けて指定してください。",
 	},
-	stage_c_conflict: {
+	profile_conflict: {
 		stage: "steps",
 		field: "resource",
-		en: "The CPU profile conflicts with a required or excluded Stage C test. Align the plan with the request.",
-		ja: "Stage Cの必須・除外条件と計画が一致しません。CPU検証の指定を確認してください。",
+		en: "The plan conflicts with the request. Check which verification profiles are required or excluded.",
+		ja: "検証プロファイルの指定が依頼と矛盾しています。必須・除外の条件に計画を合わせてください。",
 	},
 	physical_excluded: {
 		stage: "steps",
 		field: "resource",
-		en: "The plan includes an excluded GPU run. Respect the original restriction.",
-		ja: "禁止された実機実行が計画に含まれています。元の制約を維持してください。",
+		en: "The plan uses an excluded resource. Respect the original restriction.",
+		ja: "依頼で除外されたリソースが計画に含まれています。元の制約を守ってください。",
 	},
 	physical_missing: {
 		stage: "steps",
@@ -199,11 +199,11 @@ const reasons = {
 		en: "The plan includes excluded Windows work. Respect the original restriction.",
 		ja: "禁止されたWindows工程が含まれています。元の制約を維持してください。",
 	},
-	scg0_not_requested: {
+	profile_not_requested: {
 		stage: "steps",
 		field: "resource",
-		en: "SCG-0 was not explicitly requested. Do not substitute it for another measurement.",
-		ja: "SCG-0は明示的に依頼されていません。他の測定の代わりに使用できません。",
+		en: "This verification profile was not explicitly requested. Do not substitute it for another check.",
+		ja: "この検証プロファイルは明示的に依頼されていません。他の検証の代わりには使えません。",
 	},
 	verification_unavailable: {
 		stage: "steps",
@@ -228,7 +228,7 @@ export function validRejection(value: Rejection, checkpoint?: string) {
 	if (checkpoint !== undefined && checkpoint !== stage) return false;
 	if (!!value.task !== (stage === "steps" || stage === "destination")) return false;
 	if (stage !== "steps" || planWide.has(value.code)) return !value.step;
-	return value.code === "hyb_series_unavailable" || !!value.step;
+	return value.code === "profile_unavailable" || !!value.step;
 }
 
 export function describeRejection(value: Rejection, ja = false) {

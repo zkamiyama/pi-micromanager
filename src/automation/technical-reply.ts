@@ -1,20 +1,7 @@
-import { mayRelayFact } from "../core/clarification.js";
 import type { TaskState } from "../core/workflow.js";
 import type { AgentBinding } from "../runtime/registry.js";
 import { boundedInput, type Question } from "../security/clarification.js";
-import { pixelTest } from "../security/stage-c.js";
 import type { RunReport } from "./report.js";
-
-// Only a factual tooling question can be resolved in the same turn. Never
-// call a build from a question; never turn user/model prose into permission.
-export function stageCReply(q: Question, first: boolean, tools: Set<string>, tried: boolean) {
-  if (!mayRelayFact(q.technical === true, first, q.category === "missing",
-    tools.has("mm_windows_stage_c"), tools.has("mm_windows_stage_c_evidence")) || tried) return;
-  const text = q.question + " " + q.impact;
-  if (!text.includes(pixelTest) || !/wslpath|Windows/i.test(text) ||
-      !/evidence|logs?|receipt|証跡|実測|ログ/i.test(q.question)) return;
-  return "Windows tools are outside the sandbox. This writer has mm_windows_stage_c for guarded Stage C and the CPU-only pixel test. Missing wslpath inside the sandbox is expected. Fix all local QC defects and negative tests first, complete the reproduction gate, then commit. The broker binds the final clean HEAD. Verify both exit codes and stored 1/1 evidence with mm_windows_stage_c_evidence. Not a result, approval or retry. Never launch HYB or PT for this check.";
-}
 
 type Basis = Partial<Record<"criterion" | "qc", string>>;
 // Return whole facts only, never an arbitrary substring picked by the model.

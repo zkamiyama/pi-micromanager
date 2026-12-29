@@ -1,72 +1,104 @@
-/** The host owns the executable and every path. An opted-in project can run
- * arbitrary code through its build, but cannot select another project or tool. */
-import {requireDeadline,serveFence} from "./windows-fence.mjs";
-import { gpuQueue, gpuProbe } from "./gpu-admission.mjs";
+// Detached, operator-installed adapters. No plan, repository or model can
+// select a program, supply arguments or enable external execution.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { lstatSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { isExclusiveLane } from "../dist/core/verification-lane.js";
 import {
-  inbox,
   digest,
-  importEvidence,
+  inbox,
   putOnce,
   readRequest,
-  stageCProfile, historicalPixel, provedStageRefusal, stageRefusalReason,
   ticketFor,
+  verifyLocal,
+  windowsEvidence,
 } from "../dist/security/windows-broker.js";
-import { loadWindowsTrust, bindTrust } from "./windows-trust.mjs";
-import { check, cpuPinDifferences } from "./windows-source.mjs";
+import { requireDeadline, serveFence } from "./windows-fence.mjs";
+import { gpuQueue, windowsQueue } from "./gpu-admission.mjs";
+import { loadWindowsTrust } from "./windows-trust.mjs";
 
-function run(args, current) {
-  const cli = fileURLToPath(new URL("./windows-worker.mjs", import.meta.url));
+const present = (path) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+
+function check(ok, message = "Verification denied; inspect the private reservation. Do not replay.") {
+  if (!ok) throw Error(message);
+}
+
+// The bytes sent to the interpreter are the exact verified bytes, not a
+// module re-opened from mutable disk. Only the two protocol verbs exist.
+// The adapter must enforce its own independent OS containment and watchdog.
+function invoke(code, file, job, current, deadline) {
+  const probe = job === undefined;
+  current();
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cli, ...args], {
-      stdio: current ? ["ignore","ignore","ignore","pipe"] : "ignore",
-      env: { PATH: "/usr/bin:/bin", WSL_INTEROP: process.env.WSL_INTEROP },
-    });
-    if(current)serveFence(child.stdio[3],current);
-    child.once("error", reject);
-    child.once("close", (code, signal) =>
-      signal ? reject(Error("Interrupted Windows operation; reconcile before retry")) : resolve(code),
+    const child = spawn(
+      process.execPath,
+      ["--input-type=module", "-", probe ? "probe" : "run", file, ...(probe ? [] : [job])],
+      {
+        cwd: dirname(file),
+        env: { PATH: "/usr/bin:/bin", WSL_INTEROP: process.env.WSL_INTEROP },
+        stdio: ["pipe", probe ? "pipe" : "ignore", "ignore", "pipe"],
+      },
     );
+    let invalid = false,
+      response = "",
+      admitted = false;
+    const until = Math.min(deadline, probe ? Date.now() + 10000 : deadline);
+    function stop() {
+      if (invalid) return;
+      invalid = true;
+      child.stdio[3].destroy();
+      child.kill("SIGKILL");
+    }
+    serveFence(child.stdio[3], () => {
+      current();
+      admitted = true;
+    });
+    child.stdout?.on("data", (data) => {
+      response += data.toString("utf8");
+      if (response.length > 16) stop();
+    });
+    child.stdin.on("error", stop);
+    const watch = setInterval(() => {
+      try {
+        requireDeadline(until);
+        current();
+      } catch {
+        stop();
+      }
+    }, 250);
+    child.once("error", () => {
+      clearInterval(watch);
+      reject(Error("Verification adapter failed to start"));
+    });
+    child.once("close", (exit, signal) => {
+      clearInterval(watch);
+      if (invalid || signal || exit !== 0 || (!probe && !admitted) || Date.now() >= until)
+        return reject(Error("Verification interrupted or failed; reconcile the original job"));
+      try {
+        current();
+        if (probe) check(/^(free|busy)\n?$/.test(response));
+        resolve(response.trim());
+      } catch (error) {
+        reject(error);
+      }
+    });
+    child.stdin.end(code);
   });
 }
 
-// Wait before reserving a job or invoking any Windows code. A rejected job
-// releases the queue but never retries itself. The OS lock remains mandatory.
-export function windowsQueue() {
-  let active = false;
-  const waiting = [];
-  function pump() {
-    if (active || !waiting.length) return;
-    const entry = waiting.shift();
-    clearInterval(entry.poll);
-    active = true;
-    Promise.resolve().then(() => {
-      entry.current();
-      return entry.job();
-    }).then(entry.resolve, entry.reject).finally(() => {
-      active = false;
-      pump();
-    });
-  }
-  return (current, job) => new Promise((resolve, reject) => {
-    current();
-    check(waiting.length < 32, "Windows queue at capacity");
-    const entry = {current, job, resolve, reject};
-    // The safety ledger's original deadline still applies while waiting.
-    entry.poll = setInterval(() => {
-      try { current(); } catch (error) {
-        clearInterval(entry.poll);
-        const index = waiting.indexOf(entry);
-        if (index >= 0) waiting.splice(index, 1);
-        reject(error);
-      }
-    }, 500);
-    waiting.push(entry);
-    pump();
-  });
+function seal(key, trustDigest, manifest, run, job) {
+  return JSON.stringify({ ticket: ticketFor(key), trustDigest, manifest, run, jobDigest: digest(job) });
+}
+function sealed(path, bytes) {
+  const s = lstatSync(path);
+  return (
+    s.isFile() &&
+    s.nlink === 1 &&
+    s.uid === process.getuid() &&
+    !(s.mode & 0o077) &&
+    s.size === Buffer.byteLength(bytes) &&
+    readFileSync(path, "utf8") === bytes
+  );
 }
 
 export function windowsProjects(config, roots, excluded) {
@@ -74,232 +106,132 @@ export function windowsProjects(config, roots, excluded) {
   if (config === undefined) return out;
   check(
     config && typeof config === "object" && !Array.isArray(config),
-    "Expected explicit Windows trust mapping",
+    "Expected a private verification map",
   );
-  for (const [id, path] of Object.entries(config)) {
+  // One installation-wide queue, not a separate GPU grant per project.
+  const enqueue = windowsQueue(),
+    wait = gpuQueue(enqueue);
+  for (const [id, binding] of Object.entries(config)) {
     check(
-      roots.has(id) &&
-        typeof path === "string" &&
-        !excluded.some((dir) => path === dir || path.startsWith(dir + "/")),
-      "Windows trust must be outside Studio, state and project directories",
+      roots.has(id) && binding && typeof binding === "object" && !Array.isArray(binding),
+      "Windows trust requires a registered project and pinned policy; migrate legacy settings explicitly",
     );
-    const initial = loadWindowsTrust(path, id);
+    const pin = Object.freeze({ ...binding });
+    const initial = loadWindowsTrust(pin, id, excluded);
     const projectRoot = roots.get(id);
-    const enqueue = windowsQueue();
-    const wait = gpuQueue(enqueue);
-    const execute = async input => {
-      const {root,ticket,assertCurrent}=input;
-      assertCurrent();
-      const {key}=readRequest(root,ticket);
-      if(id==="aspirin3d")requireDeadline(input.deadline);
-      const job=()=>executeOne(input);
-      if(id!=="aspirin3d" || key.profile===stageCProfile || existsSync(join(root,ticket,"receipt")))
-        return enqueue(assertCurrent,job);
-      check(key.projectId===digest(projectRoot).slice(0,16) && key.orchestraWorkspaceId==="main" &&
-        !existsSync(join(root,ticket+".job")), "Invalid or previously reserved GPU job; reconcile before execution");
-      const trust=bindTrust(path,key,id);
-      check(trust.pin===initial.pin,"Windows trust changed");
-      const current=()=>{assertCurrent();trust.assertCurrent();};
-      return wait(current,gpuProbe(trust.profile.repo,true),job);
-    };
-    const executeOne = async ({ root, cwd, ticket, assertCurrent, deadline }) => {
-      const { key } = readRequest(root, ticket);
+    const projectId = digest(projectRoot).slice(0, 16);
+    const profiles = Object.freeze(initial.catalog.map((p) => p.lane));
+    function live() {
+      const current = loadWindowsTrust(pin, id, excluded);
+      check(current.identity === initial.identity && current.repository === initial.repository);
+      return current;
+    }
+    function verificationTrust(key) {
       check(
-        key.projectId === digest(projectRoot).slice(0, 16) && key.orchestraWorkspaceId === "main",
-        "Windows project binding changed",
+        profiles.includes(key.profile) &&
+          key.projectId === projectId &&
+          key.orchestraWorkspaceId === "main" &&
+          Number.isSafeInteger(key.generation) &&
+          key.generation > 0 &&
+          key.repository === live().repository,
       );
-      check(key.profile !== stageCProfile || id === "aspirin3d", "Wrong Stage C project");
-      const trust = bindTrust(path, key, id);
-      check(initial.pin === trust.pin, "Restart after Windows trust changes");
-      const live = () => {
-        if(id==="aspirin3d")requireDeadline(deadline);
-        assertCurrent();
-        trust.assertCurrent();
-      };
-      live();
-      if (existsSync(join(root, ticket, "receipt"))) return;
-      const { repo } = trust.profile;
-      const base = join(repo, "_tmp", "mm");
-      for (const dir of [join(repo, "_tmp"), base]) {
-        if (!existsSync(dir)) mkdirSync(dir);
-        check(realpathSync(dir) === dir, "Unsafe Windows artifact root");
-      }
-      const task = "w" + ticket.slice(0, 12),
-        dest = join(base, task);
-      const packet = join(dest, "cache"),
-        work = join(dest, "work"),
-        logs = join(dest, "logs"),
-        evidence = join(dest, "evidence");
-      const job = join(root, ticket + ".job"),
-        cancel = join(root, ticket + ".stop");
-      live();
-      // Reserve once. Any interrupted stage is an explicit reconciliation case.
-      putOnce(job, JSON.stringify({ repo, workspace: cwd, packet, localProject: true }));
-      mkdirSync(dest);
-      writeFileSync(
-        join(dest, "_task_artifacts.yaml"),
-        [
-          "cmd_id: mm",
-          "task_id: " + task,
-          "owner: Micromanager",
-          "purpose: Trusted Windows build " + ticket,
-          "lifecycle: retain_as_input",
-          "cleanup_owner: Micromanager",
-          "created_paths:",
-          ...["_task_artifacts.yaml", "cache", "work", "logs", "evidence"].map(
-            (s) => "  - _tmp/mm/" + task + "/" + s,
+      return pin.sha256;
+    }
+    function verify(root, key, manifest, trust) {
+      const ticket = ticketFor(key);
+      const prefix = join(inbox(root), ticket);
+      const job = prefix + ".job";
+      const s = lstatSync(job, { throwIfNoEntry: false });
+      if (!s?.isFile() || s.size > 16384 || !present(prefix + ".verified")) return false;
+      const body = readFileSync(job, "utf8");
+      return (
+        verificationTrust(key) === trust &&
+        sealed(job, body) &&
+        sealed(prefix + ".verified", seal(key, trust, manifest, readRequest(root, ticket).run, body)) &&
+        verifyLocal(root, key, manifest, trust)
+      );
+    }
+    async function execute({ root, cwd, ticket, assertCurrent, deadline }) {
+      assertCurrent();
+      requireDeadline(deadline);
+      const { key, run } = readRequest(inbox(root), ticket);
+      const trustDigest = verificationTrust(key);
+      const profile = initial.catalog.find((p) => p.lane === key.profile);
+      const prefix = join(root, ticket);
+      const job = prefix + ".job";
+      const fresh = () => {
+        check(
+          ["", ".job", ".claimed", ".stop", ".refused", ".busy", ".verified"].every(
+            (suffix) => !present(prefix + suffix),
           ),
-          "retention: KEEP for QC and reconciliation",
-          "cleanup_result: retained",
-          "",
-        ].join("\n"),
-        { flag: "wx" },
-      );
-      const staged = await run(["stage", root, ticket, job]);
-      if (staged === 3) {
-        recordStageRefusal(root, ticket, evidence, live);
-        return;
-      }
-      check(staged === 0, "Source transfer failed; reconcile Windows job");
-      live();
-      const sourceDigest = digest(readFileSync(join(packet, "source.json")));
-      const request = job + ".local";
-      putOnce(
-        request,
-        JSON.stringify({
+        );
+      };
+      const current = () => {
+        assertCurrent();
+        requireDeadline(deadline);
+        check(
+          verificationTrust(key) === trustDigest &&
+            !present(prefix + ".stop") &&
+            readRequest(root, ticket).run === run,
+        );
+      };
+      current();
+      fresh();
+      const perform = async () => {
+        current();
+        fresh();
+        const body = JSON.stringify({
           project: id,
           projectRoot,
-          workspace: cwd,
-          packet,
-          sourceDigest,
-          work,
-          logs,
-          evidence,
-          trustDigest: trust.pin,
-          hostPid: process.pid,
-          ...(id==="aspirin3d" && {deadline}),
-        }),
-      );
-      let revoked = false;
-      const poll = setInterval(() => {
-        if (revoked) return;
+          repo: initial.repo,
+          root,
+          cwd,
+          ticket,
+          profile: profile.name,
+          trustDigest,
+          deadline,
+        });
+        putOnce(job, body);
         try {
-          live();
+          const active = () => {
+            current();
+            check(sealed(job, body));
+          };
+          await invoke(initial.code, pin.file, job, active, deadline);
+          active();
+          const result = windowsEvidence(root, key);
+          // Never grandfather an incomplete, failed, stale or malformed receipt.
+          check(
+            result.state === "measured" &&
+              result.manifest &&
+              verifyLocal(root, key, result.manifest, trustDigest),
+          );
+          active();
+          putOnce(prefix + ".verified", seal(key, trustDigest, result.manifest, run, body));
+          active();
         } catch {
-          revoked = true;
-          try {
-            putOnce(cancel, "revoked");
-          } catch {
-            /* The independent challenge channel refuses every subsequent admission. */
-          }
+          if (!present(prefix + ".stop")) putOnce(prefix + ".stop", "reconcile");
+          throw Error(
+            "External verification failed or interrupted. Preserve the reservation; do not replay.",
+          );
         }
-      }, 250);
-      try {
-        live();
-        const code = await run(["local", root, ticket, request, path], id==="aspirin3d" ? ()=>{
-          check(!revoked, "Windows Run revoked");
-          live();
-        } : undefined);
-        live();
-        check(!revoked && ticketFor(readRequest(root, ticket).key) === ticket, "Windows request revoked");
-        check(existsSync(join(root,ticket+".claimed")),
-          existsSync(join(root,ticket+".busy")) ? "Windows lane busy before claim. No execution; keep reservation for review." :
-            "Windows job not claimed. Check local admission; never replay the reservation.");
-        check(existsSync(join(evidence, "receipt.json")), "Claimed Windows job has no receipt; reconcile before further execution");
-        const manifest = readFileSync(join(evidence, "receipt.json"));
-        const result = JSON.parse(manifest.toString());
-        const measured = key.profile === stageCProfile ? code === 0 : [0, 2].includes(code);
-        check(result.state === "measured" ? measured : code === 1, "Windows outcome mismatch");
-        if (key.profile === stageCProfile && result.state === "measured") {
-          const info = JSON.parse(readFileSync(join(evidence, "build.json"), "utf8"));
-          check(info.sourceDigest === sourceDigest && digest(readFileSync(join(packet, "source.json"))) === sourceDigest &&
-            digest(readFileSync(join(logs, "build.txt"))) === info.fullBuildLog, "Stage C source or log changed");
-        }
-        live();
-        importEvidence(root, ticket, evidence, digest(manifest));
-      } finally {
-        clearInterval(poll);
-      }
-    };
-    // Only a standing code-trust binding, never an offline allowlist or YOLO.
-    if (id === "aspirin3d") {
-      Object.defineProperty(execute, "stageC", { value: true });
-      Object.defineProperty(execute, "verificationReady", { value(source) {
-        return source===initial.profile.repo && loadWindowsTrust(path,id).pin===initial.pin;
-      }});
-      Object.defineProperty(execute, "verificationTrust", { value(key) {
-        const trust=bindTrust(path,key,id);
-        check(key.projectId===digest(projectRoot).slice(0,16) && trust.pin===initial.pin,"Windows scope changed");
-        return trust.pin;
-      }});
-      Object.defineProperty(execute, "stageCRefusal", { value(root,key,run,cwd) {
-        check(key.profile === stageCProfile && key.projectId === digest(projectRoot).slice(0,16), "Wrong CPU scope");
-        const trust=bindTrust(path,key,id);
-        check(trust.pin===initial.pin,"Windows trust changed");
-        const {repo}=trust.profile;
-        if (!provedStageRefusal(root,key,run,cwd,repo)) return;
-        const names=cpuPinDifferences(repo,key.sha);
-        trust.assertCurrent();
-        return names.length ? names : undefined;
-      } });
-      // Private installation proof, not a DAG field or an input tool.
-      if (process.env.MM_STAGE_C_REFERENCE_REVIEW !== undefined) {
-        const match = /^([1-9]\d{0,9}):([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}):([a-f0-9]{64}):([a-f0-9]{64})$/.exec(process.env.MM_STAGE_C_REFERENCE_REVIEW);
-        check(match, "Invalid Stage C reference review");
-        Object.defineProperty(execute, "stageCHistory", { value(root,key,run) {
-          check(key.projectId===digest(projectRoot).slice(0,16) && key.generation===Number(match[1]), "Wrong historical producer");
-          const trust=bindTrust(path,key,id);
-          check(initial.pin===trust.pin,"Windows trust changed");
-          const fact=historicalPixel(root,key,run,trust.pin);
-          trust.assertCurrent();
-          return fact;
-        }});
-        Object.defineProperty(execute, "stageCReview", {value: Object.freeze({generation:Number(match[1]),id:match[2],scope:match[3],pin:match[4]})});
-      }
-      const notice = /^([a-f0-9-]{36}):([a-f0-9]{64})$/.exec(process.env.MM_STAGE_C_NOTICE ?? "");
-      if (notice) {
-        Object.defineProperty(execute, "stageCNotice", { value: Object.freeze({
-          id: notice[1], pin: notice[2],
-          check(key) {
-            check(key.profile === stageCProfile && key.orchestraWorkspaceId === "main" &&
-              key.projectId === digest(projectRoot).slice(0, 16), "Notice binding changed");
-            check(initial.pin === bindTrust(path, key, id).pin, "Windows trust changed");
-          },
-        }) });
-      }
+      };
+      if (!isExclusiveLane(key.profile)) return enqueue(current, perform);
+      return wait(current, () => invoke(initial.code, pin.file, undefined, current, deadline), perform);
     }
-    out.set(id, execute);
+    out.set(
+      id,
+      Object.freeze({
+        profiles,
+        catalog: initial.catalog,
+        protectedInputs: initial.protectedInputs,
+        unavailable: initial.unavailable,
+        verificationReady: (source) => source === live().repo,
+        verificationTrust,
+        execute,
+        verify,
+      }),
+    );
   }
   return out;
-}
-
-// A nonzero process exit alone does not prove that a refusal was deliberate.
-export function recordStageRefusal(root, ticket, evidence, live) {
-  live();
-  const { key } = readRequest(root, ticket);
-  check(
-    readFileSync(join(inbox(root), ticket + ".refused"), "utf8") === ticket &&
-      !existsSync(join(root, ticket + ".claimed")),
-    "Unproved stage refusal",
-  );
-  const bound = { ticket, sha: key.sha, profile: key.profile, state: "failed" };
-  const data = Buffer.from(
-    JSON.stringify({
-      ...bound,
-      stage: "stage",
-      failure:
-        stageRefusalReason,
-    }),
-  );
-  const receipt = Buffer.from(
-    JSON.stringify({
-      ...bound,
-      files: [{ name: "outcome.json", bytes: data.length, sha256: digest(data) }],
-    }),
-  );
-  mkdirSync(evidence);
-  writeFileSync(join(evidence, "outcome.json"), data, { flag: "wx" });
-  writeFileSync(join(evidence, "receipt.json"), receipt, { flag: "wx" });
-  live();
-  importEvidence(root, ticket, evidence, digest(receipt));
 }

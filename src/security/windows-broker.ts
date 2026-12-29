@@ -1,31 +1,29 @@
-/** Offline transport. The control process never launches Windows, a project build or a provider-specified command. */
+/** Closed transport for a host-selected verification adapter. No command or build recipe lives here. */
 import { createHash } from "node:crypto";
 import {
   closeSync,
   constants,
-  existsSync,
   fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readdirSync,
+  readSync,
   realpathSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { checkStageCEvidence } from "./stage-c.js";
 import { managedBranch } from "../core/identifiers.js";
+import { isExclusiveLane, isExternalLane, type ExternalLane } from "../core/verification-lane.js";
 import { assertBrokerCheckout, localGit } from "./git-broker.js";
 import type { SandboxLimits } from "./sandbox.js";
 
-export const windowsProfile = "aspirin3d-hyb-scg0-v1";
-export const stageCProfile = "aspirin3d-stage-c-cpu-v1";
-export type WindowsProfile = typeof windowsProfile | typeof stageCProfile;
 export const digest = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
-const hex = /^[0-9a-f]{64}$/;
+const isDigest = (s: unknown): s is string => typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
 const leaf = /^[a-z][a-z0-9-]{0,63}$/;
+const present = (path: string) => !!lstatSync(path, { throwIfNoEntry: false });
+
 export interface WindowsScope {
   projectId: string;
   orchestraWorkspaceId: string;
@@ -33,39 +31,30 @@ export interface WindowsScope {
   taskId: string;
   generation: number;
 }
-export function buildKey(scope: WindowsScope, repository: string, sha: string, profile: WindowsProfile = windowsProfile) {
-  if (profile !== windowsProfile && profile !== stageCProfile) throw Error("Unknown Windows profile");
+
+// Preserve the wire order for the ticket digest. A retained envelope may have
+// an obsolete profile; only buildKey can turn an identity into a live key.
+function identity<P extends string>(scope: WindowsScope, repository: string, sha: string, profile: P) {
   const { projectId, orchestraWorkspaceId, workflowId, taskId, generation } = scope;
   if (
-    ![projectId, orchestraWorkspaceId].every(
-      (v) => typeof v === "string" && v.length > 0 && v.length <= 512,
-    ) ||
-    typeof workflowId !== "string" ||
-    typeof taskId !== "string" ||
-    typeof repository !== "string" ||
-    typeof sha !== "string" ||
-    !leaf.test(workflowId) ||
-    !leaf.test(taskId) ||
-    !Number.isSafeInteger(generation) ||
-    generation < 0 ||
-    !hex.test(repository) ||
-    !/^(?!0{40})[0-9a-f]{40}$/.test(sha)
-  )
-    throw Error("Invalid Windows build identity");
-  return {
-    profile,
-    projectId,
-    orchestraWorkspaceId,
-    workflowId,
-    taskId,
-    generation,
-    repository,
-    sha,
-  };
+    ![projectId, orchestraWorkspaceId].every((v) => typeof v === "string" && v.length > 0 && v.length <= 512) ||
+    typeof workflowId !== "string" || !leaf.test(workflowId) ||
+    typeof taskId !== "string" || !leaf.test(taskId) ||
+    !Number.isSafeInteger(generation) || generation < 0 ||
+    !isDigest(repository) || typeof sha !== "string" || !/^(?!0{40})[0-9a-f]{40}$/.test(sha) ||
+    typeof profile !== "string" || !/^[a-z][a-z0-9-]{0,127}$/.test(profile)
+  ) throw Error("Invalid Windows build identity");
+  return { profile, projectId, orchestraWorkspaceId, workflowId, taskId, generation, repository, sha };
+}
+
+export function buildKey(scope: WindowsScope, repository: string, sha: string, profile: ExternalLane) {
+  if (!isExternalLane(profile) || scope.orchestraWorkspaceId !== "main" || scope.generation < 1)
+    throw Error("Expected a live Windows verification lane and generation");
+  return Object.freeze(identity(scope, repository, sha, profile));
 }
 export type BuildKey = ReturnType<typeof buildKey>;
 export function ticketFor(key: BuildKey) {
-  return digest(JSON.stringify(key));
+  return digest(JSON.stringify(buildKey(key, key.repository, key.sha, key.profile)));
 }
 
 /** A dedicated, operator-owned inbox, never a directory under the worker mount. */
@@ -90,63 +79,98 @@ export function putOnce(path: string, bytes: string | Buffer) {
     closeSync(parent);
   }
 }
-function readPrivate(path: string, max: number) {
+
+function readBounded(path: string, max: number, privateFile = true) {
+  if (!privateFile && (realpathSync(path) !== path || !lstatSync(path).isFile()))
+    throw Error("Unsafe Windows evidence input");
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const st = fstatSync(fd);
-    if (!st.isFile() || st.nlink !== 1 || st.uid !== process.getuid?.() || st.mode & 0o077 || st.size > max)
+    if (!st.isFile() || st.nlink !== 1 || st.size > max ||
+        (privateFile && (st.uid !== process.getuid?.() || st.mode & 0o077)))
       throw Error("Unsafe Windows broker file");
-    return readFileSync(fd);
+    const bytes = Buffer.alloc(st.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (!count) throw Error("Windows broker file changed");
+      offset += count;
+    }
+    if (fstatSync(fd).size !== st.size) throw Error("Windows broker file changed");
+    return bytes;
   } finally {
     closeSync(fd);
   }
 }
-export function requestWindowsBuild(root: string, key: BuildKey, run: string, singleUse = false) {
-  const ticket = ticketFor(key);
-  const file = join(inbox(root), ticket + ".request");
-  if ((key.profile === stageCProfile || singleUse) && !existsSync(join(root,ticket,"receipt"))) {
-    // Changing control generation cannot authorize replay of the same SHA.
-    // Do not infer other tasks' outcomes, even for the same commit.
-    for (const name of readdirSync(root)) {
-      if (!/^[0-9a-f]{64}\.request$/.test(name)) continue;
-      const earlier = readRequest(root,name.slice(0,64)).key;
-      if (earlier.profile !== key.profile || earlier.repository !== key.repository ||
-          earlier.projectId !== key.projectId || earlier.orchestraWorkspaceId !== key.orchestraWorkspaceId ||
-          earlier.workflowId !== key.workflowId || earlier.taskId !== key.taskId) continue;
-      if (earlier.sha === key.sha)
-        throw Error("Windows request already exists for this task and SHA. Inspect evidence; do not replay a prior job.");
-      // A new commit is not reconciliation of a lost claim or abnormal exit.
-      if (singleUse && key.profile===windowsProfile) {
-        const previous=windowsEvidence(root,earlier);
-        if(previous.state!=="measured" || [".stop",".busy",".refused"].some(ext=>existsSync(join(root,ticketFor(earlier)+ext))))
-          throw Error("Investigate the original HYB outcome before any further execution. Do not replay.");
-      }
-    }
-  }
-  if (!existsSync(file)) putOnce(file, JSON.stringify({ key, run }));
-  const request = readRequest(root, ticket);
-  return {
-    ticket,
-    sha: key.sha,
-    profile: key.profile,
-    producer: request.run,
-    state: "requested",
-    message: key.profile === stageCProfile ? "Local CPU request. No execution or QC result implied." : "Owner review on a separate worker is required. No build or QC pass is implied.",
-  };
+
+const validRun = (run: unknown): run is string => typeof run === "string" && !!run.trim() && run.length <= 128;
+function readEnvelope(root: string, ticket: string) {
+  if (!isDigest(ticket)) throw Error("Invalid Windows ticket");
+  const request = JSON.parse(readBounded(join(inbox(root), ticket + ".request"), 8192).toString());
+  const key = identity<string>(request.key, request.key.repository, request.key.sha, request.key.profile);
+  if (Object.keys(request).length !== 2 || !validRun(request.run) || digest(JSON.stringify(key)) !== ticket ||
+      JSON.stringify(key) !== JSON.stringify(request.key))
+    throw Error("Windows request mismatch");
+  return { key, run: request.run as string };
 }
 export function readRequest(root: string, ticket: string): { key: BuildKey; run: string } {
-  if (!hex.test(ticket)) throw Error("Invalid Windows ticket");
-  const request = JSON.parse(readPrivate(join(inbox(root), ticket + ".request"), 8192).toString());
-  const key = buildKey(request.key, request.key.repository, request.key.sha, request.key.profile);
-  if (
-    ticketFor(key) !== ticket ||
-    JSON.stringify(key) !== JSON.stringify(request.key) ||
-    typeof request.run !== "string" ||
-    !request.run ||
-    request.run.length > 128
-  )
-    throw Error("Windows request mismatch");
-  return { key, run: request.run };
+  const { key, run } = readEnvelope(root, ticket);
+  if (!isExternalLane(key.profile)) throw Error("Retained Windows request is not executable");
+  return { key: buildKey(key, key.repository, key.sha, key.profile), run };
+}
+
+const revoked = (prefix: string) => [".stop", ".busy", ".refused"].some((suffix) => present(prefix + suffix));
+export function assertCurrentRequest(root: string, key: BuildKey, run: string) {
+  const ticket = ticketFor(key);
+  if (readRequest(root, ticket).run !== run || revoked(join(root, ticket)))
+    throw Error("Windows request revoked or producer changed");
+}
+
+/** Consume a request once, even across generation changes. A new version of
+ * the same task is not reconciliation of a lost exclusive operation. */
+export function requestWindowsBuild(
+  root: string,
+  key: BuildKey,
+  run: string,
+  resolved?: (prior: BuildKey, manifest: string, trust: string) => boolean,
+) {
+  const ticket = ticketFor(key);
+  const prefix = join(inbox(root), ticket);
+  if (!validRun(run)) throw Error("Invalid Windows producer");
+  if (revoked(prefix) || ["", ".request", ".claimed", ".job", ".job.local"].some((suffix) => present(prefix + suffix)))
+    throw Error("Windows reservation already exists. Do not replay.");
+
+  const checked = new Set<string>();
+  const checkPrior = () => {
+    for (const name of readdirSync(root)) {
+      if (!/^[0-9a-f]{64}\.request$/.test(name) || checked.has(name)) continue;
+      checked.add(name);
+      const id = name.slice(0, 64);
+      const { key: prior } = readEnvelope(root, id);
+      if (prior.repository !== key.repository || prior.projectId !== key.projectId ||
+          prior.orchestraWorkspaceId !== key.orchestraWorkspaceId || prior.workflowId !== key.workflowId ||
+          prior.taskId !== key.taskId) continue;
+      if (prior.profile !== key.profile || prior.sha === key.sha)
+        throw Error("Windows request already exists for this task and source or a different profile. Do not replay.");
+      if (isExclusiveLane(key.profile)) {
+        const previous = readRequest(root, id).key;
+        const proof = windowsEvidence(root, previous);
+        if (proof.state !== "measured" || !proof.manifest)
+          throw Error("Unresolved exclusive Windows request. Do not replay.");
+        const trust = readClaim(join(root, id), id).trustDigest;
+        if (resolved?.(previous, proof.manifest, trust) !== true)
+          throw Error("Unverified exclusive Windows request. Do not replay.");
+      }
+    }
+  };
+  checkPrior();
+  putOnce(prefix + ".request", JSON.stringify({ key: buildKey(key, key.repository, key.sha, key.profile), run }));
+  // A concurrent reservation with a different ticket must also be visible
+  // before handoff. Uncertain requests are retained, never renewed or erased.
+  checked.add(ticket + ".request");
+  checkPrior();
+  assertCurrentRequest(root, key, run);
+  return { ticket, sha: key.sha, profile: key.profile, producer: run, state: "requested" };
 }
 
 export interface Entry {
@@ -157,174 +181,154 @@ export interface Entry {
 export interface Receipt {
   ticket: string;
   sha: string;
-  profile: string;
+  profile: ExternalLane;
   state: "failed" | "measured";
   files: Entry[];
 }
 export function parseReceipt(raw: Buffer, key: BuildKey): Receipt {
   if (raw.length > 65536) throw Error("Oversize Windows receipt");
   const r: Receipt = JSON.parse(raw.toString());
-  if (
-    r.ticket !== ticketFor(key) ||
-    r.sha !== key.sha ||
-    r.profile !== key.profile ||
-    (key.profile !== windowsProfile && key.profile !== stageCProfile) ||
-    !["failed", "measured"].includes(r.state) ||
-    !Array.isArray(r.files) ||
-    !r.files.length ||
-    r.files.length > 256
-  )
+  if (r.ticket !== ticketFor(key) || r.sha !== key.sha || r.profile !== key.profile ||
+      !["failed", "measured"].includes(r.state) || !Array.isArray(r.files) ||
+      !r.files.length || r.files.length > 256)
     throw Error("Windows receipt mismatch");
   const names = new Set<string>();
   let total = 0;
   const files = r.files.map(({ name, sha256, bytes }) => {
-    if (
-      typeof name !== "string" ||
-      !/^(?:[a-zA-Z0-9_-]+\/){0,3}[a-zA-Z0-9_-]+\.(?:txt|json|png)$/.test(name) ||
-      name.length > 100 ||
-      names.has(name) ||
-      typeof sha256 !== "string" ||
-      !hex.test(sha256) ||
-      !Number.isSafeInteger(bytes) ||
-      bytes < 0 ||
-      bytes > 16 * 1024 * 1024 ||
-      (total += bytes) > 128 * 1024 * 1024
-    )
+    if (typeof name !== "string" || name.length > 100 ||
+        !/^(?:[a-zA-Z0-9_-]+\/){0,3}[a-zA-Z0-9_-]+\.(?:txt|json|png)$/.test(name) ||
+        /(?:^|\/)(?:con|aux|prn|nul|com\d|lpt\d)[./]/i.test(name) || names.has(name.toLowerCase()) ||
+        !isDigest(sha256) || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > 16 * 1024 * 1024 ||
+        (total += bytes) > 128 * 1024 * 1024)
       throw Error("Invalid Windows evidence inventory");
-    names.add(name);
+    names.add(name.toLowerCase());
     return { name, sha256, bytes };
   });
-  const required = ["outcome.json"];
-  if (key.profile === stageCProfile) {
-    if (r.state === "measured") required.push("build.json", "build.txt", "plan.json", "ctest.txt");
-    if (names.size !== required.length || files.some((file) => !file.bytes))
-      throw Error("Invalid Stage C inventory");
-  } else if (r.state === "measured") {
-    required.push("build.json", "pair.json");
-    for (const flag of ["off", "on"]) {
-      required.push(flag + "/result.json");
-      for (const side of ["candidate", "control"])
-        for (const series of ["a", "b", "c"])
-          for (const phase of ["Cold", "Warm1", "Warm2"])
-            for (const file of ["image.png", "monitor.json", "err.txt", "out.txt", "request.json"])
-              required.push(`${flag}/${side}-${series}/${phase}/${file}`);
-    }
-  }
-  if (required.some((name) => !names.has(name))) throw Error("Incomplete Windows evidence");
+  if (!files.some(({ name, bytes }) => name === "outcome.json" && bytes > 0))
+    throw Error("Incomplete Windows evidence");
   return { ticket: r.ticket, sha: r.sha, profile: r.profile, state: r.state, files };
 }
-/** The owner pins the reviewed manifest independently. An incomplete import is never a receipt. */
-export function importEvidence(root: string, ticket: string, source: string, pin: string) {
-  const { key } = readRequest(root, ticket);
-  function load(name: string, limit: number) {
-    const path = join(source, name),
-      st = lstatSync(path);
-    if (!st.isFile() || st.nlink !== 1 || realpathSync(path) !== path || st.size > limit)
-      throw Error("Unsafe evidence input");
-    return readFileSync(path);
+
+function readClaim(prefix: string, ticket: string): { sourceDigest: string; trustDigest: string } {
+  const claim = JSON.parse(readBounded(prefix + ".claimed", 4096).toString());
+  if (claim.ticket !== ticket || claim.mode !== "trust-local-windows-project-code" ||
+      !isDigest(claim.sourceDigest) || !isDigest(claim.trustDigest) || revoked(prefix))
+    throw Error("Invalid or revoked Windows claim");
+  return { sourceDigest: claim.sourceDigest, trustDigest: claim.trustDigest };
+}
+
+function checkedPayload(file: Entry, bytes: Buffer) {
+  if (bytes.length !== file.bytes || digest(bytes) !== file.sha256) throw Error("Windows evidence changed");
+  return bytes;
+}
+
+/** The signed-off interpretation of any additional evidence belongs to the
+ * adapter. Always validate the entire stored inventory, even for a page. */
+function inspect(dir: string, receipt: Receipt, index?: number) {
+  const observations: Record<string, string> = {};
+  let page: Buffer | undefined;
+  let sourceDigest: unknown;
+  for (const [i, file] of receipt.files.entries()) {
+    const bytes = checkedPayload(file, readBounded(join(dir, String(i)), file.bytes));
+    if (i === index) page = bytes;
+    if (file.name !== "outcome.json") continue;
+    const raw = bytes.toString();
+    const out = JSON.parse(raw);
+    if (out.ticket !== receipt.ticket || out.sha !== receipt.sha || out.profile !== receipt.profile ||
+        out.state !== receipt.state || (out.targetMet === true) !== (receipt.state === "measured"))
+      throw Error("Windows outcome mismatch");
+    sourceDigest = out.sourceDigest;
+    if (bytes.length <= 8192) observations[file.name] = raw;
   }
-  const manifest = load("receipt.json", 65536);
+  let trust: string | undefined;
+  if (receipt.state === "measured") {
+    const claim = readClaim(dir, receipt.ticket);
+    if (claim.sourceDigest !== sourceDigest) throw Error("Windows evidence source mismatch");
+    trust = claim.trustDigest;
+  }
+  return { observations, page, trust };
+}
+
+/** Publish the receipt last, after confirming the exact bytes saved privately. */
+export function importEvidence(root: string, ticket: string, source: string, pin: string) {
+  const { key, run } = readRequest(root, ticket);
+  const manifest = readBounded(join(source, "receipt.json"), 65536, false);
   if (digest(manifest) !== pin) throw Error("Windows receipt digest mismatch");
   const receipt = parseReceipt(manifest, key);
   const dir = join(root, ticket);
   mkdirSync(dir, { mode: 0o700 });
   for (const [index, file] of receipt.files.entries()) {
-    const b = load(file.name, file.bytes);
-    if (b.length !== file.bytes || digest(b) !== file.sha256) throw Error("Windows evidence changed");
-    putOnce(join(dir, String(index)), b);
+    const bytes = checkedPayload(file, readBounded(join(source, file.name), file.bytes, false));
+    putOnce(join(dir, String(index)), bytes);
   }
-  if (key.profile === stageCProfile) checkStageCEvidence(receipt, i => readPrivate(join(dir, String(i)), receipt.files[i]!.bytes));
+  inspect(inbox(dir), receipt);
+  if (readRequest(root, ticket).run !== run) throw Error("Windows producer changed");
   putOnce(join(dir, "receipt"), manifest);
 }
-export function windowsEvidence(root: string, key: BuildKey, index?: number, offset = 0) {
-  const ticket = ticketFor(key);
-  const cpu = key.profile === stageCProfile;
-  if(cpu && index === undefined && !existsSync(join(root,ticket+".request")))
-    return {ticket,state:"no CPU request",profile:key.profile,sha:key.sha,
-      message:"No Stage C request for this SHA and generation. Not an operator transfer. Only the eligible writer can request this check."};
-  readRequest(root, ticket);
-  const dir = join(root, ticket);
-  if (!existsSync(dir)) {
-    if(!cpu) return {ticket, state:"awaiting operator"};
-    if(index!==undefined)throw Error("No stored CPU evidence page");
-    const has=(suffix:string)=>existsSync(join(root,ticket+suffix));
-    const phase=has(".stop")?"revoked":has(".claimed")?"claimed":has(".busy")?"busy before claim":has(".job.local")?"staged":
-      has(".job")?"reserved":"requested";
-    return { ticket, profile:key.profile,sha:key.sha,state:"no CPU receipt",phase,
-      message:"No completed local observation. Not an operator transfer or a pass. Do not replay the job. Report the exact missing evidence to supervision." };
-  }
-  const raw = readPrivate(join(inbox(dir), "receipt"), 65536);
+
+function stored(dir: string, key: BuildKey, index?: number) {
+  const raw = readBounded(join(inbox(dir), "receipt"), 65536);
   const receipt = parseReceipt(raw, key);
-  if (key.profile === stageCProfile) checkStageCEvidence(receipt, i => readPrivate(join(dir, String(i)), receipt.files[i]!.bytes));
-  if (index === undefined) {
-    // Surface small, hash-verified result documents; binary payloads and raw
-    // project logs remain paged. These observations are never instructions.
-    const observations: Record<string,string> = {};
-    for(const [i,item] of receipt.files.entries()){
-      const cpuLog = key.profile === stageCProfile && (item.name === "ctest.txt" || item.name === "build.json");
-      if((!cpuLog && !["outcome.json","pair.json","spirv.json"].includes(item.name))||item.bytes>8192)continue;
-      const data=readPrivate(join(dir,String(i)),item.bytes);
-      if(data.length!==item.bytes||digest(data)!==item.sha256)throw Error("Windows evidence changed");
-      observations[item.name]=data.toString("utf8");
-    }
-    return {ticket,sha:key.sha,state:receipt.state,observations,profile:receipt.profile,files:receipt.files,manifest:digest(raw)};
-  }
-  const file = receipt.files[index];
-  if (
-    !Number.isSafeInteger(index) ||
-    !file ||
-    !Number.isSafeInteger(offset) ||
-    offset < 0 ||
-    offset > file.bytes
-  )
-    throw Error("Invalid Windows evidence page");
-  const b = readPrivate(join(dir, String(index)), file.bytes);
-  if (b.length !== file.bytes || digest(b) !== file.sha256) throw Error("Windows evidence changed");
-  const end = Math.min(offset + 24000, b.length);
-  return {
-    ticket,
-    ...file,
-    offset,
-    next: end < b.length ? end : null,
-    base64: b.subarray(offset, end).toString("base64"),
-  };
+  if (readdirSync(dir).length !== receipt.files.length + 1) throw Error("Unexpected Windows evidence files");
+  return { receipt, manifest: digest(raw), ...inspect(dir, receipt, index) };
 }
 
-export const stageRefusalReason = "Unreviewed harness or guarded entry script. No Windows launch. Retain the reservation for review.";
+export function windowsEvidence(root: string, key: BuildKey, index?: number, offset = 0) {
+  const ticket = ticketFor(key);
+  const binding = { ticket, sha: key.sha, profile: key.profile };
+  if (!Number.isSafeInteger(offset) || offset < 0 || (index === undefined ? offset !== 0 :
+      !Number.isSafeInteger(index) || index < 0 || index > 255)) throw Error("Invalid Windows evidence page");
+  const dir = join(root, ticket);
+  if (!present(root) || !present(join(inbox(root), ticket + ".request"))) {
+    if (index !== undefined) throw Error("No Windows evidence page");
+    return { ...binding, state: "no request" as const };
+  }
+  readRequest(root, ticket);
+  if (!present(dir)) {
+    if (index !== undefined) throw Error("No Windows evidence page");
+    const has = (suffix: string) => present(dir + suffix);
+    const phase = has(".stop") ? "revoked" : has(".refused") ? "refused" : has(".busy") ? "busy" :
+      has(".claimed") ? "claimed" : has(".job.local") ? "staged" : has(".job") ? "reserved" : "requested";
+    return { ...binding, state: "no receipt" as const, phase,
+      message: "No completed local observation. Preserve the request for review. Do not replay." };
+  }
+  const { receipt, manifest, observations, page } = stored(dir, key, index);
+  const result = { ...binding, state: receipt.state, manifest };
+  if (index === undefined) return { ...result, observations, files: receipt.files };
+  const file = receipt.files[index];
+  if (!file || !page || offset > file.bytes) throw Error("Invalid Windows evidence page");
+  const end = Math.min(offset + 24000, page.length);
+  return { ...result, ...file, offset, next: end < page.length ? end : null,
+    base64: page.subarray(offset, end).toString("base64") };
+}
 
-/** A failed observation alone cannot identify a guard refusal. In particular,
- * never turn an interrupted/claimed build or somebody else's packet into advice. */
-export function provedStageRefusal(root:string, key:BuildKey, run:string, cwd:string, repo:string) {
-  if (key.profile!==stageCProfile || key.orchestraWorkspaceId!=="main" || key.generation<1 ||
-      digest(realpathSync(join(repo,".git")))!==key.repository) return false;
-  const ticket=ticketFor(key), prefix=join(inbox(root),ticket);
-  if (readRequest(root,ticket).run!==run || [".job.local",".busy",".stop",".claimed"].some(ext=>existsSync(prefix+ext)) ||
-      !existsSync(prefix+".refused") || readPrivate(prefix+".refused",64).toString()!==ticket) return false;
-  const job={repo, workspace:cwd, packet:join(repo,"_tmp","mm","w"+ticket.slice(0,12),"cache"),localProject:true};
-  if (readPrivate(prefix+".job",8192).toString()!==JSON.stringify(job)) return false;
-  const proof=windowsEvidence(root,key);
-  return proof.state==="failed" && "observations" in proof && proof.files?.length===1 &&
-    proof.observations?.["outcome.json"]===JSON.stringify({ticket,sha:key.sha,profile:key.profile,state:"failed",
-      stage:"stage",failure:stageRefusalReason});
+/** Transport evidence only. A caller must also require the configured adapter's
+ * own verification and the relevant producer or independent QC manifest fence. */
+export function verifyLocal(root: string, key: BuildKey, manifest: string, trust: string): boolean {
+  if (!isDigest(trust) || !isDigest(manifest)) return false;
+  try {
+    const ticket = ticketFor(key);
+    readRequest(root, ticket);
+    const saved = stored(join(root, ticket), key);
+    return saved.receipt.state === "measured" && saved.manifest === manifest && saved.trust === trust;
+  } catch {
+    return false;
+  }
 }
 
 export async function windowsSnapshot(
   cwd: string,
   scope: WindowsScope,
   limits: SandboxLimits,
-  signal?: AbortSignal,
-  profile: WindowsProfile = windowsProfile,
+  signal: AbortSignal | undefined,
+  profile: ExternalLane,
 ) {
+  signal?.throwIfAborted();
   const group = basename(dirname(dirname(cwd)));
   const expected = digest(JSON.stringify([scope.projectId, scope.orchestraWorkspaceId])).slice(0, 16);
-  const offline = scope.orchestraWorkspaceId === "offline" && scope.generation === 0;
-  if (
-    !/^[a-f0-9]{16}$/.test(group) ||
-    (!offline && group !== expected) ||
-    basename(cwd) !== scope.taskId ||
-    basename(dirname(cwd)) !== scope.workflowId
-  )
-    throw Error("Windows broker requires the exact managed task workspace");
+  if (!isExternalLane(profile) || group !== expected || basename(cwd) !== scope.taskId ||
+      basename(dirname(cwd)) !== scope.workflowId || realpathSync(cwd) !== cwd)
+    throw Error("Windows broker requires the exact managed task workspace and lane");
   await assertBrokerCheckout(cwd, limits, signal);
   const git = async (args: string[]) => {
     const r = await localGit(cwd, args, signal);
@@ -333,68 +337,11 @@ export async function windowsSnapshot(
   };
   const branch = managedBranch(group, scope.workflowId, scope.taskId);
   const head = await git(["rev-parse", "--verify", "HEAD^{commit}"]);
-  if (
-    (await git(["symbolic-ref", "--short", "HEAD"])) !== branch ||
-    (await git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]))
-  )
+  if ((await git(["symbolic-ref", "--short", "HEAD"])) !== branch ||
+      (await git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"])))
     throw Error("Windows build requires the clean managed branch");
   const repository = realpathSync(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"]));
   if (head !== (await git(["rev-parse", "--verify", "HEAD^{commit}"]))) throw Error("Windows source moved");
+  signal?.throwIfAborted();
   return buildKey(scope, digest(repository), head, profile);
-}
-
-/** Historical fact for a reviewed producer after a control pause. Not a
- * current ticket, tool read, or satisfaction of a mandatory CPU gate. */
-export function historicalPixel(root:string,key:BuildKey,run:string,trust:string){
-  if(key.profile!==stageCProfile||key.orchestraWorkspaceId!=="main"||key.generation<1)return;
-  const ticket=ticketFor(key),prefix=join(inbox(root),ticket);
-  if(!existsSync(prefix+".request")||!existsSync(prefix+".claimed")||!existsSync(join(prefix,"receipt"))||
-     [".refused",".stop",".busy"].some(ext=>existsSync(prefix+ext))||readRequest(root,ticket).run!==run)return;
-  const claim=JSON.parse(readPrivate(prefix+".claimed",2048).toString());
-  if(claim.mode!=="trust-local-windows-project-code"||claim.trustDigest!==trust||claim.ticket!==ticket)return;
-  const proof=windowsEvidence(root,key);
-  if(!('manifest' in proof)||proof.state!=="measured"||!proof.observations?.['build.json']||
-     JSON.parse(proof.observations['build.json']).sourceDigest!==claim.sourceDigest)return;
-  return {generation:key.generation,sha:key.sha,ticket,manifest:proof.manifest};
-}
-
-// Only a complete trusted, live comparison can satisfy the guarded QC gate.
-// Re-hash every payload, not just the small observations shown to the model.
-export function verifyLocalHyb(root:string,key:BuildKey,manifest:string,trust:string) {
-  if(key.profile!==windowsProfile||key.orchestraWorkspaceId!=="main"||key.generation<1)return false;
-  const ticket=ticketFor(key),dir=join(root,ticket);
-  readRequest(root,ticket);
-  if([".busy",".stop",".refused"].some(s=>existsSync(join(root,ticket+s))))return false;
-  const claim=JSON.parse(readPrivate(join(root,ticket+".claimed"),4096).toString());
-  if(claim.ticket!==ticket||claim.mode!=="trust-local-windows-project-code"||!hex.test(claim.sourceDigest)||claim.trustDigest!==trust||!hex.test(trust))return false;
-  const raw=readPrivate(join(inbox(dir),"receipt"),65536);
-  if(digest(raw)!==manifest)return false;
-  const receipt=parseReceipt(raw,key);
-  if(receipt.state!=="measured")return false;
-  const required=new Set(["audit.json","spirv.json","off/trials.json","on/trials.json"]);
-  for(const flag of ["off","on"])for(const side of ["control","candidate"])for(const series of ["a","b","c"])
-    for(const phase of ["Cold","Warm1","Warm2"])required.add(`${flag}/${side}-${series}/${phase}/live.json`);
-  for(const [i,f] of receipt.files.entries()){
-    const bytes=readPrivate(join(dir,String(i)),f.bytes);
-    if(bytes.length!==f.bytes||digest(bytes)!==f.sha256)return false;
-    if(f.bytes)required.delete(f.name);
-    if(f.name==="off/result.json" || f.name==="on/result.json"){
-      if(JSON.parse(bytes.toString().replace(/^\uFEFF/,""))?.summary?.candidate?.targetMet!==true)return false;
-    }
-    if(f.name==="build.json"){
-      const build=JSON.parse(bytes.toString());
-      if(build.source!==key.sha || build.closure?.sourceDigest!==claim.sourceDigest || !hex.test(build.binary))return false;
-    }
-    if(f.name==="outcome.json"){
-      const result=JSON.parse(bytes.toString());
-      if(result.state!=="measured"||result.targetMet!==true||result.profile!==key.profile||result.sha!==key.sha||result.ticket!==ticket)return false;
-    }
-  }
-  return required.size===0;
-}
-
-export function verifyLocalCpu(root:string,key:BuildKey,manifest:string,trust:string){
-  if(!hex.test(trust))return false;
-  const {run}=readRequest(root,ticketFor(key));
-  return historicalPixel(root,key,run,trust)?.manifest===manifest;
 }

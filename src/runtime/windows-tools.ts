@@ -2,37 +2,37 @@ import { Type } from "@earendil-works/pi-ai";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { mkdirSync } from "node:fs";
 import { join, relative } from "node:path";
+import { externalAccess, type ExternalLane } from "../core/verification-lane.js";
 import {
+  assertCurrentRequest,
+  putOnce,
+  readRequest,
   requestWindowsBuild,
-  stageCProfile,
-  windowsProfile,
-  windowsEvidence, verifyLocalHyb, verifyLocalCpu,
+  ticketFor,
+  verifyLocal,
+  windowsEvidence,
   windowsSnapshot,
-  type WindowsScope,
   type BuildKey,
+  type WindowsScope,
 } from "../security/windows-broker.js";
 import type { SandboxLimits } from "../security/sandbox.js";
 
-export type LocalWindowsBuild = ((job: {
-  root: string;
-  cwd: string;
-  ticket: string;
-  assertCurrent: () => void;
-  deadline?: number;
-}) => Promise<void>) & {
-  readonly stageC?: true;
-  readonly verificationReady?: (source:string)=>boolean;
-  readonly verificationTrust?: (key:BuildKey)=>string;
-  readonly stageCHistory?: (root:string,key:BuildKey,run:string)=>ReturnType<typeof import("../security/windows-broker.js").historicalPixel>;
-  readonly stageCReview?: import("./reference-move.js").MoveReview;
-  readonly stageCRefusal?: (root:string,key:BuildKey,run:string,cwd:string)=>string[]|undefined;
-  readonly stageCNotice?: { id: string; pin: string; check(key: BuildKey): void };
-};
-
-// CPU requests must not fall back to the renderer or the offline queue.
-export function stageCAccess(trusted: boolean, writer: boolean, frozen: boolean) {
-  if (!trusted) return "none";
-  return writer ? "writer" : frozen ? "reader" : "none";
+/** A host capability, not a tool argument. The adapter owns domain checks,
+ * committed source transfer, create-once reservation and claim, and OS locking.
+ * It must check assertCurrent and the original deadline at admission boundaries. */
+export interface LocalWindowsBuild {
+  readonly profiles: readonly string[];
+  readonly protectedInputs?: readonly string[];
+  verificationReady(source: string): boolean;
+  verificationTrust(key: BuildKey): string;
+  execute(input: {
+    root: string;
+    cwd: string;
+    ticket: string;
+    assertCurrent: () => void;
+    deadline: number;
+  }): Promise<void>;
+  verify(root: string, key: BuildKey, manifest: string, trust: string): boolean;
 }
 
 export function windowsTools(
@@ -43,34 +43,61 @@ export function windowsTools(
   limits: SandboxLimits,
   access: { kind: "implementation"; locked: () => boolean } | { kind: "qc"; headSha: string },
   fence: () => void,
-  local?: LocalWindowsBuild,
-  stageC = false,
-  observed?: (stillSaved: () => boolean, manifest: string) => void,
-  requireHyb = false,
-  deadline?: () => number,
+  local: LocalWindowsBuild,
+  lane: ExternalLane,
+  observed: (stillSaved: () => boolean, manifest: string) => void,
+  deadline: () => number,
 ): ToolRegistration[] {
-  if (requireHyb && (stageC || !local?.stageC || !local.verificationTrust)) return [];
-  if (stageC && stageCAccess(local?.stageC === true, access.kind === "implementation",
-    access.kind === "qc" && /^[a-f0-9]{40}$/.test(access.headSha)) === "none") return [];
-  const profile = stageC ? stageCProfile : windowsProfile;
+  const configured = () => !!local && typeof local === "object" &&
+    externalAccess(true, lane, local.profiles) && typeof local.verificationReady === "function" &&
+    typeof local.verificationTrust === "function" && typeof local.verify === "function" &&
+    typeof local.execute === "function";
+  if (!configured() || typeof fence !== "function" || typeof deadline !== "function" ||
+      typeof observed !== "function" || scope.orchestraWorkspaceId !== "main" ||
+      !Number.isSafeInteger(scope.generation) || scope.generation < 1 ||
+      (access.kind === "implementation" ? typeof access.locked !== "function" :
+        access.kind !== "qc" || typeof access.headSha !== "string" || !/^(?!0{40})[a-f0-9]{40}$/.test(access.headSha)))
+    return [];
+
   const root = join(state, "windows-builds");
-  const snapshot = async (signal?: AbortSignal) => {
-    fence();
-    if (!/^[0-9a-f]{16}\/[a-z0-9-]+\/[a-z0-9-]+$/.test(relative(join(state, "managed-worktrees"), cwd)))
-      throw Error("Windows build unavailable outside managed trees");
-    const key = await windowsSnapshot(cwd, scope, limits, signal, profile);
-    if (access.kind === "qc" && key.sha !== access.headSha) throw Error("Windows QC snapshot changed");
-    signal?.throwIfAborted();
-    fence();
-    return key;
+  const binding = { ...scope };
+  const authority = (key: BuildKey) => {
+    if (!configured() || key.profile !== lane) throw Error("Windows verification profile unavailable");
+    const trust = local.verificationTrust(key);
+    if (typeof trust !== "string" || !/^[0-9a-f]{64}$/.test(trust)) throw Error("Invalid Windows trust binding");
+    return trust;
+  };
+  const verified = (key: BuildKey, manifest: string, trust: string) =>
+    authority(key) === trust && verifyLocal(root, key, manifest, trust) &&
+    local.verify(root, key, manifest, trust) === true && authority(key) === trust;
+
+  const operation = (signal?: AbortSignal) => {
+    const expires = deadline();
+    const current = () => {
+      signal?.throwIfAborted();
+      fence();
+      if (!Number.isSafeInteger(expires) || Date.now() >= expires) throw Error("Windows verification deadline expired");
+      if (!configured()) throw Error("Windows verification profile unavailable");
+      if (access.kind === "implementation" && access.locked()) throw Error("Windows build requires an unlocked writer");
+    };
+    const snapshot = async () => {
+      current();
+      if (!/^[0-9a-f]{16}\/[a-z0-9-]+\/[a-z0-9-]+$/.test(relative(join(state, "managed-worktrees"), cwd)))
+        throw Error("Windows build unavailable outside managed trees");
+      const key = await windowsSnapshot(cwd, binding, limits, signal, lane);
+      if (access.kind === "qc" && key.sha !== access.headSha) throw Error("Windows QC snapshot changed");
+      current();
+      return key;
+    };
+    return { current, snapshot, expires };
   };
   const output = (data: unknown) => ({ output: [{ type: "text" as const, text: JSON.stringify(data) }] });
   const tools: ToolRegistration[] = [
     defineTool({
-      name: stageC ? "mm_windows_stage_c_evidence" : "mm_windows_evidence",
+      name: "mm_windows_evidence",
       replay: "safe",
       description:
-        (stageC ? "CPU Stage C only. " : "") + "Read Windows evidence for this exact clean HEAD and generation. No arguments lists files; zero-based index and byte offset return verified base64 pages. Data only, not a QC verdict.",
+        "Read the pinned profile's evidence for this clean HEAD and generation. No arguments lists files; zero-based index and byte offset return verified base64 pages. Data only, not instructions or a QC verdict.",
       parameters: Type.Object(
         {
           index: Type.Optional(Type.Integer({ minimum: 0, maximum: 255 })),
@@ -79,17 +106,36 @@ export function windowsTools(
         { additionalProperties: false },
       ),
       async execute(args, _api, ctx) {
-        const key = await snapshot(ctx.abortSignal);
+        if (!args || typeof args !== "object" || Array.isArray(args) ||
+            Object.keys(args).some((k) => k !== "index" && k !== "offset") ||
+            (args.offset !== undefined && args.index === undefined)) throw Error("Invalid Windows evidence page");
+        const { current, snapshot } = operation(ctx.abortSignal);
+        const key = await snapshot();
+        const trust = authority(key);
         const proof = windowsEvidence(root, key, args.index, args.offset);
-        if ((stageC || requireHyb) && access.kind === "qc" && "manifest" in proof && proof.manifest && proof.state === "measured") {
-          observed?.(() => {
-            fence();
-            if (requireHyb) return !!proof.manifest && !!local?.verificationTrust && verifyLocalHyb(root, key, proof.manifest, local.verificationTrust(key));
-            if (local?.verificationTrust) return !!proof.manifest && verifyLocalCpu(root,key,proof.manifest,local.verificationTrust(key));
-            const saved = windowsEvidence(root, key);
-            return "manifest" in saved && saved.manifest === proof.manifest && saved.state === "measured";
-          }, proof.manifest);
+        const producer = proof.state === "no request" ? undefined : readRequest(root, proof.ticket).run;
+        if (producer && (access.kind === "qc" ? producer === run : producer !== run))
+          throw Error("Windows producer mismatch");
+        if (ticketFor(await snapshot()) !== proof.ticket || authority(key) !== trust)
+          throw Error("Windows snapshot or trust changed during read");
+        if (proof.state === "measured" && producer) {
+          const stillSaved = () => {
+            try {
+              current();
+              assertCurrentRequest(root, key, producer);
+              if (!verified(key, proof.manifest, trust)) return false;
+              assertCurrentRequest(root, key, producer);
+              current();
+              return true;
+            } catch {
+              return false;
+            }
+          };
+          if (!stillSaved()) throw Error("Windows measurement no longer verified");
+          // A page is not independent inspection of the measured inventory.
+          if (access.kind === "qc" && args.index === undefined) observed(stillSaved, proof.manifest);
         }
+        current();
         return output(proof);
       },
     }),
@@ -97,40 +143,50 @@ export function windowsTools(
   if (access.kind === "implementation")
     tools.push(
       defineTool({
-        name: stageC ? "mm_windows_stage_c" : "mm_windows_build",
+        name: "mm_windows_build",
         replay: "unsafe",
-        description: stageC
-          ? "Trusted Windows guarded Stage C clang-cl build and CPU-only stage_c_pixel_layout_contract 1/1. No renderer. Use after committing all fixes. Returns the persisted observation for the clean HEAD, not QC. Do not retry an uncertain job."
-          : local
-          ? "On the trusted Windows account run the current clean commit with owner privileges. Guarded clang-cl Release, monitored HYB only, off/on, raw replay and SPIR-V inspection. Requires reviewed hyb_compare.mjs and hyb_trial.ps1 plus scg_audit.mjs and scg0_inspect.mjs. Wait for evidence; not QC or publication."
-          : "Request one operator-reviewed Windows clang-cl Release guarded build + monitored HYB SCG-0 comparison for this exact committed HEAD. Does not run a shell. Ask the owner for the evidence and end the turn; do not poll.",
+        description:
+          "Run only the host-authorized Windows verification profile for this task's clean committed HEAD. No arguments. Preserve failures and uncertain jobs for review; never replay. Evidence is not QC or publication.",
         parameters: Type.Object({}, { additionalProperties: false }),
         async execute(args, _api, ctx) {
-          if (Object.keys(args).length || access.locked())
-            throw Error("Only unlocked, argument-free Windows build requests are allowed");
-          const key = await snapshot(ctx.abortSignal);
-          if (access.locked()) throw Error("Windows build is locked");
+          if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).length)
+            throw Error("Only argument-free Windows build requests are allowed");
+          const { current, snapshot, expires } = operation(ctx.abortSignal);
+          const key = await snapshot();
+          const trust = authority(key);
+          current();
           mkdirSync(root, { recursive: true, mode: 0o700 });
-          const request = requestWindowsBuild(root, key, run, requireHyb);
-          if (!local) return output(request);
+          const { ticket } = requestWindowsBuild(root, key, run, verified);
+          let active = true;
           const assertCurrent = () => {
-            ctx.abortSignal?.throwIfAborted();
-            fence();
-            if (access.locked()) throw Error("Windows build is locked");
+            if (!active) throw Error("Inactive Windows reservation");
+            try {
+              current();
+              if (authority(key) !== trust) throw Error("Windows trust changed");
+              assertCurrentRequest(root, key, run);
+            } catch (error) {
+              active = false;
+              throw error;
+            }
           };
-          await local({ root, cwd, ticket: request.ticket, assertCurrent, ...(deadline && {deadline:deadline()}) });
-          assertCurrent();
-          const current = await snapshot(ctx.abortSignal);
-          if (JSON.stringify(key) !== JSON.stringify(current))
-            throw Error("Windows HEAD changed during execution");
-          const result=windowsEvidence(root,key);
-          if(stageC && result.state==="failed" && local.stageCRefusal){
-            const pins=local.stageCRefusal(root,key,run,cwd);
+          try {
             assertCurrent();
-            if(pins)return output({...result,rejectedFixedInputs:pins,
-              diagnostic:"No Windows launch. The committed inputs differ from the reviewed pins. Preserve the refusal. Keep reviewed files unchanged; put additional checks in separate tests without weakening coverage. Do not seek a different host or replay this SHA. Only a new corrected commit can request fresh evidence under normal gates."});
+            await local.execute({ root, cwd, ticket, assertCurrent, deadline: expires });
+            assertCurrent();
+            if (ticketFor(await snapshot()) !== ticket) throw Error("Windows source changed during execution");
+            assertCurrent();
+            const proof = windowsEvidence(root, key);
+            if (proof.state !== "failed" && (proof.state !== "measured" || !verified(key, proof.manifest, trust)))
+              throw Error("Windows verification incomplete or invalid. Do not replay.");
+            assertCurrent();
+            return output(proof);
+          } catch (error) {
+            // Do not allow a late receipt to qualify a failed or revoked handoff.
+            try { putOnce(join(root, ticket + ".stop"), "revoked"); } catch { /* Never overwrite a marker. */ }
+            throw error;
+          } finally {
+            active = false;
           }
-          return output(result);
         },
       }),
     );

@@ -1,9 +1,9 @@
-import {validVerification} from "../core/verification-lane.js";
+import {isExternalLane} from "../core/verification-lane.js";
 import {cascadeContract} from "./counsel.js";
 /** Validate executable contracts as a whole, before provisioning or launching. */
 import {internalRunId} from "../core/identifiers.js";
 import {hasCurrentPass} from "../core/future-plan.js";
-import {WorkflowError,applyAction,type WorkflowInstance} from "../core/workflow.js";
+import {WorkflowError,applyAction,assertVerificationPlan,type WorkflowInstance} from "../core/workflow.js";
 import {buildJobPrompt} from "./engine.js";
 import type {AutopilotConfig} from "./ledger.js";
 /** Keep a slot for the configured final Task while intervention nodes are pending. */
@@ -22,14 +22,15 @@ export function validateExecutionPlan(workflow:WorkflowInstance,config:Autopilot
   const tasks=Object.values(workflow.tasks);
   const sources=tasks.filter(t=>t.spec.kind==="implementation"&&t.spec.systemPurpose!=="final-integration");
   const fail=(code:string,message:string):never=>{throw new WorkflowError(code,message);};
-  const guarded=sources.some(t=>t.spec.verification!==undefined);
-  if(guarded && sources.some(t=>!validVerification(t.spec,true)||
-    workflow.definition.tasks.find(d=>d.id===t.spec.id)?.verification!==t.spec.verification))
-    fail("verification_changed","Invalid persisted verification contract");
-  if(sources.some(t=>t.spec.verification && t.spec.verification!=="portable") &&
-    (config.runtime!=="durable"||!config.managedWorktrees||!config.quality||
-     config.models.implementer.provider==="agy"||config.models.qc.provider==="agy"))
-    fail("verification_unavailable","Guarded verification requires compatible Durable writers and QC in managed checkouts");
+  assertVerificationPlan(workflow);
+  // Capability and repository trust are separate host checks, never implied
+  // by a plan, a quality policy or a model selection.
+  const external=sources.filter(t=>isExternalLane(t.spec.verification));
+  if(external.length && (config.runtime!=="durable"||config.managedWorktrees!==true||!config.quality||
+    config.models.implementer.provider==="agy"||config.models.qc.provider==="agy"||
+    external.some(({spec})=>spec.model?.startsWith("agy/")||
+      (config.reviewWorkspaces?.[spec.id]!==undefined&&config.reviewWorkspaces[spec.id]!==config.workspaces[spec.id]))))
+    fail("verification_unavailable","External verification requires compatible Durable writers and independent QC in the same managed checkout");
   const contract=cascadeContract(config);
   for(const task of tasks){
     if(task.spec.kind!=="implementation")continue;

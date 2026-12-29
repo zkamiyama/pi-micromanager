@@ -1,6 +1,6 @@
-import { selectedLane } from "../core/verification-lane.js";
+import { isExclusiveLane, isExternalLane, selectedLane, type ExternalLane, type VerificationLane } from "../core/verification-lane.js";
 import {MissingCompletion,wasInterrupted} from "../runtime/completion.js";
-import {referenceNote,verificationFinding} from "./verification-issue.js";
+import {verificationFinding} from "./verification-issue.js";
 import {verificationReview} from "./verification-review.js";
 import {evidenceReview,reviewStage} from "./evidence-review.js";
 import {launchFeedback} from "./launch-feedback.js";
@@ -10,7 +10,7 @@ import {checkedVerdict} from "../core/cascade.js";
 import {criticalOrder,mayDispatch} from "../core/parallel.js";
 /** Durable DAG-to-Pi dispatcher. No unverified model prose advances a Task. */
 import { canStartRole, contestFor, sidelined, settledComparison, canPropagate } from "../core/future-plan.js";
-import { WorkflowError, automaticTaskContract, type WorkflowInstance, type WorkflowAction, type TaskState } from "../core/workflow.js";
+import { WorkflowError, assertVerificationPlan, automaticTaskContract, type WorkflowInstance, type WorkflowAction, type TaskState } from "../core/workflow.js";
 import {internalRunId,internalCommandId} from "../core/identifiers.js";
 import {automaticDiagnosisDirective,type DiagnosticRunBudget} from "../core/automatic-diagnosis.js";
 import { WorkflowStore } from "../core/store.js";
@@ -24,6 +24,8 @@ import type {Anomaly} from "./recovery-plan.js";
 import { finalMergeShas } from "./final-sources.js";
 export type JobKind="implementation"|"qc"|"diagnosis"|"synthesis"|"planning";
 export interface LaunchJob {
+  /** Frozen task obligation, including on a replacement QC. Not a capability. */
+  verification?:VerificationLane;
   contract?:Contract;
   inputs?:{taskId:string;runId:string;sha:string}[];
   dialogue?:{native?:boolean;attempt:number;scope:string;reset?:boolean};
@@ -46,7 +48,7 @@ export interface Verification {
   testsCompleted?:boolean;
 }
 export interface ExecutorPort {
-  verifyLane?(binding:AgentBinding,record:AutopilotRecord,lane:"stage-c"|"hyb-scg0",sha:string):Promise<boolean>;
+  verifyLane?(binding:AgentBinding,record:AutopilotRecord,lane:ExternalLane,sha:string):Promise<boolean>;
   canReviewEvidence?(record:AutopilotRecord):boolean;
   ownerFacts?(bindings:AgentBinding[]):string;
   waiting?(b:AgentBinding):boolean;
@@ -90,6 +92,22 @@ export interface ExecutorPort {
 const roles:Record<TaskState["spec"]["role"],Seat>={
   implementer:"implementer",reviewer:"qc",architect:"architect",planner:"planner",
 };
+/** A retired regression-input exception is not a successful check. Both
+ * copies can survive a crash before the workflow CAS. Never replay a test to
+ * replace the receipt and never use the reviewer's prose as host evidence. */
+function assertStandardVerification(receipt:string|undefined,details?:string):void {
+  const message="Retired or invalid verification proof. Review the original work; do not replay.";
+  if(receipt!==undefined){
+    let result:unknown;
+    try{result=JSON.parse(receipt);}catch{throw Error(message);}
+    if(!result||typeof result!=="object"||Array.isArray(result)||Object.hasOwn(result,"reference"))
+      throw Error(message);
+  }
+  // The host froze quality=<JSON> before the file metadata. A prepared
+  // outcome may exist independently of the separate verification receipt.
+  const host=details?.split(" | host: ").at(-1)?.split(" file=",1)[0];
+  if(host&&/"reference"\s*:/.test(host))throw Error(message);
+}
 function kindOf(task:TaskState):JobKind {
   return task.spec.kind==="implementation"?"implementation":task.spec.kind;
 }
@@ -288,12 +306,12 @@ export function planNext(workflow:WorkflowInstance,agents:readonly AgentBinding[
     const launch=launchCandidate();
     if(launch)return launch;
   }
-  // Prefer useful work over a second waiter. This is not the GPU lock:
+  // Prefer useful work over a second waiter. This is not a resource lock:
   // a parked writer or lack of other work must never manufacture a DAG edge.
-  const busyGpu = parallel && ordered.some(t => t.status === "running" &&
-    !parked.has(expectedRunId(t)) && selectedLane(t.spec) === "hyb-scg0");
-  const startOrder = busyGpu ? [...ordered].sort((a,b) =>
-    Number(selectedLane(a.spec) === "hyb-scg0") - Number(selectedLane(b.spec) === "hyb-scg0")) : ordered;
+  const exclusive = (task:TaskState) => isExclusiveLane(task.spec.verification);
+  const busy = parallel && ordered.some(t => t.status === "running" &&
+    !parked.has(expectedRunId(t)) && exclusive(t));
+  const startOrder = busy ? [...ordered].sort((a,b) => Number(exclusive(a)) - Number(exclusive(b))) : ordered;
   for(const task of startOrder){
     if(full)break;
     if(task.status!=="ready")continue;
@@ -425,7 +443,26 @@ export class AutopilotEngine {
     const p=record.projectId,o=record.orchestraWorkspaceId,workflowId=record.workflowId;
     if(this.port.reviewing?.(record))return;
     const current=this.workflow.get(p,o,workflowId);
+    assertVerificationPlan(current);
+    if(!this.port.verifyLane && current.definition.tasks.some(t=>isExternalLane(t.verification)))
+      throw Error("External verification unavailable. Review the plan; do not replay.");
     const known=this.agents.listWorkflow(p,o,workflowId,"all");
+    for(const b of known){
+      const task=current.tasks[b.taskId];
+      if(task?.spec.kind!=="implementation"||!b.requestId.startsWith("auto:")||
+        (b.seat!=="implementer"&&b.seat!=="qc"))continue;
+      // A pending review also relies on its original sealed writer. Do not
+      // relabel an existing Run, including a paused or replacement reviewer.
+      if(b.phase==="sealed"&&(task.status!=="awaiting_qc"||
+          b.runId!==internalRunId("impl",b.taskId,task.attempts)))continue;
+      const frozen=this.ledger.findLaunch(b);
+      if(frozen?.verification!==task.spec.verification || (task.spec.verification!==undefined &&
+        (frozen?.taskId!==b.taskId||frozen.runId!==b.runId||frozen.seat!==b.seat||
+         frozen.kind!==(b.seat==="implementer"?"implementation":"qc"))))
+        throw Error("Frozen Run verification differs from the task; do not replay.");
+      if(b.phase==="settled"||b.phase==="sealed")
+        assertStandardVerification(this.ledger.qualityReceipt(b,"verification"),this.ledger.preparedTransition(b)?.details);
+    }
     // A verified idle question releases workflow capacity for all dispatch
     // paths. The DAG task and its role reservation remain active.
     const parked=new Set(known.filter(b=>b.phase==="running"&&this.port.waiting?.(b)).map(b=>b.runId));
@@ -753,7 +790,8 @@ export class AutopilotEngine {
       const quality=record.config.quality;
       const contract=quality&&!task.spec.systemPurpose&&task.spec.kind==="implementation"?
         makeContract(quality,workflowId,task.spec,task.attempts,next.kind):undefined;
-      if(contract?.testFile&&record.config.convergenceMode==="parallel"&&task.lastQc?.verdict==="fail"&&
+      // Coverage-only writers stay locked and cannot execute an external check.
+      if(contract?.testFile&&!isExternalLane(task.spec.verification)&&record.config.convergenceMode==="parallel"&&task.lastQc?.verdict==="fail"&&
         task.lastQc.attempt===task.attempts-1){
         const last=known.find(a=>a.runId===task.lastQc!.runId&&a.taskId===next.taskId&&a.phase==="sealed"&&a.seat==="qc");
         const prior=last&&this.ledger.preparedTransition(last)?.action;
@@ -765,8 +803,7 @@ export class AutopilotEngine {
         const writer=known.find(a=>a.taskId===next.taskId&&a.runId===internalRunId("impl",next.taskId,task.attempts)&&a.phase==="sealed"&&a.seat==="implementer");
         const saved=writer&&this.ledger.preparedTransition(writer);
         if(saved?.action.type==="implementation_finished"&&saved.action.headSha===task.pendingWork.headSha)
-          hostEvidence="\nHost verification at "+saved.action.headSha+": configured checks "+(saved.action.testsPassed?"passed":"failed")+". The host rechecks before accepting your verdict."+
-            (writer&&saved.action.testsPassed?referenceNote(this.ledger.qualityReceipt(writer,"verification"),saved.action.headSha):"");
+          hostEvidence="\nHost verification at "+saved.action.headSha+": configured checks "+(saved.action.testsPassed?"passed":"failed")+". The host rechecks before accepting your verdict.";
       }
       const requiredAncestors=next.kind==="implementation"&&
         task.spec.systemPurpose!=="final-integration"?
@@ -778,16 +815,18 @@ export class AutopilotEngine {
       const allowedMergeShas=next.kind==="implementation"&&task.spec.systemPurpose==="final-integration"?
         finalMergeShas(current,task):[];
       if(this.stopping)return;
+      const verification=selectedLane(task.spec);
       const dialogue=record.config.runtime==="durable"&&!task.spec.systemPurpose&&
         (next.kind==="implementation"||next.kind==="qc")?{
           native:true,attempt:task.attempts,
           scope:digest(JSON.stringify([current.definition.permissions,this.port.policyFingerprint?.(),
-            record.config.quality,record.config.test,requiredAncestors])),
+            record.config.quality,record.config.test,requiredAncestors,...(verification===undefined?[]:[verification])])),
           ...((task.cascade ? task.cascade.permit===task.attempts&&
             (task.cascade.reset==="reset-all"||task.cascade.reset==="reset-qc"&&next.kind==="qc")
             :next.kind==="qc"&&feedback.repeatedFailure(task))?{reset:true}:{})
         }:undefined;
       await this.launch({projectId:p,orchestraWorkspaceId:o,workflowId,
+        ...(verification===undefined?{}:{verification}),
         ...(dialogue?{dialogue,inputs:task.spec.dependsOn.flatMap(d=>{
           const qc=current.tasks[d.taskId]?.lastQc;
           return qc?.verdict==="pass"?[{taskId:d.taskId,runId:qc.runId,sha:qc.headSha}]:[];
@@ -1188,11 +1227,16 @@ export class AutopilotEngine {
       await this.checkSnapshot(binding,sha);
     }
     if(this.stopping)return;
-    // Apply the same check on recovery of a prepared CAS. A model report or a
-    // locally passing test suite is not a physical observation. Never run a job here.
+    // Re-read saved observations even for a prepared CAS. A failed local suite
+    // must not silently permit a new writer after an uncertain external job.
     const lane=selectedLane(task.spec),action=prepared.action;
-    if(lane && lane!=="portable" &&
-      ((action.type==="implementation_finished" && (action.testsPassed||lane==="hyb-scg0")) ||
+    if(kind==="implementation"||kind==="qc"){
+      if(kind==="implementation" ? action.type!=="implementation_finished"||action.taskId!==task.spec.id :
+        action.type!=="qc_finalized"||action.taskId!==task.spec.id||action.runId!==binding.runId)
+        throw Error("Prepared verification differs from the current Run");
+      assertStandardVerification(this.ledger.qualityReceipt(binding,"verification"),prepared.details);
+    }
+    if(isExternalLane(lane) && (action.type==="implementation_finished" ||
        (action.type==="qc_finalized" && action.verdict==="pass"))){
       let verified=false;
       try { verified=await this.port.verifyLane?.(binding,record,lane,action.headSha)===true; }

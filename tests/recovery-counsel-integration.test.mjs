@@ -766,7 +766,19 @@ for(const mode of ['advise','unproved','pause','moved','wrongSha','wrongTest','i
   const x=fixture(t,{thresholds:{},gapReview:true,quality:profile.quality});
   x.fixtureRed=true;await x.fail();x.failedAssertion=true;x.noProof=mode==='unproved';
   x.wrong=mode==='wrongSha'?{headSha:'a'.repeat(40)}:mode==='wrongTest'?{executed:digest('wrong')}:mode==='interrupted'?{kind:'unverified'}:{};
-  x.moved=mode==='moved';x.transientBarrier=mode==='barrier';
+  if(mode==='moved'){
+    // An obsolete exception is not ordinary negative evidence: retain the
+    // settled writer and require reconciliation, not advice or another run.
+    x.moved=true;await x.tick();await x.tick();await x.settle(undefined,'settled');
+    const original=x.last();
+    assert.equal(original.applied,false);assert.equal(original.transition.action.testsPassed,false);
+    assert.deepEqual(JSON.parse(original.quality).reference,{});
+    assert.equal(x.status().enabled,false);assert.match(x.status().status,/Retired or invalid verification proof/);
+    await x.restart();x.resume();await x.tick();
+    assert.equal(x.calls.length,0);assert.equal(x.jobs.length,2);assert.equal(x.task().qcRounds,0);
+    assert.equal(x.status().enabled,false);assert.deepEqual(x.last(),original);return;
+  }
+  x.transientBarrier=mode==='barrier';
   await x.fail();assert.equal(x.task().attempts,2);assert.equal(x.task().qcRounds,0);
   if(mode==='pause')x.respond=()=>JSON.stringify({action:'pause',advice:'Real decision needed'});
   await x.restart();await x.tick();

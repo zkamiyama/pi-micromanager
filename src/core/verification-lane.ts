@@ -1,56 +1,59 @@
-/** A plan describes obligations, never Windows authority. Persist them in the
- * existing frozen criteria shared by implementation, review and recovery. */
+/** A plan names verification obligations, never execution authority. */
 import type { TaskSpec } from "./workflow.js";
 
-export const lanes = ["portable", "stage-c", "hyb-scg0"] as const;
-export type VerificationLane = (typeof lanes)[number];
-const prefix = "MM verification v1: ";
+export type ExternalLane = `${"check" | "exclusive"}-${string}-${string}`;
+export type VerificationLane = "portable" | ExternalLane;
+
+// The entire value, including its class and pin, is the profile identity.
+export function isExternalLane(lane: unknown): lane is ExternalLane {
+  return typeof lane === "string" && /^(?:check|exclusive)-[a-z][a-z0-9-]{0,38}-[0-9a-f]{64}$/.test(lane);
+}
+export function isExclusiveLane(lane: unknown): boolean {
+  return isExternalLane(lane) && lane.startsWith("exclusive-");
+}
+export function isVerificationLane(lane: unknown): lane is VerificationLane {
+  return lane === "portable" || isExternalLane(lane);
+}
+export function externalAccess(trusted: boolean, lane: unknown, profiles: readonly string[]): boolean {
+  return trusted === true && isExternalLane(lane) && Array.isArray(profiles) && profiles.includes(lane);
+}
+
 export const fullScope =
   "The full requirements and constraints hold. No out-of-scope changes or weakened checks.";
-const obligations: Record<VerificationLane, string> = {
-  portable: "No Windows execution or physical GPU. Do not claim a hardware result.",
-  "stage-c":
-    "Guarded Windows build, CPU stage_c_pixel_layout_contract 1/1 only. No renderer. Require the matching measured receipt at independent QC.",
-  "hyb-scg0":
-    "SCG-0 only. No PT, series substitution or warm-up. Wait on contention; lock and recheck authority, GPU and processes. PID samples ~100 ms: private <14 GiB, free >12 GiB, runtime <600 s. Kill on breach or gap >=500 ms. Log and investigate errors/unknowns; never replay. Require normal exit, saved raw telemetry, outputs and independent QC on this SHA before use.",
-};
-// Keep all six user criteria and the existing seven-item QC limit.
+
+// Reserve the whole label family, including old versions, even inside a
+// multi-line criterion. Only the exact current host criterion can satisfy it.
+export function isVerificationLabel(text: string): boolean {
+  return /\bMM\s+verification\b/iu.test(text);
+}
+
+// One bounded criterion leaves room for all six user criteria at QC.
 export function verificationCriteria(lane: VerificationLane): string[] {
-  return [`${prefix}${lane}. ${obligations[lane]} ${fullScope}`];
+  if (!isVerificationLane(lane)) throw Error("Invalid verification lane");
+  const obligation = lane === "portable"
+    ? "Use portable checks only. No external execution or claims of external results."
+    : "Use only this pinned profile on the committed SHA. " +
+      (isExclusiveLane(lane) ? "Wait only on known contention; recheck authority and availability under lock. " : "") +
+      "Stop on timeout, revocation or uncertainty; never replay. Require saved passing evidence and independent QC of the matching manifest.";
+  return [`MM verification v2: ${lane}. ${obligation} ${fullScope}`];
+}
+
+export function validVerification(spec: TaskSpec, enrolled: boolean): boolean {
+  const criteria = spec.acceptanceCriteria ?? [];
+  if (!Array.isArray(criteria) || criteria.some(c => typeof c !== "string")) return false;
+  const labels = criteria.filter(isVerificationLabel);
+  const source = spec.kind === "implementation" && spec.systemPurpose === undefined;
+  const lane = spec.verification;
+  if (lane === undefined) return labels.length === 0 && (!enrolled || !source);
+  return source && isVerificationLane(lane) && labels.length === 1 && labels[0] === verificationCriteria(lane)[0];
 }
 
 export function selectedLane(spec?: TaskSpec): VerificationLane | undefined {
-  return spec?.kind === "implementation" && !spec.systemPurpose ? spec.verification : undefined;
+  return spec && validVerification(spec, true) ? spec.verification : undefined;
 }
 
-export function validVerification(spec: TaskSpec, enrolled: boolean) {
-  const lane = selectedLane(spec);
-  const criteria = spec.acceptanceCriteria ?? [];
-  const labels = criteria.filter((c) => c.trimStart().startsWith(prefix)).length;
-  if (lane === undefined)
-    return (
-      spec.verification === undefined &&
-      labels === 0 &&
-      (!enrolled || spec.kind !== "implementation" || !!spec.systemPurpose)
-    );
-  return (
-    lanes.includes(lane) &&
-    labels === 1 &&
-    verificationCriteria(lane).every((c) => criteria.includes(c)) &&
-    (lane === "stage-c" || !criteria.some((c) => c.includes("stage_c_pixel_layout_contract")))
-  );
-}
-
-// Call only for an enrolled project or a tagged task. An untagged follow-up
-// must not inherit renderer access. Preserve the legacy CPU-only gate.
-export function windowsAccess(trusted: boolean, lane: VerificationLane | undefined, cpu: boolean) {
-  if (!trusted || lane === "portable") return "none";
-  if (lane === "hyb-scg0" && !cpu) return "hyb";
-  return cpu && (!lane || lane === "stage-c") ? "cpu" : "none";
-}
-
-// Hardware permission, a current fence, and the deadline are prerequisites
-// outside this classifier. The OS probe's entire stdout must match.
+// Permission, a current fence and the deadline are prerequisites outside this
+// classifier. Only a known busy observation may repeat an admission check.
 export function probeDecision(observed: unknown, exclusive: boolean) {
   if (observed === "busy") return "wait";
   if (observed !== "free") return "stop";

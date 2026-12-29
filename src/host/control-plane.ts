@@ -1,8 +1,5 @@
-import {selectedLane} from "../core/verification-lane.js";
-import {asksHostEligibility,explainCpuRefusal} from "../automation/host-eligibility.js";
-import {cpuContract,reviewedNotice} from "../automation/stage-c-notice.js";
-import {sealedFailure} from "../automation/approval-rework.js";
-import {windowsSnapshot,stageCProfile,windowsProfile,windowsEvidence,verifyLocalHyb,verifyLocalCpu,readRequest} from "../security/windows-broker.js";
+import {externalAccess,isExternalLane,selectedLane,validVerification,type ExternalLane} from "../core/verification-lane.js";
+import {assertCurrentRequest,windowsSnapshot,windowsEvidence,verifyLocal,ticketFor} from "../security/windows-broker.js";
 import {mayRelayFact,maySuggestSearch} from "../core/clarification.js";
 import {spentRebuild} from "../automation/exhaustion.js";
 import {declinedStep} from "../automation/report-projection.js";
@@ -33,7 +30,7 @@ import {linearizeImplementationDag} from "../automation/dag-linearization.js";
 import {assertFinalizationCapacity,validateExecutionPlan} from "../automation/admission.js";
 import {newWorkflow,parseDefinition} from "../core/workflow.js";
 import {stopReceipt,treeSeal,type ReviewedStop} from "../runtime/generation-checkpoint.js";
-import { AutopilotEngine,workerAttempt,currentInputRun } from "../automation/engine.js";
+import { AutopilotEngine,workerAttempt } from "../automation/engine.js";
 import { createHostExecutor } from "../automation/host-port.js";
 import { DurableRunHost,isDurableSession,type DurableKind } from "../runtime/durable-runner.js";
 import type { AgentRuntime } from "../automation/ledger.js";
@@ -120,15 +117,28 @@ export interface ControlOptions {
 export function createControlPlane(host:HostContext,options:ControlOptions):ControlPlane & {start():void} {
   const {sessions, events:sessionEvents, workspaces}=options;
   const store=new WorkflowStore(join(host.dataDirectory,"workflows.sqlite"));
-  function requireLanes(def:ReturnType<typeof parseDefinition>) {
-    const broker=options.localWindowsBuild;
-    if((options.requireVerificationLanes || broker?.stageC) && def.tasks.some(t=>t.kind==="implementation"&&!t.systemPurpose&&!selectedLane(t)))
-      throw Error("Legacy workflow: review a new verification plan before starting");
-    if(def.tasks.some(t=>t.verification && t.verification!=="portable")){
-      const source=options.repositoryFor?.(def.id);
-      if(!source || !broker?.stageC || !broker.verificationReady?.(source))
-        throw Error("Trusted local verification unavailable for the selected repository");
+  const broker=options.localWindowsBuild;
+  const enrolled=options.requireVerificationLanes===true || !!broker;
+  function requireExternal(workflowId:string,lanes:readonly ExternalLane[]) {
+    const policy=productionPolicy(host.dataDirectory);
+    // The plan cannot opt into execution, choose a different pin, or supply a
+    // repository. Recheck the host binding on admission and at each live fence.
+    if(policy?.mode==="local-owner" && policy.windowsBuild===true && options.studioPlans && options.reporting &&
+      broker && typeof broker==="object" && typeof broker.execute==="function" && typeof broker.verify==="function" &&
+      typeof broker.verificationTrust==="function" && lanes.every(lane=>externalAccess(true,lane,broker.profiles))){
+      try{
+        const source=options.repositoryFor?.(workflowId);
+        if(source && broker.verificationReady(source)===true)return;
+      }catch{ /* Never surface a private adapter path in public status. */ }
     }
+    throw Error("Trusted local verification unavailable for the selected repository or profile");
+  }
+  function requireLanes(def:ReturnType<typeof parseDefinition>) {
+    const tagged=def.tasks.some(t=>t.verification!==undefined);
+    if(def.tasks.some(t=>!validVerification(t,enrolled||tagged)))
+      throw Error("Legacy workflow: review a new verification plan before starting");
+    const external=def.tasks.map(selectedLane).filter(isExternalLane);
+    if(external.length)requireExternal(def.id,external);
   }
   function createWorkflow(p:string,o:string,input:unknown) {
     const def=parseDefinition(input);
@@ -137,6 +147,20 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   }
   const agents=new AgentRegistry(join(host.dataDirectory,"agents.sqlite"));
   const ledger=new AutopilotLedger(join(host.dataDirectory,"autopilot.sqlite"));
+  function verificationLane(b:AgentBinding){
+    const graph=store.get(b.projectId,b.orchestraWorkspaceId,b.workflowId);
+    const task=graph.tasks[b.taskId],frozen=graph.definition.tasks.find(t=>t.id===b.taskId);
+    if(!task || !frozen || !validVerification(frozen,enrolled) || !validVerification(task.spec,enrolled) ||
+      frozen.verification!==task.spec.verification)throw Error("Verification contract changed");
+    const lane=selectedLane(task.spec);
+    if(isExternalLane(lane)){
+      const job=ledger.launchFor(b);
+      if(!workerAttempt(graph,b) || job.verification!==lane || job.contract?.attempt!==task.attempts ||
+        (b.seat==="qc" && task.pendingWork?.headSha!==job.headSha))throw Error("Inactive verification attempt");
+      requireExternal(b.workflowId,[lane]);
+    }
+    return lane;
+  }
   const quick=new QuickLaunchLedger(join(host.dataDirectory,"quick-launch.sqlite"));
   const permissions=new PermissionLedger(
     join(host.dataDirectory,"workflow-permissions.sqlite"),store,ledger);
@@ -186,12 +210,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   const startFlights=new Map<string,Promise<AutopilotRecord>>();
   const durable=new DurableRunHost({
     ownerInput:!!(options.reporting&&options.studioPlans),
-    appliedWriter:b=>store.wasApplied(b.projectId,b.orchestraWorkspaceId,b.workflowId,"auto:complete:"+b.runId),
-    verificationLane:b=>selectedLane(store.get(b.projectId,b.orchestraWorkspaceId,b.workflowId).tasks[b.taskId]?.spec),
-    stageCTask:b=>{
-      const spec=store.get(b.projectId,b.orchestraWorkspaceId,b.workflowId).tasks[b.taskId]?.spec;
-      return cpuContract(spec);
-    },
+    verificationLane,
     ...(options.modelRecovery?{modelStop:(b:AgentBinding,cwd:string)=>{
       try{
         const policy=productionPolicy(host.dataDirectory),r=ledger.get(b.projectId,b.orchestraWorkspaceId,b.workflowId);
@@ -202,7 +221,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
         ledger.recordQuality(b,"host-stop",JSON.stringify(receipt));
       }catch{host.logger.warn("No shutdown proof. Automatic model recovery withheld.");}
     }}:{}),
-    ...(options.localWindowsBuild?{localWindowsBuild:options.localWindowsBuild}:{}),
+    ...(broker?{localWindowsBuild:broker}:{}),
     dataDirectory:host.dataDirectory,lifetimeSignal:host.lifetimeSignal,agents,ledger,
     canNudge:binding=>automationReady&&supervisor.canNudge(binding),
     onNudge:(binding,n)=>ledger.recovery.reminder(binding,n),
@@ -234,7 +253,6 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   let reports:WorkflowReports|undefined;
   const supervisor:RecoverySupervisor=new RecoverySupervisor({ledger,store,agents,permissions,durable,
     ownerIntent:w=>!!reports?.hasOwnerIntent(w),
-    localCpu:b=>!!options.localWindowsBuild?.stageC&&!!cpuContract(store.get(b.projectId,b.orchestraWorkspaceId,b.workflowId).tasks[b.taskId]?.spec),
     homeFeedback:(w,p,o)=>reports?.owns(p,o)?reports.feedback(w):[],
     dataDirectory:host.dataDirectory,signal:host.lifetimeSignal});
   const localPolicy=productionPolicy(host.dataDirectory)?.localRetention;
@@ -471,6 +489,9 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
         if(host.lifetimeSignal.aborted)throw new Error("Studio is shutting down");
         if(binding.phase!=="running"||!binding.sessionId)
           throw new Error("Run "+binding.runId+" requires manual reconciliation ("+binding.phase+")");
+        const job=ledger.findLaunch(binding);
+        if((job?.kind==="implementation" || job?.kind==="qc") && job.verification!==verificationLane(binding))
+          throw Error("Verification profile differs from the frozen Run");
         if(isDurableSession(binding.sessionId)){
           const outcome=await durable.reconnect(binding,await durablePath(binding),
             durableKind(binding));
@@ -573,28 +594,53 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
         const state=ledger.get(job.projectId,job.orchestraWorkspaceId,job.workflowId);
         if(!state||!state.enabled||state.generation!==job.controlGeneration)
           throw new Error("Autopilot stopped or reconfigured during Run admission");
+        if(job.kind==="implementation" || job.kind==="qc"){
+          const graph=store.get(job.projectId,job.orchestraWorkspaceId,job.workflowId);
+          if(selectedLane(graph.tasks[job.taskId]?.spec)!==job.verification)
+            throw Error("Verification profile differs from the frozen Run");
+          if(isExternalLane(job.verification))requireExternal(job.workflowId,[job.verification]);
+        }
       },
       replaySettledReport,
     });
   let plans:Supervision|undefined;
   options.pool?.register(()=>durable.runCounts(),host.lifetimeSignal);
-  // One reviewed installation notice may wake an already parked writer. A
-  // question by itself cannot opt in, obtain access, or submit a build.
-  let noticeChecked=false;
   autopilot=new AutopilotEngine(store,agents,ledger,{
     ...executor,
     async verifyLane(b,r,lane,sha){
-      const broker=options.localWindowsBuild,policy=productionPolicy(host.dataDirectory);
-      if(!broker?.stageC || !broker.verificationTrust || policy?.mode!=="local-owner" || !policy.windowsBuild ||
-        r.config.runtime!=="durable" || !r.config.managedWorktrees || r.config.workspaces[b.taskId]!==b.workspaceId)return false;
-      const key=await windowsSnapshot(await durablePath(b),{...b,generation:r.generation},policy,host.lifetimeSignal,
-        lane==="stage-c"?stageCProfile:windowsProfile);
-      if(key.sha!==sha)return false;
+      const policy=productionPolicy(host.dataDirectory);
+      if(!broker || !isExternalLane(lane) || policy?.mode!=="local-owner" || policy.windowsBuild!==true ||
+        b.projectId!==r.projectId || b.orchestraWorkspaceId!==r.orchestraWorkspaceId || b.workflowId!==r.workflowId ||
+        r.config.runtime!=="durable" || !r.config.managedWorktrees || r.config.workspaces[b.taskId]!==b.workspaceId ||
+        b.phase!=="settled" || b.abortRequested || !isDurableSession(b.sessionId) || verificationLane(b)!==lane)return false;
+      const generation=ledger.evidenceGeneration(b);
+      if(generation!==(r.enabled?r.generation:r.generation-1))return false;
+      const job=ledger.launchFor(b);
+      if(!job.contract || job.contract.version!==r.config.quality?.version || job.model.provider==="agy" ||
+        job.kind!==(b.seat==="qc"?"qc":"implementation") || job.verification!==lane ||
+        (b.seat==="qc" && job.headSha!==sha) ||
+        (["projectId","orchestraWorkspaceId","workflowId","taskId","seat","workspaceId","runId"] as const)
+          .some(k=>job[k]!==b[k]))return false;
+      const producer=internalRunId("impl",b.taskId,job.contract.attempt);
+      const key=await windowsSnapshot(await durablePath(b),{...b,generation},policy,host.lifetimeSignal,lane);
+      if(ledger.evidenceGeneration(b)!==generation ||
+        key.sha!==sha || key.profile!==lane || key.generation!==generation || verificationLane(b)!==lane)return false;
       const trust=broker.verificationTrust(key),root=join(host.dataDirectory,"windows-builds"),proof=windowsEvidence(root,key);
-      if(proof.state!=="measured" || !("manifest" in proof) || !proof.manifest)return false;
-      if(b.seat==="qc" ? ledger.qualityReceipt(b,"verification-v1")!==proof.manifest :
-        b.seat!=="implementer" || readRequest(root,proof.ticket).run!==b.runId)return false;
-      return lane==="stage-c" ? verifyLocalCpu(root,key,proof.manifest,trust) : verifyLocalHyb(root,key,proof.manifest,trust);
+      if(!trust || proof.state!=="measured" || !proof.manifest || proof.ticket!==ticketFor(key))return false;
+      assertCurrentRequest(root,key,producer);
+      const manifest=proof.manifest;
+      // A replacement reviewer needs its own read. Neither that read nor a
+      // prepared transition can replace the original producer's manifest.
+      if(b.seat==="qc" ? ledger.qualityReceipt(b,"verification-v1")!==manifest ||
+          ledger.qualityReceipt({...b,runId:producer},"verification-v1")!==manifest :
+        b.seat!=="implementer" || b.runId!==producer)return false;
+      if(verifyLocal(root,key,manifest,trust)!==true || broker.verify(root,key,manifest,trust)!==true ||
+        broker.verificationTrust(key)!==trust || verificationLane(b)!==lane)return false;
+      assertCurrentRequest(root,key,producer);
+      host.lifetimeSignal.throwIfAborted();
+      if(ledger.evidenceGeneration(b)!==generation)return false;
+      if(b.seat==="implementer")ledger.recordQuality(b,"verification-v1",manifest);
+      return true;
     },
     canReviewEvidence:r=>!!(automationReady&&r.config.managedWorktrees&&!r.config.publication&&
       reports?.owns(r.projectId,r.orchestraWorkspaceId)&&!reports.hasOwnerIntent(r.workflowId)&&
@@ -603,55 +649,6 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       const q=durable.waiting(b);
       if(!q||!r.config.recovery)return;
       const access=q.category==="access",first=durable.firstQuestion(b);
-      const broker=options.localWindowsBuild,notice=broker?.stageCNotice;
-      const scope=[b.projectId,b.orchestraWorkspaceId,b.workflowId] as const;
-      const ready=()=>automationReady&&!host.lifetimeSignal.aborted&&!!options.studioPlans&&
-        reports?.owns(b.projectId,b.orchestraWorkspaceId)&&!reports.hasOwnerIntent(b.workflowId)&&
-        r.config.managedWorktrees&&!r.config.publication&&r.config.workspaces[b.taskId]===b.workspaceId&&
-        b.provider!=="agy"&&currentInputRun(g,b)&&supervisor.canNudge(b)&&
-        store.get(...scope).revision===g.revision&&durable.inputState(b)==="waiting"&&
-        durable.firstQuestion(b)&&durable.soleParkedId(b)===q.id&&!!ledger.qualityReceipt(b,"red")&&
-        !ledger.qualityReceipt(b,"technical-reply")&&!ledger.preparedTransition(b);
-      if(access&&first&&!noticeChecked&&broker?.stageC&&notice?.id===q.id&&b.seat==="implementer"&&
-        cpuContract(g.tasks[b.taskId]?.spec)==="required"&&q.impact.includes("wslpath")){
-        try{
-          const policy=productionPolicy(host.dataDirectory),task=g.tasks[b.taskId]!,qc=task.lastQc;
-          if(!ready()||policy?.mode!=="local-owner"||!policy.windowsBuild||qc?.verdict!=="fail"||
-            qc.attempt!==task.attempts-1||!sealedFailure(scope[0],scope[1],b,qc,agents,ledger,store))return;
-          const key=await windowsSnapshot(await durablePath(b),{...b,generation:r.generation},policy,
-            host.lifetimeSignal,stageCProfile);
-          ledger.assertCurrent(r);
-          if(!ready())return;
-          const live=durable.waiting(b)!;
-          const answer=reviewedNotice(notice.pin,key,g,b,live);
-          noticeChecked=true;
-          if(!answer)return;
-          notice.check(key);
-          durable.answer(b,live.id,answer.answer,answer.source);
-          reportChange(...scope);
-        }catch{noticeChecked=true;host.logger.warn("Stage C notice withheld; check the parked writer and current authority.");}
-        return;
-      }
-      // A pre-launch refusal is a concrete local fact, not a request to
-      // authorize a different host. Reconcile an already parked inquiry too.
-      if(first&&broker?.stageC&&broker.stageCRefusal&&asksHostEligibility(q)&&
-        b.seat==="implementer"&&cpuContract(g.tasks[b.taskId]?.spec)){
-        if(!ready()||!durable.claimScreen(b))return;
-        try{
-          const policy=productionPolicy(host.dataDirectory);
-          if(policy?.mode!=="local-owner"||!policy.windowsBuild)return;
-          const cwd=await durablePath(b);
-          const key=await windowsSnapshot(cwd,{...b,generation:r.generation},policy,host.lifetimeSignal,stageCProfile);
-          ledger.assertCurrent(r);
-          if(!ready())return;
-          const pins=broker.stageCRefusal(join(host.dataDirectory,"windows-builds"),key,b.runId,cwd);
-          const live=durable.waiting(b)!;
-          const result=explainCpuRefusal(live,durable.firstQuestion(b),b.seat==="implementer",!!ready(),pins);
-          if(result&&live.id===q.id)durable.answer(b,q.id,result.answer,result.source);
-        }catch{host.logger.warn("No verified CPU refusal diagnosis. Keep the owner request open.");}
-        finally{durable.finishScreen(q.id);reportChange(...scope);}
-        return;
-      }
       if(!first||q.category!=="missing"||!durable.reviewingInput(b)||!durable.claimScreen(b))return;
       try{
         const result=await supervisor.assessInput(r,g,b,q);

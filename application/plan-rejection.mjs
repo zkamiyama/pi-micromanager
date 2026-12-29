@@ -3,7 +3,7 @@
 const facts = new WeakMap();
 const planWide = [
   "invalid_goal", "invalid_scope", "multiple_graphs", "invalid_step_count",
-  "ambiguous_stage_c", "stage_c_conflict", "physical_missing", "verification_unavailable",
+  "ambiguous_profile", "profile_conflict", "physical_missing", "verification_unavailable",
 ];
 const stages = {
   provider: ["provider_failed"],
@@ -15,8 +15,8 @@ const stages = {
   steps: [
     ...planWide, "invalid_step", "invalid_title", "invalid_requirements", "invalid_constraints",
     "invalid_non_goals", "invalid_criteria", "invalid_criterion", "invalid_dependencies",
-    "invalid_resource", "invalid_lane", "hyb_series_unavailable", "windows_unavailable",
-    "reserved_criteria", "stage_c_separate", "physical_excluded", "windows_excluded", "scg0_not_requested",
+    "invalid_resource", "invalid_lane", "profile_unavailable", "windows_unavailable",
+    "reserved_criteria", "profile_separate", "physical_excluded", "windows_excluded", "profile_not_requested",
   ],
 };
 
@@ -42,10 +42,10 @@ const index = (n, max) => Number.isSafeInteger(n) && n > 0 && n <= max;
 export function checkedReason(stage, code, task, step) {
   if (!Object.hasOwn(stages, stage) || !stages[stage].includes(code)) return;
   if (["steps", "destination"].includes(stage) ? !index(task, 6) : task != null) return;
-  // The series veto can originate from the request itself or from one step.
+  // A profile can be unavailable for the whole request or a particular step.
   if (stage !== "steps" || planWide.includes(code)) {
     if (step != null) return;
-  } else if ((code !== "hyb_series_unavailable" || step != null) && !index(step, 8)) return;
+  } else if ((code !== "profile_unavailable" || step != null) && !index(step, 8)) return;
   return { code, ...(task != null && { task }), ...(step != null && { step }) };
 }
 

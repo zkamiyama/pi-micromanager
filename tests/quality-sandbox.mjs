@@ -5,7 +5,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { productionTools } from "../dist/runtime/production-tools.js";
-import {moveScope} from "../dist/runtime/reference-move.js";
 import {digest} from "../dist/automation/quality.js";
 import { checkLean, verifyQuality, checkFrozenTest } from "../dist/runtime/quality-checks.js";
 import { AutopilotLedger } from "../dist/automation/ledger.js";
@@ -72,7 +71,7 @@ try {
       tdd === "node"
         ? 'import test from "node:test";import fs from "node:fs";import assert from "node:assert/strict";test("source",()=>assert.equal(fs.existsSync("source"),true));'
         : 'import unittest, os\nclass Test(unittest.TestCase):\n def test_source(self): self.assertTrue(os.path.exists("source"))\n';
-    const separate = tdd === "node" ? `\nconst example = 'tests/additional_gate.cpp';` : `\nexample = 'tests/additional_gate.cpp'\n`;
+    const separate = tdd === "node" ? `\nconst example = 'tests/extra-check.json';` : `\nexample = 'tests/extra-check.json'\n`;
     const body = behavior + separate;
     if (tdd === "node") {
       await write(
@@ -84,11 +83,12 @@ try {
     }
     // The actual entry point is the reproduction gate. A bad reference
     // must not consume its one immutable RED, even if an earlier check fails.
-    e.stageCWriter = true;
-    for (const name of ["stage_c_pixel_layout_contract.cpp", "engine_lifecycle_test_adapter.cpp", "engine_lifecycle_fake_backend.cpp"]) {
+    e.protectedInputs = ["fixtures/expected.json", "tests/driver.mjs", "config/verification.txt"];
+    for (const input of e.protectedInputs) {
+      const name = input.split("/").at(-1);
       const ref = tdd === "node" ? `\nconst fixture = new URL('../tests/${name}',import.meta.url);` : `\nfixture = 'tests/${name}'\n`;
       await write(file, body + ref);
-      await assert.rejects(call("mm_red"), /pinned Stage C test/);
+      await assert.rejects(call("mm_red"), /protected verification input/);
       assert.equal(ledger.qualityReceipt(binding,"red"),undefined);
       assert.equal(ledger.qualityReceipt(binding,"coverage"),undefined);
       await assert.rejects(write("source", "pass"), /mm_red/);
@@ -127,10 +127,10 @@ try {
       again
         .find((t) => t.name === name)
         .execute(args, {}, { abortSignal: signal });
-    const protectedFile = body + (tdd === "node" ? "\nconst fixture = 'tests/STAGE_C_PIXEL_LAYOUT_CONTRACT.CPP';" :
-      "\nfixture = 'tests/STAGE_C_PIXEL_LAYOUT_CONTRACT.CPP'\n");
+    const protectedFile = body + (tdd === "node" ? "\nconst fixture = 'tests/EXPECTED.JSON';" :
+      "\nfixture = 'tests/EXPECTED.JSON'\n");
     await run("write", { path: retry.contract.testFile, content: protectedFile });
-    await assert.rejects(run("mm_red"), /pinned Stage C test/);
+    await assert.rejects(run("mm_red"), /protected verification input/);
     assert.equal(ledger.qualityReceipt(retry.binding,"coverage"),undefined);
     await run("write", { path: retry.contract.testFile, content: body });
     await run("mm_red");
@@ -149,32 +149,15 @@ try {
     writeFileSync(join(root,"source"),"pass");
     writeFileSync(join(root,file),body+"\n");
     await assert.rejects(verifyQuality(retry,true,signal),/Prior regression/);
-    if(tdd==="node"){
-      // The pin validator is injected; the actual runner still verifies
-      // both files and runs the focused assertion and all later gates.
-      const target="source";
-      const scope=moveScope(binding,1), reference=async change=>({...change,target,targetHash:digest("pass"),review:digest("review")});
-      const allow={...retry,reference,referenceScope:scope,contract:{...retry.contract,coverageBase:undefined}};
-      await assert.rejects(verifyQuality({...allow,referenceScope:moveScope(binding,2)},true,signal),/Prior regression/);
-      await assert.rejects(verifyQuality({...allow,ledger:{qualityReceipt:()=>undefined}},true,signal),/Prior regression/);
-      await assert.rejects(verifyQuality({...allow,reference:async c=>({...await reference(c),original:digest("other")})},true,signal),/Prior regression/);
-      writeFileSync(join(root,"source"),"different");
-      await assert.rejects(verifyQuality(allow,true,signal),/Prior regression/);
-      writeFileSync(join(root,"source"),"pass");
-      const mockWriter={...allow,ledger:{qualityReceipt:(b,stage)=>b.runId===retry.binding.runId?
-        stage==="red"?digest(body):undefined:ledger.qualityReceipt(b,stage)}};
-      const bad=body.replace('existsSync("source")','existsSync("gone")');
-      writeFileSync(join(root,file),bad);
-      const movedFailure=JSON.parse((await verifyQuality({...mockWriter,headSha},false,signal)).details);
-      assert.equal(movedFailure.passed,false);assert.equal(movedFailure.reference.moved,digest(bad));
-      assert.equal(movedFailure.priorFailure.executed,digest(bad));assert.equal(movedFailure.priorFailure.kind,"assertion");
-      writeFileSync(join(root,file),body+"\n");
-      const observed=await verifyQuality(mockWriter,true,signal);
-      assert.equal(observed.passed,true);
-      assert.equal(JSON.parse(observed.details).reference.original,ledger.qualityReceipt(binding,"red"));
-      assert.equal((await verifyQuality(mockWriter,false,signal)).passed,false);
-      await assert.rejects(checkFrozenTest(mockWriter,signal),/prior frozen/);
-    }
+    // Even a single read-only path literal is part of the original RED.
+    const moved = body.replace("extra-check.json", "other-check.json");
+    writeFileSync(join(root, file), moved);
+    const nextWriter = { ...retry, ledger: { qualityReceipt: (b, stage) => b.runId === retry.binding.runId
+      ? stage === "red" ? digest(body) : undefined : ledger.qualityReceipt(b,stage) } };
+    await assert.rejects(checkFrozenTest(nextWriter,signal), /prior frozen/);
+    await assert.rejects(verifyQuality(nextWriter,true,signal), /Prior regression/);
+    await assert.rejects(verifyQuality({ ...retry, binding: { ...binding, runId: "qc-step-2" } },true,signal), /Prior regression/);
+    assert.equal(ledger.qualityReceipt(binding,"red"), digest(body));
     rmSync(join(root,file));
     await assert.rejects(verifyQuality(retry,true,signal),/regression/);
     writeFileSync(join(root,file),body);
@@ -189,16 +172,16 @@ try {
       ),
     );
     // An unrelated project can still name such files, and already frozen
-    // bytes must remain verifiable even if a CPU tool becomes available later.
-    const other = { ...e, stageCWriter: false, binding: { ...binding, projectId: "other-" + tdd },
+    // bytes must remain verifiable even if the adapter gains a new protected input.
+    const other = { ...e, protectedInputs: [], binding: { ...binding, projectId: "other-" + tdd },
       contract: { ...contract, testFile: "other" + (tdd === "node" ? ".test.mjs" : ".py") } };
     const otherTools = productionTools(root, true, [], limits, () => {}, other);
     const invoke = (name, args) => otherTools.find(t => t.name === name).execute(args, {}, { abortSignal: signal });
     await invoke("write", { path: other.contract.testFile, content: protectedFile.replaceAll('"source"','"next"') });
     await invoke("mm_red", {});
     await invoke("write", { path: "next", content: "pass" });
-    assert.equal((await verifyQuality({...other,stageCWriter:true},true,signal)).passed,true);
-    console.log(tdd, "Stage C pre-freeze, coverage, unrelated and legacy receipts passed");
+    assert.equal((await verifyQuality({...other,protectedInputs:e.protectedInputs},true,signal)).passed,true);
+    console.log(tdd, "Protected input preflight, coverage, unrelated and legacy receipts passed");
     console.log(
       tdd,
       "RED, lock, crash, green, restart and tamper checks passed",

@@ -1,147 +1,143 @@
-import {checkFence} from "./windows-fence.mjs";
-/** An explicit, revocable owner decision. The owner trusts *all* project code
- * on the local Windows account, not just the wrapper or executable name. */
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+// Operator configuration, not a project manifest. Only the public lane
+// descriptions are exposed to planning. A reviewed digest pins every choice.
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import {
-  digest,
-  inbox,
-  putOnce,
-  readRequest,
-  ticketFor,
-  windowsSnapshot,
-  stageCProfile,
-} from "../dist/security/windows-broker.js";
-import { check } from "./windows-source.mjs";
+import { digest } from "../dist/security/windows-broker.js";
+import { isClauseTerm } from "./verification-plan.mjs";
+import { isExternalLane } from "../dist/core/verification-lane.js";
 
-export function loadWindowsTrust(path, project) {
-  check(typeof path === "string" && isAbsolute(path), "Absolute Windows trust file required");
-  inbox(dirname(path));
-  const st = lstatSync(path);
+function check(ok) {
+  if (!ok) throw Error("Invalid or changed private verification policy");
+}
+function schema(value, fields) {
   check(
-    realpathSync(path) === path &&
-      st.isFile() &&
-      st.nlink === 1 &&
-      st.size <= 16384 &&
-      st.uid === process.getuid() &&
-      !(st.mode & 0o077),
-    "Unsafe Windows trust file",
+    value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      Object.keys(value).length === fields.length &&
+      fields.every((k) => Object.hasOwn(value, k)),
   );
-  const bytes = readFileSync(path),
-    value = JSON.parse(bytes.toString());
-  const paths = ["repo", "control", "prefix", "materialX", "node22"];
+}
+function bounded(text, max) {
+  return (
+    typeof text === "string" &&
+    !!text &&
+    text.length <= max &&
+    text === text.trim() &&
+    !/[\p{Cc}\p{Cf}]/u.test(text)
+  );
+}
+const hex = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+const outside = (p, roots) => roots.every((r) => p !== r && !p.startsWith(r + "/"));
+function privateBytes(pin, excluded, limit) {
+  schema(pin, ["file", "sha256"]);
+  const { file, sha256 } = pin;
   check(
-    value?.mode === "trust-local-windows-project-code" &&
-      value.project === project &&
-      typeof project === "string" &&
-      /^[a-z][a-z0-9-]{0,38}$/.test(project) &&
-      Object.keys(value).every((k) => ["mode", "project", ...paths].includes(k)),
-    "Explicit Windows project trust required",
+    hex(sha256) &&
+      bounded(file, 2048) &&
+      isAbsolute(file) &&
+      realpathSync(file) === file &&
+      outside(file, excluded),
   );
-  for (const name of paths) {
-    const input = value[name];
+  const uid = process.getuid();
+  for (let dir = dirname(file); ; dir = dirname(dir)) {
+    const s = lstatSync(dir);
     check(
-      typeof input === "string" && /^\/mnt\/[a-z]\/.+/.test(input) && realpathSync(input) === input,
-      "Invalid Windows worker input: " + name,
+      s.isDirectory() &&
+        (s.uid === uid || s.uid === 0) &&
+        (!(s.mode & 0o022) || (s.uid === 0 && s.mode & 0o1000)),
     );
-    check(
-      name === "node22"
-        ? lstatSync(input).isFile() && input.endsWith("/node.exe")
-        : lstatSync(input).isDirectory(),
-      "Wrong Windows worker input type",
-    );
+    if (dir === dirname(file)) check(s.uid === uid && !(s.mode & 0o077));
+    check(!lstatSync(join(dir, ".git"), { throwIfNoEntry: false }));
+    if (dir === "/") break;
   }
-  check(!path.startsWith(value.repo + "/"), "Keep trust settings outside the project");
-  const common = join(value.repo, ".git");
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const s = fstatSync(fd);
+    check(s.isFile() && s.nlink === 1 && s.uid === uid && !(s.mode & 0o077) && s.size <= limit);
+    const bytes = readFileSync(fd);
+    check(bytes.length === s.size && digest(bytes) === sha256);
+    return bytes;
+  } finally {
+    closeSync(fd);
+  }
+}
+function strings(items, max = 32) {
+  check(Array.isArray(items) && items.length <= max && items.every((i) => bounded(i, 160)));
+  check(new Set(items.map((s) => s.toLowerCase())).size === items.length);
+  return Object.freeze(items);
+}
+
+export function loadWindowsTrust(pin, id, excluded) {
+  const policy = JSON.parse(privateBytes(pin, excluded, 65536).toString("utf8"));
+  schema(policy, [
+    "mode",
+    "project",
+    "repo",
+    "runner",
+    "dependencies",
+    "profiles",
+    "protectedInputs",
+    "unavailable",
+  ]);
+  const { project, repo, runner, profiles } = policy;
   check(
-    lstatSync(common).isDirectory() && realpathSync(common) === common,
-    "Trusted project must be a physical Git root",
+    policy.mode === "trust-local-windows-project-code" &&
+      project === id &&
+      typeof id === "string" &&
+      /^[a-z][a-z0-9-]{0,38}$/.test(id),
   );
-  return { profile: value, pin: digest(bytes), repository: digest(common) };
-}
-export function trustedAdmission(sameHost, sameProject, sameRepo, samePolicy, stopped) {
-  return sameHost && sameProject && sameRepo && samePolicy && !stopped;
-}
-export function bindTrust(settings, key, project) {
-  const expected = loadWindowsTrust(settings, project);
-  check(key.repository === expected.repository, "Windows project repository changed");
-  return {
-    ...expected,
-    assertCurrent() {
-      const current = loadWindowsTrust(settings, project);
-      check(
-        current.pin === expected.pin && current.repository === key.repository,
-        "Windows project trust withdrawn or changed",
-      );
-    },
-  };
-}
-export async function localWindowsJob(root, ticket, job, path) {
-  const { key } = readRequest(root, ticket);
-  const standalone = key.orchestraWorkspaceId === "offline" && key.generation === 0;
-  if (key.profile === stageCProfile)
-    check(!standalone && job.project === "aspirin3d", "Stage C requires the trusted local project");
-  if (!standalone)
+  check(
+    bounded(repo, 2048) &&
+      isAbsolute(repo) &&
+      repo !== "/" &&
+      realpathSync(repo) === repo &&
+      lstatSync(repo).isDirectory() &&
+      outside(pin.file, [repo]),
+  );
+  const common = join(repo, ".git");
+  check(realpathSync(common) === common && lstatSync(common).isDirectory());
+  const git = lstatSync(common, { bigint: true });
+  const code = privateBytes(runner, [...excluded, repo], 1024 * 1024);
+  check(code.length && runner.file !== pin.file);
+  // Pin non-public adapter imports and any independently revocable grants too.
+  // These files are never evaluated by the control process.
+  check(Array.isArray(policy.dependencies) && policy.dependencies.length <= 64);
+  const files = new Set([runner.file, pin.file]);
+  let remaining = 2 * 1024 * 1024;
+  for (const dep of policy.dependencies) {
+    check(!files.has(dep?.file));
+    remaining -= privateBytes(dep, [...excluded, repo], remaining).length;
+    files.add(dep.file);
+  }
+  const names = new Set();
+  check(Array.isArray(profiles) && profiles.length > 0 && profiles.length <= 16);
+  const catalog = profiles.map((p) => {
+    schema(p, ["name", "description", "terms", "explicit", "exclusions"]);
+    const lane = p.name + "-" + pin.sha256;
     check(
-      typeof job.projectRoot === "string" &&
-        realpathSync(job.projectRoot) === job.projectRoot &&
-        digest(job.projectRoot).slice(0, 16) === key.projectId &&
-        key.orchestraWorkspaceId === "main",
-      "Wrong Windows host binding",
+      typeof p.name === "string" &&
+        isExternalLane(lane) &&
+        !names.has(p.name) &&
+        bounded(p.description, 240) &&
+        typeof p.explicit === "boolean",
     );
-  const trusted = bindTrust(path, key, standalone ? key.projectId : job.project);
-  check(
-    ticketFor(
-      await windowsSnapshot(job.workspace, key, {
-        maxCommandMs: 60000,
-        maxWorkspaceBytes: 512 * 1024 * 1024,
-      }, undefined, key.profile),
-    ) === ticket,
-    "Workspace changed",
-  );
-  const { packet, sourceDigest, work, logs, evidence } = job;
-  check(
-    /^[a-f0-9]{64}$/.test(sourceDigest) &&
-      [packet, work, logs, evidence].every(
-        (p) =>
-          isAbsolute(p) &&
-          p.startsWith(trusted.profile.repo + "/_tmp/") &&
-          !p.split("/").some((c) => c === ".." || c === "."),
-      ),
-    "Expected task-local Windows packet and output roots",
-  );
-  const validate = () => {
-    if (!standalone)
-      check(
-        trustedAdmission(
-          job.hostPid === process.ppid,
-          job.project === trusted.profile.project,
-          key.repository === trusted.repository,
-          job.trustDigest === trusted.pin,
-          existsSync(join(root, ticket + ".stop")),
-        ),
-        "Windows host operation revoked",
-      );
-    trusted.assertCurrent();
-    check(ticketFor(readRequest(root, ticket).key) === ticket, "Request changed");
-    if(!standalone && trusted.profile.project==="aspirin3d")checkFence(job.deadline);
-  };
+    names.add(p.name);
+    strings(p.terms);
+    strings(p.exclusions);
+    check([...p.terms, ...p.exclusions].every(isClauseTerm));
+    check((!p.explicit || p.terms.length) && (!p.name.startsWith("exclusive-") || p.explicit));
+    return Object.freeze({ ...p, lane });
+  });
+  const protectedInputs = strings(policy.protectedInputs, 64);
+  check(protectedInputs.every((p) => /^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(p)));
   return {
-    key,
-    options: { ...trusted.profile, packet, sourceDigest, work, logs, evidence },
-    validate,
-    claim() {
-      validate();
-      putOnce(
-        join(inbox(root), ticket + ".claimed"),
-        JSON.stringify({
-          at: Date.now(),
-          mode: trusted.profile.mode,
-          trustDigest: trusted.pin,
-          ticket,
-          sourceDigest,
-        }),
-      );
-    },
+    catalog: Object.freeze(catalog),
+    protectedInputs,
+    unavailable: strings(policy.unavailable),
+    code,
+    repo,
+    repository: digest(common),
+    identity: git.dev + ":" + git.ino,
   };
 }

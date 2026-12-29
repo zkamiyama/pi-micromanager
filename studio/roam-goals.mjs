@@ -65,6 +65,7 @@ export function goalOperations(engine, notify) {
       (!homeUpdates || policy.autoFollow));
     const args = {
       requestId, text, current, routing, autoStart, preferenceVersion: version,
+      ...(input.intentUnits !== undefined && {intentUnits:input.intentUnits}),
       intent: "new-goal", chat: input.chat===true, follow: autoStart && homeUpdates, restrictProject: !!current,
       ...(query && { query, evidenceDigest }), ...(current && !input.codingMode && { memoryDigest }),
     };
@@ -77,7 +78,7 @@ export function goalOperations(engine, notify) {
     check(!autoStart);
     const ticket = randomUUID();
     job.review = {
-      origin: result.origin, current, routing, version, homeUpdates,
+      origin: result.origin, current, routing, version, homeUpdates, text,
       tasks: result.tasks.map(t => ({ ...t, reviewedProfile: (data.profiles[t.project] ?? data.defaultProfile).version })),
     };
     return { phase: "review", ticket, tasks: result.tasks, message: result.message,
@@ -163,9 +164,11 @@ export function goalOperations(engine, notify) {
       return begin(job, "starting", () => start(job, i));
     }
     check(op === "goal.submit" && only(i, "requestId", "project", "text", "routing", "version", "autoStart", "homeUpdates",
-      "query", "evidenceDigest", "memoryDigest", "allProjects", "codingMode","chat") && (i.chat===undefined || i.chat===true) && project(i.project) &&
+      "query", "evidenceDigest", "memoryDigest", "allProjects", "codingMode","chat","intentUnits") && (i.chat===undefined || i.chat===true) && project(i.project) &&
       (i.codingMode===undefined || (i.project && i.autoStart===true && ["default","review","yolo"].includes(i.codingMode))) &&
       (i.project ? i.allProjects === undefined : i.allProjects === true) && text(i.text, 3000) &&
+      (i.intentUnits===undefined || (i.codingMode && i.chat===true && Number.isSafeInteger(i.intentUnits) &&
+        i.intentUnits>0 && (i.intentUnits===i.text.length || i.text.startsWith("\n\nReferenced work: ",i.intentUnits)))) &&
       hash(i.routing) && uuid(i.version) && typeof i.autoStart === "boolean" &&
       (i.homeUpdates === undefined || typeof i.homeUpdates === "boolean") &&
       (i.project && !i.codingMode ? hash(i.memoryDigest) : i.memoryDigest === undefined) &&

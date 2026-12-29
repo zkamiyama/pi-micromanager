@@ -1,6 +1,5 @@
 // Synchronous only inside the dedicated Windows worker. A retry here is a
 // retry of observation/lock acquisition, never of the protected callback.
-import { execFile, execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { probeDecision } from "../dist/core/verification-lane.js";
 import { performance } from "node:perf_hooks";
@@ -42,61 +41,6 @@ export function waitForSlot({
   }
 }
 
-// Probe the reviewed comparison mutex, target processes and Windows engine
-// counters. This is not the execution lease. The pinned sampler must acquire
-// the same Windows mutex again and guard the PID for each individual trial.
-const script = String.raw`
-$ErrorActionPreference = 'Stop'
-$mutex = [Threading.Mutex]::new($false, 'Global\Aspirin3D_HYB_compare')
-try {
-  if (-not $mutex.WaitOne(0)) { 'busy'; return }
-  try {
-    if (Get-Process | Where-Object { $_.ProcessName -in @('render_cli','devapp','vk_gltf_renderer') }) { 'busy'; return }
-    $engines = @(Get-CimInstance -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -OperationTimeoutSec 4)
-    if ($engines.Count -eq 0) { throw 'No counters' }
-    foreach ($item in $engines) {
-      if ($null -eq $item.UtilizationPercentage) { throw 'Unknown load' }
-      if ([double]$item.UtilizationPercentage -gt 0) { 'busy'; return }
-    }
-    'free'
-  } finally { $mutex.ReleaseMutex() }
-} finally { $mutex.Dispose() }`;
-export function gpuProbe(repo, asynchronous = false) {
-  const options = {
-    env: { PATH: "/usr/bin:/bin", WSL_INTEROP: process.env.WSL_INTEROP },
-    encoding: "utf8",
-    timeout: 10_000,
-    maxBuffer: 8192,
-    stdio: ["ignore", "pipe", "pipe"],
-  };
-  const cwd = execFileSync("/usr/bin/wslpath", ["-w", repo], options).trim();
-  if (!/^[A-Z]:\\/i.test(cwd) || /[\r\n\0]/.test(cwd)) throw Error("Invalid GPU probe root");
-  const command =
-    "$ErrorActionPreference='Stop'; Set-Location -LiteralPath '" + cwd.replaceAll("'", "''") + "';" + script;
-  const file = "/mnt/c/Program Files/PowerShell/7/pwsh.exe";
-  const args = [
-    "-NoProfile",
-    "-NonInteractive",
-    "-EncodedCommand",
-    Buffer.from(command, "utf16le").toString("base64"),
-  ];
-  const unavailable = () => Error("Windows GPU conflict check unavailable; reconcile, do not replay");
-  if (asynchronous)
-    return () =>
-      new Promise((resolve, reject) => {
-        execFile(file, args, options, (error, out, err) =>
-          error || err.trim() ? reject(unavailable()) : resolve(out.trim()),
-        );
-      });
-  return () => {
-    try {
-      return execFileSync(file, args, options).trim();
-    } catch {
-      throw unavailable();
-    }
-  };
-}
-
 // Production current() enforces the original Run deadline and cancellation.
 // Do not charge a separate timeout for another authorized job in the FIFO.
 // The FIFO still protects all transfers and builds. Do not enter it just to
@@ -131,4 +75,46 @@ export function gpuQueue(enqueue, { now = () => performance.now(), sleep = delay
       pending--;
     }
   };
+}
+
+// Wait before reserving a job or invoking any Windows code. A rejected job
+// releases the queue but never retries itself. The OS lock remains mandatory.
+export function windowsQueue() {
+  let active = false;
+  const waiting = [];
+  function pump() {
+    if (active || !waiting.length) return;
+    const entry = waiting.shift();
+    clearInterval(entry.poll);
+    active = true;
+    Promise.resolve()
+      .then(() => {
+        entry.current();
+        return entry.job();
+      })
+      .then(entry.resolve, entry.reject)
+      .finally(() => {
+        active = false;
+        pump();
+      });
+  }
+  return (current, job) =>
+    new Promise((resolve, reject) => {
+      current();
+      if (waiting.length >= 32) throw Error("Windows queue at capacity");
+      const entry = { current, job, resolve, reject };
+      // The safety ledger's original deadline still applies while waiting.
+      entry.poll = setInterval(() => {
+        try {
+          current();
+        } catch (error) {
+          clearInterval(entry.poll);
+          const index = waiting.indexOf(entry);
+          if (index >= 0) waiting.splice(index, 1);
+          reject(error);
+        }
+      }, 500);
+      waiting.push(entry);
+      pump();
+    });
 }

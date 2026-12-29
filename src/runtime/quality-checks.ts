@@ -1,9 +1,7 @@
 /** Host-controlled reproduction, regression and proof checks. No model-provided executable or mount. */
 import { Type } from "@earendil-works/pi-ai";
 import { defineTool } from "@earendil-works/pi-durable";
-import {moveScope,type Change,type ReferenceProof} from "./reference-move.js";
-import {PriorRegressionChange} from "../automation/verification-issue.js";
-import { stageCTestPins } from "../security/stage-c.js";
+import { PriorRegressionChange } from "../automation/verification-issue.js";
 import { internalRunId } from "../core/identifiers.js";
 import {
   qualityGate, regressionPath,
@@ -21,18 +19,17 @@ export type Environment = {
   ledger: AutopilotLedger;
   binding: AgentBinding;
   contract: Contract;
-  stageCWriter?: boolean;
-  headSha?:string;
-  referenceScope?:string;
-  reference?: (change:Change)=>Promise<ReferenceProof|undefined>;
+  /** Trusted adapter inputs only. Never derived from task or test text. */
+  protectedInputs?: readonly string[];
+  headSha?: string;
 };
 const checksumCode = String.raw`
 const fs=require("node:fs"),name=process.argv[1];
 if(fs.realpathSync(name)!=="/workspace/"+name||fs.statSync(name).size>1000000)process.exit(1);
 const bytes=fs.readFileSync(name);
 const names=process.argv.slice(2);
-const words=names.length ? new Set(bytes.toString("utf8").toLowerCase().split(/[^a-z0-9_.-]+/)) : undefined;
-const hit=names.find(n=>words.has(n));
+const text=names.length ? bytes.toString("utf8").toLowerCase() : "";
+const hit=names.find(n=>text.includes(n));
 if(hit){
   process.stdout.write("fixed:"+hit);
   process.exitCode=2;
@@ -40,10 +37,20 @@ if(hit){
   process.stdout.write(require('node:crypto').createHash('sha256').update(bytes).digest('hex'));
 }
 `;
+function protectedNames(inputs: readonly string[]) {
+  if (!Array.isArray(inputs) || inputs.length > 256)
+    throw Error("Invalid protected verification inputs");
+  return inputs.map((path) => {
+    if (typeof path !== "string" || path.length > 512 || /[\0-\x1f\\:]/.test(path) ||
+        path.split("/").some((part) => !part || part === "." || part === ".."))
+      throw Error("Invalid protected verification input path");
+    return path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+  });
+}
 async function fingerprint(e: Environment, signal?: AbortSignal, preflight = false) {
   // This conservative lexical check runs only while the proposed test can
   // still be edited. Never reinterpret a frozen receipt, including in QC.
-  const fixed = preflight ? Object.keys(stageCTestPins).map(p => p.slice("tests/".length)) : [];
+  const fixed = preflight ? protectedNames(e.protectedInputs ?? []) : [];
   const r = await sandboxExec(
     e.root,
     ["/runtime/node", "-e", checksumCode, e.contract.testFile, ...fixed],
@@ -52,13 +59,26 @@ async function fingerprint(e: Environment, signal?: AbortSignal, preflight = fal
     signal,
   );
   if (r.exitCode === 2 && fixed.some(name => r.stdout === "fixed:" + name))
-    throw Error("No test frozen. The proposed reproduction names a pinned Stage C test: tests/" +
-      r.stdout.slice(6) + ". Test the implementation or a separate regression, not this fixed harness. " +
-      "Keep any read-only checks of the harness in additional tests after RED. Revise only " +
+    throw Error("No test frozen. The proposed reproduction names a protected verification input: " +
+      r.stdout.slice(6) + ". Test the implementation or a separate regression. " +
+      "Keep read-only checks of protected inputs in additional tests after RED. Revise only " +
       e.contract.testFile + " and call mm_red again.");
   if (r.exitCode !== 0 || !/^[a-f0-9]{64}$/.test(r.stdout))
     throw Error("Missing or invalid regression test");
   return r.stdout;
+}
+// A prior RED or coverage receipt fixes every byte, including the names
+// of its inputs. An owner reply or external result cannot replace it.
+function* priorTests({contract:c,ledger,binding:b}: Environment) {
+  for (let attempt=1; attempt<c.attempt; attempt++) {
+    const prior={...b,runId:internalRunId("impl",b.taskId,attempt)};
+    const red=ledger.qualityReceipt(prior,"red"), coverage=ledger.qualityReceipt(prior,"coverage");
+    const expected=red ?? coverage;
+    if (expected===undefined) continue;
+    const testFile=regressionPath(c.tdd,b.workflowId,b.taskId,attempt);
+    if (!testFile || (red!==undefined && coverage!==undefined)) throw new PriorRegressionChange(attempt);
+    yield {contract:{...c,testFile,attempt},expected};
+  }
 }
 /** Reject edits before Git records them. Never infer an exception from an
  * answer or from a passing suite. Later checks still verify committed bytes. */
@@ -68,17 +88,16 @@ export async function checkFrozenTest(e:Environment,signal?:AbortSignal){
   if(!c.testFile||!pinned)return;
   if(await fingerprint(e,signal)!==pinned)
     throw Error("No commit. Restore the exact RED reproduction "+c.testFile+". Fix the implementation, not its test.");
-  const protectedFiles:string[]=[];
-  for(let n=1;n<c.attempt;n++){
-    const prior={...b,runId:internalRunId("impl",b.taskId,n)};
-    if(ledger.qualityReceipt(prior,"red")||ledger.qualityReceipt(prior,"coverage"))
-      protectedFiles.push(regressionPath(c.tdd,b.workflowId,b.taskId,n));
-  }
-  if(protectedFiles.length){
+  const prior=[...priorTests(e)];
+  if(prior.length){
+    const protectedFiles=prior.map(({contract})=>contract.testFile);
     await assertBrokerCheckout(e.root,e.limits,signal);
     const diff=await localGit(e.root,["diff","--no-ext-diff","--no-textconv","--quiet","HEAD","--",...protectedFiles],signal);
     if(diff.exitCode!==0||diff.truncated||diff.stderr)
       throw Error("No commit. Inspect mm_git_diff; preserve prior frozen reproductions unchanged.");
+    // An unchanged diff alone cannot prove that HEAD still has the original bytes.
+    for (const {contract,expected} of prior)
+      if (await fingerprint({...e,contract},signal)!==expected) throw new PriorRegressionChange(contract.attempt);
   }
 }
 // Load the host reporter from argv inside the sandbox. Only the aggregate
@@ -198,8 +217,7 @@ export function redTool(e: Environment, assertActive: () => void) {
         git.stdout.trim() !== "?? " + c.testFile
       )
         throw Error("Before RED, add only " + c.testFile);
-      const hash = await fingerprint(e, signal,
-        !!e.stageCWriter && !ledger.qualityReceipt(binding, "red"));
+      const hash = await fingerprint(e, signal, !ledger.qualityReceipt(binding, "red"));
       const r = await sandboxExec(root, focused(c, true), true, limits, signal);
       const output = r.stdout + "\n" + r.stderr;
       if (
@@ -329,37 +347,18 @@ export async function verifyQuality(
 ) {
   const { contract: c, binding: b, ledger } = e;
   const writer = { ...b, runId: internalRunId("impl", b.taskId, c.attempt) };
-  let reference:ReferenceProof|undefined;
   // A new green test cannot substitute for an earlier frozen regression.
-  for(let attempt=1;attempt<c.attempt;attempt++){
-    const prior={...b,runId:internalRunId("impl",b.taskId,attempt)};
-    const expected=ledger.qualityReceipt(prior,"red")??ledger.qualityReceipt(prior,"coverage");
-    const reviewed=e.referenceScope===moveScope(b,attempt);
-    if(reviewed&&!expected)throw new PriorRegressionChange(attempt);
-    if(!expected)continue;
-    const testFile=regressionPath(c.tdd,b.workflowId,b.taskId,attempt);
-    const contract={...c,testFile,attempt};
-    if(!testFile)throw new PriorRegressionChange(attempt);
+  for (const {contract,expected} of priorTests(e)) {
+    const {attempt}=contract;
     const actual=await fingerprint({...e,contract},signal);
-    if(expected!==actual||reviewed){
-      if(!reviewed||reference||c.tdd!=="node"||!ledger.qualityReceipt(prior,"red")||ledger.qualityReceipt(prior,"coverage"))
-        throw new PriorRegressionChange(attempt);
-      reference=await e.reference?.({attempt,original:expected,moved:actual});
-      if(!reference||reference.attempt!==attempt||reference.original!==expected||reference.moved!==actual||
-         !/^[a-f0-9]{64}$/.test(reference.review)||
-         reference.targetHash!==await fingerprint({...e,contract:{...contract,testFile:reference.target}},signal))
-        throw new PriorRegressionChange(attempt);
-    }
+    if (expected!==actual) throw new PriorRegressionChange(attempt);
     const check=await sandboxExec(e.root,focused(contract,true),true,e.limits,signal);
-    if(reference?.attempt===attempt && (actual!==await fingerprint({...e,contract},signal)||
-       reference.targetHash!==await fingerprint({...e,contract:{...contract,testFile:reference.target}},signal)))
-      throw new PriorRegressionChange(attempt);
     if(check.exitCode!==0||check.stdout!=="pass"){
       // One immutable observation: an interrupted rerun may not reuse an
       // earlier assertion marker with a different failure, input or HEAD.
       const kind=hasFailure(c.tdd,check.exitCode,check.stdout)?"assertion":"unverified";
       const priorFailure={attempt,kind,executed:actual,headSha:e.headSha};
-      return {passed:false,details:JSON.stringify({passed:false,suite,priorFailure,...(reference?{reference}:{})})};
+      return {passed:false,details:JSON.stringify({passed:false,suite,priorFailure})};
     }
   }
   const redHash = ledger.qualityReceipt(writer, "red");
@@ -385,7 +384,6 @@ export async function verifyQuality(
   const passed = qualityGate(suite, red || !!coverage, green, proof);
   const details = JSON.stringify({
     suite,
-    ...(reference ? { reference } : {}),
     ...(coverage ? { coverageOnly: true } : {}),
     red: c.testFile && !coverage ? red : null,
     green: c.testFile ? green : null,

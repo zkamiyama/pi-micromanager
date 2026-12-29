@@ -1,56 +1,90 @@
-import {windowsAccess,probeDecision} from "../dist/core/verification-lane.js";
-import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { trustedAdmission } from "../application/windows-trust.mjs";
-import { stageCAccess } from "../dist/runtime/windows-tools.js";
-import { permit } from "../application/windows-worker.mjs";
-import { ticketFor, buildKey } from "../dist/security/windows-broker.js";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { probeDecision } from "../dist/core/verification-lane.js";
+import { windowsTools } from "../dist/runtime/windows-tools.js";
+import { buildKey, digest, requestWindowsBuild, ticketFor, verifyLocal } from "../dist/security/windows-broker.js";
+
 const rows = execFileSync("lean", ["-DwarningAsError=true", "--run", "WindowsBuild.lean"], {
   cwd: new URL(".", import.meta.url),
   encoding: "utf8",
-})
-  .trim()
-  .split("\n");
-assert.equal(new Set(rows).size, 126);
-const key = buildKey(
-  { projectId: "p", orchestraWorkspaceId: "o", workflowId: "w", taskId: "t", generation: 7 },
-  "a".repeat(64),
-  "b".repeat(40),
-);
-for (const row of rows) {
-  if (row.startsWith("lane ")) {
-    const [,trusted,lane,cpu,expected]=row.split(" ");
-    assert.equal(windowsAccess(JSON.parse(trusted),lane==="absent"?undefined:lane,JSON.parse(cpu)),expected);
-    continue;
-  }
-  if (row.startsWith("probe ")) {
-    const [,observation,held,expected]=row.split(" ");
-    assert.equal(probeDecision(observation,JSON.parse(held)),expected);
-    continue;
-  }
-  if (row.startsWith("cpu ")) {
-    const [,trusted,writer,frozen,expected] = row.split(" ");
-    assert.equal(stageCAccess(...[trusted,writer,frozen].map(x=>JSON.parse(x))), expected);
-    continue;
-  }
-  if (row.startsWith("local ")) {
-    const [a, b, c, d, e, f] = row
-      .split(" ")
-      .slice(1)
-      .map((x) => JSON.parse(x));
-    assert.equal(trustedAdmission(a, b, c, d, e), f);
-    continue;
-  }
-  const [ticket, source, generation, reviewed, fresh, used, expected] = row
-    .split(" ")
-    .map((s) => JSON.parse(s));
-  const approval = {
-    ticket: ticket ? ticketFor(key) : "0".repeat(64),
-    sha: source ? key.sha : "c".repeat(40),
-    generation: generation ? 7 : 8,
-    reviewed,
-    expiresAt: fresh ? 101 : 100,
-  };
-  assert.equal(permit(key, approval, used, 100), expected);
+}).trim().split("\n");
+assert.equal(rows.length, 222);
+assert.equal(new Set(rows).size, rows.length);
+const scope = { projectId: "project", orchestraWorkspaceId: "main", workflowId: "flow", taskId: "step", generation: 1 };
+const policy = digest("policy");
+const source = digest("committed source");
+const lane = (kind) => `${kind}-test-${policy}`;
+const keyFor = (kind) => buildKey(scope, digest("repo"), "a".repeat(40), lane(kind));
+const root = mkdtempSync(join(tmpdir(), "mm-verification-model-"));
+
+// Only synthetic data is written here. No adapter or project is executed.
+function observation(dir, key, [ticketOK, sourceOK, trustOK, manifestOK, targetMet, intact, revoked]) {
+  const save = (file, data) => writeFileSync(file, data, { mode: 0o600, flag: "wx" });
+  const ticket = ticketFor(key), prefix = join(dir, ticket);
+  const header = { ticket, sha: key.sha, profile: key.profile, state: "measured" };
+  const outcome = JSON.stringify({ ...header, sourceDigest: source, targetMet });
+  const receipt = JSON.stringify({ ...header, files: [
+    { name: "outcome.json", bytes: Buffer.byteLength(outcome), sha256: digest(outcome) },
+    { name: "details.txt", bytes: 2, sha256: digest("ok") },
+  ] });
+  save(prefix + ".claimed", JSON.stringify({
+    mode: "trust-local-windows-project-code", ticket: ticketOK ? ticket : digest("other"),
+    sourceDigest: sourceOK ? source : digest("stale"), trustDigest: trustOK ? policy : digest("changed"),
+  }));
+  if (revoked) save(prefix + ".stop", "stop");
+  mkdirSync(prefix, { mode: 0o700 });
+  save(join(prefix, "0"), outcome);
+  save(join(prefix, "1"), intact ? "ok" : "no");
+  save(join(prefix, "receipt"), receipt);
+  return manifestOK ? digest(receipt) : digest("wrong manifest");
 }
-console.log("96 Windows build admission 8 CPU profile and 22 verification lane cases passed");
+
+try {
+  for (const row of rows) {
+    const [kind, ...args] = row.split(" ");
+    if (kind === "access") {
+      const [bound, name, matched, writer, frozen, expected] = args;
+      const selected = name === "absent" ? undefined : ["invalid", "portable"].includes(name) ? name : lane(name);
+      const local = bound === "true" ? {
+        profiles: [matched === "true" ? selected : lane("check").replace(policy, digest("other"))],
+        verificationReady: () => true, verificationTrust: () => policy,
+        verify: () => true, execute: () => assert.fail("model may not execute"),
+      } : undefined;
+      const access = writer === "true" ? { kind: "implementation", locked: () => false } :
+        { kind: "qc", headSha: frozen === "true" ? "a".repeat(40) : "" };
+      const tools = windowsTools(root, root, scope, "test", {}, access, () => {}, local, selected, () => {}, () => 1);
+      const names = { none: [], writer: ["mm_windows_evidence", "mm_windows_build"], reader: ["mm_windows_evidence"] };
+      assert.deepEqual(tools.map((tool) => tool.name), names[expected], row);
+    } else if (kind === "probe") {
+      const [observed, held, expected] = args;
+      assert.equal(probeDecision(observed, JSON.parse(held)), expected, row);
+    } else {
+      const bits = args.map((value) => JSON.parse(value));
+      const expected = bits.pop();
+      const dir = mkdtempSync(join(root, "case-"));
+      if (kind === "fresh") {
+        const [same, exclusive, resolved] = bits;
+        const previous = keyFor(exclusive ? "exclusive" : "check");
+        requestWindowsBuild(dir, previous, "first");
+        if (resolved) observation(dir, previous, [true, true, true, true, true, true, false]);
+        const next = { ...previous, generation: 2, sha: same ? previous.sha : "b".repeat(40) };
+        const request = () => requestWindowsBuild(dir, next, "second", (key, manifest, trust) =>
+          trust === policy && verifyLocal(dir, key, manifest, trust));
+        if (expected) assert.doesNotThrow(request, row);
+        else assert.throws(request, /do not replay/i, row);
+      } else {
+        assert.equal(kind, "measured");
+        const key = keyFor("check");
+        requestWindowsBuild(dir, key, "writer");
+        const manifest = observation(dir, key, bits);
+        assert.equal(verifyLocal(dir, key, manifest, policy), expected, row);
+      }
+    }
+  }
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}
+console.log("222 verification access, contention, replay and receipt conformance cases passed");

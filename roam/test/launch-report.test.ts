@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { it } from "node:test";
 import { checkValue } from "@earendil-works/pi-roam/v1";
+import { describeRejection, validRejection } from "../launch-rejection.ts";
 import { type LaunchReport, launchNote, parseLaunches } from "../launch-report.ts";
 import { statusTool } from "../order.ts";
 import { resolveOrder } from "../order-intent.ts";
@@ -43,7 +44,7 @@ it("keeps diagnostics off the browser remote and rejects malformed, conflicting 
 
 it("does not weaken approval rules for a decorated launch question or unrelated status language", () => {
 	const ask =
-		"invoices の仕様書第3節の5項目を実測・原因特定・修正・再測定し、独立QC合格分だけをローカル統合する後続DAGを今から実行しますか？";
+		"invoices の請求額の端数処理を修正して回帰テストを追加し、独立QC合格分だけをローカル統合する後続DAGを今から実行しますか？";
 	const answer = "実行して";
 	const order = { target: "task_graph", intent: "run_now", evidence: answer, context: "" } as const;
 	assert.equal(resolveOrder(answer, [], order, ask)?.confirmed, true);
@@ -53,16 +54,19 @@ it("does not weaken approval rules for a decorated launch question or unrelated 
 
 it("projects a verified field and correction without accepting exception text or unbound indexes", () => {
 	const steps = { ...row, stage: "steps", failedAt: "steps", timeline: ["claimed", "steps"] };
-	const reason = { code: "hyb_series_unavailable", task: 1, step: 2 };
+	const reason = { code: "profile_unavailable", task: 1, step: 2 } as const;
 	const page = (item: unknown) => parseLaunches(JSON.stringify({ items: [item], partial: false }), requestId);
 	const valid = page({ ...steps, reason }).items[0];
 	const note = launchNote(requestId, valid);
-	assert.match(note, /hyb_series_unavailable/);
-	assert.match(note, /Step 2/);
-	assert.match(note, /DirectScene/);
+	assert.match(note, /\[profile_unavailable\] Plan 1 · Step 2 · resource: .*Do not substitute/);
 	assert.match(note, /Do not resubmit/);
+	assert.match(describeRejection(reason, true)!, /計画 1 · 工程 2 · resource: .*代替せず/);
+	const plan = page({ ...steps, reason: { code: reason.code, task: 1 } }).items[0];
+	assert.match(plan.diagnosis!, /Plan 1 · resource: .*profile is unavailable/);
 	for (const bad of [
-		{ code: "PRIVATE" },
+		{ ...reason, code: "unknown_profile_error" },
+		{ code: reason.code },
+		{ ...reason, task: 7 },
 		{ ...reason, step: 9 },
 		{ ...reason, task: 0 },
 		{ ...reason, step: "2" },
@@ -84,5 +88,27 @@ it("projects a verified field and correction without accepting exception text or
 	assert.equal(page(steps).items[0]?.reason, undefined);
 	assert.match(launchNote(requestId, page(steps).items[0]), /No rejection detail recorded/);
 	assert.ok(note.length <= 500);
-	assert.doesNotMatch(launchNote(randomUUID(), valid), /hyb_series|DirectScene/);
+	assert.doesNotMatch(launchNote(randomUUID(), valid), /profile_unavailable|verification profile/);
+});
+
+it("binds profile diagnostics to the right plan or step in both languages", () => {
+	for (const [code, scope, en, ja] of [
+		["ambiguous_profile", "plan", /ambiguous/, /曖昧/],
+		["profile_conflict", "plan", /conflicts/, /矛盾/],
+		["profile_separate", "step", /criteria: .*separate step/, /criteria: .*別の工程/],
+		["profile_not_requested", "step", /not explicitly requested/, /明示的に依頼されていません/],
+		["physical_excluded", "step", /excluded resource/, /除外されたリソース/],
+		["physical_missing", "plan", /required measurement/, /実測工程/],
+		["windows_unavailable", "step", /Windows verification/, /Windows検証/],
+		["invalid_lane", "step", /constraints: .*verification label/, /constraints: .*検証ラベル/],
+	] as const) {
+		const plan = { code, task: 6 };
+		const step = { ...plan, step: 8 };
+		const reason = scope === "plan" ? plan : step;
+		assert.equal(validRejection(reason, "steps"), true);
+		assert.equal(validRejection(reason, "destination"), false);
+		assert.equal(describeRejection(scope === "plan" ? step : plan), undefined);
+		assert.match(describeRejection(reason)!, en);
+		assert.match(describeRejection(reason, true)!, ja);
+	}
 });
