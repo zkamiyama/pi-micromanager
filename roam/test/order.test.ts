@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { checkValue } from "@earendil-works/pi-roam/v1";
-import { dispatchTool } from "../order.ts";
+import { dispatchInstructions, dispatchTool } from "../order.ts";
 import {
 	confirmedProject,
 	consistentDestination,
@@ -28,8 +28,24 @@ it("requires a complete structured decision and rejects the old free-form goal",
 		{ ...order, target: "unknown" },
 		{ ...order, evidence: "" },
 		{ ...order, autoStart: true },
+		{ ...order, publish: true },
 	])
 		assert.ok(checkValue(schema, invalid));
+});
+
+it("scopes the publication rule to Micromanager rather than all of Coding", () => {
+	assert.doesNotMatch(dispatchInstructions, /(?:^|\. )Never (?:push|publish)\./iu);
+	assert.match(dispatchInstructions, /Micromanager dispatch must never push or publish/iu);
+	assert.match(dispatchInstructions, /Git requests outside a DAG[^.]*host and repository rules/iu);
+});
+
+it("does not dispatch a standalone Git request or treat it as accepting a previous graph offer", () => {
+	const offer = "Shall I run the invoices parser DAG now with YOLO?";
+	for (const words of ["Merge into main and push.", "main にマージしてPushしておいて"]) {
+		const decision = { ...order, evidence: words, context: "Run the invoices DAG" };
+		assert.equal(resolveOrder(words, [], decision), undefined);
+		assert.equal(resolveOrder(words, [], decision, offer), undefined);
+	}
 });
 
 it("preserves the full order including dependencies, exclusions and error handling", () => {

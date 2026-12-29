@@ -6,6 +6,8 @@ The editor keeps the owner's choice with the conversation and host instance. A s
 
 The owner can request local YOLO for one graph. For a direct order this requires a structured decision and a matching YOLO quote in the current order. The launch profile incorporates the permission choice without changing project preferences. Direct orders omit unreviewed memory hints. The ordinary goal editor retains its preview checks.
 
+The plugin contributes its dispatch instructions to ordinary Coding turns too. An unqualified publication ban therefore affected unrelated Git requests. Scope the ban to Micromanager dispatch. A separate Git request from the owner is not a DAG launch, a continuation of a failed dispatch or an acceptance of a pending launch proposal. The host and repository still decide whether that action is permitted. This adds no publication tool or permission. Dispatch, completion events and YOLO cannot authorize a push.
+
 The host checks every proposed task against the destination and checks reviewed tasks again at launch. Workspace-wide routing remains available from the separate workspace editor.
 
 The Lean model assumes verified folder matches and faithful choice IDs. It proves destination isolation for arbitrary task lists. The conformance test compares 72 examples with the host predicates. Chromium tests exercise the boundary where Pi supplies the conversation location and the owner selects or creates a project.

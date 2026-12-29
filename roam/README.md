@@ -81,6 +81,8 @@ In global chat you can name a registered project or refer to a recent request. I
 
 With YOLO on, new graphs for that project can commit and integrate locally without asking each time. Independent QC still runs. This does not authorize publication, change existing graphs, release a held step or permit a run by itself. A clear one-off mode in the order or confirmed question overrides the saved default only for that graph.
 
+Asking Coding directly to merge or push a branch is not a graph order. Outside a graph, the host and repository rules govern that request. Micromanager neither grants nor blocks that access. A graph, a completion notice or YOLO cannot authorize a push.
+
 Coding decides whether you want to run the graph now. For example, asking it to combine two results after both steps finish can start a graph immediately. Asking it to wait for your approval before starting should leave the graph unstarted.
 
 For an automatic start, the plugin checks that Coding quoted words from your latest message. For a direct order Planner receives that message's text, plus any context Coding supplies to resolve references. For a short confirmation it receives the actual reply and visible proposal instead, never a new summary supplied by the model. If the combined goal exceeds 3,000 UTF-16 units, use **New goal** to shorten it. The model can misinterpret a request even with an exact quote. Disable automatic starts if you want to review every graph. Use **New goal** to preview project notes. Direct orders omit those notes.

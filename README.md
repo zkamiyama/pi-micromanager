@@ -26,7 +26,7 @@ https://github.com/user-attachments/assets/ea372fb0-f8e0-4d68-813d-806ef163a5df
 2. Keep working in chat. When an agent needs a decision, **Ask Home** for context, answer a question or review the proposed change. Reopen the card from **Goals**.
 3. Choose **Open Task Graph** to see which steps depend on each other. Select a running step to read its output, send instructions or stop it.
 
-In a project chat, the **YOLO** switch beside **DAG** shows the persistent project preference. Turn it on to automatically approve local commits and integration for new graphs. A matching chat folder needs no project name. If Coding offers one concrete project and DAG, you can simply accept the proposal. Independent QC is still required, and external publication is disabled.
+In a project chat, the **YOLO** switch beside **DAG** shows the persistent project preference. Turn it on to automatically approve local commits and integration for new graphs. A matching chat folder needs no project name. If Coding offers one concrete project and DAG, you can simply accept the proposal. Independent QC is still required. Micromanager dispatch never publishes. Separate Git requests in ordinary chat follow the host and repository rules.
 
 Ask Coding what happened to your last request in the same chat, even if no new graph appeared. It can check [launch records](docs/adr/0045-roam-execution-and-recovery.md#read-only-launch-diagnostics) without resending the order. A missing acknowledgement does not mean the job failed.
 

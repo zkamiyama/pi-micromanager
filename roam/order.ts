@@ -100,7 +100,8 @@ export const dispatchInstructions = [
 	"By default the selected project's persistent YOLO switch applies automatically to new graphs. It is not an order to run.",
 	"A follow-up such as プロジェクト作った。YOLOでディスパッチしてみて。 orders the previously discussed graph now. Include the earlier work in context. For explicit YOLO in this order set mode to yolo and quote its exact authorization in modeEvidence. This applies only to this graph. Use review with an exact modeEvidence quote for an explicit request for local commit approvals. Otherwise omit mode and modeEvidence.",
 
-	"Report only confirmed status. YOLO only covers local commits and integration. QC remains mandatory. Never publish. On failure stop and ask the owner. Do not retry, substitute other agents or edit files.",
+	"Report only confirmed status. Micromanager dispatch must never push or publish. YOLO only covers local commits and integration. QC remains mandatory. On dispatch failure stop and ask the owner. Do not retry, substitute other agents or edit files.",
+	"Direct owner Git requests outside a DAG follow host and repository rules, not this dispatch policy. They are not graph orders. No DAG, event or YOLO setting authorizes a push.",
 ].join(" ");
 
 export const dispatchTool = {
