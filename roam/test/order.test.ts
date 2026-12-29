@@ -291,3 +291,22 @@ it("does not reanimate a previous result or an indented code example", () => {
 	])
 		assert.equal(resolveOrder("OK", [], { ...order, evidence: "OK" }, offer), undefined, offer);
 });
+it("rejects unrelated execution both in a linked offer and in a direct quote", () => {
+	const args = { ...order, evidence: "OK" };
+	for (const scope of [
+		"invoicesのDAGエディタのテストを実行します。",
+		"invoicesのDAGのテストだけ実行します。",
+		"invoicesのタスクグラフについて説明を行います。",
+		"invoicesのDAGを作成し、テストを実行します。",
+	]) {
+		assert.equal(resolveOrder("OK", [], args, `${scope}\nこのまま今から実行しますか？`), undefined, scope);
+	}
+	assert.equal(resolveOrder("Create a DAG. Run tests only.", [], { ...order, evidence: "Run tests only" }), undefined);
+	assert.equal(
+		resolveOrder("DAGの案を作って。単体テストだけを実行して。", [], {
+			...order,
+			evidence: "単体テストだけを実行して",
+		}),
+		undefined,
+	);
+});

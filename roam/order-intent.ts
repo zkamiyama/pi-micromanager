@@ -154,16 +154,15 @@ function proposal(offer: string) {
 		if (!link) return;
 		const scope = visible.slice(0, visible.lastIndexOf(q)).trimEnd().split("\n").at(-1);
 		if (!scope || qualified.test(scope) || /(?:完了|終了|中断|済み|中止|だけを|だった|しました)/u.test(scope)) return;
-		const lines = [
-			...scope.matchAll(/(?:^|、)([a-z][a-z0-9-]{0,38})\s*(?:の|で|：|:)([^\n、]*?(?:DAG|タスクグラフ)[^\n]+)/giu),
-		];
-		if (
-			lines.length !== 1 ||
-			!/(?:進める|実行する|行います|進めます|実行します|起動します)(?:のが適切です)?。?$/u.test(scope)
-		)
-			return;
-		target = lines[0]?.[1];
-		work = lines[0]?.[2];
+		// The graph has to be the object of the launch or the means of
+		// carrying out the work, not the topic of tests on a graph editor.
+		const action =
+			/(?:^|、)([a-z][a-z0-9-]{0,38})\s*(?:の|で|：|:)([^、。]*?(?:DAG|タスクグラフ)(?:を(?:実行|起動|開始)します|で[^。]+(?:行います|進めます)|の両方を(?:進める|実行する)のが適切です))。?$/iu.exec(
+				scope,
+			);
+		if (!action || (scope.match(/(?:DAG|タスクグラフ)/giu)?.length ?? 0) !== 1) return;
+		target = action[1];
+		work = action[2];
 		choice = link[1];
 	}
 	const project = target?.toLowerCase();
@@ -208,7 +207,7 @@ export function resolveOrder(words: string, prior: string[], args: Decision, off
 	// After a concrete launch question, treat a change as a new discussion,
 	// not as a free-standing order that could silently take the folder default.
 	if (offer && proposal(offer)) return;
-	if (assent(args.evidence) || (!graph.test(words) && !dispatch.test(words))) return;
+	if (assent(args.evidence) || (!graph.test(args.evidence) && !dispatch.test(args.evidence))) return;
 	if ((negativeMode.test(words) || review.test(words)) && args.mode !== "review") return;
 	const text = dispatchGoal(words, args);
 	if (!text) return;
