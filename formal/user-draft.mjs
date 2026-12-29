@@ -74,7 +74,7 @@ async function check(line) {
           return {
             batch,
             launch: {
-              results: [{ project: "p", workflowId: "w", started: true }],
+              results: [{ project: "p", workflowId: "wk-" + batch + "-0", started: true }],
             },
           };
         },

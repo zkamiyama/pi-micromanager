@@ -34,7 +34,16 @@ async function check(dir, line) {
   const submit = (text = "original") =>
     store.planOnce({ requestId, autoStart: true, text }, () => {
       calls++;
-      return gate.promise;
+      return gate.promise.then(result => {
+        // A successful Home receipt must correspond to a real admission.
+        // Match its single approved destination before publishing the start.
+        const approved = store.admit(batch,
+          [{project: "alpha", goal: "Fixture", steps: []}],
+          [{project: "alpha", def: {id: launch.results[0].workflowId}, profile: {quality: {version: "fixture"}}}],
+          () => dir);
+        approved.confirm(0);
+        return result;
+      });
     });
   function checkReceipt(r) {
     assert.equal(r.replayed, true, line);
