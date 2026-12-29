@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { digest } from "../dist/automation/quality.js";
+import { launchDiagnostics } from "./launch-diagnostics.mjs";
 import { normalizeStep } from "./profiles.mjs";
 
 function requestId(id) {
@@ -52,6 +53,7 @@ export function batchStore(state) {
     );
   `);
   const active = new Map();
+  const diagnostics = launchDiagnostics(db, active);
   let closed = false;
   const planning = db.prepare(
     "SELECT request FROM planning_drafts WHERE fingerprint=?",
@@ -111,6 +113,7 @@ export function batchStore(state) {
       db.close();
     },
     receipt,
+    diagnostics: diagnostics.read,
     // An owner can start a preview later. Store only the resulting launch
     // facts under the already claimed request. Never replace a prior result.
     recordReviewed(id, launch) {
@@ -126,7 +129,7 @@ export function batchStore(state) {
         .get(fingerprint),
     // Claim the ID in a committed write before either model can be called.
     // A crash leaves a durable claim. Never guess that it is safe to replan.
-    async planOnce(input, run, draft) {
+    async planOnce(input, run, draft, coding = false) {
       const id = requestId(input.requestId);
       const signature = digest(
         JSON.stringify(
@@ -158,21 +161,35 @@ export function batchStore(state) {
         // An exact retry supplied the complete, matching request.
         return active.get(id) ?? receipt(id);
       }
+      // Only the trusted Coding entry point can opt in. Never mutate the
+      // original observation on conflict, replay, or status lookup.
+      const mark = coding ? diagnostics.observe(id) : undefined;
+      mark?.("claimed");
       const pending = Promise.resolve()
-        .then(run)
+        .then(() => run(mark))
         .then(
-          (plan) =>
-            atomic(() => {
-              db.prepare("UPDATE home_requests SET receipt=? WHERE id=?").run(
-                JSON.stringify(planReceipt(plan)),
-                id,
-              );
-              if (draft) release.run(draft, id);
-              return plan;
-            }),
+          (plan) => {
+            try {
+              return atomic(() => {
+                db.prepare("UPDATE home_requests SET receipt=? WHERE id=?").run(
+                  JSON.stringify(planReceipt(plan)),
+                  id,
+                );
+                if (draft) release.run(draft, id);
+                return plan;
+              });
+            } catch (error) {
+              if (!closed) {
+                mark?.("receipt");
+                mark?.("failed");
+              }
+              throw error;
+            }
+          },
           (error) => {
             // A known rejection permits correction. A closed store simulates
             // interruption and must keep the original claim on disk.
+            if (!closed) mark?.("failed");
             if (draft && !closed) release.run(draft, id);
             throw error;
           },

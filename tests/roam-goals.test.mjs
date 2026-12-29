@@ -15,7 +15,7 @@ const step = {
   nonGoals: "No export", criteria: ["Reports totals", "Keeps original invoices"], after: [],
 };
 
-async function fixture(t, { project = "alpha", target = project, separateHome = false, single = false, allowNew = false } = {}) {
+async function fixture(t, { project = "alpha", target = project, separateHome = false, single = false, allowNew = false, respond } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "roam-goals-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const projects = {};
@@ -34,6 +34,7 @@ async function fixture(t, { project = "alpha", target = project, separateHome = 
       semanticMemory: false }, () => {}, async (_cfg, input, tool, instructions) => {
       calls.push({ input, tool, instructions });
       assert.notEqual(tool?.name, "home_intake");
+      if (respond) return respond(input);
       if (input.request === "question") return { message: "Please clarify", tasks: [] };
       return { message: "Ready", tasks: [{ project: target, goal: input.request, steps: [step] }] };
     });
@@ -461,4 +462,127 @@ for (const mode of ["default", "review"]) test(`a saved YOLO switch governs new 
   assert.deepEqual(graph.definition.permissions, {default:"deny", actions:{"git.commit":action,"git.integrate":action}});
   assert.deepEqual(h.engine.localModes().filter(m => m.enabled).map(m => m.project), ["alpha"]);
   assert.equal(calls.length, 1);
+});
+
+// This is the owner's private socket operation, not a browser command. An
+// order may leave no visible workflow at all. Never retry it to find out.
+test("Coding launch diagnostics identify a rejected plan before the first DAG, even after restart", async t => {
+  const { open, calls } = await fixture(t, { target: "bravo" });
+  let host = await open();
+  t.after(() => host.close());
+  const input = { ...await host.goal("PRIVATE source and plan"), chat: true, codingMode: "default" };
+  delete input.memoryDigest;
+  const {requestId} = input;
+  const read = () => host.call("goal.diagnostics", {requestId});
+  assert.deepEqual((await read()).items, []);
+  assert.equal((await host.rpc("goal.diagnostics", {requestId, retry:true})).ok, false);
+  assert.equal((await host.rpc("goal.diagnostics", {requestId:"malformed"})).ok,false);
+  await host.call("goal.submit", input);
+  await host.drain();
+  const result = await read();
+  const [item] = result.items;
+  assert.equal(item.requestId, requestId);
+  assert.equal(item.claimed,true);
+  assert.equal(item.batch,false);
+  assert.equal(item.phase,"failed");
+  assert.equal(item.stage,"destination");
+  assert.equal(item.launch,"not_recorded");
+  assert.ok(item.timeline.includes("planner"));
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE|bravo|source|token|Review examples/);
+  assert.deepEqual((await host.call("goal.diagnostics", {})).items, [item]);
+  assert.deepEqual(await host.call("goal.status", {requestId}), {phase:"failed"});
+  await host.close(); host=await open();
+  assert.deepEqual(await read(),result);
+  assert.deepEqual(await host.call("goal.status", {requestId}), {phase:"unknown"});
+  assert.equal(calls.length,1);
+});
+
+test("Coding launch diagnostics distinguish no plan and confirmed start without exposing any planner text", async t => {
+  const {open, calls} = await fixture(t);
+  const h=await open(); t.after(()=>h.close());
+  for(const name of ["question", "secret-goal"]) {
+    const input = {...await h.goal(name), codingMode:"default",chat:true};
+    delete input.memoryDigest;
+    const {requestId}=input;
+    await h.call("goal.submit",input); await h.drain();
+    const [r]=(await h.call("goal.diagnostics",{requestId})).items;
+    assert.equal(r.claimed,true);
+    assert.equal(r.launch,name==="question"?"no_work":"started");
+    assert.equal(r.batch,name!=="question");
+    if (r.batch) assert.deepEqual(r.timeline.slice(-5), ["create", "registered", "configure", "start", "start_ack"]);
+    assert.doesNotMatch(JSON.stringify(r),/clarify|secret-goal|Review examples/);
+  }
+  assert.equal(calls.length,2);
+});
+
+test("Coding launch diagnostics observe a blocked Planner without waiting, then preserve failure across restart", async t => {
+  const gate = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const {open, calls} = await fixture(t, {respond() { entered.resolve(); return gate.promise; }});
+  let h = await open();
+  t.after(async () => { gate.resolve(); await h.close(); });
+  const input = {...await h.goal(), chat:true, codingMode:"default"};
+  delete input.memoryDigest;
+  const {requestId} = input;
+  const read = async () => (await h.call("goal.diagnostics", {requestId})).items[0];
+  await h.call("goal.submit", input);
+  await entered.promise;
+  const before = await read();
+  assert.equal(before.phase, "planning");
+  assert.equal(before.stage, "planner");
+  assert.equal(before.batch, false);
+  assert.deepEqual(await read(), before);
+  assert.equal((await h.rpc("goal.submit", {...input,text:"other"})).ok,false);
+  gate.reject(Error("PRIVATE provider failure"));
+  await h.drain();
+  const failed = await read();
+  assert.equal(failed.phase, "failed");
+  assert.equal(failed.failedAt, "planner");
+  assert.doesNotMatch(JSON.stringify(failed),/PRIVATE/);
+  await h.close(); h = await open();
+  assert.deepEqual(await read(), failed);
+  assert.equal(calls.length, 1);
+});
+
+test("Coding launch diagnostics separate admission, registration, and an uncertain start on one failed destination", async t => {
+  const {open, calls} = await fixture(t, {respond:() => ({message:"ready",tasks:[1,2].map(i =>
+    ({project:"alpha",goal:`Goal ${i}`,steps:[step]}))})});
+  let h = await open(); t.after(() => h.close());
+  const input = {...await h.goal(), chat:true, codingMode:"default"};
+  delete input.memoryDigest;
+  const {requestId} = input;
+  const read = async () => (await h.call("goal.diagnostics", {requestId})).items[0];
+  const host = h.engine.activityHost("alpha");
+  const request = host.request.bind(host);
+  let started = 0;
+  host.request = async (op, args) => {
+    const result = await request(op,args);
+    if (op === "auto.start" && ++started === 2) throw Error("PRIVATE missing reply");
+    return result;
+  };
+  await h.call("goal.submit", input); await h.drain();
+  const partial = await read();
+  assert.equal(partial.batch,true);
+  assert.equal(partial.launch,"partial");
+  assert.equal(partial.failedAt,"start");
+  assert.equal(partial.timeline.filter(k=>k==="registered").length,2);
+  assert.equal(partial.timeline.filter(k=>k==="start_ack").length,1);
+  assert.doesNotMatch(JSON.stringify(partial),/PRIVATE/);
+  await h.close(); h = await open();
+  assert.deepEqual(await read(),partial);
+  assert.equal(started,2);
+  assert.equal(calls.length,1);
+});
+
+test("Coding launch diagnostics distinguish policy rejection before claim from no record", async t => {
+  const {open,calls}=await fixture(t);
+  const h=await open(); t.after(()=>h.close());
+  const input={...await h.goal(),codingMode:"default",version:randomUUID()};
+  delete input.memoryDigest;
+  await h.call("goal.submit",input); await h.drain();
+  const [r]=(await h.call("goal.diagnostics",{requestId:input.requestId})).items;
+  assert.equal(r.claimed,false);
+  assert.equal(r.stage,"admission");
+  assert.equal(r.phase,"failed");
+  assert.equal(calls.length,0);
 });

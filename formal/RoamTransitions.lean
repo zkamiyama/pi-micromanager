@@ -153,10 +153,28 @@ theorem no_phantom (w : Worker) : count false false w = 0 := by simp [count]
 theorem planner_independent (w : Worker) (current : Bool) :
     count current true w = count current false w + 1 := by simp [count]
 
+-- A diagnostic must not turn a claim, registration or start acknowledgement
+-- into a verified launch. The adapter tests matching and malformed receipts.
+def reportStart (batch sameReceipt sameGraph started : Bool) : Bool :=
+  batch && sameReceipt && sameGraph && started
+
+theorem no_receipt_no_start (b g s : Bool) : reportStart b false g s = false := by
+  simp [reportStart]
+
+theorem no_batch_no_start (r g s : Bool) : reportStart false r g s = false := by rfl
+
+theorem reported_start_bound (b r g s : Bool) (h : reportStart b r g s = true) :
+    b = true ∧ r = true ∧ g = true ∧ s = true := by
+  simp [reportStart, and_assoc] at h
+  exact h
+
 end RoamTransitions
 open RoamTransitions
 
 def main : IO Unit := do
+  for i in [:16] do
+    let visible := reportStart (i.testBit 0) (i.testBit 1) (i.testBit 2) (i.testBit 3)
+    IO.println s!"reported_start {i} {visible}"
   for i in [:64] do
     let accept := confirmed (i.testBit 0) (i.testBit 1) (i.testBit 2)
       (i.testBit 3) (i.testBit 4) (i.testBit 5)

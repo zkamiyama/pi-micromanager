@@ -28,6 +28,8 @@ https://github.com/user-attachments/assets/ea372fb0-f8e0-4d68-813d-806ef163a5df
 
 In a project chat, the **YOLO** switch beside **DAG** shows the persistent project preference. Turn it on to automatically approve local commits and integration for new graphs. A matching chat folder needs no project name. If Coding offers one concrete project and DAG, you can simply accept the proposal. Independent QC is still required, and external publication is disabled.
 
+Ask Coding what happened to your last request in the same chat, even if no new graph appeared. It can check [launch records](docs/adr/0045-roam-execution-and-recovery.md#read-only-launch-diagnostics) without resending the order. A missing acknowledgement does not mean the job failed.
+
 The arrows show which steps must finish before others can start. If a quality check (QC) requests changes, the worker can revise the same step and submit it again, up to the retry limit.
 
 Swipe or press **←** or **→** to follow a running step. When it finishes or waits, the view follows the next connected step as it starts. **Fit graph** ends tracking.

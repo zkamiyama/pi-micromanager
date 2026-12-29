@@ -215,7 +215,8 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 							if (
 								!args.evidence.trim() ||
 								!words.includes(args.evidence.trim()) ||
-								(args.task && !args.workflow)
+								(args.task && !args.workflow) ||
+								(args.requestId && args.workflow)
 							)
 								return fail;
 							const text = await runtime.value.host.root(
@@ -224,6 +225,7 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 										{
 											person: author.person,
 											conversation,
+											...(args.requestId ? { requestId: args.requestId } : {}),
 											...(args.workflow ? { workflow: args.workflow } : {}),
 											...(args.task ? { task: args.task } : {}),
 										},
@@ -271,7 +273,7 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 									output: [
 										{
 											type: "text" as const,
-											text: "Nothing launched. If the owner wants to run work, offer the specific project, task and a single start-now question in chat. Ask only for missing details; never require a formula or retry this turn.",
+											text: `Nothing launched. Stopped before Home: ${turn.offer ? (proposal(turn.offer) ? "order or approval did not match the offer" : "previous answer was not a single verifiable offer") : "order or prior turn not verified"}. End a proposal with one plain launch question. Never require a formula or retry this turn.`,
 										},
 									],
 								};

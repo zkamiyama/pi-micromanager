@@ -150,3 +150,40 @@ test("An interrupted planning revision is durable but confirmed outcomes release
   await send("draft-b", idle);
   assert.equal(calls, 4);
 });
+
+test("Diagnostics do not turn an interrupted claim, legacy empty receipt, or dropped acknowledgement into success",async t=>{
+  const {batchStore}=await import("../studio/batches.mjs");
+  const {DatabaseSync}=await import("node:sqlite");
+  const dir=mkdtempSync(join(tmpdir(),"diag-"));
+  let db=batchStore(dir);
+  t.after(()=>{db.close(); rmSync(dir,{recursive:true,force:true});});
+  const id=crypto.randomUUID(), old=crypto.randomUUID(), interrupted=crypto.randomUUID();
+  const read=id=>db.diagnostics(id,()=>undefined).items[0];
+  await db.planOnce({requestId:old},()=>({tasks:[]}));
+  assert.equal(read(old).phase,"unknown");
+  const fixture=new DatabaseSync(join(dir,"batches.sqlite"));
+  fixture.prepare("INSERT INTO home_requests(id,signature) VALUES(?,?)").run(interrupted,"legacy");
+  fixture.exec(`CREATE TRIGGER lose_receipt BEFORE UPDATE OF receipt ON home_requests
+    WHEN OLD.id='${id}' BEGIN SELECT RAISE(ABORT,'PRIVATE'); END;`);
+  fixture.close();
+  const claim={requestId:id};
+  await assert.rejects(db.planOnce(claim,mark=>{
+    mark("planner"); mark("PRIVATE"); mark("start_ack");
+    return {batch:"b"+id,launch:{results:[]}};
+  }, undefined,true),/PRIVATE/);
+  db.close(); db=batchStore(dir);
+  assert.equal(read(interrupted).phase,"unknown");
+  assert.equal(read(interrupted).claimed,true);
+  assert.equal(read(id).failedAt,"receipt");
+  assert.equal(read(id).phase,"failed");
+  assert.notEqual(read(id).launch,"started");
+  assert.doesNotMatch(JSON.stringify(read(id)),/PRIVATE/);
+  let calls=0;
+  await assert.rejects(db.planOnce(claim,()=>calls++,undefined,true),/interrupted/);
+  assert.equal(calls,0);
+  for(let i=0;i<33;i++)await db.planOnce({requestId:crypto.randomUUID()},()=>({tasks:[]}));
+  const page=db.diagnostics(undefined,()=>undefined);
+  assert.equal(page.partial,true);
+  assert.equal(page.items.length,32);
+  assert.equal(read(id).phase,"failed");
+});

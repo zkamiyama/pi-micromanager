@@ -6,6 +6,7 @@ import { hasSettlementSibling, recheckTransition, recoveryRunId } from "../dist/
 import { questions } from "../dist/automation/report-projection.js";
 import { launchState, reviewForRetry, revisionChoices } from "../roam/draft-state.ts";
 import { confirmedProject, dispatchGoal, resolveOrder } from "../roam/order-intent.ts";
+import { launchOutcome } from "../studio/launch-diagnostics.mjs";
 import { roamDashboard } from "../studio/roam.mjs";
 
 const rows = execFileSync("lean", ["-DwarningAsError=true", "--run", "RoamTransitions.lean"], {
@@ -96,6 +97,16 @@ for (const row of rows) {
   assert(!seen.has(key), row);
   seen.add(key);
   switch (kind) {
+    case "reported_start": {
+      const id = "48502bcb-e2fb-40cc-b4dc-1af4563a9c33";
+      const batch = "b" + (bit(a,1) ? id : "other");
+      const workflowId = `wk-${batch}-${bit(a,2) ? 0 : 1}`;
+      const result = { project: "app", workflowId, started: bit(a,3),
+        ...(!bit(a,3) && {error: "not confirmed"}) };
+      const receipt = {batch, launch: {results:[result]}};
+      assert.equal(launchOutcome(id, bit(a,0), receipt) === "started", yes(b), row);
+      break;
+    }
     case "confirmed": {
       const proposal = "Shall I run the invoices parser DAG now with YOLO?";
       const words = bit(a,1) ? "OK" : "OK, but wait";
@@ -145,5 +156,5 @@ for (const row of rows) {
     default: assert.fail(row);
   }
 }
-assert.equal(seen.size, 64 + 8 + 8 + 4 * 4 * 6 * 2 * 3 + 10 + 48 + 66 + 88 + 160);
+assert.equal(seen.size, 16 + 64 + 8 + 8 + 4 * 4 * 6 * 2 * 3 + 10 + 48 + 66 + 88 + 160);
 console.log(seen.size, "Lean / Roam dispatch, consent, live work, recovery and scheduling cases passed");

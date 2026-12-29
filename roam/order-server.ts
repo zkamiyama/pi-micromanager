@@ -5,9 +5,10 @@ import { allow, callerKeyOf, constant, deny, type FacetHost, type PiRoamPrincipa
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { OwnerAccess, ServerRuntime, Things } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections, reachMachine, scratchRootOf } from "@earendil-works/pi-roam/v1/server/environments";
-import { snapshot, work } from "./bridge.ts";
+import { pullLaunches, snapshot, work } from "./bridge.ts";
 import { codingStatus } from "./coding-status.ts";
 import { saveLesson } from "./dag-notify.ts";
+import { launchNote } from "./launch-report.ts";
 import { CodingOrder } from "./order.ts";
 import { confirmedProject, consistentDestination } from "./order-intent.ts";
 import { routeGoal } from "./return-server.ts";
@@ -69,7 +70,7 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 					},
 					ctx,
 				) => {
-					const stop = "No launch. Unable to verify the owner or workspace. Do not resubmit.";
+					const stop = "Unable to verify the owner or workspace. Do not resubmit.";
 					if (principal.kind !== "worker" || !text.trim() || ownerUnits > text.length) return stop;
 					const owner = await ctx.get(OwnerAccess, { callerKey: callerKeyOf({ kind: "person", person }) });
 					if (!owner.owner.value) return stop;
@@ -93,6 +94,8 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 						`a${hash.slice(17, 20)}`,
 						hash.slice(20, 32),
 					].join("-");
+					let checkpoint = "destination";
+					let submitted = false;
 					try {
 						let project = named;
 						const ask =
@@ -122,9 +125,11 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 						if (!project || !current.projects?.includes(project)) return ask;
 						if (!confirmed && !consistentDestination(text.slice(0, ownerUnits), current.projects, project))
 							return ask;
+						checkpoint = "consent";
 						const context: GoalContext = await request("goal.context", { project });
 						if (!context.autoStart)
 							return "No launch. Automatic start is disabled by the owner. Review the plan in DAG.";
+						checkpoint = "route";
 						const command = await routeGoal(
 							{
 								instance,
@@ -145,6 +150,7 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 							ctx,
 						);
 						if (!owner.owner.value || ctx.abortSignal?.aborted) return stop;
+						submitted = true;
 						const result = await work(home, command, ctx.abortSignal);
 						if (result.ok) {
 							let progress = JSON.parse(result.value);
@@ -153,14 +159,28 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 								if (!owner.owner.value) return stop;
 								progress = await request("goal.status", { requestId });
 							}
-							if (progress.phase === "complete" && progress.results.some((r: { started: boolean }) => r.started))
-								return `Home started work in ${project} (local YOLO: ${(mode ? mode === "yolo" : current.localModes?.find((m) => m.project === project)?.enabled) ? "on" : "off"}). Progress is in this conversation. The host enforces project permissions.`;
+							if (!owner.owner.value || ctx.abortSignal?.aborted) return stop;
+							if (
+								progress.phase === "complete" &&
+								progress.results.length > 0 &&
+								progress.results.every((r: { started: boolean }) => r.started)
+							)
+								return `Home started work in ${project} (local YOLO: ${(mode ? mode === "yolo" : current.localModes?.find((m) => m.project === project)?.enabled) ? "on" : "off"}). Request ${requestId}. Progress is in this conversation. The host enforces project permissions.`;
 							if (progress.phase === "planning" || progress.phase === "starting")
-								return "Home is still planning. Do not submit again.";
-							if (progress.phase === "answer") return "No work started. Ask the owner to clarify the goal.";
+								return `Request ${requestId}: ${progress.phase}. Do not submit again.`;
+							if (progress.phase === "answer")
+								return `Request ${requestId}: Planner returned no work. Ask the owner to clarify the goal.`;
 						}
-					} catch {}
-					return "Launch status unconfirmed. Check Home before retrying.";
+					} catch {
+						/* Never send the original exception to the model. */
+					}
+					if (!owner.owner.value || ctx.abortSignal?.aborted) return stop;
+					if (!submitted) return `Submission stopped at ${checkpoint} before sending to Home. Do not resubmit.`;
+					// A lost acknowledgement can hide a running graph. Only look up the
+					// same receipt, whose immutable origin was just reserved by routeGoal.
+					const detail = await pullLaunches(home, instance, requestId, ctx.abortSignal).catch(() => undefined);
+					if (!owner.owner.value || ctx.abortSignal?.aborted) return stop;
+					return launchNote(requestId, detail?.items[0]);
 				},
 			};
 		},

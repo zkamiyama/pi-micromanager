@@ -131,6 +131,7 @@ export function createWorkspaceService({
     instructions,
     frozen,
     image,
+    mark,
   ) {
     const profile = projectProfile(config, payload.current || "");
     const { provider, model, effort } = frozen ?? profile.models.planner;
@@ -170,6 +171,7 @@ export function createWorkspaceService({
     const record = native ? undefined : reserve();
     let reply;
     try {
+      mark?.("provider");
       if (native) {
         const identity = { provider, model, effort: effort ?? "low" };
         const scope = frozen?.homeScope ?? project;
@@ -247,6 +249,8 @@ export function createWorkspaceService({
     } finally {
       for (const usage of pending) usage.close();
     }
+    mark?.(reply.stopReason === "length" ? "model_limit" :
+      ["error", "aborted"].includes(reply.stopReason) ? "model_error" : "decode");
     if (reply.stopReason === "toolUse") {
       const calls = reply.content.filter((c) => c.type === "toolCall");
       check(
@@ -649,7 +653,7 @@ export function createWorkspaceService({
     }
     // The private argument is only supplied by the owner Coding route. A
     // generic HTTP input or Planner-generated task cannot grant local YOLO.
-    async function execute(op, i, codingMode) {
+    async function execute(op, i, codingMode, mark) {
       const profileFor=(id,options)=>{
         if(!codingMode||codingMode==="default")return projectProfile(config,id,options);
         const profiles={...config.profiles,[id]:{...config.profiles?.[id],localYolo:codingMode==="yolo"}};
@@ -730,6 +734,7 @@ export function createWorkspaceService({
           await supportsImages(contact) };
       }
       if (op === "plan") {
+        mark?.("policy");
         const text = requestText(i.text);
         const newGoal = i.intent === "new-goal";
         if (i.draftVersion !== undefined)
@@ -761,6 +766,7 @@ export function createWorkspaceService({
         const image = i.images === undefined ? undefined : readHomeImage(i.images);
         check(!image || (!custom && i.routing && !homePlanner(i.current || "").agy),
           "Review the selected Planner model before attaching an image.");
+        mark?.("context");
         const info = [];
         for (const [project, h] of hosts)
           info.push({ project, tasks: await h.request("auto.report.summaries", null) });
@@ -825,13 +831,17 @@ export function createWorkspaceService({
             : "") : undefined,
           i.chat && !custom ? { ...contact, externalChat: true } : contact.homeSession ? contact : undefined,
           image,
+          ...(planner === planWithPi && mark ? [mark] : []),
         );
         const result = await runTurn(contact, project, async () => {
           await verifyNotes();
           checkConsent();
+          mark?.("planner");
           return makePlan();
         });
+        mark?.("recheck");
         await verifyNotes();
+        mark?.("validation");
         check(
           Array.isArray(result.tasks) && result.tasks.length <= 6,
           "Invalid plan",
@@ -848,6 +858,7 @@ export function createWorkspaceService({
               }
             : {}),
           tasks: result.tasks.map((t) => {
+            mark?.("destination");
             // A scoped Roam goal cannot create work in a different project.
             if (i.restrictProject === true)
               check(hosts.has(project) && sameDestination(project, [t]), "Requested project differs from the proposed destination.");
@@ -855,6 +866,7 @@ export function createWorkspaceService({
               valid(t.project) && (hosts.has(t.project) || base),
               "Unknown project. Review project names.",
             );
+            mark?.("steps");
             const goal = clean(t.goal, 2000);
             return {
               project: t.project,
@@ -873,8 +885,10 @@ export function createWorkspaceService({
           // still competes with any automatic or manual use of that revision.
           if (!auto && plan.tasks.length && i.draftVersion !== undefined)
             plan.sourceVersion = i.draftVersion;
+          if (!plan.tasks.length) mark?.("no_work");
           return plan;
         }
+        mark?.("queue");
         checkConsent();
         const batch = "b" + i.requestId;
         const tasks = plan.tasks.map((t) => ({
@@ -888,7 +902,7 @@ export function createWorkspaceService({
           sourceVersion: i.draftVersion,
           origin: plan.origin,
           follow: i.follow === true,
-        }, codingMode);
+        }, codingMode, mark);
         const launch = newGoal ? await queueLaunch(async () => {
           await verifyNotes();
           checkConsent();
@@ -905,6 +919,7 @@ export function createWorkspaceService({
         };
       }
       if (op === "launch" || retry) {
+        mark?.("preflight");
         check(!busy, "A launch is in progress");
         check(
           Array.isArray(i.tasks) && i.tasks.length && i.tasks.length <= 6,
@@ -950,6 +965,7 @@ export function createWorkspaceService({
             sources.push(["home/" + i.sourceProject, i.sourceVersion]);
           }
           if (i.planVersion !== undefined) sources.push(["plan/" + i.batch, i.planVersion]);
+          mark?.("admit");
           const receipt = batches.admit(
             i.batch, i.tasks, plans, rootFor,
             sources.map(([key, version]) => drafts.source(key, version)),
@@ -982,10 +998,13 @@ export function createWorkspaceService({
               const h = hosts.get(project);
               if (!readOnly) {
                 starting = { project, ...scope };
+                mark?.("create");
                 await h.request("create", def);
+                mark?.("registered");
               }
               const saved = await h.request("auto.status", scope);
               if (saved) {
+                mark?.("existing");
                 receipt.confirm(index);
                 results.push({
                   project,
@@ -1001,13 +1020,17 @@ export function createWorkspaceService({
               }
               check(!readOnly, blocked);
               const config = executionConfig(profile, limits.maxConcurrentRuns);
+              mark?.("configure");
               const configured = await h.request("auto.configure", {
                 ...scope, config, expectedGeneration: null,
               });
               receipt.confirm(index);
+              mark?.("start");
               await h.request("auto.start", { ...scope, expectedGeneration: configured.generation });
+              mark?.("start_ack");
               results.push({ project, ...scope, started: true });
             } catch (e) {
+              mark?.("failed");
               results.push({
                 project,
                 ...scope,
@@ -1098,11 +1121,12 @@ export function createWorkspaceService({
       },
       close,
       // Kept off the generic HTTP execute route. Only the owner socket can invoke it.
+      launchDiagnostics: batches.diagnostics,
       planCoding(input, mode) {
         check(input.current && hosts.has(input.current) && input.restrictProject === true &&
           input.autoStart === true && input.intent==="new-goal" && ["default","review","yolo"].includes(mode),
           "Invalid Coding order");
-        return batches.planOnce({...input,codingMode:mode},()=>execute("plan",input,mode));
+        return batches.planOnce({...input,codingMode:mode}, mark => execute("plan",input,mode,mark), undefined, true);
       },
       localModes: () => [...roots.keys()].map(modes.read),
       setLocalMode(input) {

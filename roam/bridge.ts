@@ -8,6 +8,7 @@ import { type IncomingMessage, request } from "node:http";
 import { join } from "node:path";
 import { checkValue, obj, type Schema } from "@earendil-works/pi-roam/v1";
 import { Batch, NoticePage, ParticipantPage, type ParticipantQuery, Scope } from "./activity.ts";
+import { parseLaunches } from "./launch-report.ts";
 import { Command, Outcome, Snapshot } from "./wire.ts";
 import { Work, WorkReply } from "./workspace-api.ts";
 
@@ -174,4 +175,17 @@ export function pullParticipants(home: string, scope: Scope, query: ParticipantQ
 		signal,
 		"participants",
 	);
+}
+
+// This private, read-only operation is intentionally absent from Work (the
+// browser remote). The server checks each row's conversation before release.
+export async function pullLaunches(home: string, instance: string, id?: string, signal?: AbortSignal) {
+	const body = JSON.stringify({
+		op: "goal.diagnostics",
+		instance,
+		payload: JSON.stringify(id ? { requestId: id } : {}),
+	});
+	const result = await exchange(home, WorkReply, body, signal, true);
+	if (!result.ok) throw Error("Launch history unavailable");
+	return parseLaunches(result.value, id);
 }

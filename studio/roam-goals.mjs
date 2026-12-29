@@ -59,6 +59,7 @@ export function goalOperations(engine, notify) {
       intent: "new-goal", chat: input.chat===true, follow: autoStart && homeUpdates, restrictProject: !!current,
       ...(query && { query, evidenceDigest }), ...(current && !input.codingMode && { memoryDigest }),
     };
+    job.preclaim = false;
     const result=input.codingMode ? await engine.planCoding(args,input.codingMode) : await engine.execute("plan",args);
     if (result.replayed) return result.launch ? launchProgress(requestId, result) : unknown;
     if (result.launch) return launchProgress(requestId, result, result.tasks);
@@ -93,6 +94,20 @@ export function goalOperations(engine, notify) {
     return result;
   }
   async function invoke(op, i) {
+    // No model call, admission, pending promise, cache cleanup or retry.
+    if (op === "goal.diagnostics") {
+      check(only(i, "requestId") && (i.requestId === undefined || uuid(i.requestId)));
+      const page = engine.launchDiagnostics(i.requestId, id => jobs.get(id)?.progress);
+      // An invalidated policy can reject an admitted socket command even
+      // before Home owns a claim. Such observations live only in this process.
+      for (const [id, job] of jobs) {
+        if (!job.preclaim || (i.requestId && i.requestId !== id) || page.items.some(r => r.requestId === id)) continue;
+        page.items.unshift({ requestId: id, claimed: false, batch: false, launch: "not_recorded",
+          stage: "admission", timeline: [], phase: job.progress.phase === "failed" ? "failed" : "planning" });
+      }
+      if (page.items.length > 32) { page.items.length = 32; page.partial = true; }
+      return page;
+    }
     for (const [id, job] of jobs)
       if (job.finished && Date.now() - job.finished > 30 * 60 * 1000) jobs.delete(id);
     if (op === "goal.context") {
@@ -138,7 +153,7 @@ export function goalOperations(engine, notify) {
       return job.progress;
     }
     check(pending.size < 6 && jobs.size < 128);
-    const next = { signature };
+    const next = { signature, preclaim: !!i.codingMode };
     jobs.set(requestId, next);
     return begin(next, "planning", () => plan(next, i));
   }

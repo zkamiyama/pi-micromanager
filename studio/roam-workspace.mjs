@@ -35,6 +35,7 @@ export function ownerOperations(engine, instance, notify, projectFlow) {
           if (Object.keys(input).length !== 1 || typeof input.project !== "string") return denied;
           result = await engine.createProject(input.project); break;
         case "goal.match": result = { project: engine.projectAt(input.folder) }; break;
+        case "goal.diagnostics": // owner socket only, not in the browser command schema
         case "goal.submit": case "goal.context": case "goal.status": case "goal.start":
           result = await goals.invoke(op, input); break;
         case "home.lesson":

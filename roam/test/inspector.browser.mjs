@@ -647,6 +647,8 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 		async completeSimple(_model, turn) {
 			const goal = JSON.parse(turn.messages[0].content).request;
 			plans.push(goal);
+			if (goal.includes("invalid response fixture"))
+				return { stopReason: "length", content: [{ type: "text", text: "PRIVATE diagnostics" }] };
 			const work = goal.includes("受注")
 				? [
 						step("受注の読込", "受注ファイルを読み込む", []),
@@ -881,6 +883,44 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 	await b.wait('document.body.innerText.includes("Long response checked.")');
 	assert.equal(plans.length, 5);
 	assert.equal(plans[4], `OK\n\nReferenced work: ${longer}`);
+	// A provider length stop has no DAG. Read it through the real socket,
+	// require the same recipient, and never issue another submit.
+	const failure = "Run the invoices DAG now for the invalid response fixture.";
+	const start = callAnswer("micromanager_dispatch", {
+		target: "task_graph",
+		intent: "run_now",
+		project: "invoices",
+		evidence: "Run the invoices DAG now",
+		context: "",
+	});
+	await page.open(
+		await codingSession(page, [
+			start,
+			"Fixture checked.",
+			callAnswer("micromanager_status", { evidence: "Which launch failed?" }),
+			"Read only.",
+		]),
+	);
+	await send(failure);
+	await b.wait('document.body.innerText.includes("Fixture checked.")');
+	assert.equal(plans.length, 6);
+	const { pullLaunches } = await import("../bridge.ts");
+	const latest = (await pullLaunches(page.server.home, state.instance)).items[0];
+	assert.equal(latest.failedAt, "model_limit");
+	assert.equal(latest.batch, false);
+	const only = { task: undefined, workflow: undefined, requestId: latest.requestId };
+	assert.match(await read(only), /No verified/);
+	authorized = true;
+	assert.match(await read({ ...only, conversation: "elsewhere" }), /No verified/);
+	const failed = JSON.parse(await read(only));
+	assert.deepEqual(failed.launches, [latest]);
+	assert.deepEqual(failed.graphs, []);
+	assert.doesNotMatch(JSON.stringify(failed), /PRIVATE|fixture/);
+	await send("Which launch failed?");
+	await b.wait('document.body.innerText.includes("Read only.")');
+	assert.equal(plans.length, 6);
+	assert.equal((await snapshot(page.server.home)).flows.length, state.flows.length + 2);
+
 	const source = join(root, "source repo");
 	execFileSync("git", ["clone", "-q", project, source]);
 	const evidence = `Demo に「${source}」を紐付けて`;

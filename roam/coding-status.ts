@@ -1,16 +1,17 @@
 import type { Ctx, PersonId, PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
 import { callerKeyOf } from "@earendil-works/pi-roam/v1";
 import { OwnerAccess } from "@earendil-works/pi-roam/v1/server";
-import { snapshot, work } from "./bridge.ts";
+import { pullLaunches, snapshot, work } from "./bridge.ts";
+import type { LaunchReport } from "./launch-report.ts";
 import { rebuildInProgress } from "./rebuild.ts";
 import { Routes, visibleReceipts } from "./return-server.ts";
 import type { WorkspaceApi } from "./workspace-api.ts";
 
-type Query = { person: PersonId; conversation: string; workflow?: string; task?: string };
+type Query = { person: PersonId; conversation: string; requestId?: string; workflow?: string; task?: string };
 
 export async function codingStatus(home: string, principal: PiRoamPrincipal, q: Query, ctx: Ctx<PiRoamPrincipal>) {
 	const unavailable = "No verified graph available in this conversation. Do not infer that no work exists.";
-	if (principal.kind !== "worker" || (!q.workflow && q.task)) return unavailable;
+	if (principal.kind !== "worker" || (!q.workflow && q.task) || (q.requestId && q.workflow)) return unavailable;
 	const { person, conversation } = q;
 	const owner = await ctx.get(OwnerAccess, { callerKey: callerKeyOf({ kind: "person", person }) });
 	if (!owner.owner.value) return unavailable;
@@ -31,16 +32,37 @@ export async function codingStatus(home: string, principal: PiRoamPrincipal, q: 
 	};
 	const graphs: unknown[] = [];
 	let more = current.truncated;
-	for (const [receipt, flows] of visibleReceipts(current)) {
-		if (q.workflow && !flows.some((f) => f.id === q.workflow)) continue;
+	const sameChat = async (receipt: string) => {
 		const row = await routes.lookup({ receipt, person }, ctx);
-		if (
-			!row ||
-			row.origin.session !== principal.session ||
-			row.origin.workspace !== principal.session ||
-			row.origin.conversation !== conversation
-		)
-			continue;
+		return (
+			row &&
+			row.origin.session === principal.session &&
+			row.origin.workspace === principal.session &&
+			row.origin.conversation === conversation
+		);
+	};
+	const launches: LaunchReport[] = [];
+	if (!q.workflow) {
+		try {
+			if (q.requestId && !(await sameChat(q.requestId))) return unavailable;
+			const page = await pullLaunches(home, current.instance, q.requestId, ctx.abortSignal);
+			for (const row of page.items) {
+				if (!(await sameChat(row.requestId))) continue;
+				if (launches.length === 4) {
+					more = true;
+					break;
+				}
+				launches.push(row);
+			}
+			more ||= page.partial;
+		} catch {
+			more = true;
+		}
+	}
+	for (const [receipt, flows] of visibleReceipts(current)) {
+		if (q.requestId && q.requestId !== receipt) continue;
+		if (q.workflow && !flows.some((f) => f.id === q.workflow)) continue;
+		if (!(await sameChat(receipt))) continue;
 		try {
 			const launch = await get("goal.status", { requestId: receipt });
 			if (launch.phase !== "complete") continue;
@@ -108,13 +130,13 @@ export async function codingStatus(home: string, principal: PiRoamPrincipal, q: 
 						: undefined,
 				};
 				if (cards.truncated || tasks.length > 16 || cards.cards.length > 4) more = true;
-				if (JSON.stringify([...graphs, graph]).length <= 11800) graphs.push(graph);
+				if (JSON.stringify({ launches, graphs: [...graphs, graph] }).length <= 11800) graphs.push(graph);
 				else more = true;
 			}
 		} catch {
 			more = true;
 		}
 	}
-	if (!owner.owner.value || ctx.abortSignal?.aborted || !graphs.length) return unavailable;
-	return JSON.stringify({ graphs, partial: more });
+	if (!owner.owner.value || ctx.abortSignal?.aborted || (!graphs.length && !launches.length)) return unavailable;
+	return JSON.stringify({ launches, graphs, partial: more });
 }
