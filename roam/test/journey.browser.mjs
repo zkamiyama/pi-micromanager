@@ -15,6 +15,7 @@ import { BACKGROUND_CONTEXT as context, LocaleChoice } from "@earendil-works/pi-
 import { DESKTOP, openPage, owner, PHONE, TEST_MODEL_PROVIDER } from "@earendil-works/pi-roam/v1/testing";
 import { regressionPath } from "../../dist/automation/quality.js";
 import { openStudio } from "../../studio/server.mjs";
+import { snapshot } from "../bridge.ts";
 import { codingSession } from "./coding-session.mjs";
 
 const goal = "請求書のタブ区切りデータを読み込み、空の入力にも対応してください。";
@@ -243,6 +244,15 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 	try {
 		const chat = await codingSession(page, "請求書", ["Received a verified graph event."]);
 		await page.open(chat);
+		const meter = "[data-coding-session] [data-mm-chat=runs][data-state=idle]";
+		await has(meter);
+		assert.match(await b.text(meter), /実行中\s*0\s*\/\s*32/);
+		assert.ok(
+			await b.evaluate(`(() => {
+			const box = document.querySelector('${meter}').getBoundingClientRect();
+			return box.width > 0 && box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
+		})()`),
+		);
 		await click("[data-coding-session] [data-mm-chat=goal]");
 		await has("[data-mm-goal=project]");
 		assert.equal(await b.evaluate('!!document.querySelector("[data-mm-goal=send],[data-mm-yolo]")'), false);
@@ -290,6 +300,8 @@ test("From a Coding goal through investigation, failed QC and corrected files in
 		await click(confirm);
 		await has("[data-mm-node=cancel]");
 		await observe("investigation");
+		// The first writer is blocked inside the model until we release it.
+		assert.deepEqual((await snapshot(page.server.home))?.runUsage, { running: 1, uncertain: 0, limit: 32 });
 		first.resolve();
 		await has("[data-mm-node=rework]:enabled", 50000);
 		await b.size(PHONE);

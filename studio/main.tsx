@@ -1867,7 +1867,7 @@ function Setup({ settings }: { settings: boolean }) {
     workspaces: {},
     managedWorktrees: true,
     convergenceMode: "linearized",
-    maxConcurrentRuns: 4,
+    maxConcurrentRuns: 32,
     maxManagedWorktrees: 32,
     models: Object.fromEntries(
       ["qc", "planner", "implementer", "architect"].map((r) => [r, first]),

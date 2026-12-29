@@ -30,7 +30,7 @@ export function isWithin(root:string,path:string):boolean{
 export function parseProductionLimits(value:unknown):RunLimits{
   if(value!==undefined&&(!object(value)||Object.keys(value).some(k=>!Object.hasOwn(DEFAULT_LIMITS,k))))
     throw new Error("Unknown production budget field");
-  return validateRunLimits({...DEFAULT_LIMITS,maxConcurrentRuns:4,...(value as Partial<RunLimits>??{})});
+  return validateRunLimits({...DEFAULT_LIMITS,...(value as Partial<RunLimits>??{})});
 }
 export function parseProductionPolicy(value:unknown):ProductionPolicy|undefined{
   if(value===undefined)return;

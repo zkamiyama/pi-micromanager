@@ -90,9 +90,63 @@ export function RebuildEntry({ entry, committed, session, conversation }: EntryR
 	) : null;
 }
 
+function RunMeter({ snapshot, status, ja }: Pick<DashboardProps, "snapshot" | "status"> & { ja: boolean }) {
+	if (status !== "offline" && snapshot?.mode !== "workspace") return null;
+	const usage = status === "ready" ? snapshot?.runUsage : undefined;
+	const label = ja ? "実行中" : "Running";
+	const title = !usage
+		? ja
+			? "接続を確認してください。現在の実行数を取得できません。"
+			: "No current reading. Check the connection."
+		: ja
+			? "全プロジェクトの実行数（QC 含む） / 設定上限。未確定の枠は別に表示します。"
+			: "Active runs across all projects (including QC) vs. the configured limit. Uncertain slots are shown separately.";
+	const used = usage ? usage.running + usage.uncertain : 0;
+	return (
+		<output
+			className={styles.runMeter}
+			data-mm-chat="runs"
+			data-state={!usage ? "unknown" : used >= usage.limit ? "full" : used ? "active" : "idle"}
+			title={title}
+			aria-label={ja ? "全プロジェクトの同時実行数" : "Concurrent runs across all projects"}
+			aria-live="polite"
+			aria-atomic="true"
+		>
+			{usage && (
+				<svg
+					aria-hidden="true"
+					width="14"
+					height="14"
+					viewBox="0 0 16 16"
+					fill="none"
+					stroke="currentColor"
+					strokeWidth="2.5"
+				>
+					<circle cx="8" cy="8" r="6" opacity="0.25" />
+					<circle
+						cx="8"
+						cy="8"
+						r="6"
+						transform="rotate(-90 8 8)"
+						pathLength={usage.limit}
+						strokeDasharray={`${Math.min(usage.running, usage.limit)} ${usage.limit}`}
+					/>
+				</svg>
+			)}
+			<span>{label}</span>
+			<bdi>{usage ? `${usage.running} / ${usage.limit}` : "—"}</bdi>
+			{usage && usage.uncertain > 0 && (
+				<span>
+					{ja ? "未確定" : "Uncertain"} {usage.uncertain}
+				</span>
+			)}
+		</output>
+	);
+}
+
 export function ReturnBar(props: ComposerButtonProps) {
 	const origin = originOf(props.where);
-	const { links, snapshot, call } = useDashboard();
+	const { links, snapshot, call, status } = useDashboard();
 	const { t } = useUiMessages();
 	const ja = t("locale") === "ja";
 	const { open, close, isOpen } = useSheet();
@@ -111,6 +165,7 @@ export function ReturnBar(props: ComposerButtonProps) {
 	return (
 		<>
 			<ReturnSource {...props} />
+			<RunMeter snapshot={snapshot} status={status} ja={ja} />
 			{proposals.map((l) => (
 				<Button
 					key={l.binding}

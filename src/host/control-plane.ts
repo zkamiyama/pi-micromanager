@@ -577,7 +577,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       replaySettledReport,
     });
   let plans:Supervision|undefined;
-  options.pool?.register(()=>durable.occupied(),host.lifetimeSignal);
+  options.pool?.register(()=>durable.runCounts(),host.lifetimeSignal);
   // One reviewed installation notice may wake an already parked writer. A
   // question by itself cannot opt in, obtain access, or submit a build.
   let noticeChecked=false;

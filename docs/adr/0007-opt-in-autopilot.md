@@ -58,6 +58,14 @@ planner waits for capacity. After restart, existing reservations can launch
 as active Sessions finish, even if the saved reservations exceed the limit.
 Role and host limits still apply independently.
 
+The workspace default is 32 simultaneous runs unless the owner sets a
+lower limit. The chat meter reads the same current-generation safety
+ledgers as admission across all mounted projects. It reports active runs
+(including QC) and unresolved reservations separately. Parked questions do
+not count. Pending launches still reserve capacity, but are not displayed
+as started runs: they can briefly overlap their own ledger entry. This is
+not a count of model calls, queued tasks or the separate workspace planner.
+
 For an implementation attempt:
 
 1. Engine atomically claims the next ready Task and admits a fresh Run.

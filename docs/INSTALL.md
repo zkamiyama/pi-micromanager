@@ -149,14 +149,14 @@ In builds that include multi-project run limits, add a top-level `limits` object
 }
 ```
 
-Each project has its own host. In multi-project Studio the example allows at most two concurrent worker or QC runs across the workspace. Leave the default of four to let Studio choose how many ready tasks to start within that ceiling. CPU availability and free memory can lower admission further. Each new Durable run has its own request, tool and time limits. Existing reservations keep their saved limits. The workspace planner runs separately and does not count toward these limits. They do not cap total spending.
+Each project has its own host. In multi-project Studio the example allows at most two concurrent worker or QC runs across the workspace. With no override the shared ceiling is 32. Set a lower value explicitly to bound resource use. Restart the host after changing the configuration. CPU availability and free memory can lower admission further. Each new Durable run has its own request, tool and time limits. Existing reservations keep their saved limits. The workspace planner runs separately and does not count toward these limits. They do not cap total spending.
 
 | Field | Default | Allowed integers |
 | --- | ---: | ---: |
 | `maxModelRequests` | 120 | 1–500 |
 | `maxToolCalls` | 500 | 1–2,000 |
 | `maxRunMs` | 3,600,000 | 1,000–14,400,000 |
-| `maxConcurrentRuns` | 4 | 1–32 |
+| `maxConcurrentRuns` | 32 | 1–32 |
 
 Omit fields to keep their defaults. Studio rejects unknown fields inside `limits` and values outside these bounds before opening any project.
 

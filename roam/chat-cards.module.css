@@ -1,3 +1,29 @@
+.runMeter {
+	display: inline-flex;
+	align-items: center;
+	align-self: center;
+	gap: 0.35rem;
+	padding: 0.2rem 0.5rem;
+	max-inline-size: 100%;
+	box-sizing: border-box;
+	flex-wrap: wrap;
+	border-radius: 1rem;
+	background: var(--semantic-color-background-fill-secondary);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.runMeter bdi {
+	color: var(--semantic-color-text-primary);
+	font-weight: 600;
+}
+.runMeter[data-state="active"] svg {
+	color: var(--semantic-color-icon-information);
+}
+.runMeter[data-state="full"] {
+	box-shadow: inset 0 0 0 1px var(--semantic-color-icon-information);
+}
 .card {
 	display: grid;
 	min-inline-size: 0;

@@ -91,6 +91,10 @@ For an automatic start, the plugin checks that Coding quoted words from your lat
 
 When the workflow is complete, choose **View results** in the original chat for the verified local commits. You can do this even with automatic chat updates turned off. To see files, open the Task Graph and select the step. Its latest QC shows the review summary, commit and changed file names. A missing file list means the list could not be loaded. A passing QC count alone does not establish completion.
 
+## Check concurrent runs
+
+**Running** below the composer shows active runs across all projects in the connected workspace, including independent QC, against the configured ceiling (32 by default). It refreshes with the dashboard, roughly every three seconds. A separate **Uncertain** count holds capacity without implying that those runs are active. A dash means no current reading. Parked questions and the separate workspace planner are not active runs. Fewer runs may be admitted because of CPU, memory, other limits or dependencies.
+
 ## Manage a goal in its original chat
 
 Launch from an existing Coding conversation to receive one live Task Graph card there. Each destination shows its own progress, active steps, QC count and pending decisions. Use **Goals** below the composer to find the card again in a long conversation. **Open Task Graph** takes you to the graph when you need a closer look.

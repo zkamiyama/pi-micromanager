@@ -62,6 +62,10 @@ async function listen(t: TestContext, studio: Server, home: string) {
 
 it("accepts only the versioned projection and the four bounded operations", () => {
 	assert.equal(checkValue(Snapshot, snapshot), undefined);
+	const usage = { running: 4, uncertain: 1, limit: 32 };
+	assert.equal(checkValue(Snapshot, { ...snapshot, runUsage: usage }), undefined);
+	for (const invalid of [{ limit: 33 }, { limit: 0 }, { running: -1 }, { uncertain: 0.5 }, { names: [] }])
+		assert.ok(checkValue(Snapshot, { ...snapshot, runUsage: { ...usage, ...invalid } }));
 	assert.equal(checkValue(Snapshot, { ...snapshot, flows: [{ ...snapshot.flows[0], complete: true }] }), undefined);
 	assert.ok(checkValue(Snapshot, { ...snapshot, flows: [{ ...snapshot.flows[0], complete: "yes" }] }));
 	assert.ok(checkValue(Snapshot, { ...snapshot, version: 2 }));

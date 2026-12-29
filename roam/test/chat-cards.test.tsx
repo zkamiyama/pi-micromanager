@@ -687,6 +687,42 @@ for (const mode of ["stale", "unknown"] as const)
 		assert.deepEqual(page.errors, []);
 	});
 
+it("shows shared run counts below an empty chat and withdraws stale readings on disconnect", async (t) => {
+	const { page, props, state, feed } = await setup();
+	t.after(() => page.close(context));
+	const where = { workspace: props.session, session: props.session, conversation: props.conversation };
+	const ready = state("counts");
+	assert.ok(ready.status === "ready");
+	const set = (running: number, uncertain = 0, limit = 32) =>
+		feed.set({
+			status: "ready",
+			snapshot: { ...ready.snapshot, flows: [], truncated: true, runUsage: { running, uncertain, limit } },
+		});
+	set(0);
+	page.render(<ReturnBar where={where} focus={() => {}} insert={() => {}} />);
+	const meter = await page.screen.findByRole("status", { name: "Concurrent runs across all projects" });
+	const value = async (text: string, status: string) => {
+		await waitFor(() => {
+			assert.equal(meter.querySelector("bdi")?.textContent, text);
+			assert.equal(meter.getAttribute("data-state"), status);
+		});
+	};
+	await value("0 / 32", "idle");
+	set(5);
+	await value("5 / 32", "active");
+	set(4, 1, 5);
+	await value("4 / 5", "full");
+	assert.match(meter.textContent ?? "", /Uncertain 1/);
+	feed.set({ status: "offline" });
+	await value("—", "unknown");
+	assert.doesNotMatch(meter.textContent ?? "", /Uncertain/);
+	feed.set(ready);
+	await value("—", "unknown");
+	set(32);
+	await value("32 / 32", "full");
+	assert.deepEqual(page.errors, []);
+});
+
 for (const disposition of ["retired", "completed"] as const)
 	it(`separates Goals and Archive and confirms an explicit ${disposition} decision`, async () => {
 		const completed = disposition === "completed",

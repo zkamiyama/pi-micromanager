@@ -192,6 +192,7 @@ export function roamDashboard(engine, mode, notify) {
     const snapshot = { version: 1, instance, mode, flows: [], truncated: false };
     if (workspace) {
       if (engine.localModes) snapshot.localModes = engine.localModes();
+      if (engine.runUsage) snapshot.runUsage = engine.runUsage();
       snapshot.projects = projects.slice(0, 1024).map((p) => p.id);
       snapshot.truncated = projects.length > snapshot.projects.length;
     }

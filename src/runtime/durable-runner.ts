@@ -227,6 +227,7 @@ export class DurableRunHost {
     return this.safety.usage(bindings.map(b=>sessionHash(b)));
   }
   occupied():number{return this.safety.occupied();}
+  runCounts(){return this.safety.runCounts();}
   hasAdmissionCapacity():boolean{
     this.assertLive();
     return this.safety.hasCapacity(productionPolicy(this.options.dataDirectory)?.limits??this.options.limits??DEFAULT_LIMITS);

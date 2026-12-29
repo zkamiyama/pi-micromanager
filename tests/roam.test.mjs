@@ -11,6 +11,20 @@ import { localHost } from "../studio/host.mjs";
 import { roamDashboard } from "../studio/roam.mjs";
 import { workspace } from "../studio/workspace.mjs";
 
+test("Roam shows current workspace run counts independently of truncated graph history", async () => {
+  let running = 3;
+  const dashboard = roamDashboard({
+    execute: async () => ({ projects: Array.from({ length: 1025 }, (_, i) => ({ id: "p"+i, tasks: [] })) }),
+    runUsage: () => ({ running, uncertain: 1, limit: 32 }),
+  }, "workspace", () => {});
+  const first = await dashboard.snapshot();
+  assert.equal(first.truncated, true);
+  assert.deepEqual(first.flows, []);
+  assert.deepEqual(first.runUsage, { running: 3, uncertain: 1, limit: 32 });
+  running = 0;
+  assert.equal((await dashboard.snapshot()).runUsage.running, 0);
+});
+
 function command({ instance, flows: [f] }, action) {
   return {
     instance, project: f.project, workflowId: f.id, generation: f.generation,
@@ -45,6 +59,7 @@ test("Roam reads the running Studio demo without granting simulation commands", 
   const first = await dashboard.snapshot();
   const f = first.flows[0];
   assert.equal(first.mode, "demo");
+  assert.equal(first.runUsage, undefined);
   assert.equal(f.scheduling, "off");
   assert.equal(f.canPause || f.canResume, false);
   assert.equal(f.steps[0].qc.verdict, "pass");

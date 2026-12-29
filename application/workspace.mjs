@@ -1188,6 +1188,7 @@ export function createWorkspaceService({
       },
       recordReviewed: batches.recordReviewed,
       projectMedia: (project, path) => readProjectMedia(hosts.has(project) && roots.get(project), path),
+      runUsage: () => pool.usage(),
       diagnosticProjects: () => [...hosts.keys()],
       diagnostics: diagnosticHome(() => homePlanner(""), consult),
     };

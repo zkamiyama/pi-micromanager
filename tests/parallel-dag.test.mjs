@@ -70,22 +70,47 @@ test("workspace pressure limits overlapping reservations across hosts without ca
   const pool = new ParallelCapacity(2, () => free);
   const first = new AbortController(),
     second = new AbortController();
-  pool.register(() => a, first.signal);
-  pool.register(() => b, second.signal);
+  pool.register(() => ({ running: a, uncertain: 0 }), first.signal);
+  pool.register(() => ({ running: 0, uncertain: b }), second.signal);
   const release = pool.acquire(),
     other = pool.acquire();
   assert.equal(pool.acquire(), undefined);
+  assert.deepEqual(pool.usage(), {running: 0, uncertain: 0, limit: 2});
   a = 1;
+  assert.deepEqual(pool.usage(), {running: 1, uncertain: 0, limit: 2});
   release();
   release();
   b = 1;
   other();
+  assert.deepEqual(pool.usage(), {running: 1, uncertain: 1, limit: 2});
   assert.equal(pool.acquire(), undefined);
   b = 0;
   free = 1;
+  assert.deepEqual(pool.usage(), {running: 1, uncertain: 0, limit: 2});
   assert.equal(pool.acquire(), undefined);
   first.abort();
+  assert.deepEqual(pool.usage(), {running: 0, uncertain: 0, limit: 2});
   assert.equal(typeof pool.acquire(), "function");
+});
+
+test("the shared ceiling counts active runs from every project and never clips the measured usage", () => {
+  const pool = new ParallelCapacity(32, () => 64);
+  const abort = new AbortController();
+  let running = 14;
+  pool.register(() => ({ running: 17, uncertain: 0 }), abort.signal);
+  pool.register(() => ({ running, uncertain: 0 }), abort.signal);
+  assert.deepEqual(pool.usage(), { running: 31, uncertain: 0, limit: 32 });
+  const last = pool.acquire();
+  assert.equal(pool.acquire(), undefined);
+  running++;
+  last();
+  assert.equal(pool.usage().running, 32);
+  assert.equal(pool.acquire(), undefined);
+  running++;
+  assert.equal(pool.usage().running, 33);
+  assert.equal(pool.acquire(), undefined);
+  abort.abort();
+  assert.equal(pool.usage().running, 0);
 });
 
 test("waiting for Git blocks only the affected child, even when another chain has dependencies", () => {

@@ -2,6 +2,7 @@ import { verificationCriteria, fullScope } from "../dist/core/verification-lane.
 import { newWorkflow, parseDefinition } from "../dist/core/workflow.js";
 import { validateExecutionPlan } from "../dist/automation/admission.js";
 import { localPermissions } from "../dist/core/permissions.js";
+import { DEFAULT_LIMITS } from "../dist/security/run-safety.js";
 
 export function runtimeProfile({ localYolo, ...profile }) {
   return profile;
@@ -76,7 +77,7 @@ const workspaceSettings = {
   workspaces: {},
   managedWorktrees: true,
   convergenceMode: "parallel",
-  maxConcurrentRuns: 4,
+  maxConcurrentRuns: DEFAULT_LIMITS.maxConcurrentRuns,
   maxManagedWorktrees: 32,
 };
 export function preflight(def, profile) {

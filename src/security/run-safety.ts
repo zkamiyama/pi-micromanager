@@ -13,7 +13,7 @@ export interface RunLimits {
 }
 export const DEFAULT_LIMITS:Readonly<RunLimits>=Object.freeze({
   maxWorkflowModelRequests:0,idleWarningMs:0,
-  maxModelRequests:120,maxToolCalls:500,maxRunMs:60*60_000,maxConcurrentRuns:16,maxRepeatedToolErrors:0,
+  maxModelRequests:120,maxToolCalls:500,maxRunMs:60*60_000,maxConcurrentRuns:32,maxRepeatedToolErrors:0,
 });
 export type RunOutcome="completed"|"aborted"|"failed"|"uncertain";
 export interface RunSafetyRecord {
@@ -133,11 +133,16 @@ export class RunSafetyLedger {
     return this.occupied()<limits.maxConcurrentRuns;
   }
   occupied():number{
+    const {running,uncertain}=this.runCounts();
+    return running+uncertain;
+  }
+  runCounts():{running:number;uncertain:number}{
     // A crashed tool-free request cannot mutate a checkout or resume. Only its
     // concurrency lease expires. Its claim and all spent requests stay charged.
-    const row=this.db.prepare(`SELECT COUNT(*) AS n FROM current_runs safety_runs WHERE outcome='uncertain'
-      OR (outcome IS NULL AND NOT EXISTS(SELECT 1 FROM owner_questions WHERE run_key=safety_runs.key AND parked IS NOT NULL AND spent=0) AND (key NOT GLOB 'advice:*' OR deadline>?))`).get(Date.now()) as {n:number};
-    return row.n;
+    const row=this.db.prepare(`SELECT COUNT(*)-COUNT(outcome) AS running, COUNT(outcome) AS uncertain
+      FROM current_runs safety_runs WHERE outcome='uncertain'
+      OR (outcome IS NULL AND NOT EXISTS(SELECT 1 FROM owner_questions WHERE run_key=safety_runs.key AND parked IS NOT NULL AND spent=0) AND (key NOT GLOB 'advice:*' OR deadline>?))`).get(Date.now()) as {running:number;uncertain:number};
+    return {running:row.running,uncertain:row.uncertain};
   }
   assertActive(key:string,now=Date.now()):RunSafetyRecord{
     const r=this.get(key);if(!r)throw new Error("Missing frozen runtime contract");

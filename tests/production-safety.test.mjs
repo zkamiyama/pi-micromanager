@@ -53,7 +53,9 @@ test('S03: counters, immutable outcomes and input receipts survive actual SQLite
 test('S03: aggregate reservations and uncertain effects never disappear behind per-Workflow limits',()=>{
  const root=temp(),a=new RunSafetyLedger(join(root,'s.sqlite')),b=new RunSafetyLedger(join(root,'s.sqlite'));
  try{a.reserve(hash('a'),'f',{...DEFAULT_LIMITS,maxConcurrentRuns:1},Date.now());assert.throws(()=>b.reserve(hash('b'),'g',{...DEFAULT_LIMITS,maxConcurrentRuns:1},Date.now()),/Host-wide/);
+ assert.deepEqual(b.runCounts(),{running:1,uncertain:0});
  a.finish(hash('a'),'uncertain');assert.throws(()=>b.reserve(hash('b'),'g',{...DEFAULT_LIMITS,maxConcurrentRuns:1},Date.now()),/Host-wide/);
+ assert.deepEqual(b.runCounts(),{running:0,uncertain:1});
  }finally{a.close();b.close();rmSync(root,{recursive:true,force:true});}
 });
 test('S03: a restarted expired run cannot renew its wall-clock deadline',()=>{

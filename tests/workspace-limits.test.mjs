@@ -31,6 +31,8 @@ test("Studio rejects invalid limits before creating workspace directories or hos
     { maxToolCalls: 2001 },
     { maxRunMs: 999 },
     { maxConcurrentRuns: 1.5 },
+    { maxConcurrentRuns: 0 },
+    { maxConcurrentRuns: 33 },
   ]) {
     await assert.rejects(
       workspace({ ...config, limits }, () => {}),
@@ -53,6 +55,7 @@ test("New and restored project hosts enforce the workspace limits snapshot", asy
   const w = await workspace({ ...config, limits }, () => {});
   const policy = (id) => productionPolicy(join(config.state, "host-" + id));
   try {
+    assert.deepEqual(w.runUsage(), { running: 0, uncertain: 0, limit: 1 });
     limits.maxModelRequests = 500;
     const { results } = await w.execute("launch", {
       batch: "bounded",
@@ -89,10 +92,12 @@ test("New and restored project hosts enforce the workspace limits snapshot", asy
     () => {},
   );
   try {
+    assert.equal(DEFAULT_LIMITS.maxConcurrentRuns, 32);
+    assert.equal(restored.runUsage().limit, 32);
     for (const id of ["alpha", "beta"])
       assert.deepEqual(policy(id).limits, {
         ...DEFAULT_LIMITS,
-        maxConcurrentRuns: 4,
+        maxConcurrentRuns: 32,
         maxRunMs: 14400000,
       });
   } finally {
