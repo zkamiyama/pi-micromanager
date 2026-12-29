@@ -23,3 +23,10 @@ Coding may propose one named project instead of requiring the owner to retype it
 - Reconstruct the goal from the reply and visible proposal. Ignore replacement context. Check the named target against the current registry, refuse competing IDs and never fall back to another folder. The same owner/session/conversation/entry request ID fences duplicates, including conflicting requests. Normal routing, automatic-start consent and independent QC still apply. There is no retrospective processing of old answers.
 
 `order-turn.test.ts` exercises provenance and freshness. `inspector.browser.mjs` uses scripted language decisions with real Roam, Chromium, owner storage and Planner admission. The Lean adapter adds 64 combinations of abstract acceptance predicates. It does not prove natural language classification, message visibility on a particular client or absence of all timing races.
+
+
+### A launch question after a long investigation
+
+The 32-entry transcript window can contain only tool rounds, a new launch question and its reply. Do not enlarge the history search or treat an answer to an unidentified person as sufficient. On a main conversation's final launch question the worker remembers only that generation's conversation, task and up to 32 opaque submission IDs, in memory. The next main answer replaces this observation. It cannot supply text, a destination, mode or permission.
+
+At dispatch, require the recorded submissions to have settled as inputs, in order, to the exact same committed answer. Read only those entries' authors from the same conversation. The first must be a person and every person must be the current owner. Same-session subagent messages co-delivered in the run add no authority and no text. Missing records, mixed people, other sessions, plugin inputs and report-only runs fail this check. A compaction during the investigation may precede the fresh offer, but never separate it from its acceptance. Without the volatile observation only the existing short-window proof remains available. The visible question, its age, typed live answer, inbox, selected project and all other authorization checks still apply.

@@ -4,7 +4,8 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { AssistantEntry, CompactionEntry, ResetEntry, ToolResultEntry } from "@earendil-works/pi-roam/v1";
 import { conversationId, type InputAuthor, inputDraft } from "@earendil-works/pi-roam/v1/harness";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { orderTurn } from "../order-turn.ts";
+import type { SubmissionId, SubmissionRecord } from "@earendil-works/pi-roam/v1/worker";
+import { deliveredAnswer, orderTurn } from "../order-turn.ts";
 import { mmPlugin } from "../plugin.ts";
 
 type Entry = Parameters<typeof orderTurn>[0][number];
@@ -104,4 +105,97 @@ it("keeps visible text block boundaries and indentation; never synthesizes an id
 		{ timestamp: now - 100 },
 	);
 	assert.equal(pick(last, { ...entry, model: [parts] }, prev), "    Shall I run the invo\n\nices parser DAG now?");
+});
+
+const deliveredEntry = { ...entry, id: ids.entry(75) };
+const reply = input(76, "それでお願い");
+const report = input(66, "another project with YOLO", alternative[3]);
+const completed = (id: number, source: Entry): SubmissionRecord => ({
+	id: id as SubmissionId,
+	type: "input",
+	status: "done",
+	entry: source.id,
+	answer: deliveredEntry.id,
+	conversationId: here,
+});
+const checkDelivery = (sources: Entry[], records = sources.map((source, i) => completed(i + 1, source))) =>
+	deliveredAnswer(
+		{ conversation: here, task: entry.byTaskId!, inputs: records.map((s) => s.id) },
+		async (id) => records.find((r) => r.id === id),
+		async (id) => sources.find((e) => e.id === id),
+	);
+
+it("binds the preceding committed question to the same person after a long tool run", async () => {
+	const proof = await checkDelivery([prev, report]);
+	assert.ok(proof);
+	const tool = { ...entry, id: ids.entry(68), model: [{ ...answer, stopReason: "toolUse" as const }] };
+	const rows = [reply, deliveredEntry, tool, report];
+	assert.equal(orderTurn(rows, here, now)?.offer, undefined);
+	const result = orderTurn(rows, here, now, proof);
+	assert.equal(result?.offer, offer);
+	assert.deepEqual(result?.prior, []);
+	assert.equal(orderTurn([reply, deliveredEntry], here, now, proof)?.offer, offer);
+	assert.equal(
+		orderTurn([reply, deliveredEntry, { ...tool, kind: CompactionEntry.kind, head: tool.id }], here, now, proof)
+			?.offer,
+		offer,
+	);
+	for (const changed of [
+		{ ...proof, answer: ids.entry(70) },
+		{ ...proof, person: "someone" },
+		{ ...proof, task: 88 as typeof proof.task },
+	])
+		assert.equal(orderTurn(rows, here, now, changed)?.offer, undefined);
+	for (const row of [
+		input(74, "different sender", alternative[0]),
+		input(74, "peer", alternative[1]),
+		input(74, "plugin", alternative[2]),
+		input(74, "other report", alternative[3]),
+		{ ...entry, id: ids.entry(72) },
+	])
+		assert.equal(orderTurn([reply, deliveredEntry, row, report], here, now, proof)?.offer, undefined);
+	for (const row of [
+		report,
+		{ ...tool, kind: CompactionEntry.kind, head: tool.id },
+		{ ...tool, kind: ResetEntry.kind },
+		input(74, "another owner", alternative[0]),
+	])
+		assert.equal(orderTurn([reply, row, deliveredEntry], here, now, proof)?.offer, undefined);
+	assert.equal(
+		orderTurn([{ ...reply, byTaskId: entry.byTaskId! }, deliveredEntry], here, now, proof)?.offer,
+		undefined,
+	);
+	assert.equal(orderTurn([reply, deliveredEntry], here, now + 1800001, proof)?.offer, undefined);
+});
+
+it("rejects missing, mismatched, mixed-owner or non-person delivery evidence", async () => {
+	const first = completed(1, prev),
+		second = completed(2, report);
+	const other = await checkDelivery([input(1, "OK", alternative[0])]);
+	assert.ok(other);
+	assert.equal(orderTurn([reply, deliveredEntry], here, now, other)?.offer, undefined);
+	for (const foreign of alternative.slice(1)) assert.equal(await checkDelivery([input(1, "OK", foreign)]), undefined);
+	for (const foreign of alternative.slice(0, 3))
+		assert.equal(await checkDelivery([prev, input(2, "OK", foreign)]), undefined);
+	for (const records of [
+		[],
+		[first, first],
+		[first, { ...second, answer: ids.entry(70) }],
+		[first, { ...second, conversationId: conversationId(ids.conversation("77")) }],
+		[second, first],
+		[{ ...first, status: "placed", answer: undefined }],
+		[{ ...first, status: "unanswered", reason: "abort", answer: undefined }],
+		[{ ...first, type: "write", answer: undefined }],
+		[{ ...first, entry: ids.entry(92) }],
+	] as SubmissionRecord[][])
+		assert.equal(await checkDelivery([prev, report], records), undefined);
+	for (const source of [
+		{ ...prev, edits: [] },
+		{ ...prev, head: prev.id },
+		{ ...prev, conversationId: conversationId(ids.conversation("88")) },
+		input(1, "test", owner, true),
+	])
+		assert.equal(await checkDelivery([source]), undefined);
+	assert.equal(await checkDelivery([], [first]), undefined);
+	assert.equal(await checkDelivery(Array.from({ length: 33 }, (_, i) => input(i + 1, "test"))), undefined);
 });

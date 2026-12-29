@@ -116,7 +116,7 @@ const negativeMode =
 const qualified =
 	/(?:\b(?:if|unless|later|before|when|wait|pending|until|tomorrow|instead|cancel|stop|hold)\b|しない|しません|せず|前に|中止|保留|待って|後で|まで待|明日|もし|なら|場合|たら|それとも|無効|ではなく|か手動|かレビュー|テストだけ)/iu;
 
-function proposal(offer: string) {
+export function proposal(offer: string) {
 	if (
 		/^(?: {4}| *\t)/mu.test(offer) ||
 		offer.length > 3000 ||

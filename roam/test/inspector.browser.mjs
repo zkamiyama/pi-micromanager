@@ -864,6 +864,23 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 	await send("OK");
 	await b.wait('document.body.innerText.includes("No reuse.")');
 	assert.equal(plans.length, 4);
+	// The owner input can leave the 32-entry window in a long investigation.
+	// Keep the preceding short case as a separate check of normal dispatch.
+	const longer = "invoices の請求書の再計算を修正するDAGを今から実行しますか？";
+	await page.open(
+		await codingSession(page, [
+			...Array.from({ length: 17 }, () => callAnswer("micromanager_status", { evidence: "進捗を調べて" })),
+			longer,
+			yes,
+			"Long response checked.",
+		]),
+	);
+	await send("進捗を調べて");
+	await b.wait(`document.body.innerText.includes(${JSON.stringify(longer)})`);
+	await send("OK");
+	await b.wait('document.body.innerText.includes("Long response checked.")');
+	assert.equal(plans.length, 5);
+	assert.equal(plans[4], `OK\n\nReferenced work: ${longer}`);
 	const source = join(root, "source repo");
 	execFileSync("git", ["clone", "-q", project, source]);
 	const evidence = `Demo に「${source}」を紐付けて`;

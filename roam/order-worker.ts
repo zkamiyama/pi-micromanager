@@ -15,8 +15,8 @@ import { defineTool, HarnessPlugins, SessionHarness, SessionSettings } from "@ea
 import { DagEntry } from "./dag-event.ts";
 import { permitTool, terminate } from "./notify-policy.ts";
 import { CodingOrder, dispatchInstructions, dispatchTool, lessonTool, repositoryTool, statusTool } from "./order.ts";
-import { repositoryOrder, resolveOrder } from "./order-intent.ts";
-import { orderTurn } from "./order-turn.ts";
+import { proposal, repositoryOrder, resolveOrder } from "./order-intent.ts";
+import { type AnswerRun, deliveredAnswer, orderTurn, visibleAnswer } from "./order-turn.ts";
 import { mmPlugin } from "./plugin.ts";
 
 const stopNotice = defineTask<null, { phase: "done" }, AfterToolsDecision>({
@@ -38,6 +38,7 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 		const runtime = self.registry(WorkerRuntime),
 			harness = self.registry(SessionHarness),
 			settings = self.registry(SessionSettings);
+		let offered: AnswerRun | undefined;
 		const fallback = "No launch confirmed. Ask for clarification or use the DAG control. Do not retry automatically.";
 		self.contribute(HarnessPlugins, [
 			{
@@ -60,6 +61,20 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 						},
 					}),
 					hook(GenerationTask, {
+						onYield: async (answer, api, ctx) => {
+							const session = settings.value;
+							if (!session?.known || session.ended || session.main !== conversationKey(api.conversationId))
+								return;
+							offered = undefined;
+							if (answer.stopReason !== "stop" || !proposal(visibleAnswer(answer.content))) return;
+							const run = (await api.snapshot(LiveDoc, api.conversationId, ctx))?.run;
+							if (run?.taskId === api.taskId)
+								offered = {
+									conversation: api.conversationId,
+									task: api.taskId,
+									inputs: run.inputs.length <= 32 ? [...run.inputs] : [],
+								};
+						},
 						afterTools: async (_a, _r, api, ctx) => {
 							const { items } = await api.entries({}, 64, undefined, ctx);
 							const i = items.findIndex((e) => inputAuthor(e) || e.model?.some((m) => m.role === "user"));
@@ -233,7 +248,21 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 							const target = await open.durable.conversation(api.conversationId, ctx);
 							if (!target) return fail;
 							const entries = await target.entries({}, 32, undefined, ctx);
-							const turn = orderTurn(entries.items, api.conversationId, api.now());
+							const observed = offered;
+							let delivery: Awaited<ReturnType<typeof deliveredAnswer>>;
+							if (
+								observed?.conversation === api.conversationId &&
+								entries.items.some((e) => e.byTaskId === observed.task)
+							) {
+								delivery = await deliveredAnswer(
+									observed,
+									async (id) => (await open.durable.submission(id, ctx))?.status(ctx),
+									async (id) =>
+										(await target.entries({ minEntryId: id, maxEntryId: id }, 1, undefined, ctx)).items[0],
+								);
+								if (!delivery) return fail;
+							}
+							const turn = orderTurn(entries.items, api.conversationId, api.now(), delivery);
 							if (!turn) return fail;
 							const order = resolveOrder(turn.words, turn.prior, args, turn.offer);
 							if (!order)
