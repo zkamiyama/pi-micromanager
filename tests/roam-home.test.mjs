@@ -141,7 +141,7 @@ async function scenario() {
           ...p, id: digest(JSON.stringify([revision, generation, p])), revision, generation,
           previousAnswer: "private answer", planner: state.planner ?? "faux/faux-1",
         }));
-        const data = { workflow, generation, enabled, approvals: state.approvals, runs: state.runs,
+        const data = { workflow, generation, enabled, status: auto.status, approvals: state.approvals, runs: state.runs,
           publication: state.publication, home: { posts, request: "private prompt" } };
         state.beforeRead?.(data);
         return { projects: [{ id: scope.project, tasks: [data] }] };
@@ -166,6 +166,21 @@ async function scenario() {
   };
   return { state, task, auto, decisions, dashboard, read: () => call("home.cards", scope), send: (i) => call("home.reply", i) };
 }
+
+test("Home shows provider sign-in guidance and keeps Resume available without exposing the error", async () => {
+  const { state, auto, read, send, decisions } = await scenario();
+  auto.enabled = false;
+  auto.status = "Paused safely: Error: Pi Durable provider authentication failed for private-provider";
+  const frame = await read();
+  const [card] = frame.cards;
+  assert.equal(card.kind, "recovery");
+  assert.match(card.question, /authentication/);
+  assert.match(card.advice, /model settings.*Never paste/);
+  assert.doesNotMatch(JSON.stringify(frame), /private-provider|\[withheld\]/);
+  assert.deepEqual(card.options.map((o) => o.id), ["resume"]);
+  assert.deepEqual(decisions, []);
+  assert.deepEqual(await send(reply(frame, "resume")), { status: "accepted" });
+});
 
 test("Clarifications follow a parked question, reject changed inputs and never echo private history", async () => {
   const { state, read, send, decisions } = await scenario();
@@ -363,6 +378,26 @@ test("Home and the Task Graph require the same current, exact completion evidenc
   task.status = "integrated";
   assert.equal((await graph()).complete, true);
   assert.equal((await read()).complete, true);
+});
+
+test("Technical words allow a complete review, never approval of a hidden criterion", async () => {
+  const { state, task, dashboard, read, send, decisions } = await scenario();
+  task.spec.title = "Tokenizer";
+  task.spec.description = "Parse the secretary's task-scheduler export.";
+  state.approvals = [{ workflowId: scope.workflowId, taskId: "step", target: "local", id: "ask",
+    state: "pending", action: "git.commit", headSha: "pre-commit", runId: "run" }];
+  const first = await read();
+  assert.equal(first.cards[0].requirements, task.spec.description);
+  assert.deepEqual(first.cards[0].options.map((o) => o.id), ["approved", "rejected"]);
+  assert.ok((await dashboard.snapshot()).flows[0].approvals[0].token);
+
+  task.spec.acceptanceCriteria.push("Tokenizer uses accessToken=never-send");
+  const hidden = await read();
+  assert.deepEqual(hidden.cards[0].options, []);
+  assert.doesNotMatch(JSON.stringify(hidden), /never-send/);
+  assert.equal((await dashboard.snapshot()).flows[0].approvals[0].token, undefined);
+  assert.deepEqual(await send(reply(first, "approved")), { status: "stale" });
+  assert.deepEqual(decisions, []);
 });
 
 test("Graph and Home invalidate the same approval when the reviewed scope changes", async () => {

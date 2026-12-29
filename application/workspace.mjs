@@ -1,7 +1,7 @@
 import {withCliModels} from "./cli-catalog.mjs";
 import { planCheck, planTask } from "./plan-rejection.mjs";
-import { resourceField, resourceInstructions, admittedLanes, resourceSteps, reviewLanes, requireMeasurement,
-  unguardedSteps, ownerGoal, projectCatalog } from "./verification-plan.mjs";
+import { resourceField, resourceInstructions, admittedLanes, resourceSteps, reviewLanes,
+  unguardedSteps, ownerGoal, installedReview, projectCatalog } from "./verification-plan.mjs";
 import { installedChecks } from "./windows-auto.mjs";
 import { documentTool, projectDocument } from "./project-document.mjs";
 import { repositorySettings } from "./repository.mjs";
@@ -373,8 +373,8 @@ export function createWorkspaceService({
     // enrollment setting. Never load a retired worker or its vocabulary here.
     const installed = projectChecks ? undefined :
       installedChecks(config, roots, paths, id => repositories.read(id).source);
-    const catalogFor = (id, scoped) => installed ? installed.catalogFor(id) :
-      scoped && roots.has(id) ? projectCatalog : undefined;
+    const catalogFor = (id, scope) => installed ? installed.catalogFor(id, scope) :
+      scope === ownerGoal && roots.has(id) ? projectCatalog : undefined;
     const worker =
       config.agyWorker === undefined
         ? undefined
@@ -440,10 +440,13 @@ export function createWorkspaceService({
       );
     const routing = (project, profile = projectProfile(config, project)) => {
       const session = homePlanner(project).homeSession;
+      const installedProfiles = installed?.catalogFor(project)?.profiles;
       return digest(JSON.stringify([
         hosts.has(project) ? repositories.read(project).version : null,
         "planner-chat-v1",
         ...(projectChecks ? ["owner-project-checks-v1"] : []),
+        // Invalidate pre-migration requests and bind the current operator pins.
+        ...(installedProfiles ? ["installed-review-v1", installedProfiles.map(p => p.lane)] : []),
         useAgy && !custom ? { agy: digest(config.agyPlanner) } : profile.models.planner,
         ...(session ? [session] : []),
         ...(profile.localYolo ? ["local-yolo"] : []),
@@ -776,11 +779,11 @@ export function createWorkspaceService({
         checkConsent();
         const known = new Set(hosts.keys());
         check(!i.current || hosts.has(i.current), "Project unavailable");
-        check(
-          i.routing === undefined || i.routing === routing(i.current || ""),
-          "Planner or conversation changed. Review the selected model and send again.",
-        );
         const route = routing(project);
+        check(
+          i.routing === route || (i.routing === undefined && !(auto && installed?.catalogFor(project))),
+          "Planner or conversation changed. Review the model and verification settings and send again.",
+        );
         const image = i.images === undefined ? undefined : readHomeImage(i.images);
         check(!image || (!custom && i.routing && !homePlanner(i.current || "").agy),
           "Review the selected Planner model before attaching an image.");
@@ -841,9 +844,13 @@ export function createWorkspaceService({
             },
           },
         };
-        const ownerScoped = !!(projectChecks && newGoal && project && i.restrictProject === true &&
-          (codingMode || scopedReview === ownerGoal));
-        const catalog = catalogFor(project, ownerScoped);
+        const scopedGoal = newGoal && project && i.restrictProject === true;
+        const ownerScoped = !!(projectChecks && scopedGoal && (codingMode || scopedReview === ownerGoal));
+        // Only a private, non-starting preview can offer explicit installed
+        // profiles. Coding (including manual Git mode) is always automatic.
+        const manualPreview = installed && scopedGoal && !auto && scopedReview === ownerGoal;
+        const planScope = ownerScoped ? ownerGoal : manualPreview ? installedReview : undefined;
+        const catalog = catalogFor(project, planScope);
         const ownerUnits = ownerScoped ? (i.intentUnits ?? text.length) : undefined;
         if (ownerScoped) planInput.ownerUnits = ownerUnits;
         const readDocument = ownerScoped && i.chat && planner === planWithPi ? projectDocument(() => {
@@ -904,17 +911,12 @@ export function createWorkspaceService({
             );
             mark?.("steps");
             const goal = clean(t.goal, 2000);
-            const guarded = catalogFor(t.project, ownerScoped);
-            if (guarded) planCheck(project === t.project && i.restrictProject && newGoal,
+            const guarded = catalogFor(t.project, planScope);
+            if (guarded) planCheck(project === t.project && scopedGoal,
               "invalid_scope", "Select the project in New goal to plan its verification resources.");
             const steps = guarded ? resourceSteps(t.steps, guarded) : unguardedSteps(t.steps);
-            if (guarded) {
-              planCheck(result.tasks.length===1, "multiple_graphs", "Scoped verification requires one graph with explicit joins");
-              // Resolved work can veto a plan, never provide missing explicit intent.
-              const intent = codingMode ? text.slice(0, i.intentUnits ?? 0) : text;
-              requireMeasurement(text, steps, guarded, intent);
-              requireMeasurement(goal, steps, guarded);
-            }
+            if (guarded) planCheck(result.tasks.length===1, "multiple_graphs",
+              "Scoped verification requires one graph with explicit joins");
             return {
               project: t.project,
               goal,
@@ -994,13 +996,12 @@ export function createWorkspaceService({
             !profile.quality.proof || process.env.MM_LEAN_ROOT,
             "Lean proof requires MM_LEAN_ROOT on the host",
           );
-          const guarded = catalogFor(t.project, scopedReview === ownerGoal);
+          const guarded = catalogFor(t.project, scopedReview);
           const goal = clean(t.goal, 2000);
           if (guarded) {
             planCheck(scopedReview && !retry && !!i.origin, "invalid_scope",
               "A scoped plan must be launched with the original reviewed request.");
             planCheck(i.tasks.length === 1, "multiple_graphs", "A single scoped graph is required");
-            requireMeasurement(goal, t.steps, guarded);
           } else unguardedSteps(t.steps);
           const def = definition(
             goal,
@@ -1213,18 +1214,20 @@ export function createWorkspaceService({
           const policy = drafts.preferences();
           if (review.current) check(sameDestination(review.current,input.tasks) && hosts.has(review.current),
             "Project changed during review");
+          // The owner ticket binds the original preview. No generic launch,
+          // retry, automatic start or submitted field can supply this scope.
+          const scope = review.current ? (installed ? installedReview : ownerGoal) : true;
           for (const [i, task] of input.tasks.entries()) {
-            const guarded = catalogFor(task.project, !!review.current);
+            const guarded = catalogFor(task.project, scope);
             if (!guarded) continue;
             check(review.current===task.project && input.origin===review.origin &&
               task.goal===review.tasks[i]?.goal && typeof review.text==="string", "Review the original scoped plan.");
             reviewLanes(review.tasks[i].steps, task.steps);
-            requireMeasurement(review.text, task.steps, guarded);
           }
           check(review.routing === routing(review.current) && review.version === policy.version &&
             (!input.follow || (policy.autoFollow && review.homeUpdates)),
             "The reviewed settings changed. Review the plan again.");
-          return execute("launch", input, undefined, undefined, review.current ? ownerGoal : true);
+          return execute("launch", input, undefined, undefined, scope);
         });
       },
       recordReviewed: batches.recordReviewed,

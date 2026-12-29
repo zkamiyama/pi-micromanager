@@ -4,8 +4,10 @@ import { definition } from "../application/workflow.mjs";
 import {
   resourceSteps,
   resourceField,
+  resourceInstructions,
   reviewLanes,
-  requireMeasurement,
+  ownerGoal,
+  installedReview,
   admittedLanes,
   unguardedSteps,
 } from "../application/verification-plan.mjs";
@@ -22,10 +24,10 @@ const step = (resource, after = []) => ({
 });
 function catalog(t) {
   const { adapter } = adapterFixture(t);
-  return { profiles: adapter.catalog, unavailable: adapter.unavailable, ready: () => true };
+  return { profiles: adapter.catalog, ready: () => true };
 }
 test("only enrolled host profiles can supply criteria, dependencies survive review", (t) => {
-  const c = catalog(t);
+  const c = { ...catalog(t), scope: installedReview };
   assert.deepEqual(resourceField(c).enum, ["portable", "check-totals", "exclusive-press"]);
   const steps = resourceSteps([step("portable"), step("exclusive-press", [1])], c);
   const lanes = admittedLanes(steps, c);
@@ -63,34 +65,41 @@ test("unknown, injected, stale, unapproved and mislabeled selectors are never in
   ])
     assert.throws(() => resourceSteps([{ ...step("portable"), ...change }], c));
 });
-test("explicit resource intent is a veto; goals cannot replace an original named check", (t) => {
+test("Profile words in a goal, title, requirements or criteria neither select nor veto a lane", (t) => {
   const c = catalog(t);
-  const one = (r) => resourceSteps([step(r)], c);
-  const simple = one("portable"),
-    check = one("check-totals"),
-    exclusive = one("exclusive-press");
-  assert.throws(() => requireMeasurement("Run check-sums without using another machine", simple, c));
-  assert.throws(() => requireMeasurement("Run check-sums and avoid changes to docs", simple, c));
-  assert.throws(() => requireMeasurement("Run press-check", exclusive, c, "other"));
-  assert.throws(() => requireMeasurement("Windowsを使用しない。press-check", exclusive, c));
-  for (const text of [
-    "check-sums",
-    "Run check-sums but do not run press-check",
-    "press-checkは禁止。ただしcheck-sumsを実行",
-  ]) {
-    assert.throws(() => requireMeasurement(text, simple, c));
-    assert.doesNotThrow(() => requireMeasurement(text, check, c));
+  const goal = 'Document the "do not run press-check" Windows message without changing check-sums.';
+  for (const resource of ["portable", "check-totals"]) {
+    const input = {
+      ...step(resource),
+      title: "Document absent-check",
+      requirements: "Explain how to skip press-check without disabling other examples.",
+      criteria: ["The absent-check example is visible", "Do not rename check-sums or press-check"],
+    };
+    const steps = resourceSteps([input], c);
+    const lanes = admittedLanes(steps, c);
+    assert.deepEqual(lanes, [resource === "portable" ? "portable" : c.profiles[0].lane]);
+    const [task] = definition(goal, steps, "demo", undefined, lanes).tasks;
+    assert.equal(task.verification, lanes[0]);
+    assert.deepEqual(task.acceptanceCriteria.slice(0, -1), input.criteria);
+    assert.ok(task.description.includes(goal));
   }
-  for (const text of [
-    "absent-check",
-    "never run press-check",
-    "no device, run press-check",
-    "Windows禁止、press-check",
-    "other check",
-    "do not run press-check, run press-check",
-  ])
-    assert.throws(() => requireMeasurement(text, exclusive, c));
-  assert.doesNotThrow(() => requireMeasurement("perform press-check", exclusive, c));
-  assert.throws(() => requireMeasurement("other", [{ ...simple[0], criteria: ["check-sums"] }], c));
-  assert.throws(() => requireMeasurement("other", [{ ...simple[0], title: "absent-check" }], c));
+});
+test("Only the private manual review scope can admit an explicit installed profile, exclusive or not", (t) => {
+  const { policy, open, save } = adapterFixture(t);
+  policy.profiles[0].explicit = true;
+  const profiles = open(save()).catalog;
+  const review = { profiles, ready: () => true, scope: installedReview };
+  const inputs = profiles.map(p => ({ ...step(p.name), requirements: "Run check-sums and press-check" }));
+  const steps = resourceSteps(inputs, review);
+  assert.deepEqual(admittedLanes(steps, review), profiles.map(p => p.lane));
+  assert.match(resourceInstructions(review), /Exercise the reserved machine/);
+  for (const scope of [undefined, true, "installedReview", "review", ownerGoal, Symbol("Ticketed review of installed checks")]) {
+    const automatic = { ...review, scope };
+    assert.deepEqual(resourceField(automatic).enum, ["portable"]);
+    assert.doesNotMatch(resourceInstructions(automatic), /check-totals|exclusive-press|reserved machine/);
+    for (const [i, input] of inputs.entries()) {
+      assert.throws(() => resourceSteps([{ ...input, explicit: true, scope: "review" }], automatic));
+      assert.throws(() => admittedLanes([steps[i]], automatic));
+    }
+  }
 });

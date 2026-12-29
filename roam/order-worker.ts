@@ -15,7 +15,7 @@ import { defineTool, HarnessPlugins, SessionHarness, SessionSettings } from "@ea
 import { DagEntry } from "./dag-event.ts";
 import { permitTool, terminate } from "./notify-policy.ts";
 import { CodingOrder, dispatchInstructions, dispatchTool, lessonTool, repositoryTool, statusTool } from "./order.ts";
-import { proposal, repositoryOrder, resolveOrder } from "./order-intent.ts";
+import { checkOrder, repositoryOrder } from "./order-intent.ts";
 import { type AnswerRun, deliveredAnswer, orderTurn, visibleAnswer } from "./order-turn.ts";
 import { mmPlugin } from "./plugin.ts";
 
@@ -29,6 +29,18 @@ const stopNotice = defineTask<null, { phase: "done" }, AfterToolsDecision>({
 	},
 	abort: (_t, r, c) => r.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), c),
 });
+function stopped(reason: string) {
+	return {
+		isError: true,
+		output: [
+			{
+				type: "text" as const,
+				text: `This call stopped before Home: ${reason}. Report the failed check; never require a formula or retry this turn.`,
+			},
+		],
+	};
+}
+
 function isEvent(entry: Parameters<typeof inputAuthor>[0]) {
 	const a = inputAuthor(entry);
 	return entry?.kind === DagEntry.kind && a?.kind === "plugin" && a.plugin === mmPlugin.name;
@@ -38,8 +50,8 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 		const runtime = self.registry(WorkerRuntime),
 			harness = self.registry(SessionHarness),
 			settings = self.registry(SessionSettings);
+		// A final answer is a delivery witness, not a launch proposal by itself.
 		let offered: AnswerRun | undefined;
-		const fallback = "No launch confirmed. Ask for clarification or use the DAG control. Do not retry automatically.";
 		self.contribute(HarnessPlugins, [
 			{
 				name: "micromanager.studio.orders",
@@ -66,7 +78,7 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 							if (!session?.known || session.ended || session.main !== conversationKey(api.conversationId))
 								return;
 							offered = undefined;
-							if (answer.stopReason !== "stop" || !proposal(visibleAnswer(answer.content))) return;
+							if (answer.stopReason !== "stop" || !visibleAnswer(answer.content)) return;
 							const run = (await api.snapshot(LiveDoc, api.conversationId, ctx))?.run;
 							if (run?.taskId === api.taskId)
 								offered = {
@@ -241,18 +253,18 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 						direct: true,
 						scope: "main",
 						async execute(args, api, ctx) {
-							const fail = { output: [{ type: "text" as const, text: fallback }], isError: true };
 							const session = settings.value,
 								open = harness.value,
 								conversation = conversationKey(api.conversationId);
 							if (!session?.known || session.ended || session.main !== conversation || !open || open.closing)
-								return fail;
+								return stopped("session_binding");
 							const target = await open.durable.conversation(api.conversationId, ctx);
-							if (!target) return fail;
+							if (!target) return stopped("conversation");
 							const entries = await target.entries({}, 32, undefined, ctx);
 							const observed = offered;
 							let delivery: Awaited<ReturnType<typeof deliveredAnswer>>;
 							if (
+								args.basis === "accept" &&
 								observed?.conversation === api.conversationId &&
 								entries.items.some((e) => e.byTaskId === observed.task)
 							) {
@@ -262,25 +274,17 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 									async (id) =>
 										(await target.entries({ minEntryId: id, maxEntryId: id }, 1, undefined, ctx)).items[0],
 								);
-								if (!delivery) return fail;
+								if (!delivery) return stopped("offer_delivery");
 							}
 							const turn = orderTurn(entries.items, api.conversationId, api.now(), delivery);
-							if (!turn) return fail;
-							const order = resolveOrder(turn.words, turn.prior, args, turn.offer);
-							if (!order)
-								return {
-									isError: true,
-									output: [
-										{
-											type: "text" as const,
-											text: `Nothing launched. Stopped before Home: ${turn.offer ? (proposal(turn.offer) ? "order or approval did not match the offer" : "previous answer was not a single verifiable offer") : "order or prior turn not verified"}. End a proposal with one plain launch question. Never require a formula or retry this turn.`,
-										},
-									],
-								};
+							if (!turn) return stopped("owner_turn");
+							const result = checkOrder(turn.words, turn.prior, args, turn.offer);
+							if (!result.order) return stopped(result.reason);
+							const order = result.order;
 							// Reject replays from a continue, a newer queued input, or a
 							// different submission which merely inherited the same history.
 							const live = await open.durable.snapshot(LiveDoc, api.conversationId, ctx);
-							if (live?.run?.inputs.length !== 1) return fail;
+							if (live?.run?.inputs.length !== 1) return stopped("live_input");
 							const submission = await open.durable.submission(live.run.inputs[0]!, ctx);
 							const placed = await submission?.status(ctx);
 							if (
@@ -289,10 +293,10 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 								placed.conversationId !== api.conversationId ||
 								String(placed.entry) !== turn.entry
 							)
-								return fail;
+								return stopped("submission");
 							const inbox = await open.durable.snapshot(InboxDoc, api.conversationId, ctx);
 							if (inbox?.items.some((item) => item.mode !== "write" || item.entry.head !== undefined))
-								return fail;
+								return stopped("pending_input");
 							const override = session.conversations.get(conversation)?.location;
 							const location = override === undefined ? session.location : override;
 

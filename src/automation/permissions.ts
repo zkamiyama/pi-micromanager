@@ -10,6 +10,7 @@ import type {WorkflowInstance} from "../core/workflow.js";
 import type {WorkflowStore} from "../core/store.js";
 import {permissionDecision,type PermissionAction} from "../core/permissions.js";
 import type {AutopilotLedger,PublicationConfig} from "./ledger.js";
+import {implementationDenied,integrationDenied} from "./stop-record.js";
 import {automationScope} from "./ledger.js";
 import type {AgentRegistry} from "../runtime/registry.js";
 import {precedingFailure,failureReason} from "./approval-rework.js";
@@ -375,10 +376,10 @@ export class PermissionLedger {
     // Separate SQLite files: close the admission gate FIRST. Even a crash
     // between these writes leaves the workflow paused and the question open.
     if(declineCommit)this.settings.setStatus(p,o,row.workflowId,false,
-      "Implementation permission denied for "+row.taskId,true);
+      implementationDenied(row.taskId),true);
     if(decision==="rejected"&&row.action==="git.integrate")
       this.settings.setStatus(p,o,row.workflowId,false,
-        "Automatic dependent Git integration denied by owner; manual reconciliation required",true);
+        integrationDenied("owner"),true);
     const updatedAt=new Date().toISOString();
     this.db.exec("BEGIN IMMEDIATE");
     try{

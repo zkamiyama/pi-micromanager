@@ -42,14 +42,25 @@ it("keeps diagnostics off the browser remote and rejects malformed, conflicting 
 	assert.match(launchNote(randomUUID(), row), /Outcome unknown/);
 });
 
-it("does not weaken approval rules for a decorated launch question or unrelated status language", () => {
+it("keeps explicit mode evidence separate from incidental status language and formatting", () => {
 	const ask =
 		"invoices の請求額の端数処理を修正して回帰テストを追加し、独立QC合格分だけをローカル統合する後続DAGを今から実行しますか？";
 	const answer = "実行して";
-	const order = { target: "task_graph", intent: "run_now", evidence: answer, context: "" } as const;
+	const order = {
+		target: "task_graph",
+		intent: "run_now",
+		basis: "accept",
+		project: "invoices",
+		mode: "default",
+		evidence: answer,
+		context: ask,
+	} as const;
 	assert.equal(resolveOrder(answer, [], order, ask)?.confirmed, true);
-	assert.equal(resolveOrder(answer, [], order, `既存の設定はYOLOです。\n\n**${ask}**`), undefined);
-	assert.equal(resolveOrder(answer, [], order, `前の結果は \`abc\`。\n\n${ask}`), undefined);
+	const status = `既存の設定はYOLOです。\n\n**${ask}**`;
+	assert.equal(resolveOrder(answer, [], order, status)?.confirmed, true);
+	assert.equal(resolveOrder(answer, [], order, status)?.mode, undefined);
+	assert.equal(resolveOrder(answer, [], { ...order, mode: "yolo", modeEvidence: "YOLO" }, status), undefined);
+	assert.equal(resolveOrder(answer, [], order, `前の結果は \`abc\`。\n\n${ask}`)?.confirmed, true);
 });
 
 it("projects a verified field and correction without accepting exception text or unbound indexes", () => {

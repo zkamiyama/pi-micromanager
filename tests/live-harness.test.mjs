@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, linkSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { digest } from "../dist/security/windows-broker.js";
-import { windowsProjects } from "../application/windows-auto.mjs";
+import { installedChecks, windowsProjects } from "../application/windows-auto.mjs";
 import { adapterFixture } from "./verification-fixture.mjs";
 
 test("Enrollment and installed verification authority are not implicit in a project name or an old path", (t) => {
@@ -20,6 +20,20 @@ test("Enrollment and installed verification authority are not implicit in a proj
       [],
     ),
   );
+});
+test("Pending policy pins are validated without installing a worker or granting a profile", (t) => {
+  const { policy, binding, repo, root } = adapterFixture(t);
+  const id = policy.project;
+  const load = (pin, extra = {}) => installedChecks({
+    verificationProjects: [id], pendingVerificationProjects: { [id]: pin }, ...extra,
+  }, new Map([[id, repo]]), [repo, root], () => repo);
+  const checks = load(binding);
+  assert.deepEqual(checks.host(id), { requireVerificationLanes: true });
+  assert.deepEqual(checks.catalogFor(id).profiles, []);
+  assert.equal(checks.catalogFor(id).ready(), false);
+  assert.throws(() => load({ ...binding, sha256: "0".repeat(64) }));
+  assert.throws(() => load(binding, { trustedWindowsProjects: { [id]: binding } }));
+  assert.throws(() => load(binding, { verificationProjects: [] }));
 });
 test("No worker inside a checkout, writable policy, redirection, or multiply linked executable", (t) => {
   const { script, repo, policy, open, save, file } = adapterFixture(t);
@@ -46,8 +60,11 @@ test("Malformed, duplicate, permissive exclusive profiles and unreviewed command
     (p) => (p.profiles[1].explicit = false),
     (p) => (p.profiles[1].terms = []),
     (p) => (p.profiles[0].name = "portable"),
-    (p) => (p.profiles[0].terms = ["a,b"]),
-    (p) => (p.profiles[1].exclusions = ["machine.1"]),
+    (p) => (p.profiles[0].terms = ["not\na term"]),
+    (p) => (p.profiles[1].exclusions = ["x".repeat(161)]),
+    (p) => (p.profiles[0].explicit = "false"),
+    (p) => (p.profiles[0].terms = "amount"),
+    (p) => (p.profiles[1].exclusions = [42]),
     (p) => (p.profiles[0].command = "shell"),
     (p) => (p.profiles[0].terms = ["one", "ONE"]),
     (p) => (p.protectedInputs = ["../config"]),
@@ -60,6 +77,20 @@ test("Malformed, duplicate, permissive exclusive profiles and unreviewed command
     Object.assign(policy, structuredClone(clean));
     mutate(policy);
     assert.throws(() => open(save()));
+  }
+});
+test("Legacy policy words are pinned, bounded metadata, not a language or part of the planner catalog", (t) => {
+  const { policy, open, save, adapter, repo } = adapterFixture(t);
+  policy.profiles[0].terms = ["a,b", "no machine.1", "without a device"];
+  policy.profiles[1].exclusions = ["skip; however", "don't disable"];
+  policy.unavailable = ["never, or not?"];
+  const updated = open(save());
+  assert.equal(updated.verificationReady(repo), true);
+  assert.throws(() => adapter.verificationReady(repo));
+  for (const [i, p] of updated.catalog.entries()) {
+    const { name, description, explicit } = policy.profiles[i];
+    assert.deepEqual(p, { name, description, explicit, lane: updated.profiles[i] });
+    assert.notEqual(updated.profiles[i], adapter.profiles[i]);
   }
 });
 test("Removing a dependency or changing a separate operator grant invalidates the profile", (t) => {

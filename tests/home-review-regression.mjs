@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { run } from "./helpers/review-browser.mjs";
 
+// Script the proposal independently of the wording of the owner's message.
+let offerPlan;
 await run(async ({ p, calls, errors }) => {
-  const posts = [];
+  const posts = [], decisions = [];
   p.on("request", request => {
     if (request.url().endsWith("/api/plan")) posts.push(request.postDataJSON());
+    if (request.url().endsWith("/api/home.decide")) decisions.push(request.postDataJSON());
   });
-  const send = async text => {
+  const send = async (text, { propose = false } = {}) => {
+    offerPlan = propose;
     await p.fill("#hubInput", text);
     const reply = p.waitForResponse("**/api/plan");
     await p.press("#hubInput", "Enter");
@@ -14,6 +18,9 @@ await run(async ({ p, calls, errors }) => {
     const result = await response.json();
     assert.ok(response.ok(), JSON.stringify(result));
     await p.locator("#hubInput:not([readonly])").waitFor();
+    assert.equal(posts.at(-1).text, text);
+    assert.equal(posts.at(-1).autoStart, await p.isChecked("#autoStart"));
+    assert.equal(await p.locator("#title").isVisible(), false);
     return result;
   };
   assert.equal(await p.locator("html").getAttribute("lang"), "ja");
@@ -25,10 +32,11 @@ await run(async ({ p, calls, errors }) => {
   assert.match(await p.innerText("#piPlannerHint"), /チャットでの回答、計画作成、結果報告/);
   assert.equal(await p.innerText("#piSave"), "モデルを保存");
   await p.click("#piClose");
-  // The first call plans a task. No worker was started or billed.
+  // Review mode prevents a launch even if Planner mistakes a reply for work.
   await p.uncheck("#autoStart");
-  const proposal = await send("task");
+  const proposal = await send("yes.", { propose: true });
   assert.equal(proposal.tasks.length, 1);
+  assert.equal(proposal.launch, undefined);
   assert.equal(calls.length, 1);
   await p.click("#homeOverview");
   await p.locator("#homeDisplay .mm-switch button").last().click();
@@ -44,15 +52,18 @@ await run(async ({ p, calls, errors }) => {
   assert.match(await cost.innerText(), /作業者の実行に該当する記録はありません/);
   await p.click("#homeOverview");
   await p.check("#autoStart");
-  // A provider may still propose work for a short reply. Never auto-start it.
+  // The preference stays on. Planner returns no work for conversational turns,
+  // including words formerly intercepted even without a pending question.
   await send("出力形式を決めよう");
-  for (const reply of ["はい", "いいえ", "yes.", "NO!", "はい。"]) {
+  for (const reply of ["はい", "いいえ", "yes.", "NO!", "はい。", "resume", "extend qc"]) {
     const result = await send(reply);
+    assert.deepEqual(result.tasks, []);
     assert.equal(result.launch, undefined);
-    assert.equal(posts.at(-1).autoStart, false);
+    assert.ok(posts.at(-1).requestId);
     assert.equal(calls.at(-1).input.request, reply);
   }
-  await send("task");
+  const work = await send("Implement the approval buttons", { propose: true });
+  assert.ok(work.launch.results[0].started);
   const card = p.locator('#hubChat [data-kind="permission"]').first();
   await card.waitFor();
   const allow = card.getByRole("button", { name: "今回の編集とコミットを許可" });
@@ -69,20 +80,23 @@ await run(async ({ p, calls, errors }) => {
   assert.equal(await p.innerText("#actions"), "今回は拒否");
   await p.keyboard.press("Escape");
   assert.match(await p.textContent("#inboxList"), /今回の編集とコミットを許可/);
-  await send("はい");
-  assert.equal(await p.locator("#title").isVisible(), false);
-  assert.equal(await card.isVisible(), true);
+  // Even an exact option label or an old command is a Planner message.
+  for (const reply of ["はい", "承認", "Decline", "Allow attempt", "approve!"]) {
+    assert.equal((await send(reply)).launch, undefined);
+    assert.equal(await card.isVisible(), true);
+  }
   await p.selectOption("#project", "bravo");
   await send("no");
   assert.equal(calls.at(-1).input.current, "bravo");
   assert.deepEqual(calls.at(-1).input.conversation, []);
   assert.equal(await card.isVisible(), true);
   assert.doesNotMatch(await p.innerText("#hubChat"), /出力形式を決めよう/);
+  assert.deepEqual(decisions, []);
   assert.deepEqual(errors, []);
-  console.log("PASS routing usage, short answers, cross-project pending approval");
+  console.log("PASS Planner routing, unchanged launch preferences and explicit decision controls");
 }, (input, step, tool) => {
-  if (tool === "home_update") return { message: "Inspect the scope first." };
-  if (!["task","yes."].includes(input.request)) return {message:"出力は CSV 形式でよろしいですか？",tasks:[]};
+  if (tool === "home_update") return { message: "Inspect the scope first.", recommend: "none" };
+  if (!offerPlan) return { message: "出力は CSV 形式でよろしいですか？", tasks: [] };
   return { message: "提案", tasks: [{ project: input.current, goal: "Review format", steps: [step] }] };
 }, "ja", {
   models: [{ provider: "faux", model: "planner-test" }, { provider: "faux", model: "home-test" }],

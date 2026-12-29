@@ -55,45 +55,6 @@ function updateAdvice(view, advice, options, { project, code }) {
   renderedAdvice.set(view, key);
   if (offer) element(view, "b", "Planner recommends · " + offer.label);
 }
-function homeChoice(post, text) {
-  const value = text
-    .trim()
-    .toLowerCase()
-    .replace(/[.!。！]$/, "");
-  const answers = {
-    approved: [
-      "yes",
-      "はい",
-      "approve",
-      "allow",
-      "承認",
-      "許可",
-      "承認する",
-      "許可する",
-    ],
-    rejected: [
-      "no",
-      "いいえ",
-      "reject",
-      "decline",
-      "却下",
-      "拒否",
-      "却下する",
-      "拒否する",
-    ],
-    resume: ["resume", "resume scheduling", "再開", "再開する"],
-    rework: ["rework", "手直し", "修正を依頼"],
-    accept_pass: ["accept pass", "合格を採用"],
-    close_failed: ["close this diagnosis without retrying", "再試行せずにこの案の診断を終了"],
-    extend: ["extend qc", "qcを1回追加"],
-  };
-  return post.options.find(
-    (o) =>
-      answers[o.id]?.includes(value) ||
-      o.label.toLowerCase() === value ||
-      (o.id.startsWith("select/") && value === o.id.slice(7)),
-  );
-}
 function permissionCopy(s, p) {
   if (p.options?.some(o => o.id === "close_failed"))
     return {
@@ -153,7 +114,7 @@ function subjectOf(s, p) {
     .filter(Boolean)
     .join("\n");
 }
-// Home, Inbox and typed answers refer to the same immutable question.
+// Home and Inbox controls refer to the same immutable question.
 // An editor may be reused for its successor while a response is in flight.
 function syncApproval(box) {
   const row = homeRows.get(box.dataset.question);
@@ -222,12 +183,13 @@ async function refreshDecisions(targets) {
     }
   }
 }
-function deliver(row, choice, reason = "", clear) {
+function deliver(row, choice) {
   const { s, post } = row;
   if (row.phase) return show(s.key, row.status.textContent);
   if (choice.id === "clarify") return clarifySteps(row, [row]);
   const targetRef = { ...target(s), id: post.id, choice: choice.id };
   if (choice.id.startsWith("select/")) {
+    const reason = row.reason.value;
     if (!row.validReason()) return row.reason.focus();
     if (!reason.trim()) {
       row.reason.focus();
@@ -253,73 +215,10 @@ function deliver(row, choice, reason = "", clear) {
           void refresh().catch(() => {});
           return;
         }
-        clear?.();
         await refreshDecisions([{ row, id: post.id }]);
       },
     ],
   ]);
-}
-// Only explicit commands may open a confirmation from the main composer.
-// A conversational yes/no never selects a pending operation.
-function routeHomeChoice(text, hasAttachment = false) {
-  if (conversationalReply(text)) return false;
-  const rows = [...homeRows.values()].filter((row) =>
-    row.s?.project === current && row.post.options.length);
-  const matched = rows.filter((row) => homeChoice(row.post, text));
-  if (!matched.length) {
-    if (
-      !homeChoice(
-        {
-          options: [
-            "approved",
-            "rejected",
-            "resume",
-            "rework",
-            "extend",
-            "accept_pass",
-            "close_failed",
-          ].map((id) => ({ id, label: id })),
-        },
-        text,
-      )
-    )
-      return false;
-    show(
-      "No matching decision",
-      "Review the current Home messages before replying.",
-    );
-    return true;
-  }
-  if (hasAttachment) {
-    show(ui("Decision", "判断"), ui(
-      "Detach images and evidence before sending a decision.",
-      "判断を送る前に画像や根拠の添付を外してください。",
-    ));
-    return true;
-  }
-  if (rows.length !== 1) {
-    show(
-      "Choose a request",
-      "Several workflows need your input. Reply on the matching Home message.",
-    );
-    return true;
-  }
-  const row = matched[0],
-    choice = homeChoice(row.post, text);
-  if (choice.id.startsWith("select/")) {
-    row.reason.focus();
-    return true;
-  }
-  const key = homeKey, source = drafts.get(key)?.value;
-  deliver(row, choice, "", () => {
-    if (!source || drafts.get(key)?.value !== source) return;
-    if (key === homeKey) {
-      hubInput.value = "";
-      requestLength();
-    }
-    void editDraft(key, null);
-  });
-  return true;
 }
 // Keep the label separate from the editor so changing language preserves typed replies.
 function homeField(body, en, ja) {
@@ -336,17 +235,15 @@ function homeReply(row) {
   const prompt = element(sectionBox, "textarea", "");
   prompt.setAttribute("aria-label", "Ask Planner for " + s.key);
   const fitsReply = watchLength(prompt, 1000);
-  prompt.placeholder = "Ask about the tradeoffs or type a decision…";
-  localize(prompt, "リスクや選択肢について質問するか、判断を入力…", "placeholder");
+  prompt.placeholder = "Ask about the risks or tradeoffs…";
+  localize(prompt, "リスクや選択肢について質問…", "placeholder");
   localize(prompt, s.key + " の Planner に返信", "ariaLabel");
   localize(element(
     sectionBox,
     "small",
-    "Questions go to " +
-      post.planner +
-      ". Exact choices open a confirmation.",
+    "Questions go to " + post.planner + ". Use the card buttons for decisions.",
     "muted",
-  ), "質問は " + post.planner + " に送られます。選択肢を入力すると確認画面が開きます。");
+  ), "質問は " + post.planner + " に送られます。判断にはカードのボタンを使ってください。");
   const response = element(sectionBox, "div", "");
   response.setAttribute("aria-live", "polite");
   let edits = 0;
@@ -360,8 +257,6 @@ function homeReply(row) {
       if (!fitsReply()) return prompt.focus();
       const text = prompt.value.trim();
       if (!text) return;
-      const option = homeChoice(post, text);
-      if (option) return deliver(row, option, row.reason?.value);
       const sent = edits;
       const answer = await api("home.ask", {
         ...target(s),
@@ -596,7 +491,7 @@ function homeCard(s, post) {
   if (post.kind === "recovery" && s.data.declinedStep === post.taskId && post.taskId)
     action(buttons, reviewPlanLabel(), () => manageDag(s), true);
   for (const o of post.options) {
-    const button = action(buttons, o.label, () => deliver(row, o, row.reason?.value));
+    const button = action(buttons, o.label, () => deliver(row, o));
     row.choices.push(button);
     const ja = choiceJa(post, o);
     if (ja) localize(button, ja);

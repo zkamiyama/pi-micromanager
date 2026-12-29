@@ -2,6 +2,7 @@ import {externalAccess,isExternalLane,isProjectLane,selectedLane,validVerificati
 import {assertCurrentRequest,windowsSnapshot,windowsEvidence,verifyLocal,ticketFor} from "../security/windows-broker.js";
 import {mayRelayFact,maySuggestSearch} from "../core/clarification.js";
 import {spentRebuild} from "../automation/exhaustion.js";
+import {stopRecord} from "../automation/stop-record.js";
 import {declinedStep} from "../automation/report-projection.js";
 import {WorkflowReports,type ReportPort,reportCommand} from "../automation/workflow-reports.js";
 import {productionPolicy} from "../security/policy.js";
@@ -1164,7 +1165,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
               const current=ledger.get(p,o,w)!;
               if(current.enabled||current.settling||current.config.runtime!=="durable"||
                 current.config.publication||current.config.finalization?.autoMerge||
-                /manual reconciliation/i.test(current.status)||startFlights.has(key)||recoveryFlights.has(key)||
+                stopRecord(current.status).reason==="reconcile"||startFlights.has(key)||recoveryFlights.has(key)||
                 supervisor.busy(current)||plans!.consulting(current)||agents.hasUnsealedWorkflow(p,o,w)||
                 permissions.hasPending(p,o,w)||publisher.hasIncomplete(p,o,w)||
                 durable.hasUnconfirmedRetirement(p,o,w)||worktreeRetention?.hasUnconfirmed(p,o,w)||

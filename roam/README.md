@@ -79,7 +79,7 @@ Keep the terminal open. Look for **Micromanager workspace ready**, then open **N
 
 The switch beside **DAG** shows the verified project and its saved local YOLO preference, even when the editor is closed. In a project conversation, just ask Coding to run a task graph. There is no need to name the project if the current local folder matches exactly one registered repository. **YOLO · Choose project** means there is no verified binding; open the editor to select a project. The editor's last selection does not silently redirect ordinary chat.
 
-In global chat you can name a registered project or refer to a recent request. If the destination is apparent from the discussion, Coding can offer a concrete graph for that project and ask whether to run it now. Reply naturally, for example “OK”, “Go ahead” or “それでお願い”. You need not restate the task, project or mode. Only a direct, prompt, unqualified reply to the last launch question can accept it. A queued, stale, qualified or ambiguous answer starts nothing. The plugin recognizes common English and Japanese confirmations; if it cannot verify an offer, ask Coding for a fresh proposal or use **DAG**.
+In global chat you can name a registered project or refer to a recent request. Coding can also offer a concrete graph for one project. Reply in your own words. There is no prescribed language or confirmation phrase. For example, if the offer includes YOLO, repeating it in “実行してYOLO” does not change the offer. You do not have to repeat the project or mode. Coding must distinguish an unchanged acceptance from a question, condition, change, cancellation or mode alone. The host independently verifies the current owner input and the immediately preceding delivered proposal; stale or mismatched evidence cannot be used as an approval.
 
 With YOLO on, new graphs for that project can commit and integrate locally without asking each time. Independent QC still runs. This does not authorize publication, change existing graphs, release a held step or permit a run by itself. A clear one-off mode in the order or confirmed question overrides the saved default only for that graph.
 
@@ -87,7 +87,7 @@ Asking Coding directly to merge or push a branch is not a graph order. Outside a
 
 Coding decides whether you want to run the graph now. For example, asking it to combine two results after both steps finish can start a graph immediately. Asking it to wait for your approval before starting should leave the graph unstarted.
 
-For an automatic start, the plugin checks that Coding quoted words from your latest message. For a direct order Planner receives that message's text, plus any context Coding supplies to resolve references. For a short confirmation it receives the actual reply and visible proposal instead, never a new summary supplied by the model. If the combined goal exceeds 3,000 UTF-16 units, use **New goal** to shorten it. The model can misinterpret a request even with an exact quote. Disable automatic starts if you want to review every graph. Use **New goal** to preview project notes. Direct orders omit those notes.
+For an automatic start, the plugin checks that Coding quoted words from your latest message. For a direct order Planner receives that message's text, plus any context Coding supplies to resolve references. For an unchanged acceptance it receives the actual reply and visible proposal instead, never a new summary supplied by the model. If the combined goal exceeds 3,000 UTF-16 units, use **New goal** to shorten it. The model can misinterpret a request even with an exact quote. Disable automatic starts if you want to review every graph. Use **New goal** to preview project notes. Direct orders omit those notes.
 
 ## Check the result
 
@@ -199,7 +199,7 @@ To exercise live interventions, install bubblewrap on Linux with working user na
 
 ### Optional live check of Coding decisions
 
-From this directory, `node --import @earendil-works/pi-roam/v1/testing/register test/order.eval.mjs PROVIDER MODEL` runs 98 synthetic English and Japanese cases against the selected model using your Pi account. Calls may incur charges. It uses the plugin instructions and tool schema in isolation. It never executes a tool. The regular test suite runs offline with scripted decisions.
+From this directory, `node --import @earendil-works/pi-roam/v1/testing/register test/order.eval.mjs PROVIDER MODEL` runs synthetic multilingual intent cases against the selected model using your Pi account. Calls may incur charges. It uses the plugin instructions and tool schema in isolation. It never executes a tool. The regular test suite runs offline with scripted decisions.
 
 ### Document screenshots and recordings
 

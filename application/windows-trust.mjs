@@ -3,7 +3,6 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { digest } from "../dist/security/windows-broker.js";
-import { isClauseTerm } from "./verification-plan.mjs";
 import { isExternalLane } from "../dist/core/verification-lane.js";
 
 function check(ok) {
@@ -123,18 +122,19 @@ export function loadWindowsTrust(pin, id, excluded) {
         typeof p.explicit === "boolean",
     );
     names.add(p.name);
+    // Keep the pinned policy format and bounds, not a dictionary for
+    // interpreting requests. Only the structured flag controls review.
     strings(p.terms);
     strings(p.exclusions);
-    check([...p.terms, ...p.exclusions].every(isClauseTerm));
     check((!p.explicit || p.terms.length) && (!p.name.startsWith("exclusive-") || p.explicit));
-    return Object.freeze({ ...p, lane });
+    return Object.freeze({ name: p.name, description: p.description, explicit: p.explicit, lane });
   });
+  strings(policy.unavailable);
   const protectedInputs = strings(policy.protectedInputs, 64);
   check(protectedInputs.every((p) => /^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(p)));
   return {
     catalog: Object.freeze(catalog),
     protectedInputs,
-    unavailable: strings(policy.unavailable),
     code,
     repo,
     repository: digest(common),

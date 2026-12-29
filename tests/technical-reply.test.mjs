@@ -59,6 +59,18 @@ test("an advisor selects a whole public fact, never supplies the reply or a diff
   assert.equal(technicalBasis({...task,attempts:3},writer,q,()=>report).qc,undefined);
 });
 
+test("Technical citations preserve whole tokenizer evidence, not a public-looking prefix", () => {
+  const criterion = "Use the task-scheduler export.";
+  const current = { ...task, spec: { ...task.spec, acceptanceCriteria: ["First.", criterion] } };
+  const basis = (evidence) => technicalBasis(current, writer, q, () => ({
+    ...report, checks: [{ ...report.checks[1], evidence }],
+  }));
+  const qc = "Tokenizer drops spaces in the secretary's name.";
+  assert.deepEqual(basis(qc), { criterion, qc });
+  assert.equal(selectTechnicalFact('{"action":"cite","source":"qc"}', basis(qc)).advice, qc);
+  assert.deepEqual(basis(qc + " privateDiagnostic=hidden"), { criterion });
+});
+
 test("QC facts require the sealed and applied matching review, not just a model verdict", () => {
   const binding = { taskId:"s", seat:"qc", phase:"sealed", requestId:"auto:q", sessionId:"session", evidenceRef:"ref" };
   const proof = {kind:"qc",runId:report.runId,sessionId:"session",ref:"ref",text:"receipt"};

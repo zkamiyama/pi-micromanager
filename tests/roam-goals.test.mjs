@@ -32,8 +32,8 @@ async function fixture(t, { project = "alpha", target = project, separateHome = 
     [verification==="pending"?"pendingVerificationProjects":"trustedWindowsProjects"]:
       {[project]:ownerPolicy(dir,project,projects[project]).binding}}:{};
   const calls = [];
-  const open = async () => {
-    const engine = await workspace({ state, projects, ...verificationSettings, models: [{ provider: "faux", model: "faux-1" }],
+  const open = async ({beforeEnrollment = false} = {}) => {
+    const engine = await workspace({ state, projects, ...(!beforeEnrollment && verificationSettings), models: [{ provider: "faux", model: "faux-1" }],
       ...(allowNew && { newProjectRoot: join(dir, "new-projects") }),
       ...(separateHome && { defaults: { roles: { home: { model: 0 } } } }),
       semanticMemory: false }, () => {}, async (_cfg, input, tool, instructions) => {
@@ -686,26 +686,50 @@ test("A replay after restart cannot announce a truncated launch as complete", as
   assert.deepEqual(prior,{phase:"unknown"});
 });
 
-test("Coding references cannot supply missing owner intent and direct launch cannot skip the review",async t=>{
-  const project="journeys", goal="Run press-check";
-  const {open}=await fixture(t,{project,single:true,verification:true,respond:()=>({
-    message:"Ready",tasks:[{project,goal,steps:[{...step,resource:"exclusive-press"}]}],
+test("Explicit installed checks need an owner ticket and an unchanged lane, not words or Git mode", async t => {
+  const project = "journeys", goal = "Run press-check";
+  const {open, calls} = await fixture(t, {project, single:true, verification:true, respond: () => ({
+    message:"Ready", tasks:[{project, goal, steps:[{...step, resource:"exclusive-press"}]}],
   })});
-  const h=await open();t.after(()=>h.close());
-  const owner="Run the graph", input={...await h.goal(owner+"\n\nReferenced work: "+goal),chat:true,codingMode:"yolo",intentUnits:owner.length};
-  delete input.memoryDigest;
-  assert.equal((await h.rpc("goal.submit",{...input,intentUnits:1})).ok,false);
-  await h.call("goal.submit",input);await h.drain();
-  const item=(await h.call("goal.diagnostics",{requestId:input.requestId})).items[0];
-  assert.deepEqual(item.reason,{code:"profile_not_requested",task:1,step:1});
-  const review={...await h.goal(goal),autoStart:false};
-  await h.call("goal.submit",review);await h.drain();
-  const result=await h.call("goal.status",{requestId:review.requestId});
-  assert.equal(result.phase,"review");
-  await assert.rejects(h.engine.execute("launch",{tasks:result.tasks,batch:"test"}),/original reviewed request/);
-  assert.equal((await h.dashboard.snapshot()).flows.length,0);
-  await h.call("goal.start",{requestId:review.requestId,ticket:result.ticket,steps:[result.tasks[0].steps]});
-  await h.drain();assert.equal((await h.dashboard.snapshot()).flows.length,1);
+  const h = await open(); t.after(() => h.close());
+  const resources = () => calls.at(-1).tool.parameters.properties.tasks.items.properties.steps.items.properties.resource.enum;
+  for (const mode of ["yolo", "review", undefined]) {
+    const owner = mode === "yolo" ? "Run the graph" : goal;
+    const input = await h.goal(mode === "yolo" ? owner + "\n\nReferenced work: " + goal : owner);
+    if (mode) {
+      delete input.memoryDigest;
+      Object.assign(input, {chat:true, codingMode:mode, intentUnits:owner.length});
+      assert.equal((await h.rpc("goal.submit", {...input, intentUnits:1})).ok, false);
+    }
+    await h.call("goal.submit", input); await h.drain();
+    const key = {requestId:input.requestId};
+    assert.equal((await h.call("goal.status", key)).phase, "failed");
+    if (mode) {
+      const [item] = (await h.call("goal.diagnostics", key)).items;
+      assert.deepEqual(item.reason, {code:"profile_unavailable", task:1, step:1});
+    }
+    assert.deepEqual(resources(), ["portable", "check-totals"]);
+    assert.doesNotMatch(calls.at(-1).instructions, /exclusive-press|reserved machine/);
+  }
+  for (const tamper of [true, false]) {
+    const input = {...await h.goal("Exercise the reserved machine"), autoStart:false};
+    const {requestId} = input;
+    await h.call("goal.submit", input); await h.drain();
+    const result = await h.call("goal.status", {requestId});
+    assert.equal(result.phase, "review");
+    assert.deepEqual(resources(), ["portable", "check-totals", "exclusive-press"]);
+    const steps = result.tasks[0].steps;
+    assert.match(steps[0].constraints, /^\[mm-lane:exclusive-press-[0-9a-f]{64}\] /);
+    await assert.rejects(h.engine.execute("launch", {tasks:result.tasks, batch:"test"}), /original reviewed request/);
+    assert.equal((await h.rpc("goal.start", {requestId, ticket:randomUUID(), steps:[steps]})).ok, false);
+    assert.equal((await h.dashboard.snapshot()).flows.length, 0);
+    if (tamper) steps[0].constraints = "[mm-lane:portable] Keep local";
+    const start = {requestId, ticket:result.ticket, steps:[steps]};
+    await h.call("goal.start", start); await h.drain();
+    assert.equal((await h.call("goal.status", {requestId})).phase, tamper ? "failed" : "complete");
+    assert.equal((await h.rpc("goal.start", start)).ok, false);
+    assert.equal((await h.dashboard.snapshot()).flows.length, tamper ? 0 : 1);
+  }
 });
 
 for (const verification of [false, "pending", true]) test("Roam owner plans a new check without adapter registration: " + verification, async t => {
@@ -781,19 +805,46 @@ test("Owner starts the intact preview, but cannot remove a machine check's prede
   }
 });
 
-test("Standalone pending policies preserve vetoes without activating any worker",async t=>{
-  const project="inventory";
-  const {open,calls}=await fixture(t,{project,single:true,verification:"pending",respond:()=>({
-    message:"Ready",tasks:[{project,goal:"Only ordinary work",steps:[{...step,resource:"portable"}]}],
+test("An old or missing automatic route cannot inherit an installed worker or replay a claim", async t => {
+  const project = "inventory";
+  const {open, calls} = await fixture(t, {project, single:true, verification:true, respond: () => ({
+    message:"Ready", tasks:[{project, goal:"Verify totals", steps:[{...step, resource:"check-totals"}]}],
   })});
-  const h=await open();t.after(()=>h.close());
-  for(const text of ["Run press-check","do check-sums","do absent-check","document the API"]){
-    const input=await h.goal(text);await h.call("goal.submit",input);await h.drain();
-    const result=await h.call("goal.status",{requestId:input.requestId});
-    assert.equal(result.phase,text==="document the API"?"complete":"failed");
-    assert.deepEqual(calls.at(-1).tool.parameters.properties.tasks.items.properties.steps.items.properties.resource.enum,["portable"]);
+  let h = await open({beforeEnrollment:true});
+  const old = await h.goal("Check the totals");
+  await h.close();
+  h = await open(); t.after(() => h.close());
+  const current = await h.goal(old.text);
+  assert.notEqual(current.routing, old.routing);
+  await h.call("goal.submit", old); await h.drain();
+  assert.equal((await h.call("goal.status", {requestId:old.requestId})).phase, "failed");
+  const unversioned = {
+    requestId:randomUUID(), current:project, restrictProject:true, intent:"new-goal", autoStart:true, text:old.text,
+  };
+  await assert.rejects(h.engine.execute("plan", unversioned), /verification settings/);
+  await h.close(); h = await open();
+  await assert.rejects(h.engine.execute("plan", {...unversioned, routing:current.routing}), /already used/);
+  assert.equal(calls.length, 0);
+  assert.equal((await h.dashboard.snapshot()).flows.length, 0);
+});
+
+test("Pending policies accept ordinary prose without offering any installed resource", async t => {
+  const project = "inventory";
+  let resource;
+  const {open, calls} = await fixture(t, {project, single:true, verification:"pending", respond: () => ({
+    message:"Ready", tasks:[{project, goal:"Document absent-check and check-sums", steps:[{...step, resource}]}],
+  })});
+  const h = await open(); t.after(() => h.close());
+  for (resource of ["check-totals", "exclusive-press", "portable"]) {
+    const input = await h.goal("Document check-totals, press-check and absent-check without changing check-sums.");
+    input.autoStart = resource !== "exclusive-press";
+    await h.call("goal.submit", input); await h.drain();
+    const result = await h.call("goal.status", {requestId:input.requestId});
+    assert.equal(result.phase, resource === "portable" ? "complete" : "failed");
+    assert.deepEqual(calls.at(-1).tool.parameters.properties.tasks.items.properties.steps.items.properties.resource.enum, ["portable"]);
+    assert.doesNotMatch(calls.at(-1).instructions, /check-totals|exclusive-press|absent-check/);
   }
-  assert.equal((await h.dashboard.snapshot()).flows.length,1);
+  assert.equal((await h.dashboard.snapshot()).flows.length, 1);
 });
 
 test("Two arbitrary project names can use the same external plan with private, independent pins", async t=>{
@@ -804,7 +855,7 @@ test("Two arbitrary project names can use the same external plan with private, i
     })});
     const h=await open();
     try{
-      const input=await h.goal("Implement check-sums");
+      const input=await h.goal('Implement check-sums without changing the "No Windows found" warning.');
       await h.call("goal.submit",input);await h.drain();
       const result=await h.call("goal.status",{requestId:input.requestId});
       assert.equal(result.phase,"complete",JSON.stringify(result));
@@ -838,7 +889,8 @@ test("Scoped statements plans require a typed resource before any graph; portabl
     const result=await h.call("goal.status",{requestId:input.requestId});
     assert.equal(result.phase,resource==="portable"?"complete":"failed");
     const fields=calls.at(-1).tool.parameters.properties.tasks.items.properties.steps.items;
-    assert.ok(fields.required.includes("resource"));assert.ok(fields.properties.resource.enum.includes("exclusive-press"));
+    assert.ok(fields.required.includes("resource"));
+    assert.deepEqual(fields.properties.resource.enum,["portable","check-totals"]);
     assert.match(calls.at(-1).instructions,/Check the total amounts/);
     assert.equal((await h.dashboard.snapshot()).flows.length,resource==="portable"?1:0);
   }
@@ -847,19 +899,24 @@ test("Scoped statements plans require a typed resource before any graph; portabl
   assert.equal(projects[0].tasks[0].workflow.tasks["step-1"].spec.verification,"portable");
 });
 
-test("An enrolled project scoped launch checks the owner request separately from the rewritten goal",async t=>{
-  const project="statements";
-  const {open}=await fixture(t,{project,single:true,verification:true,respond:()=>({message:"A test plan",tasks:[{project,goal:"Portable test change",steps:[{...step,resource:"portable"}]}]})});
-  const h=await open();t.after(()=>h.close());
-  for(const text of ["Run check-sums","Run press-check",
-    "Run check-sums but do not run press-check.",
-    "press-check は実行しない。ただし check-sums は実行する。", "Do not run press-check"]){
-    const input=await h.goal(text);await h.call("goal.submit",input);await h.drain();
-    const result=await h.call("goal.status",{requestId:input.requestId});
-    const allowed=text==="Do not run press-check";
-    assert.equal(result.phase,allowed?"complete":"failed");
-    assert.equal((await h.dashboard.snapshot()).flows.length,allowed?1:0);
-  }
+test("An enrolled project can document verification vocabulary without selecting a worker", async t => {
+  const project = "statements";
+  const {open, calls} = await fixture(t, {project, single:true, verification:true, respond: () => ({
+    message:"Ready", tasks:[{project, goal:"Document the check-sums warning without changing its behavior", steps:[{
+      ...step, title:"Describe absent-check", resource:"portable",
+      requirements:"Quote the old press-check error", criteria:["Keep the check-sums label", "Explain absent-check"],
+    }]}],
+  })});
+  const h = await open(); t.after(() => h.close());
+  const text = 'Preserve the example "Run check-sums but do not run press-check."';
+  const input = {...await h.goal(text + "\n\nReferenced work: absent-check"), chat:true, codingMode:"default", intentUnits:text.length};
+  delete input.memoryDigest;
+  await h.call("goal.submit", input); await h.drain();
+  assert.equal((await h.call("goal.status", {requestId:input.requestId})).phase, "complete");
+  assert.equal(calls[0].input.request, input.text);
+  assert.match(calls[0].instructions, /Preserve the owner's limits, prohibitions/);
+  const {projects} = await h.engine.execute("overview", {activity:{}});
+  assert.equal(projects[0].tasks[0].workflow.tasks["step-1"].spec.verification, "portable");
 });
 
 test("Coding reports only trusted, bounded validation facts, stable across restart and conflicting replay", async t => {
@@ -875,7 +932,7 @@ test("Coding reports only trusted, bounded validation facts, stable across resta
     [{ constraints: "x".repeat(350) }, "invalid_constraints"],
     [{ requirements: "" }, "invalid_requirements"],
     [{ criteria: ["Valid","PRIVATE".repeat(60)] }, "invalid_criterion"],
-    [{ title: "absent-check" }, "profile_unavailable"],
+    [{ resource: "exclusive-press" }, "profile_unavailable"],
   ];
   const {open, calls, state} = await fixture(t, {project, single: true, verification:true, respond: input => ({
     message: "PRIVATE", tasks: [{project, goal: "PRIVATE goal",
@@ -943,8 +1000,6 @@ test("Request-wide checks do not manufacture a step number or expose a different
     ["unknown", {...plan,project:"PRIVATE"}, "wrong_destination"],
     ["empty", {...plan,goal:" "}, "invalid_goal"],
     ["large", {...plan,steps:Array(9).fill(valid)}, "invalid_step_count"],
-    ["absent-check", plan, "profile_unavailable"],
-    ["require check-sums", plan, "profile_conflict"],
   ];
   const { open } = await fixture(t, {project, single:true, verification:true, respond:({request})=>({
     message:"Ready",tasks:[cases.find(([text])=>text===request)[1]],

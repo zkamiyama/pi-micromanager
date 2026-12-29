@@ -76,7 +76,7 @@ const prompts = new Map<string, string>([
 	],
 	["Pi authentication is unavailable.", "Pi の認証が必要です。"],
 	[
-		"Restore the provider login in model settings, then resume. Never paste credentials into Home.",
+		"Restore the provider login in model settings, then resume. Never paste sign-in details into Home.",
 		"モデル設定でプロバイダーに再ログインしてから再開してください。認証情報は Home に貼り付けないでください。",
 	],
 	["Scheduling is paused. Resume this assignment?", "自動実行は一時停止中です。再開しますか？"],

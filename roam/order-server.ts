@@ -99,7 +99,7 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 					try {
 						let project = named;
 						const ask =
-							"Nothing launched. Offer one specific registered project and task in a yes/no launch question if clear; otherwise ask which project. Do not repeat this request.";
+							"Nothing launched. Destination not verified. Clarify the project only if needed. Do not repeat this request.";
 						if (confirmed) {
 							const separator = "\n\nReferenced work: ";
 							const boundary = ownerUnits;
@@ -123,8 +123,7 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 							if (requireFolder && (!named || project !== named)) return ask;
 						}
 						if (!project || !current.projects?.includes(project)) return ask;
-						if (!confirmed && !consistentDestination(text.slice(0, ownerUnits), current.projects, project))
-							return ask;
+						if (!consistentDestination(text.slice(0, ownerUnits), current.projects, project)) return ask;
 						checkpoint = "consent";
 						const context: GoalContext = await request("goal.context", { project });
 						if (!context.autoStart)

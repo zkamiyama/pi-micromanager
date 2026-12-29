@@ -363,14 +363,12 @@ try {
     const card = p.locator('#hubChat [data-kind="permission"]');
     await card.waitFor();
     assert.equal(await card.locator("img").count(), 0);
-    await p.fill("#hubInput", "承認");
-    await p.press("#hubInput", "Enter");
+    await card.getByRole("button", { name: "Allow attempt", exact: true }).click();
     await p
       .locator("#actions button")
       .filter({ hasText: "Allow attempt" })
       .waitFor({ timeout: 5000 });
     await p.keyboard.press("Escape");
-    await p.fill("#hubInput", "");
     await p.setViewportSize({ width: 390, height: 844 });
     await card.getByRole("button", { name: "Ask Planner" }).click();
     const reply = card.getByRole("textbox");
@@ -391,8 +389,22 @@ try {
     await card.getByRole("button", { name: /alpha @ HEAD .*artifacts\/音声 1\.wav/ }).waitFor();
     assert.equal(await card.locator("img").count(), 0);
     assert.equal(await card.locator("audio").count(), 0);
-    await reply.fill("却下");
-    await reply.press("Enter");
+    // Neither a translated command nor the exact visible label chooses
+    // an option, even if Planner recommended that very option.
+    for (const text of ["却下", "Decline", "yes!"]) {
+      await p.route("**/api/home.ask", route => route.fulfill({
+        json: { message: "Discussion only: " + text, recommend: "none" },
+      }), { times: 1 });
+      const asked = p.waitForRequest("**/api/home.ask");
+      await reply.fill(text);
+      await reply.press("Enter");
+      const request = (await asked).postDataJSON();
+      assert.equal(request.text, text);
+      assert.equal(request.choice, undefined);
+      await card.getByText("Discussion only: " + text, { exact: true }).waitFor();
+      assert.ok(await p.isHidden("#title"));
+    }
+    await card.getByRole("button", { name: "Decline", exact: true }).click();
     await p.locator("#actions button").waitFor();
     assert.equal(
       await p
@@ -950,7 +962,9 @@ async function checkHomeRouting(p) {
     await route.fulfill({ status: 409, json: { error: "Unexpected request" } });
   };
   await p.route("**/api/overview", overview);
-  await p.route("**/api/plan", trap);
+  await p.route("**/api/plan", route => route.fulfill({
+    json: { message: "Conversation only", tasks: [] },
+  }));
   await p.route("**/api/home.decide", trap);
   await p.reload();
   await p.locator("#hubChat").getByText("Continue 1?").waitFor();
@@ -972,13 +986,12 @@ async function checkHomeRouting(p) {
   const original = await demo.elementHandle();
   await p.evaluate(() => window.renderHomeUpdates());
   assert.ok(await original.evaluate(el => el.isConnected), "Refreshing Home must preserve open previews");
+  const discussion = p.waitForRequest("**/api/plan");
   await p.fill("#hubInput", "再開");
   await p.press("#hubInput", "Enter");
-  await p
-    .locator("#title")
-    .filter({ hasText: "Choose a request" })
-    .waitFor({ timeout: 5000 });
-  await p.keyboard.press("Escape");
+  assert.equal((await discussion).postDataJSON().text, "再開");
+  await p.locator("#hubChat").getByText("Conversation only", { exact: true }).waitFor();
+  assert.ok(await p.isHidden("#title"));
   await p
     .locator('[data-workflow="alpha/wk-route-1"]')
     .getByRole("button", { name: "Resume scheduling" })

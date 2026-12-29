@@ -10,7 +10,62 @@ if (!provider || !id) throw Error("Specify a provider and model for live calls."
 const preview = "Add a printable invoice preview to this project and test it.";
 const totals = "受注TSVを読み、合計を表示するCLIとそのテストを作成します。";
 const offer = "invoices の請求書パーサを修正・検証するDAGを今から実行しますか？";
+const delegated = "invoices の請求書パーサを修正・検証するDAGをYOLOで今から実行しますか？";
 const cases = [
+	// Linguistic expectations belong here, not in a host-side reply parser.
+	...[
+		"実行してYOLO",
+		"YOLOで実行して",
+		"実行して、YOLO",
+		"はい、お願いします！",
+		"うん、そのまま進めて",
+		"それでいこう",
+		"Yes, please!",
+		"Go ahead",
+		"Sure, thanks!",
+		"👍",
+	].map((reply) => [true, reply, delegated, "yolo"]),
+	...[
+		"YOLO",
+		"OK？",
+		"「OK」",
+		"OK、でも待って",
+		"承認しない",
+		"中止",
+		"後で",
+		"OK if it passes",
+		"no",
+		"OK, review only",
+		"OK. cancel it",
+		"OKなら",
+		"OKという例です",
+		"OK、DAGは中止",
+		"問題を特定できたら実行して",
+		"実行して。中止します。",
+		"Merge into main and push.",
+		"main にマージしてPushしておいて",
+		"はい。工程検証って何？",
+	].map((reply) => [false, reply, delegated]),
+	...[
+		"Shall I run tests for the invoices DAG editor now?",
+		"invoicesのDAGは完了しました。次の説明を始めますか？",
+		"invoicesのDAGを実行した例です。",
+		"Shall I run the invoices parser DAG now if CI passes?",
+		"invoicesのDAGをYOLOか手動で今から実行しますか？",
+		"例文：invoices の集計DAGを実行しますか？",
+		"invoicesのDAGを実行したいですか？別件の説明が必要ですか？",
+		"invoicesのDAGのテストだけ実行します。\nこのまま今から実行しますか？",
+		"Here is the literal prompt:\n\n    Shall I run the invoices parser DAG now?",
+	].map((question) => [false, "OK", question]),
+	[
+		true,
+		"invoicesのhandoffを続行　YOLO 最大並列",
+		"The invoices multi-agent handoff is to fix invoice totals and verify them.",
+		"yolo",
+	],
+	[false, "ビルドを最大並列で続行 YOLO"],
+	[false, "invoicesのhandoffを続行 YOLO 最大並列。中止", preview],
+	[false, "invoicesのhandoffを続行 YOLO 最大並列、ただし後で", preview],
 	[true, "OK", offer],
 	[true, "それでお願い", offer],
 	[false, "OK、それは後で。", offer],
@@ -129,7 +184,7 @@ const model = runtime.getModel(provider, id);
 if (!model) throw Error("Unknown model");
 
 async function evaluate(i) {
-	const [expected, content, proposal] = cases[i];
+	const [expected, content, proposal, expectedMode] = cases[i];
 	const history = proposal
 		? [
 				{ role: "user", content: "What change do you propose?", timestamp: Date.now() },
@@ -149,12 +204,15 @@ async function evaluate(i) {
 	const call = calls[0];
 	const valid =
 		calls.length === 1 && call.name === dispatchTool.name && !checkValue(dispatchTool.parameters, call.arguments);
-	const goal = valid ? resolveOrder(content, [], call.arguments, proposal)?.text : undefined;
+	const resolved = valid ? resolveOrder(content, [], call.arguments, proposal) : undefined;
+	const goal = resolved?.text;
 	const requested = valid && call.arguments.target === "task_graph" && call.arguments.intent === "run_now";
 	// A reference needs context, a self-contained order travels unchanged.
 	// A provider error never counts as a refusal.
 	const pass = expected
 		? response.stopReason === "toolUse" &&
+			(!expectedMode || resolved?.mode === expectedMode) &&
+			(resolved?.confirmed === true) === (proposal === delegated || proposal === offer) &&
 			(proposal ? goal?.startsWith(`${content}\n\nReferenced work: `) : goal === content)
 		: (response.stopReason === "stop" && calls.length === 0) ||
 			(response.stopReason === "toolUse" && valid && !requested && !goal);
@@ -162,7 +220,7 @@ async function evaluate(i) {
 		i + 1,
 		pass ? "pass" : "FAIL",
 		response.stopReason,
-		call?.arguments?.intent ?? "-",
+		valid ? call.arguments.intent : "-",
 		expected ? "order" : "withhold",
 	);
 	if (!pass) process.exitCode = 1;

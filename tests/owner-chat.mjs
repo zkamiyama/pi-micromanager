@@ -262,8 +262,11 @@ async function replies(p) {
     const sent = p.waitForRequest("**/api/home.ask");
     const button = await p.locator(".reply .primary").elementHandle();
     await reply.press("Enter");
-    await sent;
     try {
+      const request = (await sent).postDataJSON();
+      assert.equal(request.id, post.id);
+      assert.equal(request.text, await reply.inputValue());
+      assert.equal(request.choice, undefined);
       await whileWaiting();
     } finally {
       gate.resolve();
@@ -293,12 +296,18 @@ async function replies(p) {
   assert.match(await p.innerText(".reply"), /Second answer/);
   observed.replies.push(await reply.inputValue());
   assert.deepEqual(observed.replies, [text, ""]);
+  // Naming an option in discussion must not submit the separate clarification.
+  await reply.fill("Answer this step");
+  await mock("Discussion only", async () => {
+    assert.ok(await p.isHidden("#title"));
+    assert.equal(await clarify.inputValue(), "UTC");
+  });
   await p.getByRole("button", { name: "Close reply", exact: true }).press("Enter");
   const opener = p.getByRole("button", { name: "Ask Planner", exact: true });
   assert.ok(await opener.evaluate(el => el === document.activeElement));
 
-  // A typed decision belongs to one draft, even after the owner switches
-  // projects. The same word typed again is a new draft.
+  // Confirming a card never consumes the main composer, even if the draft
+  // matches the action, changes during delivery or belongs to another project.
   Object.assign(post, {
     id: "paused", kind: "paused", question: "Resume this workflow?",
     options: [{ id: "resume", label: "Resume scheduling" }],
@@ -314,22 +323,54 @@ async function replies(p) {
       await route.fulfill({ json: { recorded: true } });
     }, { times: 1 });
     await p.fill("#hubInput", "resume");
-    await p.press("#hubInput", "Enter");
+    await p.locator("#hubChat").getByRole("button", { name: "Resume scheduling", exact: true }).click();
     const sent = p.waitForRequest("**/api/home.decide");
     await p.click("#actions button");
-    assert.equal((await sent).postDataJSON().id, post.id);
-    if (edited) {
-      await p.fill("#hubInput", "");
-      await p.fill("#hubInput", "resume");
-    } else await p.selectOption("#project", "bravo");
-    gate.resolve();
+    try {
+      assert.deepEqual((await sent).postDataJSON(), {
+        project: "alpha", workflowId: "wk-format", id: post.id, choice: "resume",
+      });
+      if (edited) await p.fill("#hubInput", "Another thought");
+      else await p.selectOption("#project", "bravo");
+    } finally {
+      gate.resolve();
+    }
     await p.getByText(subject, { exact: true }).waitFor();
     if (!edited) {
       assert.equal(await p.inputValue("#hubInput"), "Follow up");
       await p.selectOption("#project", "alpha");
     }
-    assert.equal(await p.inputValue("#hubInput"), edited ? "resume" : "");
+    assert.equal(await p.inputValue("#hubInput"), edited ? "Another thought" : "resume");
   }
+
+  // Discuss a candidate by ID with a selection reason already drafted.
+  // Only clicking its option can request a preview, still subject to host review.
+  const candidate = "step-1-alt-2", reason = "Uses the project time zone";
+  Object.assign(post, {
+    id: "comparison", kind: "compare", question: "Which implementation?",
+    candidates: [{ id: candidate, status: "passed", approach: "Project default" }],
+    options: [{ id: "select/" + candidate, label: "Choose " + candidate }],
+  });
+  await refresh();
+  const previews = [];
+  await p.route("**/api/home.preview", route => {
+    previews.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { error: "Stale comparison" } });
+  });
+  const selection = p.getByLabel("Why choose this implementation?");
+  await selection.fill(reason);
+  await opener.click();
+  await reply.fill(candidate);
+  await mock("Compare time zones", async () => {
+    assert.deepEqual(previews, []);
+    assert.equal(await selection.inputValue(), reason);
+  });
+  await p.getByRole("button", { name: "Choose " + candidate }).click();
+  await p.locator("#detail").getByText("Stale comparison").waitFor();
+  assert.deepEqual(previews, [{
+    project: "alpha", workflowId: "wk-format", id: post.id, choice: "select/" + candidate, reason,
+  }]);
+  await p.keyboard.press("Escape");
 }
 
 await run(async ({ p, errors }) => {

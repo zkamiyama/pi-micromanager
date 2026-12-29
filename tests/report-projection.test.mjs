@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { questions } from "../dist/automation/report-projection.js";
+import { stopRecord } from "../dist/automation/stop-record.js";
+import { questions, schedulingState } from "../dist/automation/report-projection.js";
 import {
   publicText,
   publicChecks,
@@ -35,6 +36,21 @@ function snapshot() {
   };
 }
 const ids = (post) => post.options.map((o) => o.id);
+
+test("Public evidence distinguishes words from sensitive names and checks beyond the excerpt", () => {
+  for (const text of ["Tokenizer drops spaces.", "Read tokenizer.ts", "The secretary's task-scheduler", "Tokenization"]) {
+    assert.equal(publicText(text), text);
+  }
+  for (const marker of [
+    "token", "Secrets", "mySecret", "accessToken", "TOKEN_VALUE", "secretKey", "secretkey", "tokenId",
+    "token123", "client_secret=hidden", "tokenizer = hidden", '"secretary": "hidden"',
+    "Authorization: Basic hidden", "Bearer hidden", "api-key: hidden", "credentials", "privateDiagnostic",
+    "sk-abcdefgh", "key=sk-12345678", "_sk-abcdefgh", "値sk-abcdefgh", "ghp_test", "github_pat_test",
+    "a@b.test", "x".repeat(32),
+  ]) {
+    assert.equal(publicText(`Tokenizer works. ${marker}`, 4), "[withheld]", marker);
+  }
+});
 
 test("Project only pending local approvals with their exact subjects and no private fields", () => {
   const state = snapshot();
@@ -156,6 +172,37 @@ test("Only unblocked verified candidates can be selected, with bounded public ev
   assert.equal(post.candidates[0].checks.length, 3);
   assert.equal(post.candidates[0].checks[0].file, "[withheld]");
   assert.doesNotMatch(JSON.stringify(post), /NEVER_INCLUDE/);
+});
+
+test("Only host stop records, not words in advice, limit Resume or retirement", () => {
+  const mayResume = status => schedulingState({ enabled: false, status }).canResume;
+  assert.equal(mayResume(undefined), false);
+  for (const status of [
+    "Paused for supervisor review of writer. Run x requires manual reconciliation (uncertain)",
+    "Paused after supervisor review of writer. Main task exceeded 8 attempts.",
+    "Paused after supervisor review of writer. Quote this error; manual reconciliation required",
+    "Operator requested zero-input Run recovery: How does manual reconciliation work?",
+    "Paused safely: Error: Formatter exceeded 3 attempts to parse the example",
+  ]) {
+    assert.equal(stopRecord(status).reason, undefined);
+    assert.equal(mayResume(status), true);
+  }
+  for (const status of [
+    "Manual reconciliation required",
+    "Paused safely: Error: Durable Run needs manual reconciliation",
+    "Paused on restart: Error: Run impl-1 requires manual reconciliation (uncertain)",
+    "Recovery paused safely: Error: Unproved model-only checkpoint; manual reconciliation required",
+    "Automatic dependent Git integration denied by owner; manual reconciliation required",
+    "Automatic dependent Git integration denied by Workflow policy; manual reconciliation required QC report missing for writer.",
+    "Paused safely: Error: Uncommitted files in writer-3; manual reconciliation required",
+    "Paused safely: Error: Publication target changed after operation reservation; manual reconciliation required",
+  ]) {
+    assert.equal(stopRecord(status).reason, "reconcile");
+    assert.equal(mayResume(status), false);
+  }
+  assert.equal(mayResume("Paused safely: Error: Task writer exceeded 4 implementation attempts; human review required"), false);
+  assert.equal(mayResume("Paused safely: Error: Task writer exceeded 4 implementation attempts; human review required Run x was interrupted, not completed"), false);
+  assert.equal(mayResume("Implementation permission denied for writer"), false);
 });
 
 test("Recovery advice is tied to the stopped step and cannot add choices", () => {

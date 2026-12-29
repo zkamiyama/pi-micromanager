@@ -187,10 +187,16 @@ await run(async ({ p, errors, calls }) => {
   try {
     assert.ok(await button(card, "Allow attempt").isDisabled());
     assert.ok(await button(inbox, "Approve").isDisabled());
+    // An in-flight decision locks only its controls, not discussion.
+    await p.route("**/api/plan", route => route.fulfill({
+      json: { message: "Discussion received", tasks: [] },
+    }), { times: 1 });
     await p.fill("#hubInput", "approve");
     await p.press("#hubInput", "Enter");
-    assert.equal(await p.locator("#actions button").count(), 0);
-    await p.keyboard.press("Escape");
+    await chat.getByText("Discussion received", { exact: true }).waitFor();
+    assert.ok(await p.isHidden("#title"));
+    assert.ok(await button(card, "Allow attempt").isDisabled());
+    await p.fill("#hubInput", "approve");
   } finally {
     confirm.resolve();
   }

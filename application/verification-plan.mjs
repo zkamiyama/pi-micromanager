@@ -1,10 +1,11 @@
 // The Planner chooses an execution environment, not permission or code.
-// Owner workspace checks have no test registry or request-word matching.
+// Requests, goals and acceptance criteria are not authorization protocols.
 import { isExternalLane, isVerificationLabel } from "../dist/core/verification-lane.js";
 import { planCheck } from "./plan-rejection.mjs";
 
-// Private call-site identity. Unavailable to workflow JSON, HTTP or the model.
+// Private call-site identities. Unavailable to workflow JSON, HTTP or the model.
 export const ownerGoal = Symbol("Roam owner goal");
+export const installedReview = Symbol("Ticketed review of installed checks");
 export const projectCatalog = Object.freeze({
   profiles: Object.freeze([
     Object.freeze({ name: "project", lane: "project-v1" }),
@@ -15,8 +16,15 @@ export const projectCatalog = Object.freeze({
 
 const marker = "[mm-lane:";
 const hasMarker = (s) => /\[\s*mm-lane\s*:/i.test(s);
+// Use the same set for the schema, instructions and admission. A manual
+// preview may propose an explicit profile; only its reviewed launch can run it.
+function offered(catalog) {
+  return catalog === projectCatalog || catalog.scope === installedReview
+    ? catalog.profiles
+    : catalog.profiles.filter((p) => p.explicit === false);
+}
 export function resourceField(catalog) {
-  return { type: "string", enum: ["portable", ...catalog.profiles.map((p) => p.name)] };
+  return { type: "string", enum: ["portable", ...offered(catalog).map((p) => p.name)] };
 }
 export function resourceInstructions(catalog) {
   if (catalog === projectCatalog) return [
@@ -29,7 +37,8 @@ export function resourceInstructions(catalog) {
   ].join("\n");
   return [
     "Give every implementation step exactly one resource. Use portable for source, offline tests, independent preparation and analysis; no external execution.",
-    ...catalog.profiles.map(({ name, description }) => name + ": " + description),
+    ...offered(catalog).map(({ name, description }) => name + ": " + description),
+    "Preserve the owner's limits, prohibitions, required measurements and stop conditions in the goal and relevant steps for workers and QC. Treat references as context, not additional authorization.",
     "Use only real prerequisite edges. Independent QC gates joins; exclusive resources are serialized outside the graph. Keep constraints under 210 characters for the host revision.",
     "A resource does not grant permission. Never replace or omit a required check. If no listed resource can satisfy the request, report the missing capability. Do not encode commands, retries, sleeps or approvals.",
   ].join("\n");
@@ -54,13 +63,14 @@ function checkCount(steps) {
 }
 export function admittedLanes(steps, catalog) {
   checkCount(steps);
+  const profiles = offered(catalog);
   return steps.map((step, i) => {
     const lane = laneOf(step, i);
     const check = (ok, code, message) => planCheck(ok, code, message, i + 1);
     check(
-      lane === "portable" || (isExternalLane(lane) && catalog.profiles.some((p) => p.lane === lane)),
+      lane === "portable" || (isExternalLane(lane) && profiles.some((p) => p.lane === lane)),
       "profile_unavailable",
-      "Unknown or changed verification profile. Review a new plan.",
+      "Unavailable or changed verification profile. Review a new plan.",
     );
     check(
       lane === "portable" || catalog.ready() === true,
@@ -132,92 +142,4 @@ export function unguardedSteps(steps) {
       i + 1,
     );
   return steps;
-}
-
-// Literal, operator-reviewed obligations are vetoes only. They cannot add
-// tools or confer authority. No project-specific vocabulary or executable
-// patterns are inferred from user text or from repository contents.
-const contains = (value, words) => words.some((w) => value.toLowerCase().includes(w.toLowerCase()));
-const negated =
-  /\b(?:do not|don['’]t|no|not|without|never|avoid|skip|forbid(?:den)?|disable[ds]?)\b|禁止|不要|なし|無効|避け|しない|せず|実行不可|やめ/iu;
-const clauses =
-  /[.。,、;；!?！？\n]|\b(?:but|however|yet)\b|ただし|一方で|\band\s+(?=(?:do not|don['’]t|never|skip|avoid|no)\b)|(?=\bwithout\b)/iu;
-export function isClauseTerm(term) {
-  return !clauses.test(term) && !negated.test(term);
-}
-export function requireMeasurement(request, steps, catalog, intent = request) {
-  const lanes = admittedLanes(steps, catalog);
-  // The full acceptance contract, rather than literal names or words in a
-  // request, governs the project method. QC must inspect the actual result.
-  if (catalog === projectCatalog) return;
-  const work = steps.map((s) => [s.title, s.requirements, ...s.criteria].join("\n"));
-  const denied = work.findIndex((text) => contains(text, catalog.unavailable));
-  planCheck(
-    denied < 0 && !contains(request, catalog.unavailable),
-    "profile_unavailable",
-    "A required verification is unavailable. Do not substitute another check.",
-    denied < 0 ? undefined : denied + 1,
-  );
-  const phrases = request.split(clauses);
-  for (const profile of catalog.profiles) {
-    const selected = lanes.indexOf(profile.lane);
-    const mismatch = steps.findIndex(
-      (s, i) => lanes[i] !== profile.lane && s.criteria.some((c) => contains(c, profile.terms)),
-    );
-    planCheck(
-      mismatch < 0,
-      "profile_separate",
-      "A named obligation is assigned to a different profile.",
-      mismatch + 1,
-    );
-    const named = phrases.filter((c) => contains(c, profile.terms));
-    // Do not treat an unrelated restriction as removal of a required check.
-    for (const clause of named.filter((c) => negated.test(c))) {
-      const text = clause.toLowerCase();
-      for (const term of profile.terms) {
-        const at = text.indexOf(term.toLowerCase());
-        if (at < 0) continue;
-        const direct =
-          /\b(?:do not|don['’]t|never|avoid|skip|no|without)\s+(?:(?:run|execute|the|test)\s+)*[\x60"']?$/iu.test(
-            text.slice(0, at),
-          ) ||
-          /^[\x60"']?\s*(?:は|を)?\s*(?:実行|検証)?(?:禁止|不要|しない|せず|なし)/u.test(
-            text.slice(at + term.length),
-          );
-        planCheck(
-          direct && text.lastIndexOf(term.toLowerCase()) === at,
-          "ambiguous_profile",
-          "A named verification and a restriction need separate clauses.",
-        );
-      }
-    }
-    const denied = named.some((c) => negated.test(c));
-    const positive = named.some((c) => !negated.test(c));
-    planCheck(!denied || !positive, "ambiguous_profile", "Conflicting verification requirements.");
-    planCheck(!denied || selected < 0, "profile_conflict", "A prohibited check is in the plan.");
-    planCheck(!positive || selected >= 0, "profile_conflict", "A required check is missing.");
-    if (selected >= 0) {
-      const requested = intent.split(clauses).some((c) => !negated.test(c) && contains(c, profile.terms));
-      planCheck(
-        !profile.explicit || (positive && requested),
-        "profile_not_requested",
-        "This profile requires an explicit request.",
-        selected + 1,
-      );
-      planCheck(
-        !phrases.some((c) => negated.test(c) && contains(c, profile.exclusions)),
-        "physical_excluded",
-        "The selected resource is excluded.",
-        selected + 1,
-      );
-    }
-  }
-  const first = lanes.findIndex((l) => l !== "portable");
-  if (first >= 0)
-    planCheck(
-      !phrases.some((c) => negated.test(c) && /windows/i.test(c)),
-      "windows_excluded",
-      "Windows execution is excluded.",
-      first + 1,
-    );
 }

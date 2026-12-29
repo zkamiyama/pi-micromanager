@@ -287,6 +287,8 @@ test("An owner approves in the original Coding chat and steers the worker on des
 	try {
 		const pending = copy("A local commit needs approval.", "ローカルコミットの承認が必要です。");
 		const rejected = callAnswer("micromanager_dispatch", {
+			basis: "direct",
+			mode: "default",
 			intent: "run_now",
 			target: "task_graph",
 			project: "invoices",
@@ -690,7 +692,7 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 	const b = page.browser;
 	// Coding decides meaning. The host checks the decision, quote and current turn.
 	const dispatch = (intent, evidence, target = "task_graph") =>
-		callAnswer("micromanager_dispatch", { target, intent, evidence, context: "" });
+		callAnswer("micromanager_dispatch", { target, intent, basis: "direct", mode: "default", evidence, context: "" });
 	const english = `Create a task graph and run this with multiple agents. ${request}`;
 	await page.open(
 		await codingSession(page, [
@@ -773,6 +775,7 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 	assert.equal(await b.evaluate('document.querySelectorAll("[data-mm-home=transcript]").length'), 1);
 
 	const direct = callAnswer("micromanager_dispatch", {
+		basis: "direct",
 		target: "task_graph",
 		intent: "run_now",
 		project: "invoices",
@@ -833,13 +836,19 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 	assert.equal(create.ok, true);
 	// A fresh global chat has no folder or named owner project. A bare reply
 	// cannot launch on its own; it must accept this conversation's actual offer.
-	const yes = callAnswer("micromanager_dispatch", {
-		target: "task_graph",
-		intent: "run_now",
-		evidence: "OK",
-		context: "Changed scope: publish instead",
-	});
-	const proposal = "invoices の請求書パーサを修正・検証するDAGを今から実行しますか？";
+	const proposal = "invoices の請求書パーサを修正・検証するDAGをYOLOで今から実行しますか？";
+	const accepted = (context, evidence, mode) =>
+		callAnswer("micromanager_dispatch", {
+			target: "task_graph",
+			intent: "run_now",
+			basis: "accept",
+			project: "invoices",
+			evidence,
+			context,
+			mode,
+			...(mode === "yolo" ? { modeEvidence: "YOLO" } : {}),
+		});
+	const yes = accepted(proposal, "実行してYOLO", "yolo");
 	await page.open(
 		await codingSession(page, [
 			yes,
@@ -855,21 +864,21 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 			"No reuse.",
 		]),
 	);
-	await send("OK");
+	await send("実行してYOLO");
 	await b.wait('document.body.innerText.includes("No prior question.")');
 	await send("詳しく説明して");
 	await b.wait('document.body.innerText.includes("説明は以上です。")');
-	await send("OK");
+	await send("実行してYOLO");
 	await b.wait('document.body.innerText.includes("No launch question.")');
 	assert.equal(plans.length, 3);
 	await send("じゃあその件も解決すべきじゃない？");
 	await b.wait(`document.body.innerText.includes(${JSON.stringify(proposal)})`);
-	await send("OK");
+	await send("実行してYOLO");
 	await b.wait('document.body.innerText.includes("Acceptance checked.")');
 	assert.equal(plans.length, 4);
-	assert.equal(plans[3], `OK\n\nReferenced work: ${proposal}`);
+	assert.equal(plans[3], `実行してYOLO\n\nReferenced work: ${proposal}`);
 	await b.wait('document.querySelector("[data-mm-home=transcript] [data-mm-home=dag]")');
-	await send("OK");
+	await send("実行してYOLO");
 	await b.wait('document.body.innerText.includes("No reuse.")');
 	assert.equal(plans.length, 4);
 	// The owner input can leave the 32-entry window in a long investigation.
@@ -879,7 +888,7 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 		await codingSession(page, [
 			...Array.from({ length: 17 }, () => callAnswer("micromanager_status", { evidence: "進捗を調べて" })),
 			longer,
-			yes,
+			accepted(longer, "OK", "default"),
 			"Long response checked.",
 		]),
 	);
@@ -893,6 +902,8 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 	// require the same recipient, and never issue another submit.
 	const failure = "Run the invoices DAG now for the invalid response fixture.";
 	const start = callAnswer("micromanager_dispatch", {
+		basis: "direct",
+		mode: "default",
 		target: "task_graph",
 		intent: "run_now",
 		project: "invoices",
@@ -933,6 +944,7 @@ test("Coding dispatches once for a scripted run-now graph decision with evidence
 	// A failed plan must return its exact, sanitized rejection through the real socket.
 	const handoff = "invoicesのhandoffを続行　YOLO 最大並列";
 	const continuation = callAnswer("micromanager_dispatch", {
+		basis: "direct",
 		target: "task_graph",
 		intent: "run_now",
 		project: "invoices",

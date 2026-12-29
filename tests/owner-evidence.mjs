@@ -171,8 +171,8 @@ await run(async ({ p, errors }) => {
   assert.ok(await p.evaluate(() =>
     !Object.keys(sessionStorage).some(key => key.startsWith("home-request/"))));
 
-  // A typed decision goes to the control plane. It cannot carry evidence
-  // or leave the user wondering whether it reached the selected provider.
+  // A card decision never borrows the draft or its evidence grant, even
+  // if the owner has typed the same action into the main composer.
   const workflow = newWorkflow(definition("Check export", [{
     title: "Export", requirements: "CSV", constraints: "Local",
     nonGoals: "Release", criteria: ["Dates", "UTF-8"], after: [],
@@ -190,14 +190,35 @@ await run(async ({ p, errors }) => {
     await route.fulfill({ json });
   });
   await p.evaluate(() => window.refresh());
+  const decisions = [];
+  await p.route("**/api/home.decide", route => {
+    decisions.push(route.request().postDataJSON());
+    return route.fulfill({ json: { recorded: true, choice: "resume" } });
+  });
   await input.fill("resume");
   await select();
-  await input.press("Enter");
-  await p.locator("#detail").getByText(/Detach images and evidence/).waitFor();
-  assert.equal(await p.locator("#actions button").count(), 0);
+  const card = p.locator('[data-workflow="alpha/wk-export"]');
+  await card.getByRole("button", { name: "Resume scheduling" }).click();
+  assert.deepEqual(decisions, []);
+  await p.click("#actions button");
+  await card.getByText("Decision recorded.", { exact: true }).waitFor();
+  assert.deepEqual(decisions, [{
+    project: "alpha", workflowId: "wk-export", id: "paused", choice: "resume",
+  }]);
   assert.ok(await chip.isVisible());
   assert.equal(await input.inputValue(), "resume");
   assert.equal(requests.length, 4);
+
+  // Only a separate Send shares the reviewed excerpt with Planner.
+  const discussion = p.waitForRequest("**/api/plan");
+  await input.press("Enter");
+  const payload = (await discussion).postDataJSON();
+  assert.equal(payload.text, "resume");
+  assert.equal(payload.query, query);
+  assert.equal(payload.evidenceDigest, evidenceDigest);
+  await p.locator("#hubInput:not([readonly])").waitFor();
+  assert.ok(await chip.isHidden());
+  assert.equal(decisions.length, 1);
   assert.deepEqual(errors, []);
 }, undefined, "en", {
   models,

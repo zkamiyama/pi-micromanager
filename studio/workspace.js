@@ -1855,7 +1855,6 @@ function appendToChat(row) {
 }
 // Workflow questions, receipts and global notices are shared. Ordinary chat
 // follows the same project and model route as the context submitted to Home.
-const conversationalReply = (text) => /^(?:yes|no|はい|いいえ)[.!。！?？]*$/iu.test(text.trim());
 function showConversation(row) {
   row.hidden = row.dataset.project !== current ||
     (row.dataset.route !== undefined && row.dataset.route !== homeProfile().routing);
@@ -4463,7 +4462,7 @@ $("hubForm").onsubmit = async (e) => {
   const text = hubInput.value,
     key = homeKey;
   if (!text.trim() || hubInput.readOnly || requestLength() > 3000) return;
-  if (window.routeHomeChoice?.(text.trim(), !!(attachment || evidenceAttachment))) return;
+  // Send always addresses Planner, never a pending Home decision.
   // Bind the reply to the project and model route selected at send time.
   const { routing } = homeProfile();
   const originProject = current;
@@ -4478,7 +4477,7 @@ $("hubForm").onsubmit = async (e) => {
   updateHomeAvailability();
   await launchPending;
   const sent = hubMessage(text, true, false, originProject, routing);
-  const automatic = autoStart.checked && !conversationalReply(text);
+  const automatic = autoStart.checked;
   const waiting = hubMessage(automatic ? ui("Planning and starting validated work…", "計画を作成し、確認が済んだ作業を開始しています…") : ui("Planning…", "計画を作成しています…"), false, false, originProject, routing);
   try {
     const draftVersion = await savedRevision(key);
@@ -4601,8 +4600,8 @@ Object.assign(words, {
 document.body.classList.add("home");
 document.title = workspaceTitle();
 localize(hubMessage(
-  "What should we work on? Name a project or ask to create one. Turn off automatic start to review the DAG first.",
-).querySelector("p"), "どの案件で何をしますか？ 案件名を指定するか、新規作成を依頼できます。開始前に計画を確認するには自動開始をオフにしてください。");
+  "What should we work on? Name a project or ask to create one. Turn off automatic start to review the DAG first. For pending decisions, use the buttons on the Home card.",
+).querySelector("p"), "どの案件で何をしますか？ 案件名を指定するか、新規作成を依頼できます。開始前に計画を確認するには自動開始をオフにしてください。判断が必要なときは Home カードのボタンを使ってください。");
 const draftReady = Promise.all([loadDrafts(), syncLaunchPreferences()]);
 hubInput.readOnly = true;
 async function poll() {

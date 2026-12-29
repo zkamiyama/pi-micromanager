@@ -225,7 +225,6 @@ export function windowsProjects(config, roots, excluded) {
         profiles,
         catalog: initial.catalog,
         protectedInputs: initial.protectedInputs,
-        unavailable: initial.unavailable,
         verificationReady: (source) => source === live().repo,
         verificationTrust,
         execute,
@@ -252,25 +251,20 @@ export function installedChecks(config, roots, paths, source) {
     "Old external build queues require an explicit operator migration");
   const windowsLocal = windowsProjects(config.trustedWindowsProjects, roots, paths);
   for (const id of windowsLocal.keys()) check(enrolled.includes(id), "Enroll the verification project first");
-  // A migration may preserve named obligations before the operator trusts
-  // a new executable. Do not construct a runner for a pending policy.
+  // Validate a pending package without constructing a runner or offering
+  // its profiles. Like enrollment alone, this permits only portable plans.
   const pending = config.pendingVerificationProjects === undefined ? {} : config.pendingVerificationProjects;
   check(pending && typeof pending==="object" && !Array.isArray(pending), "Expected pending verification map");
-  const inactive = new Map();
   for (const [id, pin] of Object.entries(pending)) {
     check(enrolled.includes(id) && !windowsLocal.has(id), "A pending policy cannot be enabled");
-    const { catalog, unavailable } = loadWindowsTrust(pin, id, paths);
-    inactive.set(id, {
-      profiles: [], unavailable: [...unavailable, ...catalog.flatMap(p=>[p.name,...p.terms])],
-      ready: () => false,
-    });
+    loadWindowsTrust(pin, id, paths);
   }
-  const catalogFor = id => {
-    if (inactive.has(id)) return inactive.get(id);
+  const catalogFor = (id, scope) => {
     if (!enrolled.includes(id)) return;
     const broker = windowsLocal.get(id);
     return {
-      profiles: broker?.catalog ?? [], unavailable: broker?.unavailable ?? [],
+      scope,
+      profiles: broker?.catalog ?? [],
       ready() {
         try { return broker?.verificationReady(source(id)) === true; }
         catch { return false; }

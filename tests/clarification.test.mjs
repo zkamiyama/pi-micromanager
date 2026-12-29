@@ -31,6 +31,18 @@ test("evidence comes from observed tools, not self-reported investigation", () =
   const q = validatedInput({ ...request, evidence: "invented" }, seen, 1);
   assert.equal(q.evidence, "read README.md");
 });
+test("Technical wording survives clarification screening without exempting the surrounding reply", () => {
+  const question = "Which tokenizer reads the task-scheduler export?";
+  const answer = "Use tokenizer.ts for the secretary's files.";
+  assert.equal(validatedInput({ ...request, question }, new Set(["read tokenizer.ts"]), 1).question, question);
+  assert.equal(boundedInput(answer), answer);
+  assert.equal(boundedOwnerReply(answer), answer);
+  for (const suffix of [" refreshToken=hidden", " sk-abcdefgh", " client_secret: hidden"]) {
+    assert.throws(() => boundedInput(answer + suffix));
+    assert.throws(() => boundedOwnerReply(answer + suffix));
+  }
+});
+
 test("only owner replies distinguish relative files from opaque strings", () => {
   const file = "_tmp/mm/wb2/evidence/qualification.md";
   assert.equal(publicText(file), "[withheld]");

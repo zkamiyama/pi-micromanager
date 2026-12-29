@@ -1,5 +1,6 @@
 import { isExclusiveLane, isExternalLane, selectedLane, type ExternalLane, type VerificationLane } from "../core/verification-lane.js";
 import {MissingCompletion,wasInterrupted} from "../runtime/completion.js";
+import {attemptLimit,implementationDenied,integrationDenied} from "./stop-record.js";
 import {verificationFinding} from "./verification-issue.js";
 import {verificationReview} from "./verification-review.js";
 import {evidenceReview,reviewStage} from "./evidence-review.js";
@@ -639,7 +640,7 @@ export class AutopilotEngine {
       }
       if(decision==="denied"){
         this.ledger.setProgress(record,false,
-          "Automatic dependent Git integration denied by Workflow policy; manual reconciliation required",true);
+          integrationDenied("Workflow policy"),true);
         return;
       }
       if(decision==="waiting"){
@@ -740,7 +741,7 @@ export class AutopilotEngine {
           next.taskId,nextAttempt);
         if(decision==="deny"){
           this.pauseForReview(record,
-            "Implementation permission denied for "+next.taskId);
+            implementationDenied(next.taskId));
           return;
         }
         if(decision==="ask"){
@@ -894,8 +895,7 @@ export class AutopilotEngine {
     const exhausted=Object.values(current.tasks).find(t=>t.spec.kind==="implementation"&&
       t.status==="ready"&&t.attempts>=record.config.maxAttempts&&!contestFor(current,t.spec.id));
     if(exhausted){
-      this.pauseForReview(record,"Paused safely: Error: Task "+exhausted.spec.id+
-        " exceeded "+record.config.maxAttempts+" implementation attempts; human review required");
+      this.pauseForReview(record,attemptLimit(exhausted.spec.id,record.config.maxAttempts));
       return;
     }
     const waitingHuman=current.amendments.find(a=>a.status==="activated"&&a.synthesisTaskId&&

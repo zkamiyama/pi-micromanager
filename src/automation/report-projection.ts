@@ -1,3 +1,4 @@
+import { stopRecord } from "./stop-record.js";
 import { recoveryBudget } from "../core/cascade.js";
 import {impact} from "../core/clarification.js";
 import { contestFor, sidelined } from "../core/future-plan.js";
@@ -98,18 +99,11 @@ export function declinedStep(
       : auto.config.workspaces[a.taskId]))?.taskId;
 }
 
-// Both Home and the Roam graph must withdraw Resume while the scheduler
-// can only settle existing work or requires operator reconciliation.
+// Both Home and the graph require a complete status and a settled, resumable stop.
 export function schedulingState(auto: Pick<AutopilotRecord, "enabled" | "settling" | "status">) {
-  // The Supervisor's free-form advice follows the first sentence. Only the
-  // host prefix identifies a task or carries a scheduling restriction.
-  const reviewed =
-    /^Paused (?:after|for) supervisor review of ([a-z][a-z0-9-]*)(?:\.|$)/.exec(
-      auto.status,
-    )?.[1];
-  const blockedResume = !reviewed && /^(Implementation permission denied|Automatic dependent Git integration denied)|exceeded .* attempts|manual reconciliation/i.test(auto.status);
-  const canResume = !auto.enabled && !auto.settling && !blockedResume;
-  return { reviewed, canResume };
+  if (typeof auto.status !== "string") return { reviewed: undefined, canResume: false };
+  const { reviewed, reason } = stopRecord(auto.status);
+  return { reviewed, canResume: !auto.enabled && !auto.settling && !reason };
 }
 
 // Project decisions come from authoritative host state. Neither a model nor a
@@ -436,7 +430,7 @@ export function questions(state: ReportSnapshot): Question[] {
     );
     if(/^Paused safely: (?:Error: )?Pi Durable provider (?:authentication failed|is not authenticated)/.test(auto.status)){
       include("recovery",undefined,"Pi authentication is unavailable.",
-        "Restore the provider login in model settings, then resume. Never paste credentials into Home.",[resume]);
+        "Restore the provider login in model settings, then resume. Never paste sign-in details into Home.",[resume]);
       return posts;
     }
     if(!canResume && /^Paused on restart: Error: Run [a-z0-9-]+ requires manual reconciliation \(uncertain\)$/.test(auto.status)){

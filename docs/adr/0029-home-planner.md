@@ -1,6 +1,8 @@
 # 0029. Use the originating Studio conversation for planning and reports
 
-Studio uses Planner for questions, new plans and reports. Home is the workspace view. It has no model or reasoning effort of its own. The former intake call and delegation summary have been removed. Only explicit planning requests and the current structured proposal can create new work. Reports use the restricted update schema and cannot authorize work.
+Studio uses Planner for questions, new plans and reports. Home is the workspace view. It has no model or reasoning effort of its own. The former intake call and delegation summary have been removed. Reports use the restricted update schema and cannot authorize work.
+
+**Send** in the main composer addresses Planner on the selected project and model route. It never matches the text to [pending decisions](0022-workspace-quality.md#answer-in-home) or changes the launch preference based on wording. Planner should propose tasks only for a clear request for new work and return `tasks: []` for conversation, questions, existing decisions and uncertain requests. The host checks the structured proposal, not the meaning of the message. With automatic start enabled, a valid proposal can start even if Planner misunderstood the request. Turn it off to require review.
 
 Studio serializes native turns by project, provider, model, effort and conversation. Reports use the conversation captured at submission, including after a restart or chat reset. A task without a verified original chat cannot start an automatic report in the current conversation. Older Home assignments retain their records and local decisions. Studio does not transfer their transcripts to another provider. Roam orders use their own Coding conversation and do not read or append to Studio history.
 

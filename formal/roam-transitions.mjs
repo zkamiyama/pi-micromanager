@@ -24,7 +24,7 @@ function checkDispatch(target, intent, n, m, evidence, expected, row) {
   const goal = context ? words + "\n\nReferenced work: " + context : words;
   for (const pad of ["", " \n\t\u3000\u00a0"]) {
     const result = dispatchGoal(pad + words + pad, {
-      target, intent, evidence: pad + evidence + pad, context: pad + context + pad,
+      target, intent, basis: "direct", mode: "default", evidence: pad + evidence + pad, context: pad + context + pad,
     });
     assert.equal(result, expected ? goal : undefined, row);
   }
@@ -109,17 +109,22 @@ for (const row of rows) {
       break;
     }
     case "confirmed": {
-      const proposal = "Shall I run the invoices parser DAG now with YOLO?";
-      const words = bit(a,1) ? "OK" : "OK, but wait";
-      const accepted = resolveOrder(words, [], {
-        target: "task_graph", intent: bit(a,0) ? "run_now" : "deferred", evidence: words,
-        context: "Not this task", mode: bit(a,5) ? "yolo" : "review", modeEvidence: words,
-        project: bit(a,4) ? "invoices" : "other",
-      }, bit(a,2) ? proposal : undefined);
-      const projects = bit(a,3) ? ["invoices"] : ["invoices", "parser"];
-      const selected = accepted?.confirmed && confirmedProject(proposal, projects, accepted.project);
-      assert.equal(selected, yes(b) ? "invoices" : undefined, row);
-      if (selected) assert.equal(accepted.text, "OK\n\nReferenced work: " + proposal, row);
+      const anchor = "invoices parser / YOLO";
+      const proposal = "Only local changes.\n" + anchor;
+      for (const words of ["実行してYOLO", "Oui, on y va", "👍"]) {
+        const accepted = resolveOrder(words, [], {
+          target: "task_graph", intent: bit(a,0) ? "run_now" : "deferred",
+          basis: bit(a,7) ? "accept" : "direct",
+          evidence: bit(a,1) ? words : "another reply",
+          context: bit(a,6) ? anchor : "different invoices parser / YOLO",
+          mode: "yolo", modeEvidence: bit(a,5) ? "YOLO" : "not there",
+          project: bit(a,4) ? "invoices" : "other",
+        }, bit(a,2) ? proposal : undefined);
+        const projects = bit(a,3) ? ["invoices"] : ["invoices", "parser"];
+        const selected = accepted?.confirmed && confirmedProject(proposal, projects, accepted.project);
+        assert.equal(selected, yes(b) ? "invoices" : undefined, row);
+        if (selected) assert.equal(accepted.text, words + "\n\nReferenced work: " + proposal, row);
+      }
       break;
     }
     case "dispatch":
@@ -157,5 +162,5 @@ for (const row of rows) {
     default: assert.fail(row);
   }
 }
-assert.equal(seen.size, 32 + 64 + 8 + 8 + 4 * 4 * 6 * 2 * 3 + 10 + 48 + 66 + 88 + 160);
+assert.equal(seen.size, 32 + 256 + 8 + 8 + 4 * 4 * 6 * 2 * 3 + 10 + 48 + 66 + 88 + 160);
 console.log(seen.size, "Lean / Roam dispatch, consent, live work, recovery and scheduling cases passed");

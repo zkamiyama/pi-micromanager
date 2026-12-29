@@ -1,3 +1,4 @@
+import {supervisorStop} from "./stop-record.js";
 import {verificationFinding} from "./verification-issue.js";
 import {sealedFailure} from "./approval-rework.js";
 import {technicalBasis,selectTechnicalFact} from "./technical-reply.js";
@@ -222,7 +223,7 @@ export class RecoverySupervisor {
     const finding=reason==="verification-error"?verificationFinding(error):undefined;
     const plan=await this.decide(r,g,incident,undefined,undefined,finding);
     const drain=!!missing&&hasSettlementSibling(agents.listWorkflow(...scope(r),"all"),runId);
-    ledger.setProgress(r,false,"Paused for supervisor review of "+taskId+". "+plan.advice,drain);
+    ledger.setProgress(r,false,supervisorStop("for",taskId,plan.advice),drain);
   }
   stall(b:AgentBinding,detail:StallDetail) {
     if(!this.canNudge(b))return;
@@ -256,7 +257,7 @@ export class RecoverySupervisor {
             return;
           }
         }
-        if(silent())ledger.setProgress(r,false,"Paused after supervisor review of "+b.taskId+". "+plan.advice);
+        if(silent())ledger.setProgress(r,false,supervisorStop("after",b.taskId,plan.advice));
       } catch(error) {
         if(!this.signal.aborted&&!(error instanceof StaleControlError)&&silent())
           ledger.setProgress(r,false,"Paused safely. Supervisor unavailable or at capacity for "+b.taskId);
