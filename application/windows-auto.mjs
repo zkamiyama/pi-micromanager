@@ -1,5 +1,6 @@
 /** The host owns the executable and every path. An opted-in project can run
  * arbitrary code through its build, but cannot select another project or tool. */
+import {requireDeadline,serveFence} from "./windows-fence.mjs";
 import { gpuQueue, gpuProbe } from "./gpu-admission.mjs";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -17,13 +18,14 @@ import {
 import { loadWindowsTrust, bindTrust } from "./windows-trust.mjs";
 import { check, cpuPinDifferences } from "./windows-source.mjs";
 
-function run(args) {
+function run(args, current) {
   const cli = fileURLToPath(new URL("./windows-worker.mjs", import.meta.url));
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [cli, ...args], {
-      stdio: "ignore",
+      stdio: current ? ["ignore","ignore","ignore","pipe"] : "ignore",
       env: { PATH: "/usr/bin:/bin", WSL_INTEROP: process.env.WSL_INTEROP },
     });
+    if(current)serveFence(child.stdio[3],current);
     child.once("error", reject);
     child.once("close", (code, signal) =>
       signal ? reject(Error("Interrupted Windows operation; reconcile before retry")) : resolve(code),
@@ -89,6 +91,7 @@ export function windowsProjects(config, roots, excluded) {
       const {root,ticket,assertCurrent}=input;
       assertCurrent();
       const {key}=readRequest(root,ticket);
+      if(id==="aspirin3d")requireDeadline(input.deadline);
       const job=()=>executeOne(input);
       if(id!=="aspirin3d" || key.profile===stageCProfile || existsSync(join(root,ticket,"receipt")))
         return enqueue(assertCurrent,job);
@@ -99,7 +102,7 @@ export function windowsProjects(config, roots, excluded) {
       const current=()=>{assertCurrent();trust.assertCurrent();};
       return wait(current,gpuProbe(trust.profile.repo,true),job);
     };
-    const executeOne = async ({ root, cwd, ticket, assertCurrent }) => {
+    const executeOne = async ({ root, cwd, ticket, assertCurrent, deadline }) => {
       const { key } = readRequest(root, ticket);
       check(
         key.projectId === digest(projectRoot).slice(0, 16) && key.orchestraWorkspaceId === "main",
@@ -109,6 +112,7 @@ export function windowsProjects(config, roots, excluded) {
       const trust = bindTrust(path, key, id);
       check(initial.pin === trust.pin, "Restart after Windows trust changes");
       const live = () => {
+        if(id==="aspirin3d")requireDeadline(deadline);
         assertCurrent();
         trust.assertCurrent();
       };
@@ -173,6 +177,7 @@ export function windowsProjects(config, roots, excluded) {
           evidence,
           trustDigest: trust.pin,
           hostPid: process.pid,
+          ...(id==="aspirin3d" && {deadline}),
         }),
       );
       let revoked = false;
@@ -185,13 +190,16 @@ export function windowsProjects(config, roots, excluded) {
           try {
             putOnce(cancel, "revoked");
           } catch {
-            /* Publication remains prohibited even if storage is lost. */
+            /* The independent challenge channel refuses every subsequent admission. */
           }
         }
       }, 250);
       try {
         live();
-        const code = await run(["local", root, ticket, request, path]);
+        const code = await run(["local", root, ticket, request, path], id==="aspirin3d" ? ()=>{
+          check(!revoked, "Windows Run revoked");
+          live();
+        } : undefined);
         live();
         check(!revoked && ticketFor(readRequest(root, ticket).key) === ticket, "Windows request revoked");
         check(existsSync(join(root,ticket+".claimed")),

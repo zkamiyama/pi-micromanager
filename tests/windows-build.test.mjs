@@ -673,7 +673,7 @@ test("Local HYB PASS requires current trust, claim, target, live files and uncha
   add("build.json",{source:k.sha,binary:digest("exe"),closure:{sourceDigest}});
   for(const name of ["audit.json","spirv.json","pair.json"])add(name);
   for(const flag of ["on","off"]){
-    add(flag+"/result.json");add(flag+"/trials.json");
+    add(flag+"/result.json",{summary:{candidate:{targetMet:true}}});add(flag+"/trials.json");
     for(const side of ["control","candidate"])for(const series of ["a","b","c"])
       for(const phase of ["Cold","Warm1","Warm2"])for(const f of ["monitor.json","request.json","image.png","err.txt","out.txt","live.json"])
         add(`${flag}/${side}-${series}/${phase}/${f}`);
@@ -683,6 +683,14 @@ test("Local HYB PASS requires current trust, claim, target, live files and uncha
   };
   const pin=receipt();assert.equal(verifyLocalHyb(root,k,pin,trust),true);
   assert.equal(verifyLocalHyb(root,k,pin,digest("withdrawn")),false);
+  for(const flag of ["on","off"]){
+    const index=files.findIndex(f=>f.name===flag+"/result.json");
+    const file=join(dir,String(index)),before=readFileSync(file),entry=files[index];
+    const missed=JSON.stringify({summary:{candidate:{targetMet:false}}});
+    save(file,missed);files[index]={...entry,bytes:missed.length,sha256:digest(missed)};
+    assert.equal(verifyLocalHyb(root,k,receipt(),trust),false);
+    save(file,before);files[index]=entry;assert.equal(receipt(),pin);
+  }
   save(dir+".claimed",JSON.stringify({...claim,sourceDigest:digest("stale")}));
   assert.equal(verifyLocalHyb(root,k,pin,trust),false);
   save(dir+".claimed",JSON.stringify(claim));

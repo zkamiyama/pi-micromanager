@@ -1,3 +1,4 @@
+import {checkFence} from "./windows-fence.mjs";
 /** An explicit, revocable owner decision. The owner trusts *all* project code
  * on the local Windows account, not just the wrapper or executable name. */
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
@@ -123,6 +124,7 @@ export async function localWindowsJob(root, ticket, job, path) {
       );
     trusted.assertCurrent();
     check(ticketFor(readRequest(root, ticket).key) === ticket, "Request changed");
+    if(!standalone && trusted.profile.project==="aspirin3d")checkFence(job.deadline);
   };
   return {
     key,

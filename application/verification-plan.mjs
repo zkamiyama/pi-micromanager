@@ -75,17 +75,36 @@ export function requireMeasurement(request, steps) {
   const named =
     /hyb[-_]series(?:\.py)?|DirectScene.{0,48}(?:pair|repeat|反復)|(?:pair\s*[/+]\s*repeat|同一\s*PID.{0,12}反復)/isu;
   const physical =
-    /実機(?:での|で|を用いた)?(?:検証|実行|計測|測定|実測)|実機.{0,12}HYB|HYB.{0,12}(?:実測|実行|測定)|(?:measure|run|benchmark|execute)\s+(?:the\s+)?(?:physical\s+)?(?:HYB|SCG[- ]?0)\b/iu;
+    /実機(?:での|で|を用いた)?(?:検証|実行|計測|測定|実測)|実機.{0,12}HYB|HYB.{0,12}(?:実測|実行|測定)|SCG[- ]?0.{0,12}(?:実測|実行|測定|比較)|(?:measure|run|benchmark|execute)\s+(?:the\s+)?(?:physical\s+)?(?:HYB|SCG[- ]?0)\b/iu;
+  const cpu = /stage_c_pixel_layout_contract/i;
+  const gpu = /SCG[- ]?0|HYB|GPU|実機/iu;
+  const negated =
+    /\b(?:do not|don['’]t|no|not|without|never|avoid|skip|forbid(?:den)?|disable[ds]?)\b|禁止|不要|なし|無効|避け|しない|せず|実行不可|やめ/iu;
   const lanes = steps.map(laneOf);
-  const work = steps.map((step) => [step.requirements, ...step.criteria].join("\n"));
+  const work = steps.map((step) => [step.title, step.requirements, ...step.criteria].join("\n"));
   check(
     ![request, ...work].some((s) => named.test(s)),
     "DirectScene HYB series is not available. Do not substitute another profile.",
   );
-  check(
-    !physical.test(request) || lanes.includes("hyb-scg0"),
-    "A requested measurement is absent from the plan.",
-  );
+  // A negative clause may veto a lane but cannot cause a different one to
+  // be admitted. Conflicting clauses therefore reject rather than downgrade.
+  for (const clause of request.split(/[.。,、;；!?！？\n]|\band\b/iu)) {
+    const deny = negated.test(clause);
+    if (cpu.test(clause))
+      check(
+        lanes.includes("stage-c") === !deny,
+        "Named Stage C obligation or restriction conflicts with the plan.",
+      );
+    if (deny && gpu.test(clause) && !(/\bPT\b/i.test(clause) && !/SCG[- ]?0|HYB/i.test(clause)))
+      check(!lanes.includes("hyb-scg0"), "Physical execution is excluded.");
+    if (!deny && physical.test(clause))
+      check(lanes.includes("hyb-scg0"), "A requested measurement is absent from the plan.");
+    if (deny && /windows/i.test(clause))
+      check(
+        lanes.every((lane) => lane === "portable"),
+        "Windows execution is excluded.",
+      );
+  }
   check(
     !lanes.includes("hyb-scg0") || /\bSCG[- ]?0\b/i.test(request),
     "SCG-0 cannot stand in for an unspecified physical measurement.",

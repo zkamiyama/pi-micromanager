@@ -225,6 +225,7 @@ export function runHyb(options, key, assertLive, local = false, beforeSeries) {
       verifyHarness(src, local, closure.harness);
       const log = openSync(join(logs, label + ".txt"), "wx");
       try {
+        if(beforeSeries)assertLive();
         const result = spawnSync(file, args, {
           cwd: file === node22 ? logs : src,
           env: flag === undefined ? env : { ...env, A3D_SCG0: flag },
@@ -364,7 +365,7 @@ export function runHyb(options, key, assertLive, local = false, beforeSeries) {
     }
     assertLive();
     outcome.state = "measured";
-    outcome.targetMet = summaries.off.targetMet;
+    outcome.targetMet = summaries.off.targetMet === true && summaries.on.targetMet === true;
   } catch (error) {
     failure = error;
     // Never return the arbitrary stderr of project code as a trusted diagnosis.

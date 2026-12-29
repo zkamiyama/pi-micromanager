@@ -345,3 +345,56 @@ test("Known contention can outlive a sibling without consuming an execution or r
   );
   assert.equal(runs, 1);
 });
+
+import { spawn } from "node:child_process";
+import { serveFence, requireDeadline } from "../application/windows-fence.mjs";
+
+test("A worker requires fresh admission on a private pipe, even if a stop file could not be written", async () => {
+  assert.throws(() => requireDeadline());
+  assert.throws(() => requireDeadline(Date.now()));
+  const child = (current, ttl = 10000) =>
+    new Promise((resolve, reject) => {
+      const body = `import { checkFence } from './application/windows-fence.mjs';
+      try { checkFence(${Date.now() + ttl});checkFence(${Date.now() + ttl}); }
+      catch { process.exitCode=42; }`;
+      const proc = spawn(process.execPath, ["--input-type=module", "-e", body], {
+        stdio: ["ignore", "ignore", "ignore", "pipe"],
+      });
+      if (current) serveFence(proc.stdio[3], current);
+      else proc.stdio[3].destroy();
+      proc.once("error", reject);
+      proc.once("close", resolve);
+    });
+  let n = 0;
+  assert.equal(await child(() => n++), 0);
+  assert.equal(n, 2);
+  n = 0;
+  assert.equal(
+    await child(() => {
+      if (++n === 2) throw Error("revoked");
+    }),
+    42,
+  );
+  assert.equal(n, 2);
+  assert.equal(await child(null), 42);
+  assert.equal(await child(() => assert.fail(), -1), 42);
+});
+
+test("An explicit CPU test cannot disappear, and a negated GPU comparison cannot select the renderer", () => {
+  const offline = resourceSteps([step("portable")], true),
+    win = resourceSteps([step("stage-c")], true),
+    hyb = resourceSteps([step(gpu)], true);
+  for (const text of ["Run stage_c_pixel_layout_contract", "stage_c_pixel_layout_contract を実行"]) {
+    assert.throws(() => requireMeasurement(text, offline));
+    assert.throws(() => requireMeasurement(text, hyb));
+    assert.doesNotThrow(() => requireMeasurement(text, win));
+  }
+  for (const text of [
+    "Do not run SCG-0",
+    "SCG-0 は実行しないで",
+    "Never run SCG-0",
+    "Run SCG-0. No GPU work.",
+  ])
+    assert.throws(() => requireMeasurement(text, hyb));
+  assert.doesNotThrow(() => requireMeasurement("Do not run SCG-0", offline));
+});

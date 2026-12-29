@@ -18,6 +18,7 @@ export type LocalWindowsBuild = ((job: {
   cwd: string;
   ticket: string;
   assertCurrent: () => void;
+  deadline?: number;
 }) => Promise<void>) & {
   readonly stageC?: true;
   readonly verificationReady?: (source:string)=>boolean;
@@ -46,6 +47,7 @@ export function windowsTools(
   stageC = false,
   observed?: (stillSaved: () => boolean, manifest: string) => void,
   requireHyb = false,
+  deadline?: () => number,
 ): ToolRegistration[] {
   if (requireHyb && (stageC || !local?.stageC || !local.verificationTrust)) return [];
   if (stageC && stageCAccess(local?.stageC === true, access.kind === "implementation",
@@ -116,7 +118,7 @@ export function windowsTools(
             fence();
             if (access.locked()) throw Error("Windows build is locked");
           };
-          await local({ root, cwd, ticket: request.ticket, assertCurrent });
+          await local({ root, cwd, ticket: request.ticket, assertCurrent, ...(deadline && {deadline:deadline()}) });
           assertCurrent();
           const current = await snapshot(ctx.abortSignal);
           if (JSON.stringify(key) !== JSON.stringify(current))

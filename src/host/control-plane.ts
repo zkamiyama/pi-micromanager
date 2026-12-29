@@ -104,6 +104,7 @@ function plannedRunId(task:TaskState,seat:Seat):string {
 type Fanout={scope:string;send:(payload:JsonValue)=>void;close:()=>void};
 export interface ControlOptions {
   modelRecovery?:{projectId:string;reviewed?:ReviewedStop&{proof:string}};
+  requireVerificationLanes?:boolean;
   localWindowsBuild?:import("../runtime/windows-tools.js").LocalWindowsBuild;
   repositoryFor?:(workflowId:string)=>string;
   workspaces:WorkspaceResolver;
@@ -121,7 +122,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   const store=new WorkflowStore(join(host.dataDirectory,"workflows.sqlite"));
   function requireLanes(def:ReturnType<typeof parseDefinition>) {
     const broker=options.localWindowsBuild;
-    if(broker?.stageC && def.tasks.some(t=>t.kind==="implementation"&&!t.systemPurpose&&!selectedLane(t)))
+    if((options.requireVerificationLanes || broker?.stageC) && def.tasks.some(t=>t.kind==="implementation"&&!t.systemPurpose&&!selectedLane(t)))
       throw Error("Legacy workflow: review a new verification plan before starting");
     if(def.tasks.some(t=>t.verification && t.verification!=="portable")){
       const source=options.repositoryFor?.(def.id);

@@ -378,6 +378,9 @@ export function verifyLocalHyb(root:string,key:BuildKey,manifest:string,trust:st
     const bytes=readPrivate(join(dir,String(i)),f.bytes);
     if(bytes.length!==f.bytes||digest(bytes)!==f.sha256)return false;
     if(f.bytes)required.delete(f.name);
+    if(f.name==="off/result.json" || f.name==="on/result.json"){
+      if(JSON.parse(bytes.toString().replace(/^\uFEFF/,""))?.summary?.candidate?.targetMet!==true)return false;
+    }
     if(f.name==="build.json"){
       const build=JSON.parse(bytes.toString());
       if(build.source!==key.sha || build.closure?.sourceDigest!==claim.sourceDigest || !hex.test(build.binary))return false;

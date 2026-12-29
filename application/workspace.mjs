@@ -389,6 +389,7 @@ export function createWorkspaceService({
       const host = await localHost(
         {
           project: roots.get(id), repository,
+          requireVerificationLanes: id === "aspirin3d",
           studioPlans: true,
           pool,
           reporting: home.receiver(id),

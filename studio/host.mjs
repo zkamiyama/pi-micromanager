@@ -65,7 +65,7 @@ function execute({
   });
 }
 export async function localHost(
-  { project, state, repository, studioPlans, reporting, pool, modelRecovery, localWindowsBuild, ...settings },
+  { project, state, repository, studioPlans, reporting, pool, modelRecovery, localWindowsBuild, requireVerificationLanes, ...settings },
   notify,
   record,
 ) {
@@ -256,6 +256,7 @@ export async function localHost(
   const runtime = await openControlPlane(host, {
     ...(modelRecovery ? {modelRecovery:{projectId:id,...(modelRecovery===true?{}:{reviewed:modelRecovery})}} : {}),
     ...(localWindowsBuild ? {localWindowsBuild} : {}),
+    ...(requireVerificationLanes === true ? {requireVerificationLanes:true} : {}),
     workspaces: { resolve: lookup },
     ...(repository && {
       repositoryFor: (workflowId) => repository.target(workflowId).root,

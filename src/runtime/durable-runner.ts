@@ -494,7 +494,7 @@ export class DurableRunHost {
             const current=this.current(binding);
             if(!current||current.phase!=="running"||current.sessionId!==sid||current.abortRequested||
               questions.current(key)||ledger.report(contractBinding))throw Error("Inactive Windows build scope");
-          },this.options.localWindowsBuild,!!stageC,(check,manifest)=>{evidenceSaved=check;evidenceManifest=manifest;},access==="hyb"));
+          },this.options.localWindowsBuild,!!stageC,(check,manifest)=>{evidenceSaved=check;evidenceManifest=manifest;},access==="hyb",()=>this.safety.assertActive(key).deadline));
       }
       const declared=new Set(coding.map(t=>t.name));
       let attemptedStageC=false;

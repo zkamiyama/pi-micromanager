@@ -321,3 +321,30 @@ test("Home and graph withhold Resume during settlement, manual reconciliation an
   state.unverified = true;
   await blocked();
 });
+
+test("Lane enrollment survives withdrawal of Windows trust on restart and explicit Start",async t=>{
+  const config=setup(t),{project,models:[model]}=config;
+  execFileSync("git",["init","-q","-b","main",project]);
+  execFileSync("git",["-C",project,"-c","user.name=Fixture","-c","user.email=fixture@example.org","commit","--allow-empty","-qm","initial"]);
+  const open=guarded=>localHost({...config,requireVerificationLanes:guarded},()=>{},()=>{});
+  const scope={workflowId:"legacy"},def={id:scope.workflowId,title:"Before enrollment",maxQcRounds:2,
+    maxParallelByRole:{implementer:1,planner:1,architect:1,reviewer:1},
+    permissions:{default:"deny",actions:{"git.commit":"ask"}},
+    tasks:[{id:"old",title:"Legacy",kind:"implementation",role:"implementer",dependsOn:[]}]};
+  const first=await open(false);
+  try{
+    await first.request("create",def);
+    const {generation}=await first.request("auto.configure",{...scope,config:{runtime:"durable",workspaces:{},managedWorktrees:true,
+      models:{planner:model,implementer:model,qc:model,architect:model},test:{file:"node",args:["--test"],timeoutMs:10000,execution:"sandbox"},maxAttempts:1}});
+    await first.request("auto.start",{...scope,expectedGeneration:generation});
+    await until(roamDashboard(first,"standalone",()=>{}),f=>f.approvals[0]?.token);
+  } finally {await first.close();}
+  const next=await open(true);
+  try{
+    const current=await next.request("auto.status",scope);
+    assert.equal(current.enabled,false);assert.match(current.status,/Legacy workflow/);
+    await assert.rejects(next.request("auto.start",{...scope,expectedGeneration:current.generation}),/Legacy workflow/);
+    await assert.rejects(next.request("create",{...def,id:"untagged"}),/Legacy workflow/);
+    assert.deepEqual(await next.request("agents.list",{view:"all"}),[]);
+  }finally{await next.close();}
+});

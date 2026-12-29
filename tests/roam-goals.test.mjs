@@ -698,3 +698,16 @@ test("Scoped aspirin3d plans require a typed resource before any graph; portable
   const {projects}=await h.engine.execute("overview",{activity:{}});
   assert.equal(projects[0].tasks[0].workflow.tasks["step-1"].spec.verification,"portable");
 });
+
+test("Aspirin3D scoped launch checks the owner request separately from the rewritten goal",async t=>{
+  const project="aspirin3d";
+  const {open}=await fixture(t,{project,single:true,respond:()=>({message:"A test plan",tasks:[{project,goal:"Portable test change",steps:[{...step,resource:"portable"}]}]})});
+  const h=await open();t.after(()=>h.close());
+  for(const text of ["Run stage_c_pixel_layout_contract","Run SCG-0", "Do not run SCG-0"]){
+    const input=await h.goal(text);await h.call("goal.submit",input);await h.drain();
+    const result=await h.call("goal.status",{requestId:input.requestId});
+    const allowed=text==="Do not run SCG-0";
+    assert.equal(result.phase,allowed?"complete":"failed");
+    assert.equal((await h.dashboard.snapshot()).flows.length,allowed?1:0);
+  }
+});
