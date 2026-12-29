@@ -25,6 +25,7 @@ export function launchProgress(id, response, tasks) {
 export function goalOperations(engine, notify) {
   const jobs = new Map();
   const pending = new Set();
+  const expired = (job, now) => job.finished !== undefined && now - job.finished > 30 * 60 * 1000;
   const overview = () => engine.execute("overview", { activity: {} });
   const prefs = () => engine.execute("launch.preferences", {});
   function profile(data, id) {
@@ -59,8 +60,9 @@ export function goalOperations(engine, notify) {
       intent: "new-goal", chat: input.chat===true, follow: autoStart && homeUpdates, restrictProject: !!current,
       ...(query && { query, evidenceDigest }), ...(current && !input.codingMode && { memoryDigest }),
     };
-    job.preclaim = false;
-    const result=input.codingMode ? await engine.planCoding(args,input.codingMode) : await engine.execute("plan",args);
+    const result = input.codingMode
+      ? await engine.planCoding(args, input.codingMode, () => { job.original = true; })
+      : await engine.execute("plan", args);
     if (result.replayed) return result.launch ? launchProgress(requestId, result) : unknown;
     if (result.launch) return launchProgress(requestId, result, result.tasks);
     if (!result.tasks.length) return { phase: "answer", message: result.message };
@@ -97,19 +99,33 @@ export function goalOperations(engine, notify) {
     // No model call, admission, pending promise, cache cleanup or retry.
     if (op === "goal.diagnostics") {
       check(only(i, "requestId") && (i.requestId === undefined || uuid(i.requestId)));
-      const page = engine.launchDiagnostics(i.requestId, id => jobs.get(id)?.progress);
-      // An invalidated policy can reject an admitted socket command even
-      // before Home owns a claim. Such observations live only in this process.
-      for (const [id, job] of jobs) {
-        if (!job.preclaim || (i.requestId && i.requestId !== id) || page.items.some(r => r.requestId === id)) continue;
-        page.items.unshift({ requestId: id, claimed: false, batch: false, launch: "not_recorded",
-          stage: "admission", timeline: [], phase: job.progress.phase === "failed" ? "failed" : "planning" });
+      // Only the job that committed a new claim may contribute live
+      // progress. A rejected replay can share its ID, not its history.
+      const now = Date.now();
+      const recent = new Map([...jobs].filter(([,job]) => job.coding && !expired(job, now)));
+      const live = id => recent.get(id)?.original ? recent.get(id).progress : undefined;
+      const page = engine.launchDiagnostics(i.requestId, live);
+      const recency = new Map();
+      for (const [id, job] of recent) {
+        if (i.requestId && i.requestId !== id) continue;
+        if (!job.original) {
+          // A committed claim (even outside the recent page) beats any
+          // volatile policy, write or replay failure under the same ID.
+          if (engine.launchDiagnostics(id, live).items.length) continue;
+          page.items.push({requestId: id, claimed: false, batch: false, launch: "not_recorded",
+            stage: "admission", timeline: [], phase: job.progress.phase === "failed" ? "failed" : "planning"});
+        }
+        recency.set(id, recency.size + 1);
       }
+      // Map insertion order is submission order, not completion order.
+      // Keep the ledger ordering for older claims not present in the cache.
+      const rank = row => recency.get(row.requestId) ?? 0;
+      page.items.sort((a, b) => rank(b) - rank(a));
       if (page.items.length > 32) { page.items.length = 32; page.partial = true; }
       return page;
     }
     for (const [id, job] of jobs)
-      if (job.finished && Date.now() - job.finished > 30 * 60 * 1000) jobs.delete(id);
+      if (expired(job, Date.now())) jobs.delete(id);
     if (op === "goal.context") {
       check(only(i, "project"));
       const data = await overview();
@@ -153,7 +169,7 @@ export function goalOperations(engine, notify) {
       return job.progress;
     }
     check(pending.size < 6 && jobs.size < 128);
-    const next = { signature, preclaim: !!i.codingMode };
+    const next = { signature, coding: !!i.codingMode };
     jobs.set(requestId, next);
     return begin(next, "planning", () => plan(next, i));
   }

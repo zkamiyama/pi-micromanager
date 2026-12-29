@@ -1122,11 +1122,14 @@ export function createWorkspaceService({
       close,
       // Kept off the generic HTTP execute route. Only the owner socket can invoke it.
       launchDiagnostics: batches.diagnostics,
-      planCoding(input, mode) {
+      planCoding(input, mode, onClaim) {
         check(input.current && hosts.has(input.current) && input.restrictProject === true &&
           input.autoStart === true && input.intent==="new-goal" && ["default","review","yolo"].includes(mode),
           "Invalid Coding order");
-        return batches.planOnce({...input,codingMode:mode}, mark => execute("plan",input,mode,mark), undefined, true);
+        return batches.planOnce({...input,codingMode:mode}, mark => {
+          onClaim?.(); // planOnce invokes run only for a newly committed claim.
+          return execute("plan",input,mode,mark);
+        }, undefined, true);
       },
       localModes: () => [...roots.keys()].map(modes.read),
       setLocalMode(input) {

@@ -187,3 +187,20 @@ test("Diagnostics do not turn an interrupted claim, legacy empty receipt, or dro
   assert.equal(page.items.length,32);
   assert.equal(read(id).phase,"failed");
 });
+
+test("A successful prefix is not a complete launch receipt for a larger admission",async t=>{
+  const {batchStore}=await import("../studio/batches.mjs");
+  const {DatabaseSync}=await import("node:sqlite");
+  const dir=mkdtempSync(join(tmpdir(),"diag-cardinality-"));
+  const db=batchStore(dir);
+  t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
+  const id=crypto.randomUUID(), batch="b"+id;
+  const fixture=new DatabaseSync(join(dir,"batches.sqlite"));
+  const launch={results:[{project:"alpha",workflowId:"wk-"+batch+"-0",started:true}]};
+  fixture.prepare("INSERT INTO home_requests(id,signature,receipt) VALUES(?,?,?)").run(id,"test",JSON.stringify({batch,launch}));
+  fixture.prepare("INSERT INTO batches(id,signature,versions,configured) VALUES(?,?,?,?)").run(batch,"test",'["one","two"]',3);
+  fixture.close();
+  const r=db.diagnostics(id,()=>undefined).items[0];
+  assert.equal(r.launch,"unconfirmed");
+  assert.equal(r.phase,"unknown");
+});

@@ -104,7 +104,8 @@ for (const row of rows) {
       const result = { project: "app", workflowId, started: bit(a,3),
         ...(!bit(a,3) && {error: "not confirmed"}) };
       const receipt = {batch, launch: {results:[result]}};
-      assert.equal(launchOutcome(id, bit(a,0), receipt) === "started", yes(b), row);
+      const count = bit(a,0) ? (bit(a,4) ? 1 : 2) : undefined;
+      assert.equal(launchOutcome(id, count, receipt) === "started", yes(b), row);
       break;
     }
     case "confirmed": {
@@ -156,5 +157,5 @@ for (const row of rows) {
     default: assert.fail(row);
   }
 }
-assert.equal(seen.size, 16 + 64 + 8 + 8 + 4 * 4 * 6 * 2 * 3 + 10 + 48 + 66 + 88 + 160);
+assert.equal(seen.size, 32 + 64 + 8 + 8 + 4 * 4 * 6 * 2 * 3 + 10 + 48 + 66 + 88 + 160);
 console.log(seen.size, "Lean / Roam dispatch, consent, live work, recovery and scheduling cases passed");

@@ -13,9 +13,10 @@ const maxSteps = 64;
 
 // Check the receipt independently of every progress marker and in-memory job.
 // A batch is not a registered workflow. A registered workflow may not be running.
-export function launchOutcome(requestId, batch, saved) {
+export function launchOutcome(requestId, count, saved) {
   const name = "b" + requestId;
-  if (!batch || saved?.batch !== name || !confirmedLaunch(saved.launch, name)) return undefined;
+  if (!Number.isInteger(count) || count < 1 || count > 6 || saved?.batch !== name ||
+      !confirmedLaunch(saved.launch, name) || saved.launch.results.length !== count) return undefined;
   const results = saved.launch.results;
   const started = results.filter(r => r.started).length;
   if (!started) return "unconfirmed";
@@ -31,7 +32,15 @@ function project(row, progress, active) {
   try { saved = JSON.parse(row.receipt); }
   catch { /* A missing or damaged receipt cannot prove a start. */ }
   const batch = !!row.admitted;
-  const outcome = launchOutcome(row.id, batch, saved);
+  let count;
+  try {
+    // The immutable approved profile list retains one slot per DAG even
+    // after every destination has been configured and pending was cleared.
+    const versions = JSON.parse(row.versions);
+    if (Array.isArray(versions)) count = versions.length;
+  } catch { /* No verified cardinality. */ }
+  const outcome = launchOutcome(row.id, batch ? count : undefined, saved);
+  const failedAt = timeline.includes(row.failedAt) ? row.failedAt : undefined;
   let phase = phases.has(progress?.phase) ? progress.phase : "unknown";
   let launch = outcome ?? (batch ? "unconfirmed" : "not_recorded");
   if (outcome) {
@@ -41,11 +50,11 @@ function project(row, progress, active) {
       if (progress?.phase === "complete" && progress.results.length === rows.length &&
           progress.results.every((r,i) => r.existing && r.workflowId === rows[i].workflowId && r.project === rows[i].project))
         launch = "existing";
-      else if (row.failedAt) phase = "failed";
+      else if (failedAt) phase = "failed";
     }
   } else if (active) {
     phase = batch ? "starting" : "planning";
-  } else if (row.failedAt) phase = "failed";
+  } else if (failedAt) phase = "failed";
   else if (phase === "complete") phase = "unknown";
   if (!batch && (phase === "answer" || (timeline.at(-1) === "no_work" && row.receipt === "{}"))) {
     phase = "answer";
@@ -53,7 +62,7 @@ function project(row, progress, active) {
   }
   return {requestId: row.id, claimed: true, batch, phase, launch,
     stage: timeline.at(-1) ?? "unknown", timeline,
-    ...(stages.has(row.failedAt) && {failedAt: row.failedAt}),
+    ...(failedAt && {failedAt}),
     ...(Number.isSafeInteger(row.updated) && row.updated > 0 && {updatedAt: row.updated})};
 }
 
@@ -78,7 +87,7 @@ export function launchDiagnostics(db, active) {
       catch { /* Missing telemetry is not permission to repeat any operation. */ }
     };
   }
-  const select = `SELECT h.id,h.receipt,b.id IS NOT NULL AS admitted,d.timeline,d.updated,d.failedAt
+  const select = `SELECT h.id,h.receipt,b.id IS NOT NULL AS admitted,b.versions,d.timeline,d.updated,d.failedAt
     FROM home_requests h LEFT JOIN batches b ON b.id='b'||h.id
     LEFT JOIN coding_diagnostics d ON d.id=h.id`;
   const one = db.prepare(select + " WHERE h.id=?");

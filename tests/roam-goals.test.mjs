@@ -55,7 +55,7 @@ async function fixture(t, { project = "alpha", target = project, separateHome = 
     }
     return { goal, dashboard, engine, call, rpc, drain, close: async () => { await drain(); await engine.close(); } };
   };
-  return { open, calls };
+  return { open, calls, state };
 }
 
 // The original Luna request was misclassified as a request to edit a selected workflow.
@@ -585,4 +585,68 @@ test("Coding launch diagnostics distinguish policy rejection before claim from n
   assert.equal(r.stage,"admission");
   assert.equal(r.phase,"failed");
   assert.equal(calls.length,0);
+});
+
+test("Fresh claims outrank stale volatile admissions, and expired admission jobs are not revived", async t => {
+  const {open}=await fixture(t);
+  const h=await open(); t.after(()=>h.close());
+  const input={...await h.goal("question"),codingMode:"default"};
+  delete input.memoryDigest;
+  const denied=[];
+  for(let i=0;i<5;i++) {
+    const requestId=randomUUID();
+    denied.push(requestId);
+    await h.call("goal.submit", {...input,requestId,version:randomUUID()}); await h.drain();
+  }
+  await h.call("goal.submit", input); await h.drain();
+  const list=async()=> (await h.call("goal.diagnostics",{})).items.map(x=>x.requestId);
+  assert.deepEqual(await list(),[input.requestId,...denied.reverse()]);
+  const now=Date.now;
+  try {
+    Date.now=()=>now()+31*60_000;
+    assert.deepEqual(await list(),[input.requestId]);
+  } finally {Date.now=now;}
+  assert.equal((await list()).length,6); // no cache cleanup during inspection
+});
+
+test("An unsuccessful claim write is observable without treating the request as claimed",async t=>{
+  const {DatabaseSync}=await import("node:sqlite");
+  const {open,calls,state}=await fixture(t);
+  const h=await open(); t.after(()=>h.close());
+  const input={...await h.goal(),codingMode:"default"};
+  delete input.memoryDigest;
+  const db=new DatabaseSync(join(state,"batches.sqlite"));
+  db.exec(`CREATE TRIGGER refuse_claim BEFORE INSERT ON home_requests
+    BEGIN SELECT RAISE(ABORT,'PRIVATE'); END;`); db.close();
+  await h.call("goal.submit",input); await h.drain();
+  const {items:[item]}=await h.call("goal.diagnostics", {requestId:input.requestId});
+  assert.equal(item.claimed,false);
+  assert.equal(item.phase,"failed");
+  assert.equal(item.stage,"admission");
+  assert.equal(calls.length,0);
+});
+
+test("Stale and replayed failures cannot rewrite an interrupted order",async t=>{
+  const {DatabaseSync}=await import("node:sqlite");
+  const {open,calls,state}=await fixture(t);
+  let h=await open(); t.after(()=>h.close());
+  const input={...await h.goal("question"),codingMode:"default"};
+  delete input.memoryDigest;
+  const {requestId}=input;
+  await h.call("goal.submit",input); await h.drain();
+  await h.close();
+  const db=new DatabaseSync(join(state,"batches.sqlite"));
+  db.prepare("UPDATE home_requests SET receipt=NULL WHERE id=?").run(requestId);
+  db.prepare("UPDATE coding_diagnostics SET timeline=?,failedAt=? WHERE id=?").run('["claimed"]',"provider",requestId);
+  db.close();
+  h=await open();
+  const read=async()=> (await h.call("goal.diagnostics",{requestId})).items[0];
+  const original=await read();
+  assert.equal(original.phase,"unknown");
+  assert.equal(original.failedAt,undefined);
+  // A different submission gets a job-local failure but the old order did not fail.
+  await h.call("goal.submit",{...input,text:"conflicting"}); await h.drain();
+  assert.equal((await h.call("goal.status",{requestId})).phase,"failed");
+  assert.deepEqual(await read(),original);
+  assert.equal(calls.length,1);
 });
