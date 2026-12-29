@@ -1,5 +1,7 @@
 # Local-owner Journal, YOLO and resource maintenance
 
+> For the Roam workspace, read [ADR 0054](adr/0054-owner-project-checks.md) before upgrading. Scoped project checks trust repository code with the local account. The strict production and legacy PI WEB instructions below do not configure Roam project checks.
+
 > Historical PI WEB instructions for alpha.6 and earlier. For the standalone application use [Studio installation](INSTALL.md) and [current acceptance](LOCAL_OWNER_CI_ACCEPTANCE.md).
 
 This is the single-trusted-owner Windows/WSL product profile selected in [ADR-0020](adr/0020-local-owner-durable-product.md). It is not a multi-user or Internet-facing service profile. Software regression acceptance is in [CI-first acceptance](LOCAL_OWNER_CI_ACCEPTANCE.md); the particular operator WSL environment is verified separately after merge under #86.

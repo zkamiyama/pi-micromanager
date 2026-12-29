@@ -4,6 +4,7 @@
 import { UnconfirmedLaunchReceipt } from "./batches.mjs";
 import { randomUUID } from "node:crypto";
 import { planReason } from "../application/plan-rejection.mjs";
+import { ownerGoal } from "../application/verification-plan.mjs";
 import { digest } from "../dist/automation/quality.js";
 import { confirmedLaunch } from "../packages/renderer/workspace-state.js";
 
@@ -71,7 +72,7 @@ export function goalOperations(engine, notify) {
     };
     const result = input.codingMode
       ? await engine.planCoding(args, input.codingMode, () => { job.original = true; })
-      : await engine.execute("plan", args);
+      : await engine.execute("plan", args, ownerGoal);
     if (result.replayed) return result.launch ? launchProgress(requestId, result) : unknown;
     if (result.launch) return launchProgress(requestId, result, result.tasks);
     if (!result.tasks.length) return { phase: "answer", message: result.message };

@@ -1,0 +1,174 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { ownerProjectChecks } from "../application/project-checks.mjs";
+import { identity } from "../application/repository.mjs";
+import { isProjectLane, isExternalLane, isExclusiveLane, isProjectScript, verificationCriteria } from "../dist/core/verification-lane.js";
+import { digest, windowsSnapshot, ticketFor, verifyLocal, requestWindowsBuild } from "../dist/security/windows-broker.js";
+import { windowsTools } from "../dist/runtime/windows-tools.js";
+import { agentInstructions } from "../dist/automation/quality.js";
+
+const limits = { maxCommandMs: 10000, maxWorkspaceBytes: 1024 ** 2 };
+const noop = () => {};
+const normal = "project-v1", exclusive = "project-exclusive-v1";
+function linked(t, { lane = normal, state, provider, project = "one", body = "printf 'correct total: 23\\n'" } = {}) {
+  if (!state) {
+    state = mkdtempSync(join(tmpdir(), "mm-real-check-"));
+    t.after(() => rmSync(state, { recursive: true, force: true }));
+  }
+  const root = join(state, "host-" + project), repo = join(state, project);
+  mkdirSync(root); mkdirSync(repo);
+  const projectId = digest(repo).slice(0, 16);
+  const scope = { projectId, orchestraWorkspaceId: "main", workflowId: "workflow", taskId: "step-1", generation: 1 };
+  const group = digest(JSON.stringify([projectId, "main"])).slice(0, 16);
+  const cwd = join(root, "managed-worktrees", group, "workflow", "step-1");
+  const git = (...args) => execFileSync("/usr/bin/git", args, { cwd: repo, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  const entry = "check.sh";
+  writeFileSync(join(repo, entry), body + "\n");
+  git("add", entry);
+  git("-c", "user.name=Check", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture");
+  const sha = git("rev-parse", "HEAD");
+  git("worktree", "add", "-q", "-b", "mm/" + group + "/workflow/step-1", cwd);
+  const target = { root: repo, key: identity(repo) };
+  const host = (provider ?? ownerProjectChecks(state))(repo, { target: (id) => {
+    assert.equal(id, scope.workflowId);
+    return target;
+  } });
+  const tools = (qc = false, observed = noop, fence = noop, override = lane) =>
+    windowsTools(root, cwd, scope, qc ? "reviewer" : "writer", limits,
+      qc ? {kind: "qc", headSha: sha} : {kind: "implementation", locked: () => false},
+      fence, host, override, observed, () => Date.now() + 30000);
+  return { state, target, root, cwd, entry, sha, scope, host, tools };
+}
+const call = async (tool, args = {}) =>
+  JSON.parse((await tool.execute(args, null, { abortSignal: new AbortController().signal })).output[0].text);
+
+test("Project resources are disjoint from historical profiles; an entry is not a command", () => {
+  for (const lane of [normal, exclusive]) {
+    assert.ok(isProjectLane(lane) && isExternalLane(lane));
+    assert.equal(isExclusiveLane(lane), lane === exclusive);
+    assert.match(verificationCriteria(lane)[0], /QC must inspect/);
+    assert.ok(verificationCriteria(lane)[0].length <= 500);
+  }
+  for (const lane of [null, true, "portable", "project", "project-v01", "project-v1 ", "exclusive-project-" + "0".repeat(64)])
+    assert.equal(isProjectLane(lane), false);
+  for (const valid of ["a.sh", "scripts/report.mjs", "tests/scene_24/run.test.py"]) assert.ok(isProjectScript(valid));
+  for (const entry of [null, {}, 1, "a.sh\0", "a.sh\n", "-x.sh", "/a.sh", "../a.sh", ".git/config.sh", "a/../t.py",
+    "x.sh other.sh", "npm run test", "tool.py;exit", "tool.py|sh", "a".repeat(200)+".sh"])
+    assert.equal(isProjectScript(entry), false);
+  assert.match(agentInstructions("implementation", true, true), /mm_project_check/);
+  assert.match(agentInstructions("qc", true, true), /mm_project_evidence/);
+  assert.doesNotMatch(agentInstructions("implementation", true), /mm_project_check/);
+});
+
+for (const lane of [normal, exclusive]) test("Project code and independent evidence without an adapter: " + lane, async (t) => {
+  const { root, state, cwd, scope, tools, entry, host, sha, target } = linked(t, {lane});
+  const [read, run] = tools();
+  assert.equal(run.name, "mm_project_check");
+  assert.equal(read.name, "mm_project_evidence");
+  assert.deepEqual(tools(true).map(t => t.name), ["mm_project_evidence"]);
+  assert.deepEqual(tools(false, noop, noop, "exclusive-test-" + "0".repeat(64)), []);
+  await assert.rejects(call(run, { entry, command: "echo extra" }));
+  assert.equal(existsSync(join(root, "project-checks")), false);
+  const proof = await call(run, {entry});
+  assert.equal(proof.state, "measured");
+  assert.equal(proof.sha, sha);
+  const observed = [];
+  const [review] = tools(true, (...args) => observed.push(args));
+  await call(review);
+  assert.equal(observed.length, 0, "inventory is not the transcript");
+  const page = await call(review, {index:1});
+  assert.match(page.text, /correct total: 23/);
+  assert.equal(observed.length, 1);
+  const [still, manifest] = observed[0];
+  assert.ok(still());
+  assert.equal(manifest, proof.manifest);
+  const key = await windowsSnapshot(cwd, scope, limits, undefined, lane);
+  const trust = host.verificationTrust(key);
+  const inbox = join(root, "project-checks"), prefix = join(inbox, ticketFor(key));
+  assert.ok(verifyLocal(inbox, key, manifest, trust) && host.verify(inbox, key, manifest, trust));
+  assert.equal(existsSync(join(root, "windows-builds")), false);
+  assert.equal(existsSync(join(state, "project-exclusive", "active")), false);
+  await assert.rejects(call(run, {entry}), /replay/i);
+  assert.throws(() => requestWindowsBuild(inbox, {...key, sha:"c".repeat(40)}, "writer", () => true), /replay/i);
+  const pin = target.key;
+  target.key = "changed";
+  assert.equal(host.verify(inbox, key, manifest, trust), false);
+  target.key = pin;
+  assert.ok(still());
+  const script = join(cwd,entry), original = readFileSync(script);
+  execFileSync("/usr/bin/git",["-C",cwd,"update-index","--assume-unchanged",entry]);
+  writeFileSync(script, "echo fabricated\n");
+  assert.equal(still(), false, "Git status alone is not proof of the inspected script");
+  await assert.rejects(call(review));
+  writeFileSync(script,original);
+  execFileSync("/usr/bin/git",["-C",cwd,"update-index","--no-assume-unchanged",entry]);
+  assert.ok(still());
+  const file = prefix + ".verified", prior = readFileSync(file);
+  writeFileSync(file, "fake");
+  assert.equal(still(), false);
+  writeFileSync(file, prior);
+  writeFileSync(join(prefix, "1"), "fabricated");
+  assert.equal(still(), false);
+  await assert.rejects(call(review));
+});
+
+test("Silent success and failed tests cannot become measured acceptance", async (t) => {
+  for (const body of ["exit 0", "echo no; exit 2"]) {
+    const {tools, root, entry, cwd, scope} = linked(t, { body });
+    const failure = await call(tools()[1], { entry });
+    assert.equal(failure.state, "failed");
+    const [read] = tools();
+    assert.equal((await call(read)).state,"failed");
+    const output = JSON.parse((await call(read, {index:1})).text);
+    assert.equal(output.stdout.trim(), body.startsWith("echo") ? "no" : "");
+    const key = await windowsSnapshot(cwd, scope, limits, undefined, normal);
+    const prefix = join(root, "project-checks", ticketFor(key));
+    assert.equal(existsSync(prefix + ".verified"), false);
+    assert.equal(existsSync(prefix + ".stop"), false);
+    assert.throws(() => requestWindowsBuild(join(root,"project-checks"),
+      {...key,generation:2,sha:"b".repeat(40)}, "new", () => true), /replay/i);
+    await assert.rejects(call(tools()[1], {entry}), /replay/i);
+  }
+});
+
+test("A rejected entry or joined failed check releases the queue; an unknown shutdown does not", async t => {
+  const state = mkdtempSync(join(tmpdir(), "mm-check-failure-"));
+  t.after(() => rmSync(state, { recursive:true, force:true }));
+  const provider = ownerProjectChecks(state);
+  const lock = join(state, "project-exclusive", "active");
+  const run = (project, body, entry = "check.sh") => {
+    const h = linked(t, { project, body, state, provider, lane: exclusive });
+    return call(h.tools()[1], {entry});
+  };
+  await assert.rejects(run("missing", "echo ok", "missing.sh"));
+  assert.equal(existsSync(lock), false);
+  assert.equal((await run("failed", "echo failure; exit 1")).state,"failed");
+  assert.equal(existsSync(lock), false);
+  assert.equal((await run("silent", "exit 0")).state,"failed");
+  assert.equal(existsSync(lock), false);
+  assert.equal((await run("next", "echo joined")).state,"measured");
+  await assert.rejects(run("uncertain", "kill -TERM $$"));
+  assert.ok(existsSync(lock));
+  await assert.rejects(run("held", "echo should-not-run"));
+});
+
+test("Different projects share the exclusive queue; a retained active lease stops new checks", async (t) => {
+  const state = mkdtempSync(join(tmpdir(), "mm-check-queue-"));
+  t.after(() => rmSync(state, { recursive: true, force: true }));
+  const provider = ownerProjectChecks(state);
+  const projects = ["one", "two", "three"].map(project => linked(t, {
+    project, state, provider, lane: exclusive,
+    body: "echo started; sleep 0.10; echo ended",
+  }));
+  const run = p => call(p.tools()[1], {entry:p.entry});
+  assert.deepEqual((await Promise.all(projects.slice(0, 2).map(run))).map(r => r.state), ["measured","measured"]);
+  const lock = join(state, "project-exclusive", "active");
+  writeFileSync(lock, "interrupted", { mode: 0o600, flag: "wx" });
+  await assert.rejects(run(projects[2]));
+  assert.equal(readFileSync(lock, "utf8"), "interrupted");
+});

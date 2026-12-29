@@ -132,7 +132,7 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund && npm run build
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap
-      - run: node --test tests/roam.required.mjs tests/roam-interventions.required.mjs
+      - run: node --test tests/roam.required.mjs tests/roam-interventions.required.mjs tests/project-owner.required.mjs
       - name: Check Roam contracts, owner access and page behavior
         working-directory: roam
         run: |

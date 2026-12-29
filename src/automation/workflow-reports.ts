@@ -40,6 +40,8 @@ export interface ReportPort {
   workspaceId: string;
   /** Called only on first admission or when adopting a pre-routing workflow. */
   origin(workflowId: string): Origin & { legacyHistory?: Receipt[] };
+  /** Redacted owner scope for new Roam jobs only; context is never authority. */
+  ownerScope?(workflowId:string):{owner:string;reference:string}|undefined;
   /** Acknowledge synchronously after committing to the destination inbox. */
   deliver(report: Delivery): boolean;
 }

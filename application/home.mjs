@@ -103,10 +103,15 @@ export function homeDesk({
       )
       .all(scope)
       .reverse();
-  function origin(request, planner, chat = false) {
+  // Bind the owner/reference boundary to the existing redacted request.
+  // Do not duplicate private text or give old routes a new execution scope.
+  db.exec("CREATE TABLE IF NOT EXISTS owner_scopes(scope TEXT PRIMARY KEY,units INTEGER NOT NULL,revision TEXT NOT NULL)");
+  function origin(request, planner, chat = false, units) {
     const id = randomUUID();
     if (origins.size >= 100) origins.delete(origins.keys().next().value);
-    origins.set(id, { chat, request: publicText(request, 3000), planner: { ...planner, studioChat: !chat } });
+    if (units !== undefined)
+      requireValue(Number.isSafeInteger(units) && units >= 0 && units <= request.length, "Invalid owner boundary");
+    origins.set(id, { chat, units, request: publicText(request, 3000), planner: { ...planner, studioChat: !chat } });
     return id;
   }
   function prepare(batch, plans, input, rootFor) {
@@ -144,6 +149,12 @@ export function homeDesk({
           JSON.stringify(planner),
           from && !from.chat && input.follow === true ? 1 : 0,
         );
+        if (from?.units !== undefined) {
+          const scope = hash(project, root, def.id);
+          const units = from.request === "[withheld]" ? 0 : from.units;
+          db.prepare("INSERT OR IGNORE INTO owner_scopes VALUES(?,?,?)")
+            .run(scope, units, hash(scope, units, from.request));
+        }
         if (from?.chat)
           db.prepare("INSERT OR IGNORE INTO coding_routes(scope,notify) VALUES(?,?)").run(
             hash(project, root, def.id), input.follow === true ? 1 : 0);
@@ -170,6 +181,16 @@ export function homeDesk({
   }
   function receiver(project) {
     return {
+      ownerScope(w) {
+        const scope = key(project, w);
+        const binding = db.prepare("SELECT units,revision FROM owner_scopes WHERE scope=?").get(scope);
+        if (!binding) return;
+        const request = lookup(scope)?.request;
+        const {units, revision} = binding;
+        requireValue(typeof request === "string" && units >= 0 && units <= request.length &&
+          hash(scope, units, request) === revision, "The original owner scope is unavailable");
+        return { owner: request.slice(0, units), reference: request.slice(units) };
+      },
       origin(w) {
         const scope = key(project, w),
           route = lookup(scope);
