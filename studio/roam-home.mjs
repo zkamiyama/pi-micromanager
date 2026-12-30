@@ -28,7 +28,7 @@ function valid(op, i) {
   }
   if (i.choice === "clarify") keys.push("answer");
   return op === "home.reply" && exact(i, [...keys, "choice"]) &&
-    ["approved", "rejected", "clarify", "resume", ...diagnosis, ...retry].includes(i.choice);
+    ["approved", "rejected", "clarify", "resume", "retire-check", ...diagnosis, ...retry].includes(i.choice);
 }
 
 // Home rotates the admission ID on every revision, including an unrelated
@@ -62,8 +62,16 @@ async function projectCard(engine, flow, questions, p, spec) {
   const { project, revision, generation } = flow;
   const { kind, taskId } = p;
   const step = flow.steps.find((s) => s.id === taskId);
+  // This isolated decision discloses the full stop target, not a request
+  // to edit, start or grant another attempt against a concealed goal.
+  const check = p.interruption;
+  const shutdown = kind === "recovery" && flow.scheduling === "paused" && step?.status === "running" &&
+    !step.active && !flow.approvals.length && check && check.taskId === taskId && check.runId === p.runId && id(p.runId) &&
+    hash(check.ticket) && hash(check.proof) && hash(check.job) && commit(p.headSha) &&
+    check.sha === p.headSha && version(check.generation) && check.generation < generation &&
+    p.options.length === 1 && p.options[0].id === "retire-check";
   // A bounded text reply addresses the displayed question, never a permission.
-  let readable = kind === "clarification" ||
+  let readable = shutdown || kind === "clarification" ||
     (!flow.title.includes("[withheld]") && !step?.description?.includes("[withheld]"));
   const show = (value, size) => {
     const result = publicText(value, size);
@@ -81,7 +89,7 @@ async function projectCard(engine, flow, questions, p, spec) {
     ...(p.criteria && { criteria: p.criteria.map((s) => show(s, 500)) }),
   };
   if (p.approach) card.requirements = [show(p.approach, 500), card.requirements].filter(Boolean).join("\n");
-  let allowed = [];
+  let allowed = shutdown ? ["retire-check"] : [];
   if (kind === "permission") {
     // Require the exact same fully disclosed target and subject as the DAG.
     const approval = flow.approvals.find((a) => a.token && questions.get(a.token)?.question === p.id);

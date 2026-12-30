@@ -1,7 +1,7 @@
 // The private Roam host owns *execution*, not the names or knowledge of
 // individual tests. A committed project program has the local account's
 // powers. Only use this host with trusted projects (see SECURITY.md).
-import { lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { isExclusiveLane, isProjectLane, isProjectScript } from "../dist/core/verification-lane.js";
 import { acquireStateOwner } from "../dist/security/state-owner.js";
@@ -32,10 +32,12 @@ const sealOf = (job, trustDigest, manifest) => JSON.stringify({ job: digest(job)
 function record(prefix, key, job, result) {
   const { entry, blob, stdout, stderr, exitCode } = result;
   const ticket = ticketFor(key);
-  const transcript = JSON.stringify({ stdout, stderr });
+  const invalid = result.outputError === "invalid-utf8";
+  const transcript = JSON.stringify({ ...(invalid && {encoding:"base64"}), stdout, stderr });
   const empty = !stdout.trim() && !stderr.trim();
-  const header = { ticket, sha: key.sha, profile: key.profile, state: exitCode === 0 && !empty ? "measured" : "failed" };
-  const outcome = { ...header, entry, blob, exitCode, empty, sourceDigest: sourceOf(ticket, entry) };
+  const header = { ticket, sha: key.sha, profile: key.profile, state: exitCode === 0 && !empty && !invalid ? "measured" : "failed" };
+  const outcome = { ...header, entry, blob, exitCode, empty, sourceDigest: sourceOf(ticket, entry),
+    ...(invalid && {outputError:result.outputError}) };
   const payloads = [JSON.stringify(outcome), transcript];
   const files = payloads.map((bytes, i) => ({
     name: i ? "transcript.txt" : "outcome.json", bytes: Buffer.byteLength(bytes), sha256: digest(bytes),
@@ -112,7 +114,7 @@ export function ownerProjectChecks(state) {
         // Historical tickets are checked against their seals; a live
         // writer or reviewer must also have the exact script on disk.
         if (currentCheckout !== undefined) checkReviewSource(currentCheckout, out.entry, out.blob);
-        return isProjectScript(out.entry) && /^[0-9a-f]{40}$/.test(out.blob) && out.exitCode === 0 && out.empty === false &&
+        return isProjectScript(out.entry) && /^[0-9a-f]{40}$/.test(out.blob) && out.exitCode === 0 && out.empty === false && out.outputError === undefined &&
           out.sourceDigest === sourceOf(ticket, out.entry) && matches(prefix + ".job", job) &&
           matches(prefix + ".verified", sealOf(job, trust, manifest));
       } catch {
@@ -124,14 +126,14 @@ export function ownerProjectChecks(state) {
     // Older such receipts can disprove success, never supply it.
     function failed(root, key, manifest, trust, currentCheckout) {
       const ticket = ticketFor(key), prefix = join(inbox(root), ticket);
-      const { run, outcome, sourceDigest, empty } = failedProjectPayload(root, key, manifest, trust);
+      const { run, outcome, sourceDigest, empty, outputError } = failedProjectPayload(root, key, manifest, trust);
       const { entry, blob, exitCode } = JSON.parse(outcome);
       requireState(verificationTrust(key) === trust && isProjectScript(entry) &&
         typeof blob === "string" && /^[0-9a-f]{40}$/.test(blob) &&
-        Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255 && (exitCode !== 0 || empty) &&
+        Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255 && (exitCode !== 0 || empty || outputError === "invalid-utf8") &&
         sourceDigest === sourceOf(ticket, entry) && matches(prefix + ".job", jobOf(ticket, run, entry)) &&
         outcome === JSON.stringify({ticket, sha:key.sha, profile:key.profile, state:"failed",
-          entry, blob, exitCode, empty, sourceDigest}));
+          entry, blob, exitCode, empty, sourceDigest, outputError}));
       if (isExclusiveLane(key.profile)) {
         const active = join(state, "project-exclusive", "active");
         // Never release a lock or infer a join from a missing process.
@@ -139,7 +141,7 @@ export function ownerProjectChecks(state) {
       }
       if (currentCheckout !== undefined) checkReviewSource(currentCheckout, entry, blob);
       assertCurrentRequest(root, key, run);
-      return {state:"failed", ticket, manifest, sha:key.sha, generation:key.generation, exitCode};
+      return {state:"failed", ticket, manifest, sha:key.sha, generation:key.generation, exitCode, ...(outputError && {outputError})};
     }
     async function execute({ root, cwd, ticket, entry, assertCurrent, assertSnapshot, deadline }) {
       requireState(isProjectScript(entry) && typeof assertSnapshot === "function" && Number.isSafeInteger(deadline));
@@ -182,11 +184,55 @@ export function ownerProjectChecks(state) {
         ? queue(current, () => exclusive(ticket, current, perform))
         : perform(current);
     }
+    // There is no process receipt for this case. Match the exact revoked
+    // reservation, not just the task name or a missing PID. Never modify it.
+    function interrupted(root, key, run, trust, archived, source) {
+      const ticket = ticketFor(key), prefix = join(inbox(root), ticket);
+      const dir = inbox(join(state, "project-exclusive"));
+      const active = join(dir, "active"), previous = join(dir, "retired-" + ticket);
+      requireState(key.profile === "project-exclusive-v1" && verificationTrust(key) === trust &&
+        readRequest(root, ticket).run === run && matches(prefix + ".request", JSON.stringify({key,run})) &&
+        matches(prefix + ".stop", "revoked") && !lstatSync(prefix,{throwIfNoEntry:false}) &&
+        JSON.stringify(readdirSync(root).filter(n => n.startsWith(ticket)).map(n => n.slice(64)).sort()) ===
+          JSON.stringify([".claimed",".job",".request",".stop"]));
+      const st = lstatSync(prefix + ".job");
+      requireState(st.isFile() && st.size <= 4096 && st.nlink === 1);
+      const { entry } = JSON.parse(readFileSync(prefix + ".job","utf8"));
+      requireState(isProjectScript(entry) && matches(prefix + ".job", jobOf(ticket,run,entry)) &&
+        matches(prefix + ".claimed",JSON.stringify({ticket,mode:"owner-project-check",trustDigest:trust,
+          sourceDigest:sourceOf(ticket,entry)})));
+      if (source) checkReviewSource(source.cwd,entry,source.blob);
+      if (archived === undefined) archived = !!lstatSync(previous,{throwIfNoEntry:false});
+      if (archived) {
+        requireState(matches(previous,ticket) &&
+          (!lstatSync(active,{throwIfNoEntry:false}) || !matches(active,ticket)));
+      } else requireState(!lstatSync(previous,{throwIfNoEntry:false}) && matches(active,ticket));
+      return entry;
+    }
+    // A separate start after durable owner reconciliation may archive the
+    // marker. The job remains revoked forever, including after a lost CAS.
+    async function retire(root, key, run, trust, confirm) {
+      requireState(typeof confirm === "function");
+      const lock = await acquireStateOwner(join(state, "project-exclusive"));
+      try {
+        const previous = join(lock.root, "retired-" + ticketFor(key));
+        const archived = !!lstatSync(previous,{throwIfNoEntry:false});
+        const entry = interrupted(root,key,run,trust,archived);
+        requireState(confirm(entry) === true);
+        lock.assertHeld();
+        requireState(interrupted(root,key,run,trust,archived) === entry);
+        if (!archived) renameSync(join(lock.root,"active"),previous);
+        const fd = openSync(lock.root,"r");
+        try { fsyncSync(fd); } finally { closeSync(fd); }
+        lock.assertHeld();
+        requireState(interrupted(root,key,run,trust,true) === entry);
+      } finally { await lock.release(); }
+    }
     function unissued(root, key, trust, run) {
       assertNoProjectAdmission(root, key, run);
       return verificationTrust(key) === trust &&
         !lstatSync(join(state, "project-exclusive", "active"), { throwIfNoEntry:false });
     }
-    return Object.freeze({ kind: "project", profiles, verificationReady, verificationTrust, verify, failed, unissued, execute });
+    return Object.freeze({ kind: "project", profiles, verificationReady, verificationTrust, verify, failed, unissued, interrupted, retire, execute });
   };
 }

@@ -40,6 +40,8 @@ export interface LocalWindowsBuild {
   verify(root: string, key: BuildKey, manifest: string, trust: string, currentCheckout?: string): boolean;
   failed?(root: string, key: BuildKey, manifest: string, trust: string, currentCheckout?: string): ProjectFailure;
   unissued?(root: string, key: BuildKey, trust: string, run: string): boolean;
+  interrupted?(root:string,key:BuildKey,run:string,trust:string,archived:boolean|undefined,source?:{cwd:string;blob:string}):string;
+  retire?(root:string,key:BuildKey,run:string,trust:string,confirm:(entry:string)=>boolean):Promise<void>;
 }
 
 type Evidence = ReturnType<typeof windowsEvidence>;
@@ -105,6 +107,7 @@ export function windowsTools(
   observed: (stillSaved: () => boolean, manifest: string, entry?: string) => void,
   deadline: () => number,
   sealedFailure?: (producer: string, proof: ProjectFailure) => boolean,
+  sealedRetirement?: (producer:string, key:BuildKey, trust:string, entry:string)=>boolean,
 ): ToolRegistration[] {
   const project = isProjectLane(lane);
   const label = project ? "Project" : "Windows";
@@ -271,6 +274,12 @@ export function windowsTools(
               current();
               const failure = local.failed!(root, prior, manifest, trust);
               return authority(prior) === trust && sealedFailure(producer, failure);
+            } : undefined,
+            project && sealedRetirement && local.interrupted ? (prior, producer) => {
+              current();
+              const trust = authority(prior);
+              const entry = local.interrupted!(root,prior,producer,trust,true);
+              return authority(prior) === trust && sealedRetirement(producer,prior,trust,entry);
             } : undefined);
           let active = true;
           const assertCurrent = () => {

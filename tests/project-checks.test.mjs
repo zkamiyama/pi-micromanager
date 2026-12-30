@@ -204,6 +204,35 @@ for (const lane of [normal,exclusive]) test("A joined project failure binds the 
   assert.throws(()=>requestWindowsBuild(inbox,{...next,profile:lane===exclusive?normal:exclusive},"new",()=>true,()=>true),/replay/i);
 });
 
+for (const lane of [normal, exclusive]) test("Joined malformed output is a validated failure, not a revoked check: "+lane, async t => {
+  const body="printf '\\377'; sleep 0.05; printf done >&2";
+  const {state,root,cwd,scope,tools,host,entry}=linked(t,{lane,body});
+  const proof=await call(tools()[1],{entry});
+  const key=await windowsSnapshot(cwd,scope,limits,undefined,lane);
+  const inbox=join(root,"project-checks"), prefix=join(inbox,proof.ticket);
+  const trust=host.verificationTrust(key);
+  const check=()=>host.failed(inbox,key,proof.manifest,trust,cwd);
+  assert.equal(proof.state,"failed");
+  assert.equal(JSON.parse(proof.observations["outcome.json"]).outputError,"invalid-utf8");
+  assert.deepEqual(check(),{state:"failed",exitCode:0,ticket:proof.ticket,manifest:proof.manifest,sha:key.sha,
+    generation:1,outputError:"invalid-utf8"});
+  assert.equal(host.verify(inbox,key,proof.manifest,trust,cwd),false);
+  assert.equal(verifyLocal(inbox,key,proof.manifest,trust),false);
+  for(const suffix of [".verified",".stop"])assert.ok(!existsSync(prefix+suffix));
+  assert.ok(!existsSync(join(state,"project-exclusive","active")));
+  const raw=readFileSync(join(prefix,"1"),"utf8");
+  assert.deepEqual(JSON.parse(raw),{encoding:"base64",stdout:"/w==",stderr:"ZG9uZQ=="});
+  const manifest=JSON.parse(readFileSync(join(prefix,"receipt"),"utf8"));
+  for (const stdout of ["AA==","/w","/w==\n","/w==junk"]) {
+    const bytes=JSON.stringify({...JSON.parse(raw),stdout});
+    writeFileSync(join(prefix,"1"),bytes);
+    Object.assign(manifest.files[1],{bytes:bytes.length,sha256:digest(bytes)});
+    const json=JSON.stringify(manifest);
+    writeFileSync(join(prefix,"receipt"),json);
+    assert.throws(()=>host.failed(inbox,key,digest(json),trust,cwd));
+  }
+});
+
 test("A rejected entry or joined failed check releases the queue; an unknown shutdown does not", async t => {
   const state = mkdtempSync(join(tmpdir(), "mm-check-failure-"));
   t.after(() => rmSync(state, { recursive:true, force:true }));
@@ -223,6 +252,53 @@ test("A rejected entry or joined failed check releases the queue; an unknown shu
   await assert.rejects(run("uncertain", "kill -TERM $$"));
   assert.ok(existsSync(lock));
   await assert.rejects(run("held", "echo should-not-run"));
+});
+
+test("A revoked check needs the exact claim, retained lock and synchronous owner witness",async t=>{
+  const {state,root,cwd,scope,tools,host,entry,target}=linked(t,{lane:exclusive,body:"kill -TERM $$"});
+  await assert.rejects(call(tools()[1],{entry}),/abnormally/);
+  const key=await windowsSnapshot(cwd,scope,limits,undefined,exclusive);
+  const ticket=ticketFor(key), inbox=join(root,"project-checks"), prefix=join(inbox,ticket);
+  const active=join(state,"project-exclusive","active");
+  const trust=host.verificationTrust(key);
+  const pending=()=>host.interrupted(inbox,key,"writer",trust,false);
+  const archive=confirm=>host.retire(inbox,key,"writer",trust,confirm);
+  const archived=()=>host.interrupted(inbox,key,"writer",trust,true);
+  assert.equal(pending(),entry);
+  assert.throws(archived);
+  assert.throws(()=>host.interrupted(inbox,key,"other",trust,false));
+  assert.throws(()=>host.interrupted(inbox,key,"writer","f".repeat(64),false));
+  assert.throws(()=>host.interrupted(inbox,{...key,generation:7},"writer",trust,false));
+  const source=target.key;target.key="moved";assert.throws(pending);target.key=source;
+  for(const f of [active,prefix+".request",prefix+".job",prefix+".claimed",prefix+".stop"]){
+    const old=readFileSync(f);writeFileSync(f,"bad");assert.throws(pending);writeFileSync(f,old);
+  }
+  for(const s of ["",".verified",".busy",".refused",".other"]){
+    writeFileSync(prefix+s,"conflict");assert.throws(pending);rmSync(prefix+s);
+  }
+  for(const refused of [undefined,()=>false,()=>1,async()=>true,()=>{throw Error("stale");}]){
+    await assert.rejects(archive(refused));
+    assert.equal(readFileSync(active,"utf8"),ticket);
+  }
+  const next={...key,sha:"b".repeat(40),generation:4};
+  const issue=(approval)=>requestWindowsBuild(inbox,next,"new",()=>true,()=>true,approval);
+  assert.throws(()=>issue(),/replay/);
+  assert.throws(()=>issue(()=>archived()===entry));
+  await archive(e=>e===entry);
+  assert.equal(archived(),entry);
+  assert.throws(pending);
+  assert.equal(readFileSync(prefix+".stop","utf8"),"revoked");
+  assert.equal(host.verify(inbox,key,"1".repeat(64),trust,cwd),false);
+  assert.equal(existsSync(prefix),false);
+  assert.throws(()=>issue(),/replay/);
+  assert.throws(()=>issue(()=>false),/replay/);
+  assert.throws(()=>requestWindowsBuild(inbox,next,"writer",undefined,undefined,()=>true),/replay/);
+  assert.throws(()=>requestWindowsBuild(inbox,{...next,sha:key.sha},"new",undefined,undefined,()=>true),/replay/);
+  // A lost workflow write cannot consume a different project's lock.
+  writeFileSync(active,"f".repeat(64),{mode:0o600});
+  await archive(e=>e===entry);
+  assert.equal(readFileSync(active,"utf8"),"f".repeat(64));
+  assert.equal(issue((prior,run)=>run==="writer"&&ticketFor(prior)===ticket&&archived()===entry).state,"requested");
 });
 
 test("Different projects share the exclusive queue; a retained active lease stops new checks", async (t) => {

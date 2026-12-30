@@ -16,12 +16,23 @@ import {parseAutomaticDiagnosisPolicy,type AutomaticDiagnosisPolicy} from "../co
 
 /** Proof of a joined negative process result. Not a verification-v1 seal. */
 export type ProjectFailure = {
-  state:"failed"; ticket:string; manifest:string; sha:string; generation:number; exitCode:number;
+  state:"failed"; ticket:string; manifest:string; sha:string; generation:number; exitCode:number; outputError?:"invalid-utf8";
 };
 export type UnissuedProject = {
   state:"unissued"; ticket:string; proof:string; sha:string; generation:number;
 };
-type Rejection = ProjectFailure | UnissuedProject;
+/** Independent owner confirmation of quiescence. Not a joined result. */
+export type RetiredProject = {
+  state:"retired"; ticket:string; sha:string; generation:number; job:string; proof:string; decision:string;
+};
+export type Rejection = ProjectFailure | UnissuedProject | RetiredProject;
+function checkedRetired(p:RetiredProject,sha:string) {
+  if(p.state!=="retired" || p.sha!==sha || !/^[a-f0-9]{40}$/.test(sha) ||
+     !Number.isSafeInteger(p.generation) || p.generation<1 ||
+     ![p.ticket,p.job,p.proof,p.decision].every(v=>typeof v==="string" && /^[a-f0-9]{64}$/.test(v)))
+    throw Error("Invalid interrupted project receipt");
+  return p;
+}
 function checkedUnissued(proof:UnissuedProject,sha:string) {
   if(proof.state!=="unissued" || !/^[a-f0-9]{64}$/.test(proof.ticket) || !/^[a-f0-9]{64}$/.test(proof.proof) ||
      proof.sha!==sha || !/^[a-f0-9]{40}$/.test(sha) || !Number.isSafeInteger(proof.generation) || proof.generation<1)
@@ -31,6 +42,7 @@ function checkedUnissued(proof:UnissuedProject,sha:string) {
 function checkedNegative(proof:ProjectFailure,sha:string) {
   if(proof.state!=="failed" || !/^[a-f0-9]{64}$/.test(proof.ticket) || !/^[a-f0-9]{64}$/.test(proof.manifest) ||
      proof.sha!==sha || !/^[a-f0-9]{40}$/.test(sha) || !Number.isSafeInteger(proof.generation) || proof.generation<1 ||
+     (proof.outputError!==undefined && proof.outputError!=="invalid-utf8") ||
      !Number.isInteger(proof.exitCode) || proof.exitCode<0 || proof.exitCode>255)
     throw Error("Invalid project failure receipt");
   return proof;
@@ -555,6 +567,18 @@ export class AutopilotLedger {
         binding.workflowId,binding.runId,binding.sessionId) as {report_json:string}|undefined;
     return row?parseRunReport(JSON.parse(row.report_json)):undefined;
   }
+  /** This is a human safety decision, not evidence of process completion. */
+  retirement(binding:AgentBinding):RetiredProject|undefined{
+    const raw=this.qualityReceipt(binding,"project-retire-owner-v1");
+    if(raw===undefined)return;
+    const r:RetiredProject=JSON.parse(raw);
+    if(this.verificationEpoch(binding)!==r.generation || this.launchFor(binding).verification!=="project-exclusive-v1" ||
+       this.qualityReceipt(binding,"verification-v1")!==undefined ||
+       this.qualityReceipt(binding,"project-failure-v1")!==undefined ||
+       this.qualityReceipt(binding,"project-unissued-v1")!==undefined)
+      throw Error("Conflicting interruption receipt");
+    return checkedRetired(r,r.sha);
+  }
   /** Freeze the verified transition once before a potentially conflicting
    * Workflow CAS. Retries reuse this receipt, not nondeterministic test output. */
   preparedTransition(binding:AgentBinding):PreparedTransition|undefined{
@@ -570,17 +594,25 @@ export class AutopilotLedger {
     const action=JSON.parse(row.action_json) as WorkflowAction;
     const negative=this.qualityReceipt(binding,"project-failure-v1");
     const unissued=this.qualityReceipt(binding,"project-unissued-v1");
-    if(negative!==undefined||unissued!==undefined){
-      if((negative!==undefined&&unissued!==undefined)||row.kind!=="implementation"||action.type!=="implementation_finished"||action.taskId!==binding.taskId||
+    const retired=this.qualityReceipt(binding,"project-retired-v1");
+    if(negative!==undefined||unissued!==undefined||retired!==undefined){
+      if([negative,unissued,retired].filter(x=>x!==undefined).length!==1 ||
+         (retired!==undefined && retired!==JSON.stringify(this.retirement(binding))) ||
+         row.kind!=="implementation"||action.type!=="implementation_finished"||action.taskId!==binding.taskId||
          binding.seat!=="implementer"||this.qualityReceipt(binding,"verification-v1")!==undefined)
         throw Error("Conflicting project failure");
-      const proof=negative!==undefined?checkedNegative(JSON.parse(negative),action.headSha):
+      const proof=retired!==undefined?checkedRetired(JSON.parse(retired),action.headSha):
+        negative!==undefined?checkedNegative(JSON.parse(negative),action.headSha):
         checkedUnissued(JSON.parse(unissued!),action.headSha);
       // Never overwrite a prepared portable result, even on upgrade. The
       // conjunction can only downgrade it. Preserve an existing failure proof.
       if(action.testsPassed)return {kind:row.kind,action:{...action,testsPassed:false},
         details:((proof.state==="unissued"?
           "Required project check not issued. Resolve missing inputs before checking in a new authorized attempt.":
+          proof.state==="retired"?
+          "The owner confirmed shutdown after an interrupted check. Outcome unknown. Never replay. Use a changed commit with bounded UTF-8 on both streams if a new attempt is authorized.":
+          proof.outputError==="invalid-utf8"?
+          "Project check output was not valid UTF-8 (exit "+proof.exitCode+"). Emit bounded UTF-8 on both streams in a new commit.":
           "Project check failed ("+(proof.exitCode?"exit "+proof.exitCode:"empty output")+
           "). Fix the cause on a new commit; ask for missing inputs before checking.")+" | "+row.details).slice(0,3500)};
     }
@@ -593,8 +625,14 @@ export class AutopilotLedger {
         !isProjectLane(this.launchFor(binding).verification)||proof.generation!==this.verificationEpoch(binding)||
         this.qualityReceipt(binding,"verification-v1")!==undefined)
       throw Error("Project failure does not match this writer");
+    if(proof.state==="retired"){
+      if(JSON.stringify(this.retirement(binding))!==JSON.stringify(proof))
+        throw Error("No matching owner decision for this interruption");
+      this.recordQuality(binding,"project-retired-v1",JSON.stringify(checkedRetired(proof,prepared.action.headSha)));
+      return this.preparedTransition(binding)!;
+    }
     const skipped=proof.state==="unissued";
-    if(this.qualityReceipt(binding,skipped?"project-failure-v1":"project-unissued-v1")!==undefined)
+    if(this.retirement(binding) || this.qualityReceipt(binding,skipped?"project-failure-v1":"project-unissued-v1")!==undefined)
       throw Error("Conflicting project rejection");
     if(skipped)this.recordQuality(binding,"project-unissued-v1",JSON.stringify(checkedUnissued(proof,prepared.action.headSha)));
     else this.recordQuality(binding,"project-failure-v1",JSON.stringify(checkedNegative(proof,prepared.action.headSha)));

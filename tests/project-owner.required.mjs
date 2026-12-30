@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
@@ -17,7 +17,9 @@ import { executionHost } from "../studio/execution-host.mjs";
 import { roamDashboard } from "../studio/roam.mjs";
 import { routingUsage } from "../studio/planner-usage.mjs";
 
-for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fenced"]) test({
+for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fenced", "bytes", "retired"]) test({
+  bytes: "Non-UTF-8 exit zero vetoes success and only a corrected version enters independent QC",
+  retired: "Owner attestation retires a revoked exclusive check only after a separate start",
   fenced: "Unissued check after pause → restart without replay → new writer and independent QC",
   omitted: "Unissued check without a tool call → bounded new writer → genuinely verified independent QC",
   online: "On restart a waiting owner build uses the current service environment and loopback",
@@ -26,7 +28,8 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
   parked: "A parked project writer can use its first check after pause, owner reply, restart and resume",
 }[scenario], async (t) => {
   const fenced = scenario === "fenced";
-  const omitted = scenario === "omitted", failed = scenario === "failed", parked = scenario === "parked", online = scenario === "online";
+  const retired = scenario === "retired", bytes = scenario === "bytes";
+  const omitted = scenario === "omitted", failed = scenario === "failed" || bytes || retired, parked = scenario === "parked", online = scenario === "online";
   let endpoint = "";
   if (online) {
     const marker = process.env.MM_SYNTHETIC_BUILD_FLAG;
@@ -88,7 +91,7 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
     call("mm_read_project_document",{path:"PROCEDURE.md",line:1}),
     call("propose_workspace_plan",{message:"Prepare local check",tasks:[{project,goal,steps:[step]}]}),
     ...(failed || omitted || fenced ? [
-      call("write",{path:entry,content:"echo 19; exit 1\n"}),
+      call("write",{path:entry,content:retired ? "kill -TERM $$\n" : bytes ? "printf '\\377'\n" : "echo 19; exit 1\n"}),
       call("mm_git_commit",{message:"First check"}),
       ...(omitted ? [] : [call("mm_project_check",{entry})]),
       fauxAssistantMessage(omitted ? "No check." : "The arithmetic check failed."),
@@ -191,6 +194,37 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
       await command("resume");
     }
   }
+  if(retired) {
+    const {workflowId}=status.results[0];
+    const frame=()=>request("home.cards",{project,workflowId});
+    const lock=join(state,"project-exclusive","active");
+    let view,card;
+    do {
+      await delay(100);
+      view=await frame();
+      card=view.cards.find(c=>c.options.some(o=>o.id==="retire-check"));
+      if(!view.enabled && !card && view.cards.length && Date.now()>until-32000)
+        assert.fail(JSON.stringify({view,errors,calls:faux.state.callCount}));
+    } while (!card && Date.now()<until);
+    assert.ok(card,JSON.stringify(view));
+    const ticket=readFileSync(lock,"utf8");
+    assert.equal(card.kind,"recovery");
+    assert.equal(card.taskId,"step-1");
+    assert.ok(card.advice.includes(ticket.slice(0,16)));
+    assert.equal(faux.state.callCount,6);
+    const decide=(generation)=>request("home.reply",{project,workflowId,revision:view.revision,generation,
+      id:card.id,choice:"retire-check"});
+    assert.equal((await decide(view.generation-1)).status,"stale");
+    assert.equal((await decide(view.generation)).status,"accepted");
+    assert.equal((await decide(view.generation)).status,"stale");
+    assert.equal(readFileSync(lock,"utf8"),ticket);
+    await h.close();await start();
+    assert.equal(readFileSync(lock,"utf8"),ticket);
+    assert.equal(faux.state.callCount,6);
+    const {revision,generation,enabled}=await frame();
+    assert.equal(enabled,false);
+    assert.equal(await dashboard.command({instance,project,workflowId,revision,generation,action:"resume"}),"ok");
+  }
   let task, record;
   do {
     await delay(100);
@@ -213,6 +247,10 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
   assert.deepEqual(documentTools,[0,1],"No planner-only document tool in either worker");
   assert.equal(routingUsage(state)?.planner,2,"Account both the document turn and the single proposal");
   assert.deepEqual(scopes,[true,true],"Both workers must see the original owner boundary, not just the plan");
+  if(retired) {
+    assert.equal(errors[0]?.[0],"mm_project_check");
+    assert.match(errors.shift()[1],/abnormally/);
+  }
   if(fenced) {
     assert.equal(errors[0]?.[0],"mm_project_check");
     assert.match(errors.shift()[1],/fenced before reservation/);
@@ -230,8 +268,21 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
     const skipped=db.prepare("SELECT run_id FROM quality_receipts WHERE stage='project-unissued-v1'").all();
     assert.deepEqual(skipped.map(r=>r.run_id),omitted||fenced?["impl-step-1-1"]:[]);
     assert.ok(!rows.some(row=>row.run_id===skipped[0]?.run_id));
-    const negatives=db.prepare("SELECT run_id FROM quality_receipts WHERE stage='project-failure-v1'").all();
-    assert.deepEqual(negatives.map(r=>r.run_id),failed?["impl-step-1-1"]:[]);
+    const negatives=db.prepare("SELECT run_id,receipt FROM quality_receipts WHERE stage='project-failure-v1'").all();
+    assert.deepEqual(negatives.map(r=>r.run_id),failed&&!retired?["impl-step-1-1"]:[]);
+    if(bytes)assert.equal(JSON.parse(negatives[0].receipt).outputError,"invalid-utf8");
+    const stopped=db.prepare("SELECT run_id,receipt FROM quality_receipts WHERE stage='project-retired-v1'").all();
+    assert.deepEqual(stopped.map(r=>r.run_id),retired?["impl-step-1-1"]:[]);
+    if(retired){
+      const receipt=JSON.parse(stopped[0].receipt);
+      assert.equal(receipt.state,"retired");
+      assert.equal(receipt.exitCode,undefined);
+      assert.equal(db.prepare("SELECT label FROM report_answers WHERE id=?").get(receipt.decision).label,"retire-check");
+      assert.equal(readFileSync(join(state,"project-exclusive","retired-"+receipt.ticket),"utf8"),receipt.ticket);
+      assert.equal(readFileSync(join(state,"host-"+project,"project-checks",receipt.ticket+".stop"),"utf8"),"revoked");
+      assert.ok(!existsSync(join(state,"host-"+project,"project-checks",receipt.ticket)));
+      assert.ok(!rows.some(row=>row.run_id===stopped[0].run_id));
+    }
     assert.ok(!rows.some(row=>row.run_id===negatives[0]?.run_id));
     if (parked) {
       const epochs=db.prepare("SELECT stage FROM quality_receipts WHERE stage LIKE 'verification-input-v1:%'").all();

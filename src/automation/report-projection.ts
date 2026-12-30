@@ -9,13 +9,17 @@ import type { ApprovalRequest } from "./permissions.js";
 import { publicChecks, publicText } from "./public-evidence.js";
 import type { Supervision } from "./supervision.js";
 
-export type ReportSnapshot = Awaited<ReturnType<Supervision["reportSnapshot"]>>;
+export type InterruptedCheck = {
+  taskId:string; runId:string; sha:string; ticket:string; generation:number; job:string; proof:string;
+};
+export type ReportSnapshot = Awaited<ReturnType<Supervision["reportSnapshot"]>> & { interruption?:InterruptedCheck };
 type Comparison = Extract<
   ReportSnapshot,
   { comparisons: unknown }
 >["comparisons"][number];
 
 interface Details {
+  interruption?:InterruptedCheck;
   reviewId?:string | undefined;
   inputId?:string;
   blockedCount?:number;
@@ -185,6 +189,20 @@ export function questions(state: ReportSnapshot): Question[] {
       {inputId:q.id,runId:q.runId,blockedCount,status:q.category+" · Criterion "+q.criterion+" · "+blockedCount+" downstream",
        criteria:[publicText(g.tasks[q.taskId]?.spec.acceptanceCriteria?.[q.criterion-1]??"",350)],
        ...(q.review?{report:{role:"Supervisor",summary:q.review}}:{})});
+  }
+  // Outstanding replies are not a cure for a revoked job. The decision
+  // concerns only shutdown; it grants neither another attempt nor a start.
+  const check = state.interruption;
+  if (check && !auto.enabled && !auto.settling && !pendingApproval) {
+    include("recovery", check.taskId,
+      "Did you independently verify that "+check.runId+" and all its children stopped and the resource is safe?",
+      "Interrupted exclusive check "+check.ticket.slice(0,16)+" at commit "+check.sha.slice(0,12)+
+        ", generation "+check.generation+". Check every affected system and device. If unsure, leave paused. "+
+        "This records shutdown only. A separate start archives the lock and counts the attempt as unsuccessful. "+
+        "No pass, replay, retry permit or budget increase.",
+      [option("retire-check","I verified shutdown and resource safety. Retire this interrupted check.")],
+      {runId:check.runId,headSha:check.sha,interruption:check});
+    return posts;
   }
   const queued = state.queuedInputs?.[0];
   if (posts.length) {

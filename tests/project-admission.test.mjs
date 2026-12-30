@@ -27,6 +27,25 @@ function turn() {
   return { run:()=>projectAdmission(h,x), x, items, page, s, view, call, tool, diagnostic, task:tasks.get(3) };
 }
 
+test("Interruption review requires one matching failed check, never an unissued call",async()=>{
+  const sample=()=>{
+    const y=turn();
+    y.x.interruptedEntry="run.sh";
+    y.call.arguments={entry:"run.sh"};
+    y.diagnostic.message="check stopped";
+    return y;
+  };
+  assert.match(await sample().run(),/^[a-f0-9]{64}$/);
+  for(const invalidate of [
+    y=>y.call.arguments.entry="other.sh",y=>y.call.arguments.extra=1,
+    y=>y.task.abortRequested=true,y=>y.diagnostic.message=refusedBeforeRequest,
+    y=>y.call.name=y.tool.toolName="read",y=>y.task.state.outcome.status="completed",
+    y=>y.view.tasks.push(1),y=>y.x.tools=2,
+  ]){
+    const y=sample();invalidate(y);await assert.rejects(y.run());
+  }
+});
+
 test("Legacy generation refusal needs a strictly earlier sibling pause and an intact terminal turn",async()=>{
   const legacy=turn();
   assert.match(await legacy.run(),/^[a-f0-9]{64}$/);

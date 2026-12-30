@@ -15,6 +15,7 @@ type Inventory = {
   requests: number;
   changed: boolean;
   siblingPause?: number;
+  interruptedEntry?: string;
 };
 
 function requireProof(ok: unknown): asserts ok {
@@ -61,7 +62,7 @@ export async function projectAdmission(harness: Harness, x: Inventory) {
     const seen = new Set<string>();
     // Bind structural identities only, never model text, tool arguments or private output.
     const proof = createHash("sha256").update(JSON.stringify([x.key, x.inputs, x.tools, x.requests]));
-    let end: number | undefined, rounds = 0, previous = 0;
+    let end: number | undefined, rounds = 0, previous = 0, interrupted = 0;
     for (const e of page.items) {
       requireProof(e.conversationId === conversationId && e.id > previous && e.model?.length === 1);
       previous = e.id;
@@ -87,6 +88,8 @@ export async function projectAdmission(harness: Harness, x: Inventory) {
         rounds++;
         for (const part of m.content) if (part.type === "toolCall") {
           requireProof(!!part.id && !seen.has(part.id) && part.name !== "mm_windows_build");
+          if (x.interruptedEntry !== undefined && part.name === "mm_project_check")
+            requireProof(++interrupted === 1 && JSON.stringify(part.arguments) === JSON.stringify({entry:x.interruptedEntry}));
           seen.add(part.id);
           calls.set(part.id, { name: part.name, entry: e.id, owner: t.id });
         }
@@ -108,6 +111,14 @@ export async function projectAdmission(harness: Harness, x: Inventory) {
       const ds = (e.data as { diagnostics?: { severity: string; code: string; message: string }[] })?.diagnostics;
       const d = ds?.[0];
       requireProof(x.changed && m.isError && ds?.length === 1 && d?.severity === "error" && d.code === "tool_error");
+      if (x.interruptedEntry !== undefined) {
+        // A terminal tool error plus a revoked external job can support a
+        // review. Neither proves a join, an exit code or non-admission.
+        requireProof(interrupted === 1 && d.message !== refusedBeforeRequest &&
+          Number.isSafeInteger(t.startedAt) && Number.isSafeInteger(t.endedAt) && t.endedAt! >= t.startedAt!);
+        proof.update(JSON.stringify(["interrupted",x.interruptedEntry,t.startedAt,t.endedAt]));
+        continue;
+      }
       // Legacy tools used the same error before and AFTER handoff. Require
       // independent evidence that a sibling had already fenced this epoch.
       const legacy = d.message === new StaleControlError().message;
@@ -116,6 +127,7 @@ export async function projectAdmission(harness: Harness, x: Inventory) {
         Number.isSafeInteger(t.endedAt) && t.endedAt! >= t.startedAt!));
       proof.update(JSON.stringify([legacy ? x.siblingPause : null, t.startedAt, t.endedAt]));
     }
+    if (x.interruptedEntry !== undefined) requireProof(interrupted === 1);
     requireProof(!answers.size && end === undefined && !calls.size && seen.size === x.tools && rounds === x.requests);
     return proof.digest("hex");
   }, ctx);

@@ -1,5 +1,6 @@
 /** Shared evidence transport. A local project check and an installed worker have disjoint claims. */
 import { createHash } from "node:crypto";
+import { isUtf8 } from "node:buffer";
 import {
   closeSync,
   constants,
@@ -161,6 +162,7 @@ export function requestWindowsBuild(
   run: string,
   resolved?: (prior: BuildKey, manifest: string, trust: string) => boolean,
   rejected?: (prior: BuildKey, producer: string, manifest: string, trust: string) => boolean,
+  retired?: (prior: BuildKey, producer: string) => boolean,
 ) {
   const ticket = ticketFor(key);
   const prefix = join(inbox(root), ticket);
@@ -183,6 +185,10 @@ export function requestWindowsBuild(
       if (isExclusiveLane(key.profile) || isProjectLane(key.profile)) {
         const previous = readRequest(root, id).key;
         const proof = windowsEvidence(root, previous);
+        // A later writer needs a different SHA, a sealed interruption and
+        // the archived interlock. Never pass a revoked ticket to readClaim.
+        if (previous.profile === "project-exclusive-v1" && proof.state === "no receipt" &&
+            proof.phase === "revoked" && retired?.(previous, producer) === true) continue;
         if (proof.state !== "measured" && !(proof.state === "failed" && isProjectLane(previous.profile) && rejected))
           throw Error("Unresolved exclusive Windows request. Do not replay.");
         const trust = readClaim(join(root, id), id, previous.profile).trustDigest;
@@ -266,7 +272,7 @@ function inspect(dir: string, receipt: Receipt, index?: number) {
     const out = JSON.parse(raw);
     // Project code cannot certify that a business target passed. The host
     // observes exit status; the reviewer judges the method and transcript.
-    const success = isProjectLane(receipt.profile) ? out.exitCode === 0 && out.empty !== true : out.targetMet === true;
+    const success = isProjectLane(receipt.profile) ? out.exitCode === 0 && out.empty !== true && out.outputError === undefined : out.targetMet === true;
     if (out.ticket !== receipt.ticket || out.sha !== receipt.sha || out.profile !== receipt.profile ||
         out.state !== receipt.state || success !== (receipt.state === "measured"))
       throw Error("Windows outcome mismatch");
@@ -353,8 +359,19 @@ export function failedProjectPayload(root: string, key: BuildKey, manifest: stri
   const outcome = saved.observations["outcome.json"];
   if (!outcome) throw Error("Missing failed project outcome");
   const { stdout, stderr } = JSON.parse(saved.page.toString("utf8"));
-  if (typeof stdout !== "string" || typeof stderr !== "string" ||
-      Buffer.byteLength(stdout) + Buffer.byteLength(stderr) > 128 * 1024 ||
+  const {outputError} = JSON.parse(outcome);
+  if (typeof stdout !== "string" || typeof stderr !== "string")
+    throw Error("Invalid failed project transcript");
+  if (outputError !== undefined) {
+    const out = Buffer.from(stdout,"base64"), err = Buffer.from(stderr,"base64");
+    if (outputError !== "invalid-utf8" || out.length + err.length > 128 * 1024 ||
+        out.toString("base64") !== stdout || err.toString("base64") !== stderr ||
+        (isUtf8(out) && isUtf8(err)) ||
+        digest(JSON.stringify({ encoding:"base64", stdout, stderr })) !== files[1].sha256)
+      throw Error("Invalid project byte transcript");
+    return { run, sourceDigest:claim.sourceDigest, outcome, empty:false, outputError:"invalid-utf8" as const };
+  }
+  if (Buffer.byteLength(stdout) + Buffer.byteLength(stderr) > 128 * 1024 ||
       digest(JSON.stringify({ stdout, stderr })) !== files[1].sha256)
     throw Error("Invalid failed project transcript");
   return { run, sourceDigest: claim.sourceDigest, outcome, empty: !stdout.trim() && !stderr.trim() };

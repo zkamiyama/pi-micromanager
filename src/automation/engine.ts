@@ -16,7 +16,7 @@ import {internalRunId,internalCommandId} from "../core/identifiers.js";
 import {automaticDiagnosisDirective,type DiagnosticRunBudget} from "../core/automatic-diagnosis.js";
 import { WorkflowStore } from "../core/store.js";
 import { AgentRegistry, type AgentBinding, type Seat } from "../runtime/registry.js";
-import { StaleControlError, AutopilotLedger, type ProjectFailure, type UnissuedProject, type AutopilotConfig, type ModelProfile, type AutopilotRecord } from "./ledger.js";
+import { StaleControlError, AutopilotLedger, type Rejection, type AutopilotConfig, type ModelProfile, type AutopilotRecord } from "./ledger.js";
 
 import {digest,makeContract,protocol,type Contract} from "./quality.js";
 import { failureHistory, cascadeContract, checkedCounsel, counselRequest, markFailure, writerAdvice, type CounselRequest, type CounselResult } from "./counsel.js";
@@ -49,7 +49,7 @@ export interface Verification {
   testsCompleted?:boolean;
 }
 export interface ExecutorPort {
-  verifyLane?(binding:AgentBinding,record:AutopilotRecord,lane:ExternalLane,sha:string):Promise<boolean|ProjectFailure|UnissuedProject>;
+  verifyLane?(binding:AgentBinding,record:AutopilotRecord,lane:ExternalLane,sha:string):Promise<boolean|Rejection>;
   canReviewEvidence?(record:AutopilotRecord):boolean;
   ownerFacts?(bindings:AgentBinding[]):string;
   ownerScope?(workflowId:string):{owner:string;reference:string}|undefined;
@@ -1255,17 +1255,20 @@ export class AutopilotEngine {
         const outcome=await this.port.verifyLane?.(binding,record,lane,action.headSha);
         if(this.stopping)return;
         if(isProjectLane(lane) && action.type==="implementation_finished" &&
-           typeof outcome==="object" && (outcome?.state==="failed"||outcome?.state==="unissued")){
+           typeof outcome==="object" && (outcome?.state==="failed"||outcome?.state==="unissued"||outcome?.state==="retired")){
           this.ledger.assertCurrent(record,record.enabled);
           // Only an actual job needs a prior prepared snapshot to cross a
           // pause. A proved non-admission carries no external outcome.
+          if(outcome.state==="retired" && !prior)throw Error("No prepared interrupted check");
           if(outcome.state==="failed" && !prior && outcome.generation!==(record.enabled?record.generation:record.generation-1))
             throw Error("Cannot reconstruct a previous generation");
           prepared=this.ledger.recordProjectFailure(binding,outcome);
           action=prepared.action;
           if(record.config.recovery)markFailure(this.ledger,binding,task.attempts,action,prepared.details);
           verified=action.type==="implementation_finished" && !action.testsPassed;
-        }else verified=outcome===true && this.ledger.qualityReceipt(binding,"project-failure-v1")===undefined &&
+        }else verified=outcome===true && this.ledger.qualityReceipt(binding,"project-retire-owner-v1")===undefined &&
+          this.ledger.qualityReceipt(binding,"project-retired-v1")===undefined &&
+          this.ledger.qualityReceipt(binding,"project-failure-v1")===undefined &&
           this.ledger.qualityReceipt(binding,"project-unissued-v1")===undefined;
       }catch(error){
         if(error instanceof StaleControlError)throw error;

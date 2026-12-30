@@ -195,15 +195,19 @@ export async function runProjectScript({ cwd, entry, sha, assertCurrent, deadlin
   // This is a trusted owner build. Preserve the full launcher environment,
   // including WSL and SDK settings. Only the Git probes use the sealed gitEnv.
   const env = { ...process.env, PATH: projectPath() };
-  const decoder = () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  const streams = { stdout: decoder(), stderr: decoder() }, output = { stdout: "", stderr: "" };
+  // A text error is not a supervision failure. Never let a decoder
+  // interrupt the process group or stop draining either pipe.
+  const streams = { stdout: [], stderr: [] };
   let bytes = 0;
   const exitCode = await joined(cwd, file, [...args, "--", path], env, active, deadline, (name, chunk) => {
     check((bytes += chunk.length) <= 128 * 1024, "Project check output limit exceeded");
-    output[name] += streams[name].decode(chunk, { stream: true });
+    streams[name].push(chunk);
   }, { onLaunch, onJoined });
-  for (const name of Object.keys(streams)) output[name] += streams[name].decode();
   check(await snapshot() === blob);
   active();
-  return { entry, blob, ...output, exitCode };
+  const stdout = Buffer.concat(streams.stdout), stderr = Buffer.concat(streams.stderr);
+  if (!isUtf8(stdout) || !isUtf8(stderr))
+    return { entry, blob, exitCode, outputError: "invalid-utf8",
+      stdout: stdout.toString("base64"), stderr: stderr.toString("base64") };
+  return { entry, blob, stdout: stdout.toString("utf8"), stderr: stderr.toString("utf8"), exitCode };
 }

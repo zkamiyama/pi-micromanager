@@ -166,7 +166,35 @@ test("Combined limit counts bytes; never accept clipping, invalid UTF-8 or incom
   assert.equal(stdout, "é".repeat(65535));
   assert.equal(stderr, "ok");
   await assert.rejects(run("over.mjs"), /output limit/);
-  for (const entry of ["invalid.sh", "short.sh"]) await assert.rejects(run(entry), /utf-8/i);
+  for (const entry of ["invalid.sh", "short.sh"]) {
+    const invalid = await run(entry);
+    assert.equal(invalid.outputError, "invalid-utf8");
+    assert.equal(invalid.exitCode, 0);
+    assert.equal(invalid.stdout, entry === "invalid.sh" ? "/w==" : "");
+    assert.equal(invalid.stderr, entry === "short.sh" ? "4oI=" : "");
+  }
+});
+
+test("Invalid bytes never interrupt the child; both streams drain and the real exit survives", async t => {
+  const {run,path}=fixture(t,{
+    "bad.sh":String.raw`printf '\x82\xa0'; sleep 0.1; printf 'done' > joined; printf 'xyz' >&2; exit 17`,
+    "split.sh":String.raw`printf '\xe3'; sleep 0.05; printf '\x81\x82'`,
+    "signaled.sh":String.raw`printf '\xff'; sleep 0.05; kill -TERM $$`,
+  });
+  const events=[];
+  const hooks={onLaunch(){events.push("launch")},onJoined(){events.push("join")}};
+  const bad=await run("bad.sh",hooks);
+  assert.equal(bad.exitCode,17);
+  assert.equal(bad.outputError,"invalid-utf8");
+  assert.equal(bad.stdout,"gqA=");
+  assert.equal(bad.stderr,"eHl6");
+  assert.equal(readFileSync(path("joined"),"utf8"),"done");
+  assert.deepEqual(events,["launch","join"]);
+  const split=await run("split.sh");
+  assert.equal(split.stdout,"あ");
+  assert.equal(split.outputError,undefined);
+  await assert.rejects(run("signaled.sh",hooks),/abnormally/);
+  assert.deepEqual(events,["launch","join","launch"]);
 });
 
 test("Deadline and live revocation stop the leader, await closure and never retry", async (t) => {

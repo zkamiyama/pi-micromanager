@@ -78,6 +78,7 @@ export class WorkflowReports {
     private readonly failed: () => void,
     private readonly evidence?: {
       decided(w: string, id: string, choice: string): boolean;
+      retired?(w:string,id:string):boolean;
       applied(w: string, commandId: string): boolean;
       soleQuestion?(w:string,task:string,run:string):string|undefined;
       clarified?(w: string, run: string, input: string, answerDigest: string): boolean;
@@ -188,6 +189,10 @@ export class WorkflowReports {
       throw e;
     }
   }
+  retired(w:string,id:string):boolean{
+    return !!this.db.prepare("SELECT 1 FROM report_answers WHERE scope=? AND workflow_id=? AND id=? AND label='retire-check'")
+      .get(this.scope,w,id);
+  }
   private save(w: string, r: Receipt) {
     this.db
       .prepare("INSERT OR IGNORE INTO report_answers VALUES(?,?,?,?,?,?)")
@@ -211,7 +216,9 @@ export class WorkflowReports {
     if (
       applied ||
       intent.resumed ||
-      (intent.label === "clarify"
+      (intent.label === "retire-check"
+        ? this.evidence?.retired?.(w,intent.id)
+        : intent.label === "clarify"
         ? q && this.evidence?.clarified?.(w, q.run_id, q.input_id, q.answer_digest)
         : intent.approval_id
         ? this.evidence?.decided(w, intent.approval_id, intent.label)

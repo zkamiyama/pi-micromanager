@@ -46,7 +46,7 @@ import {validateModelAuthFile} from "../security/auth-source.js";
 import {verifyQuality} from "./quality-checks.js";
 import {capabilities} from "./capabilities.js";
 import {projectPassBlocked,windowsTools} from "./windows-tools.js";
-import {assertUnissuedProjectWriter} from "../security/windows-broker.js";
+import {assertUnissuedProjectWriter,ticketFor} from "../security/windows-broker.js";
 import {gitHistoryTools,productionTools,restrictedTest} from "./production-tools.js";
 import {sandboxExec,type SandboxLimits} from "../security/sandbox.js";
 import {reportTools} from "./durable-reports.js";
@@ -241,6 +241,14 @@ export class DurableRunHost {
   /** A negative-only inspection. Never renew the admission epoch, consume
    * an input, reconnect a session or start a process to fill an evidence gap. */
   async unissuedProjectProof(b:AgentBinding,cwd:string,changed:boolean) {
+    return this.projectWriterProof(b,cwd,changed);
+  }
+  async interruptedProjectProof(b:AgentBinding,cwd:string,entry:string) {
+    if(this.options.ledger.launchFor(b).verification!=="project-exclusive-v1" || !entry)
+      throw Error("Not a revoked exclusive project writer");
+    return this.projectWriterProof(b,cwd,true,entry);
+  }
+  private async projectWriterProof(b:AgentBinding,cwd:string,changed:boolean,interruptedEntry?:string) {
     this.assertLive();this.assertProvedCompleted(b);
     const {ledger,dataDirectory}=this.options, policy=productionPolicy(dataDirectory);
     const key=sessionHash(b), state=this.safety.get(key), job=ledger.launchFor(b);
@@ -257,6 +265,7 @@ export class DurableRunHost {
       throw Error("Unproved writer identity");
     const siblingPause=changed?ledger.recovery.siblingVerificationPause(b,epoch):undefined;
     const x={key,inputs:this.safety.inputs(key),requests:state.requests,tools:state.tools,changed,
+      ...(interruptedEntry===undefined?{}:{interruptedEntry}),
       ...(siblingPause===undefined?{}:{siblingPause})};
     const live=this.active.get(b.sessionId);
     if(this.stoppingRuns.has(b.sessionId)||this.opening.has(b.sessionId)||
@@ -583,6 +592,19 @@ export class DurableRunHost {
                failure.generation>control.generation || ledger.verificationEpoch(prior)!==failure.generation)return false;
             const previous=ledger.preparedTransition(prior)?.action;
             return previous?.type==="implementation_finished" && !previous.testsPassed && previous.headSha===failure.sha;
+          },
+          (producer,key,trust,entry)=>{
+            const prior=this.options.agents.getRun(binding.projectId,binding.orchestraWorkspaceId,binding.workflowId,producer);
+            if(!prior || prior.taskId!==binding.taskId || prior.workspaceId!==binding.workspaceId ||
+               prior.phase!=="sealed" || prior.seat!=="implementer" || !prior.evidenceRef || prior.abortRequested ||
+               ledger.evidence(prior)?.ref!==prior.evidenceRef || key.generation>=control.generation)return false;
+            const launch=ledger.launchFor(prior),proof=ledger.retirement(prior);
+            if(!proof || launch.verification!==lane || !launch.contract || launch.contract.attempt>=quality.attempt ||
+               proof.ticket!==ticketFor(key) || proof.sha!==key.sha || proof.generation!==key.generation ||
+               proof.job!==hash(JSON.stringify([proof.ticket,trust,entry,producer])) ||
+               ledger.qualityReceipt(prior,"project-retired-v1")!==JSON.stringify(proof))return false;
+            const action=ledger.preparedTransition(prior)?.action;
+            return action?.type==="implementation_finished" && !action.testsPassed && action.headSha===key.sha;
           });
         if(!trusted.length)throw Error("No tools available for the frozen verification profile");
         coding.push(...trusted);

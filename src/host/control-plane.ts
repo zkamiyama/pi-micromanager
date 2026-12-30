@@ -5,6 +5,8 @@ import {spentRebuild} from "../automation/exhaustion.js";
 import {failureProof} from "../automation/counsel.js";
 import {stopRecord} from "../automation/stop-record.js";
 import {declinedStep} from "../automation/report-projection.js";
+import {inspectInterruption} from "./project-interruption.js";
+import {isDeepStrictEqual} from "node:util";
 import {WorkflowReports,type ReportPort,reportCommand} from "../automation/workflow-reports.js";
 import {productionPolicy} from "../security/policy.js";
 import {requireCleanGit} from "../automation/git.js";
@@ -591,6 +593,36 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       }
     }
   }
+  const exclusiveLane="project-exclusive-v1";
+  function reviewCheck(b:AgentBinding,r:AutopilotRecord,revision:number,cwd:string){
+    const {projectId:p,orchestraWorkspaceId:o,workflowId:w}=b;
+    if(!broker || !reports?.owns(p,o))throw Error("No project review authority");
+    return inspectInterruption({b,r,cwd,broker,ledger,durable,dataDirectory:host.dataDirectory,
+      signal:host.lifetimeSignal,current:()=>{
+        const graph=store.get(p,o,w),active=JSON.stringify([p,o,w]);
+        return graph.revision===revision && isDeepStrictEqual(agents.getRun(p,o,w,b.runId),b) &&
+          workerAttempt(graph,b)==="implementation" && verificationLane(b)===exclusiveLane &&
+          !store.wasApplied(p,o,w,"auto:complete:"+b.runId) &&
+          (r.enabled || (!startFlights.has(active) && !recoveryFlights.has(active) &&
+            !permissions.hasPending(p,o,w) && !stopRecord(r.status).reason));
+      }});
+  }
+  async function pendingCheck(p:string,o:string,w:string,revision:number,generation:number){
+    const r=ledger.get(p,o,w);
+    if(!r || r.enabled || r.archive || r.settling || r.generation!==generation ||
+       broker?.kind!=="project" || !broker.interrupted || !broker.retire)return;
+    const graph=store.get(p,o,w);
+    for(const b of agents.listWorkflow(p,o,w,"all")){
+      if(b.phase!=="settled" || graph.tasks[b.taskId]?.spec.verification!==exclusiveLane ||
+         ledger.qualityReceipt(b,"verification-v1")!==undefined ||
+         workerAttempt(graph,b)!=="implementation" || ledger.qualityReceipt(b,"project-retire-owner-v1")!==undefined)continue;
+      try {
+        const review=await reviewCheck(b,r,revision,await durablePath(b));
+        return {b,...review};
+      } catch { /* No offer for incomplete, conflicting or stale evidence. */ }
+    }
+    return;
+  }
   const executor=createHostExecutor({
       host,workflows:store,agents,ledger,durable,
       getRuntime:(p,o,w)=>ledger.get(p,o,w)?.config.runtime??"pi-web",
@@ -643,6 +675,18 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
         key.sha!==sha || key.profile!==lane || key.generation!==generation || verificationLane(b)!==lane)return false;
       const trust=broker.verificationTrust(key),root=join(host.dataDirectory,owner?"project-checks":"windows-builds"),proof=windowsEvidence(root,key);
       if(!trust || proof.ticket!==ticketFor(key))return false;
+      const retirement=owner?ledger.retirement(b):undefined;
+      if(retirement){
+        if(!r.enabled || !old || lane!==exclusiveLane || producer!==b.runId ||
+           proof.state!=="no receipt" || proof.phase!=="revoked")return false;
+        const review=await reviewCheck(b,r,store.get(b.projectId,b.orchestraWorkspaceId,b.workflowId).revision,checkout);
+        const {taskId,runId,...target}=review.target;
+        const authorized=()=>taskId===b.taskId && runId===producer &&
+          isDeepStrictEqual(ledger.retirement(b),{state:"retired",...target,decision:retirement.decision}) &&
+          reports?.retired(b.workflowId,retirement.decision)===true;
+        await review.archive(authorized);
+        return retirement;
+      }
       if(owner && proof.state==="no request" && broker.unissued && b.seat==="implementer" && b.runId===producer){
         const local=ledger.qualityReceipt(b,"verification"), prepared=ledger.preparedTransition(b);
         if(!r.enabled || !local || prepared?.action.type!=="implementation_finished" ||
@@ -740,8 +784,15 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   if(plans&&options.reporting) {
     const port=options.reporting;
     reports=new WorkflowReports(join(host.dataDirectory,"autopilot.sqlite"),port,
-      w=>plans!.reportSnapshot(port.projectId,port.workspaceId,w),
+      async w=>{
+        const state=await plans!.reportSnapshot(port.projectId,port.workspaceId,w);
+        if(!("auto" in state) || !state.auto || state.auto.enabled || state.auto.settling)return state;
+        const current=await pendingCheck(port.projectId,port.workspaceId,w,state.workflow.revision,state.auto.generation);
+        return current?{...state,interruption:current.target}:state;
+      },
       ()=>host.logger.error("Workflow report delivery deferred"),{
+        retired:(w,id)=>agents.listWorkflow(port.projectId,port.workspaceId,w,"all")
+          .some(b=>ledger.retirement(b)?.decision===id),
         decided:(w,id,choice)=>permissions.recorded(port.projectId,port.workspaceId,w,id,choice),
         applied:(w,id)=>store.wasApplied(port.projectId,port.workspaceId,w,id),
         soleQuestion:(w,task,run)=>{
@@ -1230,6 +1281,19 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
                 revision:typeof input.revision==="number"?input.revision:NaN,
                 generation:typeof input.generation==="number"?input.generation:NaN,
               },async(post,choice)=>{
+                if(choice==="retire-check"){
+                  const current=await pendingCheck(p,o,w,post.revision,post.generation);
+                  if(!current || post.kind!=="recovery" || !isDeepStrictEqual(current.target,post.interruption) ||
+                     post.taskId!==current.b.taskId || post.runId!==current.b.runId)
+                    throw Error("Interrupted job changed. Review the original check.");
+                  current.recheck();
+                  const {taskId,runId,...target}=current.target;
+                  // This human decision cannot release the interlock by itself.
+                  // A separate Start revalidates it and the original job.
+                  ledger.recordQuality(current.b,"project-retire-owner-v1",
+                    JSON.stringify({state:"retired",...target,decision:post.id}));
+                  return;
+                }
                 if(choice==="clarify"&&post.inputId&&post.runId){
                   const b=agents.getRun(p,o,w,post.runId);
                   if(!b||b.taskId!==post.taskId||store.get(p,o,w).revision!==post.revision||
