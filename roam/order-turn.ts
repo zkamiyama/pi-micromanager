@@ -49,6 +49,54 @@ type Receipt = Pick<AnswerRun, "conversation" | "task"> & {
 	entries: readonly Entry["id"][];
 };
 
+// Resolve only existing-graph controls. A run can have several placed
+// submissions after steering. Durable hands the run between tasks: the task
+// which placed a steer need not be the task now running the tool.
+export async function placedControlEntry(
+	run: Pick<AnswerRun, "conversation" | "inputs"> & { first: Entry["id"] | undefined },
+	status: (id: SubmissionId) => Promise<SubmissionRecord | undefined>,
+	read: (id: Entry["id"]) => Promise<Entry | undefined>,
+) {
+	const { inputs, conversation } = run;
+	if (!inputs.length || inputs.length > MAX_ANSWER_INPUTS || new Set(inputs).size !== inputs.length)
+		return { reason: "input_set" } as const;
+	let latest: Entry | undefined;
+	let person: NonNullable<ReturnType<typeof ownerInput>>["person"] | undefined;
+	for (const id of inputs) {
+		const row = await status(id);
+		if (
+			row?.id !== id ||
+			row.type !== "input" ||
+			row.status !== "placed" ||
+			row.conversationId !== conversation ||
+			(latest && row.entry <= latest.id)
+		)
+			return { reason: "input_placement" } as const;
+		const entry = await read(row.entry);
+		if (!entry || entry.id !== row.entry || entry.conversationId !== conversation)
+			return { reason: "input_entry" } as const;
+		if (inputs.length > 1) {
+			// Only a direct first input followed by committed plain steers from
+			// that person. Never skip an intervening entry or concatenate text.
+			const owner = ownerInput(entry);
+			if (
+				!owner ||
+				entry.head !== undefined ||
+				entry.edits !== undefined ||
+				inputChat(entry) ||
+				inputMentions(entry).length ||
+				(person !== undefined
+					? entry.byTaskId === undefined || person !== owner.person
+					: entry.byTaskId !== undefined || entry.id !== run.first)
+			)
+				return { reason: "input_origin" } as const;
+			person = owner.person;
+		}
+		latest = entry;
+	}
+	return { entry: latest! } as const;
+}
+
 export async function deliveredAnswer(
 	run: AnswerRun,
 	status: (id: SubmissionId) => Promise<SubmissionRecord | undefined>,

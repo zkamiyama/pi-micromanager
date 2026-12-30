@@ -5,7 +5,7 @@ import { AssistantEntry, CompactionEntry, ResetEntry, ToolResultEntry } from "@e
 import { conversationId, type InputAuthor, inputDraft } from "@earendil-works/pi-roam/v1/harness";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import type { SubmissionId, SubmissionRecord } from "@earendil-works/pi-roam/v1/worker";
-import { deliveredAnswer, orderTurn } from "../order-turn.ts";
+import { deliveredAnswer, orderTurn, placedControlEntry } from "../order-turn.ts";
 import { mmPlugin } from "../plugin.ts";
 
 type Entry = Parameters<typeof orderTurn>[0][number];
@@ -134,6 +134,57 @@ const checkDelivery = (sources: Entry[], records = sources.map((source, i) => co
 		async (id) => records.find((r) => r.id === id),
 		async (id) => sources.find((e) => e.id === id),
 	);
+
+it("uses the last placed same-person steer only, without searching past invalid sources", async () => {
+	const steer = (item: Entry): Entry => ({ ...item, byTaskId: entry.byTaskId! });
+	const final = steer(input(77, "Now use the verified environment."));
+	const placed = (source: Entry, id: number): SubmissionRecord => ({
+		id: id as SubmissionId,
+		type: "input",
+		status: "placed",
+		entry: source.id,
+		conversationId: here,
+	});
+	const check = (sources: Entry[], rows = sources.map((source, i) => placed(source, i + 1)), first = prev.id) =>
+		placedControlEntry(
+			{ conversation: here, first, inputs: rows.map((r) => r.id) },
+			async (id) => rows.find((r) => r.id === id),
+			async (id) => sources.find((s) => s.id === id),
+		);
+	const entries = [prev, final];
+	assert.equal((await check(entries)).entry, final);
+	assert.equal((await check([prev, steer(reply), final])).entry, final);
+	assert.equal((await check(entries, undefined, final.id)).reason, "input_origin");
+	assert.equal((await check([steer(prev), final])).reason, "input_origin");
+	assert.equal((await check([prev, reply])).reason, "input_origin");
+	for (const mixed of [
+		...alternative.map((a) => input(76, "Do something else", a)),
+		input(76, "Drawn", owner, true),
+		input(76, "Chat", owner, false, true),
+		{ ...reply, head: reply.id },
+		{ ...reply, edits: [] },
+		{ ...reply, conversationId: conversationId(ids.conversation("10")) },
+	]) {
+		assert.ok((await check([prev, steer(mixed), final])).reason);
+		assert.ok((await check([prev, steer(mixed)])).reason);
+	}
+	const a = placed(prev, 1),
+		b = placed(final, 2);
+	for (const rows of [
+		[],
+		[a, a],
+		[b, a],
+		[a, { ...b, entry: prev.id }],
+		[a, { ...b, status: "queued", entry: undefined }],
+		[a, completed(2, final)],
+		[a, { ...b, type: "continue" }],
+		[a, { ...b, conversationId: conversationId(ids.conversation("22")) }],
+		[a, { ...b, entry: ids.entry(500) }],
+	] as SubmissionRecord[][])
+		assert.ok((await check(entries, rows)).reason);
+	const many = Array.from({ length: 32 }, (_, i) => steer(input(100 + i, "More")));
+	assert.equal((await check([prev, ...many])).reason, "input_set");
+});
 
 it("bounds the verified answer and the actual reply separately, including across idle restarts", async () => {
 	const proof = await checkDelivery([prev]);

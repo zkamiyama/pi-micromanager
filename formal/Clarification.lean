@@ -28,17 +28,15 @@ theorem noDeferral (access first advised : Bool) (h : maySuggest access first ad
     access = false ∧ first = true ∧ advised = true := by
   simpa [maySuggest, and_assoc] using h
 
--- Classifier outputs are inputs to this model, not a proof of the file grammar.
--- A long sequence is acceptable only when every such match comes from joining
--- short path components. An explicit sensitive marker still vetoes the reply.
-def screenReply (boundedText marker longRun pathsOnly : Bool) : String :=
-  if !boundedText then "length"
-  else if marker || (longRun && !pathsOnly) then "sensitive"
+-- Owner answers have structural bounds only. Public evidence is separate.
+def ownerReply (text nonblank inRange representable : Bool) : String :=
+  if !(text && nonblank && inRange) then "length"
+  else if !representable then "format"
   else "allow"
 
-theorem replyBoundary (b m l p : Bool) :
-    screenReply b m l p = "allow" ↔ b ∧ ¬m ∧ (l → p) := by
-  cases b <;> cases m <;> cases l <;> cases p <;> decide
+theorem replyBoundary (t n r v : Bool) :
+    ownerReply t n r v = "allow" ↔ t ∧ n ∧ r ∧ v := by
+  cases t <;> cases n <;> cases r <;> cases v <;> decide
 
 -- Technical evidence is not an owner decision. Eligibility and source
 -- identity are supplied by the host, not the question text or reviewer.
@@ -91,7 +89,7 @@ def main : IO Unit := do
     IO.println s!"{i} {resumeInput (b 0) (b 1) (b 2) (b 3) (b 4)} {classify (i%4) ((i/4)%4) (b 4)} {maySuggest (b 0) (b 1) (b 2)}"
   for i in [:16] do
     let b := i.testBit
-    IO.println s!"reply {i} {screenReply (b 0) (b 1) (b 2) (b 3)}"
+    IO.println s!"reply {i} {ownerReply (b 0) (b 1) (b 2) (b 3)}"
   for i in [:32] do
     let b := i.testBit
     IO.println s!"fact {i} {relayFact (b 0) (b 1) (b 2) (b 3) (b 4)}"

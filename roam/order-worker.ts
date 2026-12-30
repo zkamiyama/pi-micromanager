@@ -36,7 +36,14 @@ import { DagEntry } from "./dag-event.ts";
 import { permitTool, terminate } from "./notify-policy.ts";
 import { CodingOrder, dispatchInstructions, dispatchTool, lessonTool, repositoryTool, statusTool } from "./order.ts";
 import { checkOrder, repositoryOrder } from "./order-intent.ts";
-import { type AnswerRun, deliveredAnswer, MAX_ANSWER_INPUTS, orderTurn, visibleAnswer } from "./order-turn.ts";
+import {
+	type AnswerRun,
+	deliveredAnswer,
+	MAX_ANSWER_INPUTS,
+	orderTurn,
+	placedControlEntry,
+	visibleAnswer,
+} from "./order-turn.ts";
 import { mmPlugin } from "./plugin.ts";
 
 // One slot in the session worker's store, not in the browser or workspace.
@@ -92,43 +99,51 @@ function blocksControl(item: InboxItem) {
 	);
 }
 
-// Resolve the placed input by submission ID. A long implementation in the
-// same turn must not turn a recent tool message into the owner's command.
+// Resolve the actual placed input IDs, not recent tool output or a message
+// recovered from the transcript tail. Recheck the whole run after the reads.
 async function liveOwner(durable: Harness, conversation: ConversationId, ctx: Context, write = false) {
-	const live = await durable.snapshot(LiveDoc, conversation, ctx);
-	if (live?.run?.inputs.length !== 1) return;
-	const id = live.run.inputs[0]!;
-	const placed = await (await durable.submission(id, ctx))?.status(ctx);
-	if (
-		placed?.id !== id ||
-		placed.type !== "input" ||
-		placed.status !== "placed" ||
-		placed.conversationId !== conversation
-	)
-		return;
+	const run = (await durable.snapshot(LiveDoc, conversation, ctx))?.run;
+	if (!run) return { reason: "no_live_run" } as const;
 	const target = await durable.conversation(conversation, ctx);
-	const entry = (await target?.entries({ minEntryId: placed.entry, maxEntryId: placed.entry }, 1, undefined, ctx))
-		?.items[0];
-	if (!entry || entry.id !== placed.entry || entry.conversationId !== conversation) return;
+	if (!target) return { reason: "conversation" } as const;
+	const inputs = [...run.inputs];
+	const source = await placedControlEntry(
+		{ inputs, conversation, first: run.first },
+		async (id) => (await durable.submission(id, ctx))?.status(ctx),
+		async (id) => (await target.entries({ minEntryId: id, maxEntryId: id }, 1, undefined, ctx)).items[0],
+	);
+	if (source.reason) return { reason: source.reason } as const;
+	const { entry } = source;
+	if (write) {
+		if ((inputs.length === 1 && entry.byTaskId !== undefined) || inputChat(entry) || inputMentions(entry).length)
+			return { reason: "input_context" } as const;
+		const inbox = await durable.snapshot(InboxDoc, conversation, ctx);
+		if (inbox?.items.some(blocksControl)) return { reason: "pending_input" } as const;
+	}
+	const current = (await durable.snapshot(LiveDoc, conversation, ctx))?.run;
+	if (
+		current?.taskId !== run.taskId ||
+		current.first !== run.first ||
+		current.inputs.length !== inputs.length ||
+		inputs.some((id, i) => current.inputs[i] !== id)
+	)
+		return { reason: "run_changed" } as const;
 	if (!write) {
 		const author = inputAuthor(entry),
 			message = entry.model?.find((m) => m.role === "user");
-		if (author?.kind !== "person" || !message || typeof message.content === "string") return;
+		if (author?.kind !== "person" || !message || typeof message.content === "string")
+			return { reason: "input_author" } as const;
 		const words = saidParts(message.content, entry)
 			.map((p) => (p.type === "text" ? p.text : ""))
 			.join(" ");
 		return { words, person: author.person, entry: String(entry.id) };
 	}
-	if (entry.byTaskId !== undefined || inputChat(entry) || inputMentions(entry).length) return;
 	const now = Date.now(),
 		owner = orderTurn([entry], conversation, now);
-	if (!owner || !Number.isSafeInteger(owner.timestamp) || owner.timestamp > now || now - owner.timestamp > 60 * 60_000)
-		return;
-	const inbox = await durable.snapshot(InboxDoc, conversation, ctx);
-	if (inbox?.items.some(blocksControl)) return { ...owner, pending: true };
-	const current = (await durable.snapshot(LiveDoc, conversation, ctx))?.run;
-	if (current?.taskId !== live.run.taskId || current.inputs.length !== 1 || current.inputs[0] !== id) return;
-	return owner;
+	if (!owner) return { reason: "input_author" } as const;
+	if (!Number.isSafeInteger(owner.timestamp) || owner.timestamp > now || now - owner.timestamp > 60 * 60_000)
+		return { reason: "input_age" } as const;
+	return { words: owner.words, person: owner.person, entry: owner.entry };
 }
 
 export function codingTools(host: FacetHost<PiRoamPrincipal>) {
@@ -302,10 +317,14 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 								return fail("No current session binding. Do not repeat.");
 							const owner = await liveOwner(open.durable, api.conversationId, ctx, true);
 							const { evidence, ...action } = args;
-							if (owner && "pending" in owner)
-								return fail("Pending input before Home. Wait for the next owner instruction. Do not repeat.");
+							if (owner.reason !== undefined) {
+								if (owner.reason === "pending_input")
+									return fail(
+										"Pending input before Home. Wait for the next owner instruction. Do not repeat.",
+									);
+								return fail(`Control stopped before Home: ${owner.reason}. Do not repeat.`);
+							}
 							if (
-								!owner ||
 								owner.words !== evidence.trim() ||
 								((action.action === "steer" || action.action === "followUp") &&
 									(!action.text?.trim() || !owner.words.includes(action.text)))
@@ -338,26 +357,23 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 						direct: true,
 						scope: "main",
 						async execute(args, api, ctx) {
-							const fail = {
+							const fail = (reason: string) => ({
 								isError: true,
 								output: [
-									{ type: "text" as const, text: "Unable to verify this status request. No changes made." },
+									{ type: "text" as const, text: `Status stopped before Home: ${reason}. No changes made.` },
 								],
-							};
+							});
 							const session = settings.value,
 								open = harness.value,
 								conversation = conversationKey(api.conversationId);
 							if (!session?.known || session.ended || session.main !== conversation || !open || open.closing)
-								return fail;
+								return fail("session_binding");
+							if ((args.task && !args.workflow) || (args.requestId && args.workflow)) return fail("target");
 							const author = await liveOwner(open.durable, api.conversationId, ctx);
-							if (
-								!author ||
-								!args.evidence.trim() ||
-								!author.words.includes(args.evidence.trim()) ||
-								(args.task && !args.workflow) ||
-								(args.requestId && args.workflow)
-							)
-								return fail;
+							if (author.reason !== undefined) return fail(author.reason);
+							if (!args.evidence.trim() || !author.words.includes(args.evidence.trim())) return fail("evidence");
+							if (open !== harness.value || open.closing || settings.value !== session)
+								return fail("session_changed");
 							const text = await runtime.value.host.root(
 								async (c) =>
 									(await c.get(CodingOrder, {})).status(

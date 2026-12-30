@@ -39,26 +39,24 @@ test("Technical wording survives clarification screening without exempting the s
   assert.equal(boundedOwnerReply(answer), answer);
   for (const suffix of [" refreshToken=hidden", " sk-abcdefgh", " client_secret: hidden"]) {
     assert.throws(() => boundedInput(answer + suffix));
-    assert.throws(() => boundedOwnerReply(answer + suffix));
+    assert.equal(boundedOwnerReply(answer + suffix), answer + suffix);
   }
 });
 
-test("only owner replies distinguish relative files from opaque strings", () => {
-  const file = "_tmp/mm/wb2/evidence/qualification.md";
-  assert.equal(publicText(file), "[withheld]");
-  assert.throws(() => boundedInput(file));
-  for (const answer of [file, `「${file}」と (./src/automation/workflow-reports.ts:12)`,
-    `See \`${file}\` and docs/history/renderer/experiments/regression.json.`, "字".repeat(700)])
-    assert.equal(boundedOwnerReply(answer), answer);
-  for (const unsafe of [
-    "Bearer abc", "ghp_test", "secret", "api_key=oops", "a@b.test", "\u0000", "sk-12345678",
-    "docs/reports/long/path/auth.json", "docs/reports/password/status.md", "docs/config/.env",
-    "x".repeat(32), `docs/${"x".repeat(32)}/result.txt`, "abcd/".repeat(8), "a+/b".repeat(9),
-    `/${file}`, `../${file}`, `https://example.org/${file}`, `id=${file}`, `${file}?query=123`,
-  ]) {
-    assert.throws(() => boundedOwnerReply(`See ${file} and ${unsafe}`), /not sent/i);
+test("private owner answers accept URLs, revisions, paths and technical vocabulary without public screening", () => {
+  const revision = "ab12cd34".repeat(5);
+  const url = "https://github.com/example/renderer/tree/release/main/modules/imaging/integration";
+  for (const answer of [
+    "_tmp/mm/wb2/evidence/qualification.md", url, revision, "字".repeat(700),
+    "Read the authorization header documentation", "Check the token count, not the password length",
+    `C:\\packages\\renderer\\imaging\\reference-data ${url} at ${revision}`,
+    "  参照先: " + url + "\n比較版は未確認。  ",
+  ]) assert.equal(boundedOwnerReply(answer), answer.trim());
+  for (const value of [url, revision, "token count", "api_key documentation"]) {
+    assert.equal(publicText(value), "[withheld]");
+    assert.throws(() => boundedInput(value));
   }
-  for (const invalid of [null, "  ", "字".repeat(701), " [withheld] "])
+  for (const invalid of [null, "  ", "字".repeat(701), " [withheld] ", "a\0b", "\ud800"])
     assert.throws(() => boundedOwnerReply(invalid), /not sent/i);
 });
 

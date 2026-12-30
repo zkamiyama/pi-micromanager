@@ -30,6 +30,8 @@ In a project chat, the **YOLO** switch beside **DAG** shows the persistent proje
 
 Ask Coding what happened to your last request in the same chat, even if no new graph appeared. It can check [launch records](docs/adr/0045-roam-execution-and-recovery.md#read-only-launch-diagnostics) without resending the order. For a rejected proposal, Coding can report the failed check, plan and step numbers where applicable, and how to correct it. In the original conversation, **Archive → Recent launch failures** shows up to four such failures from recent requests. Ask about a specific request ID to inspect Planner call timings and distinguish a local deadline from an SDK cancellation or error response. Earlier records can lack details. A missing acknowledgement does not mean the job failed.
 
+An owner can update an existing request while Coding works. After the update is delivered, only the latest message from that person can supply a current instruction. [Private clarification answers](docs/adr/0031-clarification.md#private-owner-answers-are-not-public-evidence) accept full commit IDs and URLs without a content filter. Do not include credentials. The worker and its model receive the answer and private task history retains it.
+
 The arrows show which steps must finish before others can start. If a quality check (QC) requests changes, the worker can revise the same step and submit it again, up to the retry limit.
 
 Swipe or press **←** or **→** to follow a running step. When it finishes or waits, the view follows the next connected step as it starts. **Fit graph** ends tracking.

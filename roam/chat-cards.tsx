@@ -760,9 +760,13 @@ function Question({
 						? ja
 							? "未送信です。回答は1～700文字で入力してください。"
 							: "Answer not sent. Enter 1 to 700 characters."
-						: ja
-							? "未送信です。認証情報や長い識別子に見える文字列を除いてから、回答を確認してください。"
-							: "Answer not sent. Remove possible credentials or long identifiers, then review your reply."}
+						: attempt.reason === "format"
+							? ja
+								? "未送信です。伏せ字の代わりに有効なテキストで回答してください。"
+								: "Answer not sent. Enter valid text, not a redaction placeholder."
+							: ja
+								? "未送信です。認証情報や長い識別子に見える文字列を除いてから、回答を確認してください。"
+								: "Answer not sent. Remove possible credentials or long identifiers, then review your reply."}
 				</output>
 			)}
 			{clarify && (failed || rejected) && <output>{draftWarning(ja)}</output>}

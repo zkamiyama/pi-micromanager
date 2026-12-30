@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
-import { inputDraft } from "@earendil-works/pi-roam/v1/harness";
+import { conversationId, inputDraft } from "@earendil-works/pi-roam/v1/harness";
 import {
 	owner,
 	ROOT_CONVERSATION,
@@ -13,7 +13,7 @@ import {
 	testHarness,
 	testServer,
 } from "@earendil-works/pi-roam/v1/testing";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import { fauxAssistantMessage, fauxToolCall, LiveDoc } from "@earendil-works/pi-roam/v1/worker";
 import { controls } from "../control-targets.ts";
 import { DagEntry } from "../dag-event.ts";
 import type { HomeCards } from "../home-api.ts";
@@ -239,7 +239,8 @@ it("links a live owner command across long tool work to the original Home post, 
 		app = await testServer({ plugins: [plugin, TEST_MODEL_PROVIDER] }, ctx);
 	let current = flow,
 		home = frame,
-		lose = false;
+		lose = false,
+		withheld = "";
 	const writes: Record<string, unknown>[] = [];
 	let preference = "v1",
 		launches = 0,
@@ -282,6 +283,7 @@ it("links a live owner command across long tool work to the original Home post, 
 			const data = JSON.parse(command.payload);
 			writes.push(data);
 			if (lose) return res.destroy();
+			if (withheld) return reply({ status: "withheld", reason: withheld });
 			return reply({ status: "accepted", requestId: data.requestId });
 		}
 		return res.end(JSON.stringify({ ok: false, error: "Unavailable" }));
@@ -460,6 +462,66 @@ it("links a live owner command across long tool work to the original Home post, 
 			await queue("notice");
 			assert.equal(writes.length, 8);
 			assert.equal(writes[7]?.answer, answer.text);
+
+			// A steer entered while tools are running is later placed alongside
+			// the first input. It is then the only source of current intent.
+			const later = "Use the configured service. Answer the SDK question.";
+			const reference = `https://github.com/example/renderer/tree/main/modules/imaging ${"ab".repeat(20)}`;
+			const steered = act({
+				...answer,
+				text: reference,
+				workflow: current.id,
+				binding: offered.binding,
+				evidence: later,
+			});
+			const lookup = (evidence: string) => call("micromanager_status", { evidence, workflow: current.id, task });
+			const start = h.results().length;
+			h.respond([
+				async () => {
+					const author = { kind: "person" as const, person: me.person, name: "Owner" };
+					await root.submit({ ...inputDraft(author, later, []), whenBusy: "steer" }, ctx);
+					return lookup(input);
+				},
+				async () => {
+					const run = (await durable.snapshot(LiveDoc, conversationId(ROOT_CONVERSATION), ctx))?.run;
+					assert.equal(run?.inputs.length, 2);
+					return lookup(input);
+				},
+				act({ ...answer, workflow: current.id, binding: offered.binding }),
+				lookup(later),
+				steered,
+				steered,
+				fauxAssistantMessage("Done"),
+			]);
+			assert.equal((await h.ask(input, ctx)).status, "done");
+			await durable.waitForIdle(ctx);
+			const results = h
+				.results()
+				.slice(start)
+				.map((r) => r.text);
+			assert.equal(results.length, 6);
+			assert.match(results[3]!, /"graphs"/);
+			assert.match(results[1]!, /status.*evidence/i);
+			assert.match(results[2]!, /No matching active owner instruction/);
+			assert.match(results[4]!, /Home recorded/);
+			assert.match(results[5]!, /Already attempted/);
+			assert.equal(writes.length, 9);
+			assert.equal(writes[8]?.answer, reference);
+			assert.equal(launches, 4);
+
+			// A Home rejection is not a worker identity failure. Never echo an
+			// untrusted reason or let a second call through for the same entry.
+			const replyOnce = act({ ...answer, workflow: current.id, binding: offered.binding });
+			withheld = "sensitive";
+			assert.match(await ask(replyOnce), /Home withheld.*sensitive.*Do not repeat/);
+			withheld = "length";
+			assert.match(await ask(replyOnce), /Home withheld.*length.*Do not repeat/);
+			withheld = "format";
+			assert.match(await ask(replyOnce), /Home withheld.*format.*Do not repeat/);
+			withheld = "untrusted text";
+			assert.equal(await ask(replyOnce), "Withheld. Check length or sensitive content; do not repeat.");
+			assert.match(await ask(replyOnce, replyOnce), /Already attempted/);
+			assert.equal(writes.length, 14);
 			assert.deepEqual(h.errors, []);
 			assert.deepEqual(app.errors, []);
 		} finally {

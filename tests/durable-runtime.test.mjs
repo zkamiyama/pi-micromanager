@@ -833,8 +833,8 @@ test("owner question parks a proved turn, releases capacity and resumes the same
    assert.equal(await x.durable.reconnect(x.current(),x.project,"qc"),"running");
    assert.equal(x.durable.waiting(b).id,q.id);
    assert.throws(()=>x.durable.answer(b,"wrong","seconds"));
-   const answer="seconds; see `_tmp/mm/wb2/evidence/qualification.md`";
-   assert.throws(()=>x.durable.answer(b,q.id,answer+" Bearer private"));
+   const answer="seconds; https://github.com/example/renderer/tree/development/verification/qualification " + "f".repeat(40);
+   assert.throws(()=>x.durable.answer(b,q.id,"x".repeat(701)));
    assert.equal(x.durable.inputState(b),"waiting");
    x.durable.answer(b,q.id,answer);
    assert.equal(x.durable.inputState(b),"queued");
@@ -844,7 +844,7 @@ test("owner question parks a proved turn, releases capacity and resumes the same
    await x.durable.resumeInput(x.current(),x.project,"qc",()=>{});
    await x.waitFor(()=>x.current().phase==="settled");
    assert.equal(transcript.split(answer).length,2);
-   assert.doesNotMatch(transcript,/Bearer private/);
+   assert.doesNotMatch(transcript,/x{701}/);
    assert.match(transcript,/What is the unit/);
    assert.equal(x.current().sessionId,b.sessionId);
    x.durable.assertProvedCompleted(x.current());

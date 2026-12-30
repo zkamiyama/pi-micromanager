@@ -28,9 +28,9 @@ for (const [i, row] of rows.slice(0, 32).entries()) {
   );
 }
 for (const [i, row] of rows.slice(32, 48).entries()) {
-  const file = i & 4 ? "reports/renderer/inspection/qualification.md" : "logs/a.md";
-  const extra = i & 8 ? "" : " " + "x".repeat(i & 4 ? 32 : 31);
-  const raw = (i & 1 ? "" : "字".repeat(701)) + (i & 2 ? "Bearer " : "See ") + file + extra;
+  const text = "https://github.com/example/renderer/tree/development/main/modules " + "1a".repeat(20);
+  const value = (i & 2 ? text : "") + (i & 4 ? "" : " ".repeat(701));
+  const raw = i & 1 ? (i & 2 && !(i & 8) ? value + "\0" : value) : null;
   const result = reviewOwnerReply(raw);
   assert.equal(row, `reply ${i} ${result.ok ? "allow" : result.reason}`);
   if (result.ok) assert.equal(result.answer, raw);

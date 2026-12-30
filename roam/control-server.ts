@@ -106,7 +106,7 @@ async function apply(home: string, principal: PiRoamPrincipal, q: ControlRequest
 	if (basis === "technical" && (!view.criterion || view.criterion !== q.text)) return denied;
 	const text = basis === "technical" ? `Current criterion (not a new permission): ${view.criterion}` : q.text?.trim();
 	if (text && (text.length > 700 || text.includes("[withheld]"))) return denied;
-	// Home screens clarification replies; instructions do not pass through Home.
+	// Owner answers are private. Keep the separate live-instruction policy.
 	if (text && Array.from(text).some((c) => c.charCodeAt(0) < 32 && c !== "\t" && c !== "\n")) return denied;
 	if (
 		text &&
@@ -148,7 +148,13 @@ async function apply(home: string, principal: PiRoamPrincipal, q: ControlRequest
 			return action === "answer"
 				? "Home recorded this answer. Check step status."
 				: "Instruction acknowledged. Check the run.";
-		if (reply?.status === "withheld") return "Withheld. Check length or sensitive content; do not repeat.";
+		if (reply?.status === "withheld") {
+			if (action === "answer" && (reply.reason === "length" || reply.reason === "format"))
+				return `Home withheld the answer: ${reply.reason}. Do not repeat.`;
+			if (action === "answer" && reply.reason === "sensitive")
+				return "Home withheld the answer: sensitive content or a long identifier. Do not repeat.";
+			return "Withheld. Check length or sensitive content; do not repeat.";
+		}
 		if (reply?.status === "failed" && action !== "answer")
 			return "Instruction delivery failed. Check the run; do not repeat.";
 		return reply?.status === "stale" ? denied : unknown;

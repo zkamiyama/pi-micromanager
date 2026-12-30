@@ -152,7 +152,8 @@ for (const scenario of ["ordinary", "failed", "parked", "online"]) test({
     } else await command("pause");
     const {cards,revision,generation} = await frame();
     assert.equal((await request("home.reply",{project,workflowId,revision,generation,
-      id:cards.find(c=>c.kind==="clarification").id,choice:"clarify",answer:"Use decimal."})).status,"accepted");
+      id:cards.find(c=>c.kind==="clarification").id,choice:"clarify",
+      answer:online ? "Use decimal. Reference https://github.com/example/renderer/tree/main/modules/verification " + "ab".repeat(20) : "Use decimal."})).status,"accepted");
     if (parked) {
       await h.close();
       await start();
