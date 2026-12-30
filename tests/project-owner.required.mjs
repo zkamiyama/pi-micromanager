@@ -16,8 +16,11 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { executionHost } from "../studio/execution-host.mjs";
 import { roamDashboard } from "../studio/roam.mjs";
 import { routingUsage } from "../studio/planner-usage.mjs";
+import { resourceAgent } from "../application/project-resources.mjs";
 
-for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fenced", "bytes", "retired"]) test({
+for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fenced", "bytes", "retired", "automatic", "examined"]) test({
+  automatic:"Technical quiescence vetoes only the interrupted attempt during local YOLO",
+  examined:"A paused interruption gains a scheduling option after inspection and rechecks at start",
   bytes: "Non-UTF-8 exit zero vetoes success and only a corrected version enters independent QC",
   retired: "Owner attestation retires a revoked exclusive check only after a separate start",
   fenced: "Unissued check after pause → restart without replay → new writer and independent QC",
@@ -28,7 +31,16 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
   parked: "A parked project writer can use its first check after pause, owner reply, restart and resume",
 }[scenario], async (t) => {
   const fenced = scenario === "fenced";
-  const retired = scenario === "retired", bytes = scenario === "bytes";
+  const automatic=scenario==="automatic",examined=scenario==="examined";
+  const retired = scenario === "retired" || automatic || examined, bytes = scenario === "bytes";
+  let available=automatic, probes=0;
+  if(automatic||examined)t.mock.method(resourceAgent,"inspect",async (scope,commit)=>{
+    if(!available)throw Error("Busy");
+    assert.equal(scope.entry,"reproduce.sh");
+    assert.equal(scope.run,"impl-step-1-1");
+    probes++;
+    return commit({kind:"windows-job-v1",scope:"a".repeat(64),observation:"b".repeat(64),files:9,samples:3});
+  });
   const omitted = scenario === "omitted", failed = scenario === "failed" || bytes || retired, parked = scenario === "parked", online = scenario === "online";
   let endpoint = "";
   if (online) {
@@ -82,7 +94,7 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
       JSON.stringify(last.content).includes("sum of twelve and eight");
     if(last?.role==="toolResult" && last.toolName==="mm_git_history" && !last.isError)
       history.push(JSON.parse(last.content[0].text));
-    if (i===2 || i===6+(online?5:failed||fenced?4:parked||omitted?3:0)) scopes.push(messages.some(m=>m.role==="user" &&
+    if (i===2 || i===6+(online||examined?5:failed||fenced?4:parked||omitted?3:0)) scopes.push(messages.some(m=>m.role==="user" &&
       (typeof m.content==="string" ? [m.content] : m.content.map(part=>part.text??""))
         .some(text=>text.includes(JSON.stringify({owner,reference})))));
     if(last?.role==="toolResult"&&last.isError) errors.push([last.toolName,last.content?.[0]?.text?.slice(0,200)]);
@@ -95,6 +107,7 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
       call("mm_git_commit",{message:"First check"}),
       ...(omitted ? [] : [call("mm_project_check",{entry})]),
       fauxAssistantMessage(omitted ? "No check." : "The arithmetic check failed."),
+      ...(examined?[fauxAssistantMessage(JSON.stringify({action:"pause",advice:"Inspect the interrupted check."}))]:[]),
     ] : parked || online ? [
       call("read",{path:"PROCEDURE.md"}),
       call("mm_request_input",{category:"ambiguous",criterion:1,question:"Which numeric base?",
@@ -129,7 +142,7 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
   ModelRuntime.create = async () => models;
   let dashboard, instance;
   async function start(){
-    h = await executionHost({state,projects:{[project]:repo},defaults:{tdd:"off"},semanticMemory:false,
+    h = await executionHost({state,projects:{[project]:repo},defaults:{tdd:"off",...((automatic||examined)&&{roles:{architect:{model:0}}})},semanticMemory:false,
       models:[{provider:"faux",model:"faux-1"}]},true);
     h.attach();
     dashboard = roamDashboard(h.engine,"workspace",()=>{});
@@ -194,7 +207,7 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
       await command("resume");
     }
   }
-  if(retired) {
+  if(retired && !automatic) {
     const {workflowId}=status.results[0];
     const frame=()=>request("home.cards",{project,workflowId});
     const lock=join(state,"project-exclusive","active");
@@ -211,16 +224,26 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
     assert.equal(card.kind,"recovery");
     assert.equal(card.taskId,"step-1");
     assert.ok(card.advice.includes(ticket.slice(0,16)));
-    assert.equal(faux.state.callCount,6);
+    assert.equal(faux.state.callCount,examined?7:6);
     const decide=(generation)=>request("home.reply",{project,workflowId,revision:view.revision,generation,
       id:card.id,choice:"retire-check"});
     assert.equal((await decide(view.generation-1)).status,"stale");
-    assert.equal((await decide(view.generation)).status,"accepted");
-    assert.equal((await decide(view.generation)).status,"stale");
+    if(!examined){
+      assert.equal((await decide(view.generation)).status,"accepted");
+      assert.equal((await decide(view.generation)).status,"stale");
+    }
     assert.equal(readFileSync(lock,"utf8"),ticket);
-    await h.close();await start();
+    await h.close();
+    available=examined;await start();
+    if(examined){
+      const current=await frame();
+      assert.equal(current.cards[0]?.kind,"paused");
+      assert.deepEqual(current.cards[0].options.map(o=>o.id),["resume"]);
+      assert.equal((await decide(view.generation)).status,"stale");
+      assert.ok(probes>0);
+    }
     assert.equal(readFileSync(lock,"utf8"),ticket);
-    assert.equal(faux.state.callCount,6);
+    assert.equal(faux.state.callCount,examined?7:6);
     const {revision,generation,enabled}=await frame();
     assert.equal(enabled,false);
     assert.equal(await dashboard.command({instance,project,workflowId,revision,generation,action:"resume"}),"ok");
@@ -277,7 +300,13 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
       const receipt=JSON.parse(stopped[0].receipt);
       assert.equal(receipt.state,"retired");
       assert.equal(receipt.exitCode,undefined);
-      assert.equal(db.prepare("SELECT label FROM report_answers WHERE id=?").get(receipt.decision).label,"retire-check");
+      if(automatic||examined){
+        assert.ok(probes>=(examined?2:1));
+        assert.equal(receipt.inspection.kind,"windows-job-v1");
+        assert.equal(db.prepare("SELECT count(*) AS n FROM report_answers WHERE label='retire-check'").get().n,0);
+        assert.equal(db.prepare("SELECT count(*) AS n FROM quality_receipts WHERE stage='project-retire-owner-v1'").get().n,0);
+        assert.equal(db.prepare("SELECT receipt FROM quality_receipts WHERE stage='project-quiescence-v1'").get().receipt,stopped[0].receipt);
+      } else assert.equal(db.prepare("SELECT label FROM report_answers WHERE id=?").get(receipt.decision).label,"retire-check");
       assert.equal(readFileSync(join(state,"project-exclusive","retired-"+receipt.ticket),"utf8"),receipt.ticket);
       assert.equal(readFileSync(join(state,"host-"+project,"project-checks",receipt.ticket+".stop"),"utf8"),"revoked");
       assert.ok(!existsSync(join(state,"host-"+project,"project-checks",receipt.ticket)));

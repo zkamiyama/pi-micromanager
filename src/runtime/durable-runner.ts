@@ -597,9 +597,12 @@ export class DurableRunHost {
             const prior=this.options.agents.getRun(binding.projectId,binding.orchestraWorkspaceId,binding.workflowId,producer);
             if(!prior || prior.taskId!==binding.taskId || prior.workspaceId!==binding.workspaceId ||
                prior.phase!=="sealed" || prior.seat!=="implementer" || !prior.evidenceRef || prior.abortRequested ||
-               ledger.evidence(prior)?.ref!==prior.evidenceRef || key.generation>=control.generation)return false;
+               ledger.evidence(prior)?.ref!==prior.evidenceRef || key.generation>control.generation)return false;
             const launch=ledger.launchFor(prior),proof=ledger.retirement(prior);
-            if(!proof || launch.verification!==lane || !launch.contract || launch.contract.attempt>=quality.attempt ||
+            // A technical fence can run during settlement. A Home decision
+            // always requires a separate, later scheduling generation.
+            if(!proof || (!proof.inspection && key.generation===control.generation) ||
+               launch.verification!==lane || !launch.contract || launch.contract.attempt>=quality.attempt ||
                proof.ticket!==ticketFor(key) || proof.sha!==key.sha || proof.generation!==key.generation ||
                proof.job!==hash(JSON.stringify([proof.ticket,trust,entry,producer])) ||
                ledger.qualityReceipt(prior,"project-retired-v1")!==JSON.stringify(proof))return false;

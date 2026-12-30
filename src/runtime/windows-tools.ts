@@ -16,7 +16,7 @@ import {
   type WindowsScope,
 } from "../security/windows-broker.js";
 import type { SandboxLimits } from "../security/sandbox.js";
-import { StaleControlError, type ProjectFailure } from "../automation/ledger.js";
+import { StaleControlError, type ProjectFailure, type ResourceObservation } from "../automation/ledger.js";
 import { refusedBeforeRequest } from "./project-admission.js";
 
 /** A host capability, not a tool argument. The provider owns the claim,
@@ -42,6 +42,8 @@ export interface LocalWindowsBuild {
   unissued?(root: string, key: BuildKey, trust: string, run: string): boolean;
   interrupted?(root:string,key:BuildKey,run:string,trust:string,archived:boolean|undefined,source?:{cwd:string;blob:string}):string;
   retire?(root:string,key:BuildKey,run:string,trust:string,confirm:(entry:string)=>boolean):Promise<void>;
+  inspectResources?(root:string,key:BuildKey,run:string,trust:string,cwd:string,preview:boolean,
+    confirm:(entry:string,observation:ResourceObservation)=>boolean):Promise<void>;
 }
 
 type Evidence = ReturnType<typeof windowsEvidence>;

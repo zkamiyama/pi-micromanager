@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ownerProjectChecks } from "../application/project-checks.mjs";
+import { resourceAgent } from "../application/project-resources.mjs";
 import { identity } from "../application/repository.mjs";
 import { isProjectLane, isExternalLane, isExclusiveLane, isProjectScript, verificationCriteria } from "../dist/core/verification-lane.js";
 import { assertUnissuedProjectWriter, digest, windowsSnapshot, ticketFor, verifyLocal, requestWindowsBuild } from "../dist/security/windows-broker.js";
@@ -252,6 +253,40 @@ test("A rejected entry or joined failed check releases the queue; an unknown shu
   await assert.rejects(run("uncertain", "kill -TERM $$"));
   assert.ok(existsSync(lock));
   await assert.rejects(run("held", "echo should-not-run"));
+});
+
+test("Resource preview is not release and cannot be reused after a new writer or fence loss",async t=>{
+  const {state,root,cwd,scope,tools,host,entry}=linked(t,{lane:exclusive,body:"kill -TERM $$"});
+  await assert.rejects(call(tools()[1],{entry}),/abnormally/);
+  const key=await windowsSnapshot(cwd,scope,limits,undefined,exclusive);
+  const ticket=ticketFor(key),inbox=join(root,"project-checks"),prefix=join(inbox,ticket);
+  const active=join(state,"project-exclusive","active"),trust=host.verificationTrust(key);
+  const inspect=(preview,confirm)=>host.inspectResources(inbox,key,"writer",trust,cwd,preview,confirm);
+  const sample={kind:"windows-job-v1",observation:digest("observation"),scope:digest("scope"),files:8,samples:3};
+  let mode="free";
+  t.mock.method(resourceAgent,"inspect",async(s,commit)=>{
+    assert.equal(s.run,"writer");
+    if(mode==="busy")throw Error("in use");
+    if(mode==="lost")return true;
+    if(mode==="changed")writeFileSync(prefix+".stop","new");
+    return commit(sample);
+  });
+  await inspect(true,(actual,proof)=>actual===entry&&proof===sample);
+  assert.equal(readFileSync(active,"utf8"),ticket);
+  for(mode of ["busy","lost","changed"]){
+    await assert.rejects(inspect(false,()=>true));
+    assert.equal(readFileSync(active,"utf8"),ticket);
+  }
+  writeFileSync(prefix+".stop","revoked");
+  mode="free";
+  for(const denied of [()=>false,async()=>true,()=>{throw Error("stale generation");}])
+    await assert.rejects(inspect(false,denied));
+  assert.equal(readFileSync(active,"utf8"),ticket);
+  await inspect(false,()=>true);
+  assert.equal(readFileSync(join(state,"project-exclusive","retired-"+ticket),"utf8"),ticket);
+  assert.equal(readFileSync(prefix+".stop","utf8"),"revoked");
+  assert.equal(existsSync(prefix),false);
+  await assert.rejects(inspect(false,()=>true));
 });
 
 test("A revoked check needs the exact claim, retained lock and synchronous owner witness",async t=>{

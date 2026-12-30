@@ -5,7 +5,7 @@ import {spentRebuild} from "../automation/exhaustion.js";
 import {failureProof} from "../automation/counsel.js";
 import {stopRecord} from "../automation/stop-record.js";
 import {declinedStep} from "../automation/report-projection.js";
-import {inspectInterruption} from "./project-interruption.js";
+import {automaticInspection,inspectInterruption} from "./project-interruption.js";
 import {isDeepStrictEqual} from "node:util";
 import {WorkflowReports,type ReportPort,reportCommand} from "../automation/workflow-reports.js";
 import {productionPolicy} from "../security/policy.js";
@@ -607,6 +607,14 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             !permissions.hasPending(p,o,w) && !stopRecord(r.status).reason));
       }});
   }
+  function probeEligible(r:AutopilotRecord){
+    const {projectId:p,orchestraWorkspaceId:o,workflowId:w}=r;
+    const graph=store.get(p,o,w);
+    return !!options.studioPlans && !!reports?.owns(p,o) && !reports.hasOwnerIntent(w) &&
+      automaticInspection(r,graph.definition.permissions) && !permissions.hasPending(p,o,w) &&
+      !declinedStep(r,permissions.list(p,o,w,true)) && !r.settling && !r.archive &&
+      !Object.values(graph.tasks).some(t=>t.status==="held" || t.status==="needs_human");
+  }
   async function pendingCheck(p:string,o:string,w:string,revision:number,generation:number){
     const r=ledger.get(p,o,w);
     if(!r || r.enabled || r.archive || r.settling || r.generation!==generation ||
@@ -618,7 +626,19 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
          workerAttempt(graph,b)!=="implementation" || ledger.qualityReceipt(b,"project-retire-owner-v1")!==undefined)continue;
       try {
         const review=await reviewCheck(b,r,revision,await durablePath(b));
-        return {b,...review};
+        if(broker.inspectResources && probeEligible(r)){
+          try {
+            await review.inspect(true,()=>probeEligible(r));
+            return {b,...review,available:true as const};
+          } catch {
+            // Decline only the automatic path. Retain the original question
+            // after confirming that the paused binding itself is still valid.
+            review.recheck();
+          }
+        }
+        // A technical intent interrupted before the rename cannot be
+        // replaced with a human decision on the same writer.
+        if(!ledger.retirement(b))return {b,...review};
       } catch { /* No offer for incomplete, conflicting or stale evidence. */ }
     }
     return;
@@ -676,7 +696,14 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       const trust=broker.verificationTrust(key),root=join(host.dataDirectory,owner?"project-checks":"windows-builds"),proof=windowsEvidence(root,key);
       if(!trust || proof.ticket!==ticketFor(key))return false;
       const retirement=owner?ledger.retirement(b):undefined;
-      if(retirement){
+      if(!retirement || retirement.inspection){
+        if(r.enabled && lane===exclusiveLane && b.seat==="implementer" && producer===b.runId &&
+            proof.state==="no receipt" && proof.phase==="revoked" && broker.inspectResources && probeEligible(r)){
+          const review=await reviewCheck(b,r,store.get(b.projectId,b.orchestraWorkspaceId,b.workflowId).revision,checkout);
+          return review.inspect(false,()=>probeEligible(r));
+        }
+        if(retirement)return false;
+      }else{
         if(!r.enabled || !old || lane!==exclusiveLane || producer!==b.runId ||
            proof.state!=="no receipt" || proof.phase!=="revoked")return false;
         const review=await reviewCheck(b,r,store.get(b.projectId,b.orchestraWorkspaceId,b.workflowId).revision,checkout);
@@ -788,11 +815,15 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
         const state=await plans!.reportSnapshot(port.projectId,port.workspaceId,w);
         if(!("auto" in state) || !state.auto || state.auto.enabled || state.auto.settling)return state;
         const current=await pendingCheck(port.projectId,port.workspaceId,w,state.workflow.revision,state.auto.generation);
-        return current?{...state,interruption:current.target}:state;
+        return current?{...state,interruption:current.target,
+          ...("available" in current && current.available?{resourceAvailable:true as const}:{})}:state;
       },
       ()=>host.logger.error("Workflow report delivery deferred"),{
         retired:(w,id)=>agents.listWorkflow(port.projectId,port.workspaceId,w,"all")
-          .some(b=>ledger.retirement(b)?.decision===id),
+          .some(b=>{
+            const decision=ledger.retirement(b);
+            return !decision?.inspection && decision?.decision===id;
+          }),
         decided:(w,id,choice)=>permissions.recorded(port.projectId,port.workspaceId,w,id,choice),
         applied:(w,id)=>store.wasApplied(port.projectId,port.workspaceId,w,id),
         soleQuestion:(w,task,run)=>{
@@ -1283,7 +1314,8 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
               },async(post,choice)=>{
                 if(choice==="retire-check"){
                   const current=await pendingCheck(p,o,w,post.revision,post.generation);
-                  if(!current || post.kind!=="recovery" || !isDeepStrictEqual(current.target,post.interruption) ||
+                  if(!current || "available" in current || ledger.retirement(current.b) ||
+                     post.kind!=="recovery" || !isDeepStrictEqual(current.target,post.interruption) ||
                      post.taskId!==current.b.taskId || post.runId!==current.b.runId)
                     throw Error("Interrupted job changed. Review the original check.");
                   current.recheck();

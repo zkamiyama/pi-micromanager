@@ -1,8 +1,9 @@
-/** Owner review of a revoked reservation. This never launches a program,
- * decides whether an external device is idle, or interprets agent prose. */
+/** Reconcile only the original revoked reservation. Never run the check
+ * or classify the writer's prose. A live host probe is not a human reply. */
 import {join} from "node:path";
 import {isDeepStrictEqual} from "node:util";
-import type {AutopilotLedger, AutopilotRecord} from "../automation/ledger.js";
+import {observedRetirement,type AutopilotLedger,type AutopilotRecord,type RetiredProject} from "../automation/ledger.js";
+import {localPermissions,type WorkflowPermissions} from "../core/permissions.js";
 import type {AgentBinding} from "../runtime/registry.js";
 import type {DurableRunHost} from "../runtime/durable-runner.js";
 import type {LocalWindowsBuild} from "../runtime/windows-tools.js";
@@ -14,6 +15,13 @@ import {failureProof} from "../automation/counsel.js";
 
 function requireProof(value:unknown):asserts value{
   if(!value)throw Error("Interrupted project check changed. Inspect the original job; do not replay.");
+}
+
+export function automaticInspection(r:AutopilotRecord, permissions:WorkflowPermissions|undefined){
+  const c=r.config;
+  return !!(c.quality && c.recovery && c.managedWorktrees && c.runtime==="durable" &&
+    c.test.execution==="sandbox" && !c.publication && !c.finalization && !c.automaticDiagnosis &&
+    isDeepStrictEqual(permissions,localPermissions(true)));
 }
 
 export async function inspectInterruption(x:{
@@ -31,11 +39,15 @@ export async function inspectInterruption(x:{
     b.projectId===r.projectId && b.orchestraWorkspaceId===r.orchestraWorkspaceId && b.workflowId===r.workflowId);
   const generation=ledger.verificationEpoch(b), launch=ledger.launchFor(b), prepared=ledger.preparedTransition(b);
   const local=ledger.qualityReceipt(b,"verification");
-  requireProof(generation<r.generation && launch.kind==="implementation" && launch.verification===lane &&
+  const priorEvidence=ledger.evidence(b);
+  requireProof((generation<r.generation || (r.enabled && generation===r.generation)) &&
+    launch.kind==="implementation" && launch.verification===lane &&
     launch.contract && launch.contract.version===r.config.quality?.version && launch.model.provider!=="agy" &&
     (["projectId","orchestraWorkspaceId","workflowId","taskId","seat","workspaceId","runId"] as const)
       .every(k=>launch[k]===b[k]) && local && prepared?.action.type==="implementation_finished" &&
-    prepared.action.taskId===b.taskId && !ledger.evidence(b) &&
+    prepared.action.taskId===b.taskId &&
+    (!priorEvidence || (r.enabled && !!ledger.qualityReceipt(b,"project-retired-v1") &&
+      priorEvidence.sessionId===b.sessionId && priorEvidence.kind===prepared.kind && priorEvidence.text===prepared.details)) &&
     ["verification-v1","project-failure-v1","project-unissued-v1"].every(k=>ledger.qualityReceipt(b,k)===undefined));
   const sha=prepared.action.headSha, passed:unknown=JSON.parse(local).passed;
   const original="implementation "+sha+" quality="+local+" file=";
@@ -50,7 +62,7 @@ export async function inspectInterruption(x:{
   const key=await windowsSnapshot(cwd,scope,policy,signal,lane);
   const ticket=ticketFor(key),trust=broker.verificationTrust(key), saved=windowsEvidence(root,key);
   requireProof(key.sha===sha && saved.state==="no receipt" && saved.phase==="revoked" && saved.ticket===ticket);
-  // Only settlement after an owner decision can encounter a previously
+  // Only settlement after a durable decision can encounter a previously
   // archived marker (e.g. a crash between resource and workflow writes).
   const entry=broker.interrupted(root,key,b.runId,trust,r.enabled?undefined:false);
   const git=await localGit(cwd,["--literal-pathspecs","ls-tree","-z",sha,"--",entry],signal);
@@ -69,7 +81,43 @@ export async function inspectInterruption(x:{
       broker.interrupted!(root,key,b.runId,trust,r.enabled?undefined:false,source)===entry);
   };
   recheck();
-  return {target,recheck,async archive(authorized:()=>boolean){
+  async function inspect(preview:boolean, eligible:()=>boolean) {
+    requireProof(preview===!r.enabled && eligible() && broker.inspectResources);
+    const saved=ledger.retirement(b);
+    requireProof(!saved || (saved.inspection &&
+      isDeepStrictEqual(saved,observedRetirement(target,saved.inspection))));
+    if (saved && !preview) {
+      // A crash after the archive cannot justify acquiring a new resource
+      // or touching a successor's lease. Re-read the exact archived ticket.
+      let archived=false;
+      try { archived=broker.interrupted!(root,key,b.runId,trust,true,source)===entry; }
+      catch { requireProof(broker.interrupted!(root,key,b.runId,trust,false,source)===entry); }
+      if(archived) {
+        recheck();
+        requireProof(eligible() && isDeepStrictEqual(ledger.retirement(b),saved));
+        return saved;
+      }
+    }
+    let receipt:RetiredProject|undefined;
+    await broker.inspectResources(root,key,b.runId,trust,cwd,preview,(actual,observation)=>{
+      recheck();
+      requireProof(actual===entry && eligible() && !receipt && isDeepStrictEqual(ledger.retirement(b),saved));
+      receipt=observedRetirement(target,observation);
+      requireProof(!saved || isDeepStrictEqual(receipt,saved));
+      if(!preview){
+        // Commit before moving the interlock. A lost rename still needs a
+        // fresh, matching observation; the stored intent alone is not enough.
+        ledger.recordQuality(b,"project-quiescence-v1",JSON.stringify(receipt));
+        requireProof(isDeepStrictEqual(ledger.retirement(b),receipt));
+      }
+      return true;
+    });
+    recheck();
+    requireProof(receipt && eligible() && broker.interrupted!(root,key,b.runId,trust,!preview,source)===entry &&
+      isDeepStrictEqual(ledger.retirement(b),preview?saved:receipt));
+    return receipt;
+  }
+  return {target,recheck,inspect,async archive(authorized:()=>boolean){
     requireProof(r.enabled && authorized());
     await broker.retire!(root,key,b.runId,trust,actual=>{
       recheck();return actual===entry && authorized();

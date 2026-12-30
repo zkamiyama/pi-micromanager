@@ -9,6 +9,7 @@ import {
   assertCurrentRequest, assertNoProjectAdmission, digest, failedProjectPayload, inbox, putOnce, readRequest, ticketFor, verifyLocal, windowsEvidence,
 } from "../dist/security/windows-broker.js";
 import { windowsQueue } from "./gpu-admission.mjs";
+import { resourceAgent } from "./project-resources.mjs";
 import { checkReviewSource, runProjectScript } from "./project-run.mjs";
 
 const profiles = Object.freeze(["project-v1", "project-exclusive-v1"]);
@@ -209,30 +210,52 @@ export function ownerProjectChecks(state) {
       } else requireState(!lstatSync(previous,{throwIfNoEntry:false}) && matches(active,ticket));
       return entry;
     }
-    // A separate start after durable owner reconciliation may archive the
-    // marker. The job remains revoked forever, including after a lost CAS.
-    async function retire(root, key, run, trust, confirm) {
+    // Keep the host lock across the independent observation. The only
+    // mutation is a synchronous archive after a durable, matching decision.
+    async function reconcile(root, key, run, trust, confirm, probe) {
       requireState(typeof confirm === "function");
       const lock = await acquireStateOwner(join(state, "project-exclusive"));
       try {
         const previous = join(lock.root, "retired-" + ticketFor(key));
         const archived = !!lstatSync(previous,{throwIfNoEntry:false});
         const entry = interrupted(root,key,run,trust,archived);
-        requireState(confirm(entry) === true);
-        lock.assertHeld();
-        requireState(interrupted(root,key,run,trust,archived) === entry);
-        if (!archived) renameSync(join(lock.root,"active"),previous);
-        const fd = openSync(lock.root,"r");
-        try { fsyncSync(fd); } finally { closeSync(fd); }
-        lock.assertHeld();
-        requireState(interrupted(root,key,run,trust,true) === entry);
+        let consumed = false;
+        function check() {
+          lock.assertHeld();
+          requireState(interrupted(root,key,run,trust,archived) === entry);
+        }
+        function commit(observation) {
+          requireState(!consumed);
+          consumed = true;
+          check();
+          requireState(confirm(entry,observation) === true);
+          check();
+          if (probe?.preview) return true;
+          if (!archived) renameSync(join(lock.root,"active"),previous);
+          const fd = openSync(lock.root,"r");
+          try { fsyncSync(fd); } finally { closeSync(fd); }
+          lock.assertHeld();
+          requireState(interrupted(root,key,run,trust,true) === entry);
+          return true;
+        }
+        if (!probe) return commit();
+        requireState(!archived);
+        const scope = {root,key,run,entry,cwd:probe.cwd};
+        requireState(await resourceAgent.inspect(scope,commit) === true && consumed);
       } finally { await lock.release(); }
+    }
+    async function retire(root,key,run,trust,confirm) {
+      await reconcile(root,key,run,trust,confirm);
+    }
+    async function inspectResources(root,key,run,trust,cwd,preview,confirm) {
+      requireState(typeof preview === "boolean");
+      await reconcile(root,key,run,trust,confirm,{cwd,preview});
     }
     function unissued(root, key, trust, run) {
       assertNoProjectAdmission(root, key, run);
       return verificationTrust(key) === trust &&
         !lstatSync(join(state, "project-exclusive", "active"), { throwIfNoEntry:false });
     }
-    return Object.freeze({ kind: "project", profiles, verificationReady, verificationTrust, verify, failed, unissued, interrupted, retire, execute });
+    return Object.freeze({ kind: "project", profiles, verificationReady, verificationTrust, verify, failed, unissued, interrupted, retire, inspectResources, execute });
   };
 }

@@ -21,10 +21,29 @@ export type ProjectFailure = {
 export type UnissuedProject = {
   state:"unissued"; ticket:string; proof:string; sha:string; generation:number;
 };
-/** Independent owner confirmation of quiescence. Not a joined result. */
+/** A host observation of current availability is not a process result. */
+export type ResourceObservation = {
+  kind:"windows-job-v1"; scope:string; observation:string; files:number; samples:number;
+};
 export type RetiredProject = {
   state:"retired"; ticket:string; sha:string; generation:number; job:string; proof:string; decision:string;
+  inspection?:ResourceObservation;
 };
+export function observedRetirement(
+  target:Pick<RetiredProject,"ticket"|"sha"|"generation"|"job"|"proof">, inspection:ResourceObservation,
+):RetiredProject {
+  const {ticket,sha,generation,job,proof}=target;
+  if(!inspection || inspection.kind!=="windows-job-v1" ||
+     Object.keys(inspection).sort().join(",")!=="files,kind,observation,samples,scope" ||
+     ![inspection.observation,inspection.scope].every(s=>typeof s==="string" && /^[0-9a-f]{64}$/.test(s)) ||
+     !Number.isSafeInteger(inspection.files)||inspection.files<2||inspection.files>8192 ||
+     !Number.isSafeInteger(inspection.samples)||inspection.samples<2||inspection.samples>32768)
+    throw Error("Invalid host resource observation");
+  const decision=createHash("sha256").update(JSON.stringify([
+    "project-quiescence-v1",ticket,sha,generation,job,proof,inspection,
+  ])).digest("hex");
+  return {state:"retired",ticket,sha,generation,job,proof,decision,inspection};
+}
 export type Rejection = ProjectFailure | UnissuedProject | RetiredProject;
 function checkedRetired(p:RetiredProject,sha:string) {
   if(p.state!=="retired" || p.sha!==sha || !/^[a-f0-9]{40}$/.test(sha) ||
@@ -567,11 +586,16 @@ export class AutopilotLedger {
         binding.workflowId,binding.runId,binding.sessionId) as {report_json:string}|undefined;
     return row?parseRunReport(JSON.parse(row.report_json)):undefined;
   }
-  /** This is a human safety decision, not evidence of process completion. */
+  /** Distinct sources, never interchangeable. Neither proves a past exit. */
   retirement(binding:AgentBinding):RetiredProject|undefined{
-    const raw=this.qualityReceipt(binding,"project-retire-owner-v1");
+    const human=this.qualityReceipt(binding,"project-retire-owner-v1");
+    const technical=this.qualityReceipt(binding,"project-quiescence-v1");
+    const raw=technical??human;
     if(raw===undefined)return;
     const r:RetiredProject=JSON.parse(raw);
+    if(technical!==undefined ? human!==undefined || !r.inspection ||
+        JSON.stringify(observedRetirement(r,r.inspection))!==technical : r.inspection!==undefined)
+      throw Error("Conflicting shutdown authority");
     if(this.verificationEpoch(binding)!==r.generation || this.launchFor(binding).verification!=="project-exclusive-v1" ||
        this.qualityReceipt(binding,"verification-v1")!==undefined ||
        this.qualityReceipt(binding,"project-failure-v1")!==undefined ||
@@ -610,7 +634,9 @@ export class AutopilotLedger {
         details:((proof.state==="unissued"?
           "Required project check not issued. Resolve missing inputs before checking in a new authorized attempt.":
           proof.state==="retired"?
-          "The owner confirmed shutdown after an interrupted check. Outcome unknown. Never replay. Use a changed commit with bounded UTF-8 on both streams if a new attempt is authorized.":
+          (proof.inspection?
+            "The host independently fenced the interrupted check's resources. Outcome unknown. Never replay. If authorized use a changed commit with bounded UTF-8 on both streams.":
+            "The owner confirmed shutdown after an interrupted check. Outcome unknown. Never replay. Use a changed commit with bounded UTF-8 on both streams if a new attempt is authorized."):
           proof.outputError==="invalid-utf8"?
           "Project check output was not valid UTF-8 (exit "+proof.exitCode+"). Emit bounded UTF-8 on both streams in a new commit.":
           "Project check failed ("+(proof.exitCode?"exit "+proof.exitCode:"empty output")+
@@ -627,7 +653,7 @@ export class AutopilotLedger {
       throw Error("Project failure does not match this writer");
     if(proof.state==="retired"){
       if(JSON.stringify(this.retirement(binding))!==JSON.stringify(proof))
-        throw Error("No matching owner decision for this interruption");
+        throw Error("No matching shutdown authority for this interruption");
       this.recordQuality(binding,"project-retired-v1",JSON.stringify(checkedRetired(proof,prepared.action.headSha)));
       return this.preparedTransition(binding)!;
     }

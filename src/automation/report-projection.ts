@@ -12,7 +12,7 @@ import type { Supervision } from "./supervision.js";
 export type InterruptedCheck = {
   taskId:string; runId:string; sha:string; ticket:string; generation:number; job:string; proof:string;
 };
-export type ReportSnapshot = Awaited<ReturnType<Supervision["reportSnapshot"]>> & { interruption?:InterruptedCheck };
+export type ReportSnapshot = Awaited<ReturnType<Supervision["reportSnapshot"]>> & { interruption?:InterruptedCheck; resourceAvailable?:true };
 type Comparison = Extract<
   ReportSnapshot,
   { comparisons: unknown }
@@ -190,10 +190,17 @@ export function questions(state: ReportSnapshot): Question[] {
        criteria:[publicText(g.tasks[q.taskId]?.spec.acceptanceCriteria?.[q.criterion-1]??"",350)],
        ...(q.review?{report:{role:"Supervisor",summary:q.review}}:{})});
   }
-  // Outstanding replies are not a cure for a revoked job. The decision
-  // concerns only shutdown; it grants neither another attempt nor a start.
+  // A read-only preview is never a durable decision or a scheduling grant.
+  // A separate start has to repeat the inspection under the host interlock.
   const check = state.interruption;
   if (check && !auto.enabled && !auto.settling && !pendingApproval) {
+    if(state.resourceAvailable && schedulingState(auto).canResume && !posts.length){
+      include("paused",check.taskId,"The resource probe found the interrupted check's resources available. Resume scheduling?",
+        "The host will recheck under exclusive ownership. Only if safe, it can retire "+check.runId+
+        " as unsuccessful. No exit code, pass, replay or extra attempt is inferred. Other eligible steps can start.",
+        [resume],{runId:check.runId,interruption:check});
+      return posts;
+    }
     include("recovery", check.taskId,
       "Did you independently verify that "+check.runId+" and all its children stopped and the resource is safe?",
       "Interrupted exclusive check "+check.ticket.slice(0,16)+" at commit "+check.sha.slice(0,12)+

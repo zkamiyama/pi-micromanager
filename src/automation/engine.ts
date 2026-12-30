@@ -1259,7 +1259,8 @@ export class AutopilotEngine {
           this.ledger.assertCurrent(record,record.enabled);
           // Only an actual job needs a prior prepared snapshot to cross a
           // pause. A proved non-admission carries no external outcome.
-          if(outcome.state==="retired" && !prior)throw Error("No prepared interrupted check");
+          if(outcome.state==="retired" && !prior && (!outcome.inspection || outcome.generation!==record.generation))
+            throw Error("No prepared interrupted check");
           if(outcome.state==="failed" && !prior && outcome.generation!==(record.enabled?record.generation:record.generation-1))
             throw Error("Cannot reconstruct a previous generation");
           prepared=this.ledger.recordProjectFailure(binding,outcome);
@@ -1267,6 +1268,7 @@ export class AutopilotEngine {
           if(record.config.recovery)markFailure(this.ledger,binding,task.attempts,action,prepared.details);
           verified=action.type==="implementation_finished" && !action.testsPassed;
         }else verified=outcome===true && this.ledger.qualityReceipt(binding,"project-retire-owner-v1")===undefined &&
+          this.ledger.qualityReceipt(binding,"project-quiescence-v1")===undefined &&
           this.ledger.qualityReceipt(binding,"project-retired-v1")===undefined &&
           this.ledger.qualityReceipt(binding,"project-failure-v1")===undefined &&
           this.ledger.qualityReceipt(binding,"project-unissued-v1")===undefined;
