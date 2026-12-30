@@ -47,7 +47,7 @@ import {verifyQuality} from "./quality-checks.js";
 import {capabilities} from "./capabilities.js";
 import {projectPassBlocked,windowsTools} from "./windows-tools.js";
 import {assertUnissuedProjectWriter} from "../security/windows-broker.js";
-import {productionTools,restrictedTest} from "./production-tools.js";
+import {gitHistoryTools,productionTools,restrictedTest} from "./production-tools.js";
 import {sandboxExec,type SandboxLimits} from "../security/sandbox.js";
 import {reportTools} from "./durable-reports.js";
 import {withModelBudget} from "../security/model-boundary.js";
@@ -514,6 +514,8 @@ export class DurableRunHost {
           return tool.execute(args,api,context);
         }};
       }) as ToolRegistration[];
+      if(production) coding.push(...gitHistoryTools(canonical,production,kind,
+        ()=>this.safety.assertActive(key),kind==="qc"?job?.headSha:undefined));
       coding.push(...memory);
       registry.install(defineExtension({name:"micromanager-coding-tools",tools:coding}));
       registry.install(defineExtension({name:"micromanager-durable-reports",tools:[provided,...(contractTool?[contractTool]:[]),...discovery]}));
@@ -615,9 +617,10 @@ export class DurableRunHost {
             if(result.isError)failedTool(tool.name,args,["error",result.output,result.diagnostics],api);
             else {
               progress.reset();
-              if(["read","mm_list_repo_files","mm_glob_repo_files","mm_search_repo_text","ls","grep","find"].includes(tool.name)){
+              if(["read","mm_list_repo_files","mm_glob_repo_files","mm_search_repo_text","mm_git_history","ls","grep","find"].includes(tool.name)){
                 const a=args as {path?:string;glob?:string;text?:string};
-                inspected.add(tool.name+" "+publicText(a.path??a.glob??a.text??".",90));
+                const target=tool.name==="mm_git_history" ? a.path??"HEAD" : a.path??a.glob??a.text??".";
+                inspected.add(tool.name+" "+publicText(target,90));
               }
             }
           }

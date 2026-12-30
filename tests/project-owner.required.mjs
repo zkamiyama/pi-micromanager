@@ -70,14 +70,16 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
     checks:[...criteria,"Observed transcript and script agree"].map((evidence,i)=>({
       id:i+1,file:entry,line:1,evidence,verdict:"pass",
     })) };
-  const errors=[], scopes=[], documentTools=[];
+  const errors=[], scopes=[], documentTools=[], history=[];
   let sawDocument = false;
   function observe({messages},i){
     const last=messages.at(-1);
     if (messages.some(m=>m.toolsAdded?.some(t=>t.name==="mm_read_project_document"))) documentTools.push(i);
     if (i===1) sawDocument=last?.role==="toolResult" && last.toolName==="mm_read_project_document" &&
       JSON.stringify(last.content).includes("sum of twelve and eight");
-    if (i===2 || i===6+(failed||online||fenced?4:parked||omitted?3:0)) scopes.push(messages.some(m=>m.role==="user" &&
+    if(last?.role==="toolResult" && last.toolName==="mm_git_history" && !last.isError)
+      history.push(JSON.parse(last.content[0].text));
+    if (i===2 || i===6+(online?5:failed||fenced?4:parked||omitted?3:0)) scopes.push(messages.some(m=>m.role==="user" &&
       (typeof m.content==="string" ? [m.content] : m.content.map(part=>part.text??""))
         .some(text=>text.includes(JSON.stringify({owner,reference})))));
     if(last?.role==="toolResult"&&last.isError) errors.push([last.toolName,last.content?.[0]?.text?.slice(0,200)]);
@@ -96,14 +98,15 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
         impact:"The expected result depends on it.",alternative:"Use decimal."}),
       fauxAssistantMessage("Waiting for clarification."),
     ] : []),
-    ...(online ? [call("bash", {command:
+    ...(online ? [call("mm_git_history",{action:"log",path:"PROCEDURE.md",text:"twelve"}),
+      call("bash", {command:
       `test -n "$MM_SYNTHETIC_BUILD_FLAG" && node -e 'fetch("${endpoint}").then(r=>r.text()).then(t=>process.exit(t==="fixture"?0:1))'`})] : []),
     call("write",{path:entry,content:(online ? 'test -n "$MM_SYNTHETIC_BUILD_FLAG" || exit 1\n' : "") +
       "n=$((12 + 8)); echo $n; test $n = 20\n"}),
     call("mm_git_commit",{message:"Verify the sum"}),
     call("mm_project_check",{entry}),
     fauxAssistantMessage("Computed the sum."),
-    call("read",{path:entry}),
+    online ? call("mm_git_history",{action:"file",path:entry}) : call("read",{path:entry}),
     call("mm_qc_report", {...verdict,summary:"Premature verdict"}),
     fauxAssistantMessage([
       fauxToolCall("read",{path:entry},{id:"first-read"}),
@@ -199,6 +202,13 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
   assert.equal(task.lastQc?.verdict,"pass",JSON.stringify({
     status:task.status, progress:record.status,calls:faux.state.callCount,errors,
   }));
+  if (online) {
+    assert.equal(history.length,2,JSON.stringify(errors));
+    assert.match(history[0].text,/fixture/);
+    assert.match(history[1].text,/12 \+ 8/);
+    assert.equal(history[1].head,task.lastQc.headSha);
+    assert.notEqual(history[0].head,history[1].head);
+  }
   assert.ok(sawDocument, "The selected Planner must receive the actual specification before planning");
   assert.deepEqual(documentTools,[0,1],"No planner-only document tool in either worker");
   assert.equal(routingUsage(state)?.planner,2,"Account both the document turn and the single proposal");
@@ -208,7 +218,8 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
     assert.match(errors.shift()[1],/fenced before reservation/);
   }
   assert.deepEqual(errors.map(([name])=>name),["mm_qc_report","mm_qc_report"]);
-  assert.match(errors[0][1],/mm_project_evidence/);
+  // A history read of the exact commit is useful but is not a citation.
+  assert.match(errors[0][1],online ? /must cite a line returned by read/ : /mm_project_evidence/);
   assert.match(errors[1][1],/in a separate response/);
   assert.equal(task.spec.verification,"project-exclusive-v1");
   const db = new DatabaseSync(join(state,"host-"+project,"autopilot.sqlite"), { readOnly:true });

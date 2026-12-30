@@ -3,11 +3,14 @@ import {lstatSync} from "node:fs";
 import {join} from "node:path";
 import {gitExecutionEnvironment,assertPassiveRepositoryConfig} from "./git-guard.js";
 import {boundedProcess,inspectSandboxWorkspace,type SandboxLimits} from "./sandbox.js";
-export async function localGit(root:string,args:readonly string[],signal?:AbortSignal){
+export function brokerEnvironment(){
   const {env}=gitExecutionEnvironment({});
+  return {PATH:"/usr/bin:/bin",HOME:"/nonexistent",GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",
+    GIT_CONFIG_SYSTEM:"/dev/null",...env};
+}
+export async function localGit(root:string,args:readonly string[],signal?:AbortSignal){
   return boundedProcess("/usr/bin/git",["-C",root,...args],{cwd:root,timeoutMs:60_000,
-    env:{PATH:"/usr/bin:/bin",HOME:"/nonexistent",GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",
-      GIT_CONFIG_SYSTEM:"/dev/null",...env},...(signal?{signal}:{})});
+    env:brokerEnvironment(),...(signal?{signal}:{})});
 }
 export async function assertBrokerCheckout(root:string,limits:SandboxLimits,signal?:AbortSignal):Promise<void>{
   inspectSandboxWorkspace(root,limits.maxWorkspaceBytes);

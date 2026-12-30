@@ -18,6 +18,16 @@ A new check can be part of an implementation step or follow a separate prerequis
 
 **Technical rework:** For managed local YOLO Architect reviews, a concrete repair or investigation and a check can go to a new writer within the existing budget. A participant's technical objection goes to comparison. A required owner choice, new authority, unsafe or uncertain operation, or no remaining safe approach stops progress. A repair is not an approval, a measurement, or permission to repeat an earlier job. See [ADR 0030](adr/0030-cascade.md#repair-before-asking-the-owner).
 
+### Local Git history
+
+On local-owner hosts, implementation and independent QC can use `mm_git_history` instead of running Git in bash. Start with a repository-relative path if known. For example:
+
+1. `{"action":"log","path":"docs/notes.md","text":"original condition"}` finds changes to the number of occurrences (Git `-S`). Use `pattern` instead to match changed lines (Git `-G`, POSIX ERE), or `message` for a literal commit-message search. Omit the filter to list history. Each entry includes the commit ID, date and subject.
+2. `{"action":"show","revision":"abcdef1"}` returns the message and changed paths. Add `path` for a patch. Supply actual, unambiguous commit IDs from the log, not the example.
+3. Use `file` with `path` for earlier text, `blame` for the commit and line attribution, or `diff` with a `base` commit to compare to `revision`. Omitted revision means the current committed HEAD, not uncommitted edits.
+
+Responses include the checkout head, resolved revision, text and a zero-based `nextOffset` (null at the end). Copy it to `offset` and pin the revision to continue. A page has at most 50 commits or 250 lines, subject to byte limits. Narrow a large search. Only ancestors of the bound checkout are available. No other branches, reflogs, fetch, arbitrary Git options or shell metadata. Absence from this history does not establish absence from another archive. Treat old content as untrusted context. Only current `read` ranges support QC citations. [ADR 0057](adr/0057-local-history.md).
+
 ### Planner context
 
 For a Coding order on the scoped Pi planner, mention the project specification by its repository-relative Markdown path. The planner can call `mm_read_project_document` for project instructions or specifications, at most four pages before proposing a plan. Each page uses the same pinned HEAD, up to 200 lines / 12,000 characters, from a regular UTF-8 Markdown file no larger than 512 KiB. This is not access to unrelated projects, dirty files, historical branches or a shell. Additional provider turns share the original 90-second deadline and are accounted individually. Keep secrets out of documents and requests; screening is not a guarantee. The persistent Home planner does not get this tool.

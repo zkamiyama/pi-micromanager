@@ -83,26 +83,33 @@ export function sandboxInvocation(root:string,argv:readonly string[],readonly:bo
   ]};
 }
 export async function boundedProcess(file:string,args:readonly string[],options:{
-  cwd:string;timeoutMs:number;signal?:AbortSignal;env?:NodeJS.ProcessEnv;input?:string;
+  cwd:string;timeoutMs:number;signal?:AbortSignal;env?:NodeJS.ProcessEnv;input?:string;maxOutputBytes?:number;
 }):Promise<ProcessResult>{
   options.signal?.throwIfAborted();
+  const limit=options.maxOutputBytes??128*1024;
+  if(!Number.isSafeInteger(limit)||limit<1||limit>2*1024*1024)throw Error("Invalid process output limit");
   return new Promise((resolve,reject)=>{
     const child=spawn(file,[...args],{cwd:options.cwd,env:options.env??{PATH:"/usr/bin:/bin"},
       detached:process.platform!=="win32",stdio:["pipe","pipe","pipe"]});
-    let stdout="",stderr="",bytes=0,truncated=false,interrupted=false;
+    // Decode complete streams, not arbitrary pipe fragments of UTF-8 source.
+    const stdout:Buffer[]=[],stderr:Buffer[]=[];
+    let bytes=0,truncated=false,interrupted=false;
     const kill=()=>{
       interrupted=true;
       try{if(child.pid&&process.platform!=="win32")process.kill(-child.pid,"SIGKILL");else child.kill("SIGKILL");}catch{}
     };
     const timer=setTimeout(kill,options.timeoutMs);timer.unref();
     options.signal?.addEventListener("abort",kill,{once:true});
-    child.stdout.on("data",chunk=>{bytes+=chunk.length;if(bytes>128*1024){truncated=true;kill();return;}stdout+=chunk.toString("utf8");});
-    child.stderr.on("data",chunk=>{bytes+=chunk.length;if(bytes>128*1024){truncated=true;kill();return;}stderr+=chunk.toString("utf8");});
+    const collect=(parts:Buffer[])=>(chunk:Buffer)=>{
+      bytes+=chunk.length;if(bytes>limit){truncated=true;kill();return;}parts.push(chunk);
+    };
+    child.stdout.on("data",collect(stdout));
+    child.stderr.on("data",collect(stderr));
     const cleanup=()=>{clearTimeout(timer);options.signal?.removeEventListener("abort",kill);};
     child.once("error",error=>{cleanup();reject(error);});
     child.once("close",code=>{cleanup();
       if(interrupted&&!truncated)reject(new Error("Sandbox command interrupted or timed out; process group terminated"));
-      else resolve({exitCode:code??1,stdout,stderr,truncated});});
+      else resolve({exitCode:code??1,stdout:Buffer.concat(stdout).toString("utf8"),stderr:Buffer.concat(stderr).toString("utf8"),truncated});});
     child.stdin.on("error",()=>{});child.stdin.end(options.input??"");
   });
 }

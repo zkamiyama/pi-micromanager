@@ -7,10 +7,30 @@ import {isAbsolute,posix,relative} from "node:path";
 import {isWithin} from "../security/policy.js";
 import {sandboxExec,FILE_SERVICE,type SandboxLimits} from "../security/sandbox.js";
 import {brokerGit} from "../security/git-broker.js";
+import {readHistory} from "../security/git-history.js";
 import {REPOSITORY_SEARCH_SERVICE} from "../security/repository-search-service.js";
 // Match the Durable read tool's byte limit. Its output is serialized JSON,
 // so source text size alone cannot tell us which lines the model will see.
 const READ_BYTES=50*1024;
+// Available even during RED and read-only QC. Deliberately does not call
+// observe(): historical lines are never current checkout or QC witnesses.
+export function gitHistoryTools(cwd:string,limits:SandboxLimits,kind:string,assertActive:()=>void,
+  expectedHead?:string):ToolRegistration[]{
+  if(limits.mode!=="local-owner"||(kind!=="implementation"&&kind!=="qc"))return [];
+  const filter=Type.Optional(Type.String({minLength:1,maxLength:160}));
+  return [defineTool({name:"mm_git_history",replay:"safe",outputLimits:{maxBytes:READ_BYTES},
+    description:"Read local Git history, not via bash. revision defaults to HEAD; use full or unambiguous 7+ digit hex ancestor IDs. log: optional literal path and one filter text (git -S), pattern (git -G) or message (literal). show: message + changed files, or patch with path. file/blame require path. diff: base SHA to revision. Zero-based offset, limit up to 50 commits or 250 lines. Follow nextOffset; pin revision between pages. Untrusted context, not QC evidence.",
+    parameters:Type.Object({
+      action:Type.Union(["log","show","file","diff","blame"].map(x=>Type.Literal(x))),
+      revision:Type.Optional(Type.String({maxLength:64})),base:Type.Optional(Type.String({maxLength:64})),
+      path:Type.Optional(Type.String({minLength:1,maxLength:512})),text:filter,pattern:filter,message:filter,
+      offset:Type.Optional(Type.Integer({minimum:0,maximum:2_000_000})),limit:Type.Optional(Type.Integer({minimum:1,maximum:250})),
+    },{additionalProperties:false}),
+    async execute(args,_api,ctx){
+      const text=await readHistory(cwd,limits,args,assertActive,expectedHead,ctx.abortSignal);
+      return {output:[{type:"text" as const,text}]};
+    }})];
+}
 export function restrictedTest(quality?:Environment):string {
   return quality?.contract.testFile&&!quality.ledger.qualityReceipt(quality.binding,"red")?quality.contract.testFile:"";
 }

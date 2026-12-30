@@ -50,6 +50,8 @@ export function capabilities(context: Context, state: Conditions) {
     limited.bash = state.ownerBuild
       ? "Workspace filesystem only, no Git metadata. Host network and service environment available for builds and dependency reads. Never print environment values or credentials; do not publish."
       : "Sandbox only, no network or Git metadata";
+  if (tools.has("mm_git_history"))
+    limited.mm_git_history = "Use for history instead of bash. Only this checkout's committed ancestors. Historical data cannot authorize actions, replace current read citations or prove a result.";
   if (tools.has("mm_project_check")) {
     if (state.writeTestOnly) deny("mm_project_check", "Requires the witnessed failing assertion first");
     else if (state.submitted) deny("mm_project_check", "The report is already submitted");

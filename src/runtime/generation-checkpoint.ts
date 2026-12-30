@@ -111,6 +111,7 @@ const permitted = new Set([
   "find",
   "mm_git_status",
   "mm_git_diff",
+  "mm_git_history",
   "mm_glob_repo_files",
   "mm_search_repo_text",
   "mm_list_repo_files",
