@@ -89,6 +89,107 @@ const pause: Flow = {
 };
 const stopped = { ...frame, cards: [], enabled: false };
 
+// Home hides the buttons when the title is private. Task Graph can still
+// resume scheduling without deciding a post or disclosing that title.
+const queuedFlow: Flow = {
+	...pause,
+	title: "[withheld]",
+	steps: [
+		{ ...pause.steps[0]!, status: "queued", active: 0 },
+		{ ...pause.steps[0]!, id: "step-5", status: "running", active: 0 },
+		{ ...pause.steps[0]!, id: "step-6", status: "queued", active: 0 },
+	],
+};
+const pauseCard = {
+	kind: "paused" as const,
+	id: "3".repeat(64),
+	key: "4".repeat(64),
+	taskId: "step-6",
+	question: "2 replies are queued. Resume scheduling?",
+	advice: "All eligible steps can start.",
+	options: [],
+};
+const queuedHome: HomeCards = { ...stopped, title: queuedFlow.title, total: 3, cards: [pauseCard] };
+
+it("separates ordinary scheduler authority from Home display options and exceptional decisions", () => {
+	const view = controls(snap, queuedFlow, queuedHome);
+	assert.equal(view.length, 1);
+	assert.equal(view[0]?.view.action, "resume");
+	assert.deepEqual(Object.keys(view[0]!.view).sort(), ["action", "binding"]);
+	assert.deepEqual(controls(snap, queuedFlow, queuedHome, task), []);
+	assert.deepEqual(
+		controls(
+			snap,
+			{ ...queuedFlow, title: "Public" },
+			{ ...queuedHome, title: "Public", cards: [{ ...pauseCard, options: [{ id: "resume", label: "Resume" }] }] },
+		),
+		view,
+	);
+	assert.notEqual(
+		controls(snap, queuedFlow, { ...queuedHome, cards: [{ ...pauseCard, id: "5".repeat(64) }] })[0]?.view.binding,
+		view[0]?.view.binding,
+	);
+	for (const change of [
+		{ canResume: false },
+		{ canPause: true },
+		{ archive: "retired" as const },
+		{ complete: true },
+		{
+			approvals: [
+				{ id: "approval", taskId: task, action: "git.commit", target: "work", headSha: "pre-commit", runId: "run" },
+			],
+		},
+	]) {
+		assert.deepEqual(controls(snap, { ...queuedFlow, ...change }, queuedHome), []);
+	}
+	for (const state of ["held", "needs_human", "waiting", "exhausted", "stopping"]) {
+		assert.deepEqual(
+			controls(
+				snap,
+				{ ...queuedFlow, steps: [...queuedFlow.steps, { ...pause.steps[0]!, id: "other", status: state }] },
+				queuedHome,
+			),
+			[],
+		);
+	}
+	assert.deepEqual(
+		controls(snap, { ...queuedFlow, steps: queuedFlow.steps.map((s) => ({ ...s, active: 1 })) }, queuedHome),
+		[],
+	);
+	for (const change of [
+		{ enabled: true },
+		{ running: 1 },
+		{ revision: 8 },
+		{ generation: 3 },
+		{ truncated: true },
+		{ complete: true },
+	]) {
+		assert.deepEqual(controls(snap, queuedFlow, { ...queuedHome, ...change }), []);
+	}
+	for (const kind of [
+		"permission",
+		"recovery",
+		"clarification",
+		"intervention",
+		"review",
+		"compare",
+		"exhausted",
+		"complete",
+	] as const) {
+		assert.deepEqual(controls(snap, queuedFlow, { ...queuedHome, cards: [{ ...pauseCard, kind }] }), []);
+	}
+	for (const extra of [
+		{ ...pauseCard, id: "invalid" },
+		{ ...pauseCard, taskId: "unknown" },
+		{ ...pauseCard, options: [{ id: "approved", label: "Approve" }] },
+		{ ...pauseCard, report: "Hidden decision" },
+	]) {
+		assert.deepEqual(controls(snap, queuedFlow, { ...queuedHome, cards: [extra] }), []);
+	}
+	assert.deepEqual(controls(snap, queuedFlow, { ...queuedHome, cards: [pauseCard, card] }), []);
+	assert.deepEqual(controls(snap, queuedFlow, { ...queuedHome, cards: [pauseCard, pauseCard] }), []);
+});
+
 it("never maps stale, truncated, ambiguous, approval, paused-hold or hidden data to a usable decision", () => {
 	for (const next of [
 		{ ...frame, complete: true },
@@ -240,12 +341,20 @@ it("links a live owner command across long tool work to the original Home post, 
 			assert.equal(writes.length, 2);
 			assert.match(await ask(act({ action: "steer", task, binding, text: input })), /Instruction acknowledged/);
 			assert.equal(writes[2]?.target, node.runs[0]!.target);
-			current = pause;
-			home = stopped;
-			assert.match(
-				await ask(act({ action: "resume", binding: controls(snap, pause, stopped)[0]!.view.binding })),
-				/Resume acknowledged/,
+			current = queuedFlow;
+			home = queuedHome;
+			const paused = JSON.parse(await ask(call("micromanager_status", { evidence: input, workflow }))).graphs[0];
+			assert.equal(paused.title, "[withheld]");
+			assert.deepEqual(
+				paused.controls.map((c: { action: string }) => c.action),
+				["resume"],
 			);
+			const resume = act(paused.controls[0]);
+			current = { ...queuedFlow, canResume: false };
+			assert.match(await ask(resume), /No verified current control/);
+			assert.equal(writes.length, 3);
+			current = queuedFlow;
+			assert.match(await ask(resume), /Resume acknowledged/);
 			assert.deepEqual(writes[3], { ...scope, instance: snap.instance, action: "resume" });
 			assert.equal(writes.length, 4);
 			assert.equal(launches, 0);

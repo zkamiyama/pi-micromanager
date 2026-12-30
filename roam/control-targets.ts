@@ -19,6 +19,37 @@ type Target = {
 export type BoundControl = { view: Target; card?: HomeCard; target?: string };
 
 const digest = /^[0-9a-f]{64}$/;
+
+// Resume sends the Task Graph scheduler command, not a Home decision.
+// Home can omit every button for a private title. Its posts still veto a
+// conflicting decision; neither their text nor their buttons grant access.
+function plainPause(flow: Flow, cards: HomeCards) {
+	if (
+		flow.scheduling !== "paused" ||
+		flow.canResume !== true ||
+		flow.canPause ||
+		cards.enabled !== false ||
+		cards.running !== 0 ||
+		flow.approvals.length ||
+		cards.cards.length > 1
+	)
+		return false;
+	if (
+		flow.steps.some((s) => s.active || ["held", "needs_human", "waiting", "stopping", "exhausted"].includes(s.status))
+	)
+		return false;
+	const [post] = cards.cards;
+	if (!post) return true;
+	return (
+		post.kind === "paused" &&
+		digest.test(post.id) &&
+		!post.approval &&
+		post.report === undefined &&
+		(post.taskId === undefined || flow.steps.some((s) => s.id === post.taskId)) &&
+		(post.options.length === 0 || (post.options.length === 1 && post.options[0]?.id === "resume"))
+	);
+}
+
 export function controls(
 	state: Snapshot,
 	flow: Flow,
@@ -45,16 +76,7 @@ export function controls(
 		return items;
 	const id = (...values: unknown[]) =>
 		fingerprint(state.instance, flow.project, flow.id, cards.revision, cards.generation, ...values);
-	if (
-		!task &&
-		flow.scheduling === "paused" &&
-		flow.canResume &&
-		!cards.enabled &&
-		cards.running === 0 &&
-		!flow.approvals.length &&
-		!flow.steps.some((s) => ["held", "needs_human", "waiting", "exhausted"].includes(s.status)) &&
-		cards.cards.every((c) => c.kind === "paused" && c.options.some((o) => o.id === "resume"))
-	) {
+	if (!task && plainPause(flow, cards)) {
 		items.push({
 			view: {
 				action: "resume",
