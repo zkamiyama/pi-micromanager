@@ -410,7 +410,16 @@ test("An owner approves in the original Coding chat and steers the worker on des
 			context,
 			{ principal: page.as },
 		);
-		await click(`${homeCard} [data-mm-home=dag]`);
+		// Closing the confirmation precedes both the receipt and the live
+		// worker update. Each can resize the transcript under a pointer.
+		await waitForText(copy("Decision recorded", "受け付けました"));
+		await has(`${homeCard} [data-mm-home=pause]:enabled`);
+		const working = `${copy("Working on", "作業中")} · ${steps[0].title}`;
+		await b.wait(`document.querySelector("${homeCard}")?.innerText.includes(${JSON.stringify(working)})`);
+		const graphButton = `${homeCard} [data-mm-home=dag]`;
+		await b.evaluate(`document.querySelector("${graphButton}").scrollIntoView({block:"center"})`);
+		await b.settled(graphButton);
+		await click(graphButton);
 		await has('[data-mm-step="step-4"]');
 		await has('[data-mm-step="step-1"][data-status=running]');
 		const card = '[data-mm-step="step-1"] ';
