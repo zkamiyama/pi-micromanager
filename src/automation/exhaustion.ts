@@ -5,6 +5,7 @@ import type { WorkflowStore } from "../core/store.js";
 import type { AgentBinding } from "../runtime/registry.js";
 import type { AutopilotLedger, AutopilotRecord } from "./ledger.js";
 import { digest } from "./quality.js";
+import { cascadeStop } from "./stop-record.js";
 
 /** A result for this plan, not a workflow transition. Only the last permitted
  * attempt AFTER a resolved rebuild can qualify. No inference from a blank
@@ -22,7 +23,7 @@ export function spentRebuild(g: WorkflowInstance, r: AutopilotRecord) {
       !Number.isSafeInteger(t.qcRounds) || t.qcRounds <= 0 || t.qcRounds > t.attempts ||
       t.qcRounds !== (t.qcBudget ?? g.definition.maxQcRounds) || b.runId === q.runId ||
       !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(q.headSha)) return;
-  if (!(q.verdict === "fail" && r.status === `Cascade exhausted for ${id}. Owner review required.`) &&
+  if (!(q.verdict === "fail" && r.status === cascadeStop(id)) &&
       !(q.verdict === "inconclusive" && r.status === `Inconclusive QC for ${id}; inspect evidence before resuming`)) return;
   const a = g.amendments.find(x => x.id === "supervisor-rebuild");
   if (!a || a.status !== "completed" || a.resolution !== "rework" || a.targetTaskId !== id ||

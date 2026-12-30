@@ -105,6 +105,13 @@ test("repository changes apply only to new DAGs, including after restart", async
   set(null);
   await host.close();
   await open();
+  const sha = git(external, "rev-parse", "HEAD");
+  assert.equal(settings.reviewSources(project,"second",sha,["origin.txt"]),true);
+  assert.equal(settings.reviewSources(project,"first",sha,["origin.txt"]),false);
+  assert.equal(settings.reviewSources(project,"second",sha,["missing.txt"]),false);
+  assert.equal(settings.reviewSources(project,"second",sha,["../origin.txt"]),false);
+  assert.equal(settings.reviewSources(project,"second","HEAD",[]),false);
+  assert.equal(settings.reviewSources(project,"absent",sha,[]),false);
   const b = await create(second);
   assert.equal(readFileSync(join(b, "origin.txt"), "utf8"), "external repo");
   assert.equal(

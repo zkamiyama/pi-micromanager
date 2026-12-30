@@ -1127,6 +1127,7 @@ export function createWorkspaceService({
       return data ?? {};
     }
     return {
+      reviewSources: repositories.reviewSources,
       repository(project) { return repositories.read(project); },
       setRepository(input) {
         return launchIfIdle(async () => {

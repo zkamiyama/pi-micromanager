@@ -133,6 +133,7 @@ async function scenario() {
   const state = { workflow, auto, approvals: [], inputs: [] };
   const decisions = [];
   const calls = {
+    reviewSources(...args) { return state.sources?.(...args); },
     execute(op, i) {
       if (op === "overview") {
         assert.deepEqual(i, { activity: {} });
@@ -289,6 +290,36 @@ test("Large conversations omit whole questions and cannot answer a missing card"
   assert.ok(partial.cards.every((c) => c.advice.length === 2400));
   assert.deepEqual(await send(reply(last, "clarify", { answer: "seconds" })), { status: "stale" });
   assert.equal(decisions.length, 0);
+});
+
+test("Retry requires a fully screened contract; a Git reference needs the pinned repository on every read", async () => {
+  const {state, task, auto, read, send, decisions} = await scenario();
+  auto.enabled = false;
+  task.status = "needs_human";
+  task.cascade = { limit: 1, ceiling: 3 };
+  state.canExtend = true;
+  const head = "a".repeat(40), file = "project/reference/check_measurements.md";
+  state.workflow.definition.title = "Compare " + head;
+  task.spec.description = "Compare " + head + " with " + file;
+  task.spec.acceptanceCriteria.push("Verify the result. ".repeat(20));
+  assert.deepEqual((await read()).cards[0].options, []);
+  state.sources = (p,w,sha,paths) => p===scope.project && w===scope.workflowId && sha===head &&
+    paths.length===1 && paths[0]===file;
+  const visible = await read();
+  assert.ok(visible.cards[0].options.some(o=>o.id==="continue"));
+  assert.deepEqual(visible.cards[0].criteria,task.spec.acceptanceCriteria);
+  assert.match(visible.cards[0].requirements,/project \/ reference \/ check_measurements.md/);
+  assert.doesNotMatch(JSON.stringify(visible),/\[withheld\]|a{40}/);
+  for(const suffix of [" password: never-send"," never-send"+"x".repeat(40)," [withheld]"," token"," "+"b".repeat(40)]){
+    task.spec.description+=" "+suffix;
+    const frame=await read();
+    assert.deepEqual(frame.cards[0].options,[]);
+    assert.doesNotMatch(JSON.stringify(frame),/never-send/);
+    task.spec.description=task.spec.description.slice(0,-suffix.length-1);
+  }
+  state.sources=()=>false;
+  assert.deepEqual(await send(reply(visible,"continue")),{status:"stale"});
+  assert.equal(decisions.length,0);
 });
 
 test("Only a verified diagnosis or an eligible paused retry receives an action", async () => {

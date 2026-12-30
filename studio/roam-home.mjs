@@ -58,7 +58,41 @@ export function verifiedCompletion(flow, data) {
     (data.runs ?? []).some((r) => r.phase !== "sealed"));
 }
 
-async function projectCard(engine, flow, questions, p, spec) {
+// A long identifier is not a public Git reference just because it looks
+// like one. For a single paused retry only, re-render the complete terms
+// with grouped Git digits and path breadcrumbs after checking the exact
+// commit and tree. Screen the whole result again, without clipping.
+function retryTerms(engine, data, flow, p, spec) {
+  const task = data.workflow.tasks[p.taskId], title = data.workflow.definition.title;
+  if (!engine.reviewSources || flow.scheduling !== "paused" || data.settling || data.archive ||
+      data.home.posts.length !== 1 || p.kind !== "intervention" || p.amendment || p.approach ||
+      !p.options.some(o => o.id === "continue") || !p.options.every(o => retry.includes(o.id)) ||
+      !task?.cascade || task.status !== "needs_human" || task.attempts < task.cascade.limit ||
+      !spec?.description || spec.description.length > 4000 || title.length > 500 ||
+      p.title !== spec.title || p.requirements !== publicText(spec.description) ||
+      p.requirements !== "[withheld]" || flow.approvals.length ||
+      JSON.stringify(p.criteria) !== JSON.stringify((spec.acceptanceCriteria ?? []).map(c => publicText(c)))) return;
+  const ids = new Set(), paths = new Set();
+  const render = value => value
+    .replace(/(?<![\w+/=-])[a-f0-9]{40}(?![\w+/=-])/g, sha => {
+      ids.add(sha);
+      return "Git HEAD [" + sha.match(/.{8}/g).join(" ") + "]";
+    })
+    .replace(/(?<![\w.+/=-])(?:[\w-]+\/)+[\w-]+\.\w{1,10}(?![\w.+/=-])/g, path => {
+      if (path.split(".")[0].length < 32) return path;
+      paths.add(path);
+      return path.replaceAll("/", " / ");
+    });
+  const name = render(title), description = render(spec.description);
+  if (ids.size !== 1 || publicText(name, 500) !== name || publicText(description, 4000) !== description ||
+      name.includes("[withheld]") || description.includes("[withheld]")) return;
+  try {
+    if (engine.reviewSources(flow.project, flow.id, [...ids][0], [...paths]) === true)
+      return { name, description };
+  } catch { /* Unavailable source authority keeps the card informational. */ }
+}
+
+async function projectCard(engine, flow, questions, p, spec, terms) {
   const { project, revision, generation } = flow;
   const { kind, taskId } = p;
   const step = flow.steps.find((s) => s.id === taskId);
@@ -71,7 +105,7 @@ async function projectCard(engine, flow, questions, p, spec) {
     check.sha === p.headSha && version(check.generation) && check.generation < generation &&
     p.options.length === 1 && p.options[0].id === "retire-check";
   // A bounded text reply addresses the displayed question, never a permission.
-  let readable = shutdown || kind === "clarification" ||
+  let readable = shutdown || kind === "clarification" || !!terms ||
     (!flow.title.includes("[withheld]") && !step?.description?.includes("[withheld]"));
   const show = (value, size) => {
     const result = publicText(value, size);
@@ -85,7 +119,7 @@ async function projectCard(engine, flow, questions, p, spec) {
     ...(p.status && { status: show(p.status, 500) }),
     ...(p.report && { report: show(p.report.summary, 750) }),
     ...(version(p.blockedCount) && { blockedCount: p.blockedCount }),
-    ...(p.requirements && { requirements: show(p.requirements, 4000) }),
+    ...(p.requirements && { requirements: show(terms?.description ?? p.requirements, 4000) }),
     ...(p.criteria && { criteria: p.criteria.map((s) => show(s, 500)) }),
   };
   if (p.approach) card.requirements = [show(p.approach, 500), card.requirements].filter(Boolean).join("\n");
@@ -119,7 +153,7 @@ async function projectCard(engine, flow, questions, p, spec) {
   } else if (kind === "intervention" && !p.amendment && flow.scheduling === "paused" && step?.status === "needs_human") {
     // A cascade report can contain only an excerpt of the task. Preserve
     // constraints and exclusions when authorizing another paid attempt.
-    card.requirements = show(spec.description ?? "", 4000);
+    card.requirements = show(terms?.description ?? spec.description ?? "", 4000);
     card.criteria = (spec.acceptanceCriteria ?? []).map((c) => show(c, 500));
     allowed = retry;
   } else if (kind === "exhausted") {
@@ -217,7 +251,10 @@ export function homeOperations(engine, instance, notify, projectFlow) {
     for (const p of data.home.posts) {
       if (p.revision !== revision || p.generation !== generation || !hash(p.id) || !kinds.has(p.kind) ||
           (p.taskId && !steps.some((s) => s.id === p.taskId))) throw Error("Home changed");
-      const card = await projectCard(engine, flow, questions, p, data.workflow.tasks[p.taskId]?.spec);
+      const spec = data.workflow.tasks[p.taskId]?.spec;
+      const terms = retryTerms(engine, data, flow, p, spec);
+      if (terms) result.title = terms.name;
+      const card = await projectCard(engine, flow, questions, p, spec, terms);
       if(data.home.coding)delete card.planner;
       bytes += Buffer.byteLength(JSON.stringify(card));
       if (bytes > 192 * 1024 || result.cards.length >= 32) {

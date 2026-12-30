@@ -950,6 +950,136 @@ test("A settled sibling can read its frozen generation in immediate settlement o
   }
 });
 
+async function stalledWriters(fault) {
+  const ordinary=tagged("project-v1"),exclusive=tagged("project-exclusive-v1");
+  const wf={...ordinary,tasks:[...ordinary.tasks,{...exclusive.tasks[0],id:"peer"},
+    {...ordinary.tasks[0],id:"review"}]};
+  let preflight=0,seen=0;
+  const x=setup(wf,{...managed,maxAttempts:4,recovery:{supervisor:profile},
+    workspaces:{...managed.workspaces,peer:"linked-peer",review:"linked-review"}},async(b,r,lane,head,purpose)=>{
+    assert.equal(r.enabled,false);
+    if(!r.settling){
+      assert.equal(purpose,"inspect-unissued");
+      preflight++;
+      if(preflight===2){
+        if(fault==="busy")return false;
+        if(fault==="success")return true;
+        if(fault==="stale")x.ledger.setStatus("project","orchestra","wf",false,"Operator paused");
+        if(fault==="revision")x.store.act("project","orchestra","wf",x.wf().revision,"human",
+          {type:"resolve_cascade",taskId:"review",decision:"rethink"});
+      }
+    }else if(!preflight)return false; // Reproduce the old incomplete drain.
+    else seen++;
+    return {state:"unissued",ticket:digest(b.runId),proof:digest(b.sessionId),sha:head,generation:r.generation-1};
+  });
+  const scope=["project","orchestra","wf"];
+  const act=(id,a)=>x.store.act(...scope,x.wf().revision,id,a);
+  const cascade={limit:3,ceiling:4,fingerprint:"b".repeat(64)};
+  for(let i=1;i<=3;i++){
+    act("start"+i,{type:"start",taskId:"review",cascade});
+    act("fail"+i,{type:"implementation_finished",taskId:"review",headSha:sha,criteriaRevision:0,testsPassed:false});
+  }
+  for(let i=0;i<4;i++)await x.tick();
+  assert.equal(x.launches.length,2,x.status().status);
+  const runs=x.launches.map(j=>x.settled(j.runId));
+  const generation=x.status().generation;
+  for(const b of runs){
+    x.ledger.recordQuality(b,"verification-generation-v1",String(generation));
+    x.ledger.recordQuality(b,"verification",JSON.stringify({passed:true}));
+  }
+  x.setVerification({clean:true,headSha:sha,testsPassed:true,details:'quality={"passed":true} file=node'});
+  x.ledger.setProgress(x.status(),false,"Cascade exhausted for review. Owner review required.",true);
+  await x.tick();
+  assert.equal(x.status().settling,undefined);
+  assert.match(x.status().status,/Missing or changed project/);
+  if(fault==="pause")x.ledger.setStatus(...scope,false,"Operator pause");
+  if(fault==="epoch")x.ledger.setStatus(...scope,false,x.status().status);
+  if(fault==="extra")x.ledger.setProgress(x.status(),false,x.status().status+" Other unresolved work.");
+  if(fault==="dirty")x.setVerification({clean:false,headSha:sha});
+  if(fault==="positive")x.ledger.recordQuality(runs[0],"verification-v1",digest("other"));
+  return {x,runs,preflight:()=>preflight,seen:()=>seen};
+}
+
+test("Legacy sibling repair only restores settlement and rechecks both negatives without starting work",async()=>{
+  const {x,runs,preflight,seen}=await stalledWriters();
+  try{
+    const r=x.status(),before=x.wf();
+    const n=await x.engine.restoreUnissuedDrain(r,"review",()=>true);
+    assert.equal(n,2);
+    assert.equal(x.status().enabled,false);
+    assert.equal(x.status().settling,true);
+    assert.equal(preflight(),2);
+    for(let i=0;i<=n;i++)await x.tick();
+    assert.equal(seen(),2);
+    assert.equal(x.status().generation,r.generation);
+    assert.equal(x.status().enabled,false);
+    assert.equal(x.status().settling,undefined);
+    assert.equal(x.status().status,"Cascade exhausted for review. Owner review required.");
+    assert.equal(x.wf().revision,before.revision+2);
+    assert.deepEqual(x.wf().tasks.review,before.tasks.review);
+    for(const b of runs) {
+      assert.equal(x.run(b.runId).phase,"sealed");
+      assert.equal(x.wf().tasks[b.taskId].status,"ready");
+      assert.equal(x.wf().tasks[b.taskId].attempts,1);
+      assert.equal(x.wf().tasks[b.taskId].qcRounds,0);
+      assert.ok(x.ledger.qualityReceipt(b,"project-unissued-v1"));
+      assert.ok(x.ledger.qualityReceipt(b,"rework-failure-v1"));
+      assert.equal(x.ledger.preparedTransition(b).action.testsPassed,false);
+    }
+    assert.equal(await x.engine.restoreUnissuedDrain(x.status(),"review",()=>true),0);
+    assert.equal(x.launches.length,2);
+  }finally{x.close();}
+});
+
+test("Legacy sibling repair fails closed on a storage fault after a durable veto",async()=>{
+  const {x,runs}=await stalledWriters();
+  try{
+    const before=x.wf();
+    assert.equal(await x.engine.restoreUnissuedDrain(x.status(),"review",()=>true),2);
+    const act=x.store.act.bind(x.store);
+    let lost=true;
+    x.store.act=(...args)=>{
+      if(lost){
+        lost=false;
+        throw Object.assign(new Error("lost CAS"),{lost:true});
+      }
+      return act(...args);
+    };
+    await x.tick();
+    assert.equal(x.wf().revision,before.revision);
+    const one=runs.filter(b=>x.ledger.qualityReceipt(b,"project-unissued-v1"));
+    assert.equal(one.length,1);
+    const receipt=x.ledger.evidence(one[0]);
+    assert.equal(x.run(one[0].runId).phase,"settled");
+    // A storage failure is a hard stop. Do not promote even a valid partial
+    // proof on the next boot outside the immediate settling generation.
+    assert.equal(x.status().enabled,false);
+    assert.equal(x.status().settling,undefined);
+    assert.equal(await x.engine.restoreUnissuedDrain(x.status(),"review",()=>true),0);
+    await x.tick();
+    assert.deepEqual(x.ledger.evidence(one[0]),receipt);
+    assert.deepEqual(x.wf(),before);
+    assert.equal(x.launches.length,2);
+  }finally{x.close();}
+});
+
+test("Legacy sibling repair refuses an explicit pause, stale epoch, partial proof, changed snapshot or decision",async()=>{
+  for(const fault of ["pause","epoch","extra","positive","busy","success","stale","revision","dirty","intent","target"]){
+    const {x,runs}=await stalledWriters(fault);
+    try{
+      const before=x.status();
+      const result=await x.engine.restoreUnissuedDrain(before,fault==="target"?"api":"review",()=>fault!=="intent");
+      assert.equal(result,0,fault);
+      assert.equal(x.status().enabled,false);
+      assert.equal(x.status().settling,undefined,fault);
+      for(const b of runs) {
+        assert.equal(x.run(b.runId).phase,"settled");
+        assert.equal(x.ledger.qualityReceipt(b,"project-unissued-v1"),undefined);
+      }
+    }finally{x.close();}
+  }
+});
+
 test("A joined project failure vetoes a frozen portable pass across pause without blocking unrelated dispatch",async()=>{
   const lane="project-v1", spec=tagged(lane), other={...spec.tasks[0],id:"peer",title:"Unrelated"};
   const child={...spec.tasks[0],id:"child",title:"Downstream",dependsOn:[{taskId:"api",gate:"qc_passed"}]};

@@ -1,6 +1,7 @@
 import { isExclusiveLane, isExternalLane, isProjectLane, selectedLane, type ExternalLane, type VerificationLane } from "../core/verification-lane.js";
 import {MissingCompletion,wasInterrupted} from "../runtime/completion.js";
-import {attemptLimit,implementationDenied,integrationDenied} from "./stop-record.js";
+import {isDeepStrictEqual} from "node:util";
+import {cascadeStop,missingLane,attemptLimit,implementationDenied,integrationDenied} from "./stop-record.js";
 import {verificationFinding} from "./verification-issue.js";
 import {verificationReview} from "./verification-review.js";
 import {evidenceReview,reviewStage} from "./evidence-review.js";
@@ -49,7 +50,7 @@ export interface Verification {
   testsCompleted?:boolean;
 }
 export interface ExecutorPort {
-  verifyLane?(binding:AgentBinding,record:AutopilotRecord,lane:ExternalLane,sha:string):Promise<boolean|Rejection>;
+  verifyLane?(binding:AgentBinding,record:AutopilotRecord,lane:ExternalLane,sha:string,purpose?:"inspect-unissued"):Promise<boolean|Rejection>;
   canReviewEvidence?(record:AutopilotRecord):boolean;
   ownerFacts?(bindings:AgentBinding[]):string;
   ownerScope?(workflowId:string):{owner:string;reference:string}|undefined;
@@ -450,6 +451,55 @@ export class AutopilotEngine {
   }
   private pauseForReview(record:AutopilotRecord,status:string):void{
     this.ledger.setProgress(record,false,status,this.needsSettlement(record));
+  }
+  /** Repair a legacy automatic drain that closed before its writers could
+   * record non-admission. Probe every candidate without changing any receipt.
+   * Reopen only settlement; normal ticks must prove the same negatives again. */
+  async restoreUnissuedDrain(r:AutopilotRecord,review:string,current:()=>boolean):Promise<number>{
+    if(r.enabled||r.settling||r.archive||!r.config.recovery||!this.port.verifyLane||
+       !this.port.assertCompleted||!this.port.checkSnapshot)return 0;
+    const scope=[r.projectId,r.orchestraWorkspaceId,r.workflowId] as const;
+    return this.withAdmissionLock(r,async()=>{
+      try{
+        const g=this.workflow.get(...scope),t=g.tasks[review],known=this.agents.listWorkflow(...scope);
+        const unchanged=()=>!this.stopping&&current()&&isDeepStrictEqual(r,this.ledger.get(...scope))&&
+          this.workflow.get(...scope).revision===g.revision&&isDeepStrictEqual(known,this.agents.listWorkflow(...scope));
+        if(!unchanged()||!t?.cascade||t.status!=="needs_human"||t.attempts!==t.cascade.limit||
+           t.cascade.permit||t.cascade.rethink||t.pendingWork||g.rebuild||g.contests?.length||g.amendments.length)return 0;
+        assertVerificationPlan(g);
+        const writers=known.filter(b=>b.phase!=="sealed");
+        if(!writers.length||Object.values(g.tasks).some(task=>task!==t&&
+          (["held","needs_human","awaiting_qc"].includes(task.status)||
+           (task.status==="running"&&writers.filter(b=>b.taskId===task.spec.id).length!==1))))return 0;
+        const stop=cascadeStop(review);
+        // Exact old host envelope, including registry order. No free-text inference.
+        const faults=writers.map(b=>missingLane(g.tasks[b.taskId]?.spec.verification??""));
+        if(r.status!==[stop,...faults].join(" "))return 0;
+        for(const b of writers){
+          const task=g.tasks[b.taskId],lane=task?.spec.verification;
+          if(!task||!isProjectLane(lane)||b.phase!=="settled"||wasInterrupted(b)||!b.sessionId||
+             workerAttempt(g,b)!=="implementation"||this.ledger.verificationEpoch(b)!==r.generation-1||
+             this.workflow.wasApplied(...scope,"auto:complete:"+b.runId)||this.ledger.evidence(b)||
+             this.ledger.report(b)||this.ledger.retirement(b)||
+             ["verification-v1","project-unissued-v1","project-failure-v1","project-retired-v1"]
+               .some(k=>this.ledger.qualityReceipt(b,k)!==undefined))return 0;
+          const job=this.ledger.launchFor(b),saved=this.ledger.preparedTransition(b),action=saved?.action;
+          if(job.contract?.attempt!==task.attempts||job.verification!==lane||job.workspaceId!==r.config.workspaces[b.taskId]||
+             saved?.kind!=="implementation"||action?.type!=="implementation_finished"||action.taskId!==b.taskId||
+             action.criteriaRevision!==0||!this.ledger.qualityReceipt(b,"verification")||
+             (action.testsPassed&&this.ledger.qualityReceipt(b,"rework-failure-v1")!==undefined))return 0;
+          assertStandardVerification(this.ledger.qualityReceipt(b,"verification"),saved.details);
+          this.port.assertCompleted!(b);
+          await this.port.checkSnapshot!(b,action.headSha);
+          if(!unchanged())return 0;
+          const x=await this.port.verifyLane!(b,r,lane,action.headSha,"inspect-unissued");
+          if(typeof x!=="object"||x?.state!=="unissued"||x.sha!==action.headSha||x.generation!==r.generation-1||
+             !unchanged())return 0;
+        }
+        if(!unchanged())return 0;
+        return this.ledger.setProgress(r,false,stop,true)?writers.length:0;
+      }catch{return 0;} // A missing proof leaves the original stop intact.
+    });
   }
   private async step(record:AutopilotRecord):Promise<void>{
     if(this.stopping)return;
@@ -940,7 +990,7 @@ export class AutopilotEngine {
           else this.pauseForReview(record,"Review the Supervisor proposal in Task Graph: "+taskId);
           return;
         }
-        this.ledger.setProgress(record,false,"Cascade exhausted for "+exhaustedQc.spec.id+". Owner review required.",true);
+        this.ledger.setProgress(record,false,cascadeStop(exhaustedQc.spec.id),true);
         return;
       }
       this.pauseForReview(record,"QC budget exhausted for "+exhaustedQc.spec.id+
@@ -1279,7 +1329,7 @@ export class AutopilotEngine {
       if(!verified){
         if(!this.stopping&&record.enabled&&record.config.recovery)
           await this.port.anomaly?.(record,current,"verification-error",binding.taskId,binding.runId);
-        throw new MissingCompletion(binding.runId,"Missing or changed "+lane+" evidence. Investigate the original job; do not replay.");
+        throw new MissingCompletion(binding.runId,missingLane(lane));
       }
     }
     if(this.stopping)return;

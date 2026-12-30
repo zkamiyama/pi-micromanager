@@ -6,6 +6,50 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AutopilotLedger } from "../dist/automation/ledger.js";
 import { WorkflowReports } from "../dist/automation/workflow-reports.js";
+test("Only the exact delivered, unanswered legacy cascade stop following Start can be inspected", async t => {
+  const dir=mkdtempSync(join(tmpdir(),"outbox-")), path=join(dir,"autopilot.sqlite");
+  const ledger=new AutopilotLedger(path), db=new DatabaseSync(path);
+  const snapshot={
+    workflow:{definition:{id:"wf",maxQcRounds:4},revision:7,amendments:[],
+      tasks:{task:{spec:{id:"task",title:"Example",kind:"implementation"},status:"needs_human",
+        cascade:{limit:3,ceiling:4},attempts:3,qcRounds:0}}},
+    auto:{generation:5,enabled:false,status:"Cascade exhausted for task. Owner review required.",config:{maxAttempts:4}},
+    approvals:[],canExtend:false,
+  };
+  const reports=new WorkflowReports(path,{projectId:"p",workspaceId:"o",
+    origin:()=>({requestedBy:"home",requestId:"batch",conversationId:"original"}),deliver:()=>true},
+    async()=>snapshot,()=>assert.fail());
+  t.after(async()=>{await reports.close();db.close();ledger.close();rmSync(dir,{recursive:true,force:true});});
+  reports.bind("wf");
+  const read=()=>reports.stalledReview("wf",7,5);
+  await reports.refresh("wf");
+  assert.equal(read(),undefined);
+  db.exec("INSERT INTO incident_starts SELECT scope,workflow_id,4,1,NULL FROM report_routes");
+  const initial=read();
+  assert.equal(initial.task,"task");
+  assert.equal(reports.stalledReview("wf",6,5),undefined);
+  assert.equal(reports.stalledReview("wf",7,6),undefined);
+  for(const [sql,reset] of [
+    ["UPDATE report_routes SET pending=1","UPDATE report_routes SET pending=0"],
+    ["UPDATE report_routes SET dirty=1","UPDATE report_routes SET dirty=0"],
+    ["UPDATE report_routes SET payload=json_set(payload,'$.posts[0].taskId','other')",
+      "UPDATE report_routes SET payload=json_set(payload,'$.posts[0].taskId','task')"],
+    ["UPDATE incident_posts SET kind='review'","UPDATE incident_posts SET kind='intervention'"],
+    ["INSERT INTO report_answers SELECT scope,workflow,id,1,'rethink','subject' FROM incident_posts",
+      "DELETE FROM report_answers"],
+    ["INSERT INTO report_intents SELECT scope,workflow,id,1,'rethink','subject',NULL,0 FROM incident_posts",
+      "DELETE FROM report_intents"],
+  ]){
+    db.exec(sql);
+    assert.equal(read(),undefined,sql);
+    db.exec(reset);
+    assert.deepEqual(read(),initial);
+  }
+  snapshot.canExtend=true;
+  await reports.refresh("wf");
+  assert.equal(read(),undefined);
+});
+
 test("A failed receiver retains the last report, redelivers on restart and cannot redirect a pending answer", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "outbox-")),
     path = join(dir, "autopilot.sqlite");

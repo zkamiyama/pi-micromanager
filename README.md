@@ -69,6 +69,8 @@ Describe the result you need, including measurements, constraints and exclusions
 
 A recorded project check failure sends that step back for correction within its existing limits. The same applies if the host can prove that the writer never issued the required check. Neither case passes the step. Independent steps can continue. If an input is missing, the worker can ask before checking. A lost or unverified job still stops scheduling: inspect it rather than repeating the operation.
 
+An automatic stop blocks new work, not the recording of finished siblings. A proven missing check can settle as a non-pass without Start. After all runs are sealed, the owner's retry choices are available within the remaining budget. Choosing one does not start the graph.
+
 **Local-owner builds inherit the host network and the service environment by default.** This includes access to local services, credentials in environment variables and dependency install hooks. Use a dedicated service account and remove secrets from its environment before connecting projects. [Build access and isolation](docs/adr/0056-local-owner-build-access.md) describes what changes for existing installations. Strict production remains offline.
 
 **Only connect trusted projects to the Roam owner host.** Project checks run outside the ordinary worker sandbox with your OS account's privileges. Old installed-worker settings are not restrictions on new Roam goals. Read [the migration and trust model](docs/adr/0054-owner-project-checks.md) before upgrading. Standalone Studio without Roam and strict production do not acquire this execution path.

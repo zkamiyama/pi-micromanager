@@ -17,8 +17,10 @@ import { executionHost } from "../studio/execution-host.mjs";
 import { roamDashboard } from "../studio/roam.mjs";
 import { routingUsage } from "../studio/planner-usage.mjs";
 import { resourceAgent } from "../application/project-resources.mjs";
+import { AutopilotLedger } from "../dist/automation/ledger.js";
 
-for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fenced", "bytes", "retired", "automatic", "examined"]) test({
+for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fenced", "bytes", "retired", "automatic", "examined", "drain"]) test({
+  drain:"A previously admitted writer with no check seals on automatic drain without another Start",
   automatic:"Technical quiescence vetoes only the interrupted attempt during local YOLO",
   examined:"A paused interruption gains a scheduling option after inspection and rechecks at start",
   bytes: "Non-UTF-8 exit zero vetoes success and only a corrected version enters independent QC",
@@ -41,7 +43,8 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
     probes++;
     return commit({kind:"windows-job-v1",scope:"a".repeat(64),observation:"b".repeat(64),files:9,samples:3});
   });
-  const omitted = scenario === "omitted", failed = scenario === "failed" || bytes || retired, parked = scenario === "parked", online = scenario === "online";
+  const drain=scenario==="drain";
+  const omitted = scenario === "omitted" || drain, failed = scenario === "failed" || bytes || retired, parked = scenario === "parked", online = scenario === "online";
   let endpoint = "";
   if (online) {
     const marker = process.env.MM_SYNTHETIC_BUILD_FLAG;
@@ -134,7 +137,7 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
     fauxAssistantMessage("Reviewed the sum."),
   ].map((reply,i) => async ctx=>{
     observe(ctx,i);
-    if(fenced && i===4)await gate;
+    if((drain||fenced) && i===4)await gate;
     return reply;
   }));
   let release;
@@ -161,6 +164,36 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
   const status=await request("goal.status",{requestId});
   assert.equal(status.phase,"complete",JSON.stringify({status,calls:faux.state.callCount, diagnostics:await request("goal.diagnostics",{requestId})}));
   const until = Date.now()+45000;
+  if(drain){
+    const {workflowId}=status.results[0];
+    while(faux.state.callCount<5){assert.ok(Date.now()<until);await delay(50);}
+    const base=join(state,"host-"+project);
+    const ledger=new AutopilotLedger(join(base,"autopilot.sqlite"));
+    const db=new DatabaseSync(join(base,"agents.sqlite"),{readOnly:true});
+    try {
+      const before=ledger.listEnabled().find(r=>r.workflowId===workflowId);
+      assert.equal(ledger.setProgress(before,false,"Automatic sibling stop",true),true);
+      release();
+      const scope=[before.projectId,before.orchestraWorkspaceId,workflowId];
+      while(ledger.get(...scope).settling){assert.ok(Date.now()<until);await delay(100);}
+      const after=ledger.get(...scope);
+      assert.equal(after.enabled,false);
+      assert.equal(after.generation,before.generation+1);
+      const run="impl-step-1-1";
+      assert.equal(db.prepare("SELECT phase FROM execution_runs WHERE run_id=?").get(run).phase,"sealed",after.status);
+      const info=new DatabaseSync(join(base,"autopilot.sqlite"),{readOnly:true});
+      try {
+        const rows=info.prepare("SELECT stage FROM quality_receipts WHERE run_id=?").all(run).map(x=>x.stage);
+        assert.ok(rows.includes("project-unissued-v1")&&!rows.includes("verification-v1"));
+      }finally{info.close();}
+      assert.equal(after.status,"Automatic sibling stop");
+      assert.equal(faux.state.callCount,5);
+      assert.equal(existsSync(join(base,"project-checks")),false);
+    } finally { release();db.close();ledger.close(); }
+    await h.close();await start();
+    assert.equal(faux.state.callCount,5);
+    return;
+  }
   if (fenced) {
     const {workflowId} = status.results[0];
     async function change(action) {

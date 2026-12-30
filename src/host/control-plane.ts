@@ -2,7 +2,7 @@ import {externalAccess,isExternalLane,isProjectLane,selectedLane,validVerificati
 import {assertCurrentRequest,windowsSnapshot,windowsEvidence,verifyLocal,ticketFor} from "../security/windows-broker.js";
 import {mayRelayFact,maySuggestSearch} from "../core/clarification.js";
 import {spentRebuild} from "../automation/exhaustion.js";
-import {failureProof} from "../automation/counsel.js";
+import {failureHistory,failureProof} from "../automation/counsel.js";
 import {stopRecord} from "../automation/stop-record.js";
 import {declinedStep} from "../automation/report-projection.js";
 import {automaticInspection,inspectInterruption} from "./project-interruption.js";
@@ -571,6 +571,38 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
     });
     return true;
   }
+  async function restoreStalledReviews(){
+    const routes=reports,engine=autopilot;
+    if(!engine||!routes||!options.studioPlans||broker?.kind!=="project"||!broker.unissued||
+       productionPolicy(host.dataDirectory)?.mode!=="local-owner")return;
+    for(const candidate of ledger.listMaintenanceCandidates()){
+      const {projectId:p,orchestraWorkspaceId:o,workflowId:w}=candidate;
+      if(!routes.owns(p,o)||!agents.hasUnsealedAutomatedRun(p,o,w))continue;
+      try{
+        const r=ledger.get(p,o,w),g=store.get(p,o,w);
+        if(!r||r.enabled||r.settling||r.archive||!automaticInspection(r,g.definition.permissions))continue;
+        const card=routes.stalledReview(w,g.revision,r.generation),key=JSON.stringify([p,o,w]);
+        if(!card||!g.tasks[card.task]?.cascade)continue;
+        const current=()=>!host.lifetimeSignal.aborted&&!startFlights.has(key)&&!recoveryFlights.has(key)&&
+          !permissions.hasPending(p,o,w)&&!declinedStep(r,permissions.list(p,o,w,true))&&
+          !publisher.hasIncomplete(p,o,w)&&!ledger.recovery.interrupted(r)&&
+          isDeepStrictEqual(routes.stalledReview(w,g.revision,r.generation),card);
+        if(!current())continue;
+        requireLanes(g.definition);
+        validateExecutionPlan(g,r.config);
+        const t=g.tasks[card.task]!;
+        if(failureHistory(r,t,agents.listWorkflow(p,o,w),ledger,store).at(-1)?.attempt!==t.attempts)continue;
+        const count=await engine.restoreUnissuedDrain(r,card.task,current);
+        // Bound startup to one settlement per writer plus the drain close.
+        // On interruption the normal settling fence survives the restart.
+        for(let i=0;count&&i<=count&&!host.lifetimeSignal.aborted;i++){
+          const next=ledger.get(p,o,w);
+          if(!next?.settling||next.enabled||next.generation!==r.generation)break;
+          await engine.tick(next);
+        }
+      }catch{host.logger.error("Stopped workflow settlement could not be verified; review original evidence.");}
+    }
+  }
   async function restoreEnabledAutopilots():Promise<void>{
     const list=ledger.listEnabled(true),opt=options.modelRecovery;
     if(opt?.reviewed){
@@ -666,7 +698,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   autopilot=new AutopilotEngine(store,agents,ledger,{
     ...executor,
     ...(broker?.kind==="project" && options.reporting?.ownerScope ? {ownerScope:options.reporting.ownerScope} : {}),
-    async verifyLane(b,r,lane,sha){
+    async verifyLane(b,r,lane,sha,purpose){
       const policy=productionPolicy(host.dataDirectory);
       const owner=isProjectLane(lane);
       if(!broker || !isExternalLane(lane) || policy?.mode!=="local-owner" ||
@@ -695,6 +727,11 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
         key.sha!==sha || key.profile!==lane || key.generation!==generation || verificationLane(b)!==lane)return false;
       const trust=broker.verificationTrust(key),root=join(host.dataDirectory,owner?"project-checks":"windows-builds"),proof=windowsEvidence(root,key);
       if(!trust || proof.ticket!==ticketFor(key))return false;
+      // The upgrade probe may inspect non-admission only. In particular,
+      // never observe/retire a resource or install a successful receipt.
+      const preview=purpose==="inspect-unissued";
+      if(preview&&(r.enabled||r.settling||!owner||proof.state!=="no request"||!broker.unissued||
+          b.seat!=="implementer"||producer!==b.runId))return false;
       const retirement=owner?ledger.retirement(b):undefined;
       if(!retirement || retirement.inspection){
         if(r.enabled && lane===exclusiveLane && b.seat==="implementer" && producer===b.runId &&
@@ -716,7 +753,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       }
       if(owner && proof.state==="no request" && broker.unissued && b.seat==="implementer" && b.runId===producer){
         const local=ledger.qualityReceipt(b,"verification"), prepared=ledger.preparedTransition(b);
-        if(!r.enabled || !local || prepared?.action.type!=="implementation_finished" ||
+        if((!r.enabled && !r.settling && !preview) || !local || prepared?.action.type!=="implementation_finished" ||
             prepared.action.headSha!==sha || !prepared.details.includes("implementation "+sha+" quality="+local+" file=") ||
             ledger.qualityReceipt(b,"verification-v1")!==undefined ||
             ledger.qualityReceipt(b,"project-failure-v1")!==undefined ||
@@ -729,9 +766,10 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
         const inventory=await durable.unissuedProjectProof(b,checkout,old);
         if(ticketFor(await windowsSnapshot(checkout,{...b,generation},policy,host.lifetimeSignal,lane))!==proof.ticket ||
            ledger.verificationEpoch(b)!==generation || verificationLane(b)!==lane ||
-           broker.unissued(root,key,trust,producer)!==true)return false;
+           broker.verificationTrust(key)!==trust || broker.unissued(root,key,trust,producer)!==true)return false;
         host.lifetimeSignal.throwIfAborted();
-        ledger.assertCurrent(r);
+        ledger.assertCurrent(r,r.enabled);
+        if(!r.enabled && !isDeepStrictEqual(r,ledger.get(r.projectId,r.orchestraWorkspaceId,r.workflowId)))return false;
         return {state:"unissued" as const, ticket:proof.ticket, sha, generation,
           proof:createHash("sha256").update(JSON.stringify([proof.ticket,trust,b.sessionId,inventory,local])).digest("hex")};
       }
@@ -1227,6 +1265,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   return {
     start(){
       bootstrap=restoreEnabledAutopilots().then(async()=>{
+        await restoreStalledReviews();
         await reports?.restore();
         if(host.lifetimeSignal.aborted)return;
         // Validate persisted configuration before enabling a background timer.

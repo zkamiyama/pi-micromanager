@@ -129,3 +129,7 @@ hold is released and no run, permission, verdict, budget or source record
 is rewritten. The underlying task remains `needs_human`; the exhausted
 status describes the current plan, not a new way to pass QC. A changed
 plan must be checked again. No automatic summary or lesson is generated.
+
+### Reviewing an exhausted step after sibling settlement
+
+A sealed non-pass can release the review gate without spending an attempt or starting another run (see [ADR 0054](0054-owner-project-checks.md)). Keep the live intervention and its separate Start. The public text filter also masks opaque strings such as full Git object IDs and long paths. For a single eligible paused retry, Home may show grouped digits and file breadcrumbs only for the exact current HEAD and regular blobs verified in this workflow's pinned repository. Read the immutable tree, not working files or another project's current settings. Recheck these references on every read and decision, screen the complete rendered terms, and require the full criteria. A hidden field, missing file, changed HEAD or unverifiable repository cannot grant a retry. This presentation does not apply to Git permissions, review of a hold, ordinary Start, model advice or automatic decisions.

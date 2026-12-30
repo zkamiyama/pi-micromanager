@@ -155,6 +155,27 @@ export class WorkflowReports {
   hasOwnerIntent(w: string) {
     return !!this.db.prepare("SELECT 1 FROM report_intents WHERE scope=? AND workflow_id=?").get(this.scope,w);
   }
+  /** An acknowledged, unanswered, empty cascade card following a recorded
+   * Start. Read before restore() can replace the pre-upgrade projection. */
+  stalledReview(w:string,revision:number,generation:number){
+    const row=this.row(w);
+    if(!row?.payload||row.dirty||row.pending||row.revision!==revision||row.generation!==generation||
+       this.hasOwnerIntent(w)||this.flights.has(w))return;
+    const packet:Delivery=JSON.parse(row.payload);
+    if(packet.workflowId!==w||packet.revision!==revision||packet.generation!==generation||
+       packet.sequence!==row.sequence||packet.conversationId!==row.conversation_id||
+       packet.requestId!==row.request_id||packet.posts.length!==1)return;
+    const {id,revision:rev,generation:gen,...post}=packet.posts[0]!;
+    if(rev!==revision||gen!==generation||post.kind!=="intervention"||!post.taskId||post.amendment||
+       post.options.length||id!==digest(JSON.stringify([row.conversation_id,revision,generation,post])))return;
+    const incident=this.db.prepare(`SELECT 1 FROM incident_posts p
+      JOIN incident_starts s USING(scope,workflow)
+      WHERE p.scope=? AND p.workflow=? AND p.id=? AND p.kind='intervention' AND p.taskId=?
+        AND s.generation=? AND s.at<=p.at AND NOT EXISTS(
+          SELECT 1 FROM report_answers a WHERE a.scope=p.scope AND a.workflow_id=p.workflow AND a.id=p.id)`)
+      .get(this.scope,w,id,post.taskId,generation-1);
+    return incident?{task:post.taskId,id,sequence:row.sequence}:undefined;
+  }
   private row(w: string) {
     return this.db
       .prepare("SELECT * FROM report_routes WHERE scope=? AND workflow_id=?")

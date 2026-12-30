@@ -2,6 +2,10 @@
 // format with the writers, including legacy prefixes. A status can also
 // contain supervisor advice, an operator note or sibling settlement details.
 // Never look for authorization or veto words in those free-form fields.
+export const cascadeStop = (id: string) => "Cascade exhausted for "+id+". Owner review required.";
+export const missingLane = (lane: string) =>
+  "Missing or changed "+lane+" evidence. Investigate the original job; do not replay.";
+
 const denied = "Implementation permission denied for ";
 const integration = "Automatic dependent Git integration denied by ";
 const exhausted = "Paused safely: Error: Task ";

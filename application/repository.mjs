@@ -237,5 +237,22 @@ export function repositorySettings({ state, appRoot, base, roots }) {
     }
     return active;
   }
-  return { mount, read, set, folders };
+  // Internal Home renderer only. Check literal regular-file entries in the
+  // workflow's pinned repository, never its working files or the next DAG's root.
+  function reviewSources(project, workflow, sha, paths) {
+    const pins = records.get(project)?.pins;
+    if (!pins || !Object.hasOwn(pins, workflow) || !/^[a-f0-9]{40}$/.test(sha) ||
+        paths.length > 8 || paths.some(p => !/^[\w/-]{1,240}\.\w{1,10}$/.test(p) || p.startsWith("/"))) return false;
+    const root = validate(pins[workflow]);
+    checkRepo(root);
+    const head = () => git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+    if (head() !== sha) return false;
+    if (!paths.length) return true;
+    const rows = git(root, ["--literal-pathspecs", "ls-tree", "-z", sha, "--", ...paths]).split("\0");
+    return rows.pop() === "" && rows.length === paths.length && rows.every(row => {
+      const entry = /^100(?:644|755) blob [a-f0-9]{40}\t(.+)$/.exec(row);
+      return entry && paths.includes(entry[1]);
+    }) && head() === sha;
+  }
+  return { mount, read, set, folders, reviewSources };
 }
