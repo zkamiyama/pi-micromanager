@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
+import { inputDraft } from "@earendil-works/pi-roam/v1/harness";
 import {
 	owner,
 	ROOT_CONVERSATION,
@@ -14,8 +15,10 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { controls } from "../control-targets.ts";
+import { DagEntry } from "../dag-event.ts";
 import type { HomeCards } from "../home-api.ts";
 import type { NodeInfo } from "../node-api.ts";
+import { mmPlugin } from "../plugin.ts";
 import { Routes } from "../return-server.ts";
 import type { Flow, Snapshot } from "../wire.ts";
 import { installedPlugin } from "./installed.ts";
@@ -312,6 +315,42 @@ it("links a live owner command across long tool work to the original Home post, 
 			assert.equal(writes[6]?.answer, `Current criterion (not a new permission): ${offered.criterion}`);
 			assert.equal(writes.length, 7);
 			assert.equal(launches, 4);
+
+			// Only the already active, placed owner input supplies intent. A
+			// sibling notification can wait behind it, never become its basis.
+			const durable = (await h.harness(ctx)).durable;
+			const root = await durable.root(ctx);
+			const queue = async (kind: "notice" | "human" | "other") => {
+				const author =
+					kind === "human"
+						? { kind: "person" as const, person: me.person, name: "Owner" }
+						: { kind: "plugin" as const, plugin: mmPlugin.name, name: "Task Graph" };
+				const draft = inputDraft(
+					author,
+					"Do something else",
+					[],
+					kind === "human" ? undefined : { kind: kind === "notice" ? DagEntry.kind : "test.other", data: {} },
+				);
+				h.respond([
+					async () => {
+						await root.submit({ ...draft, whenBusy: "followUp" }, ctx);
+						return act({ ...answer, workflow: current.id, binding: offered.binding });
+					},
+					fauxAssistantMessage("Done"),
+					...(kind === "notice"
+						? [act({ ...answer, workflow: current.id, binding: offered.binding, evidence: "Do something else" })]
+						: []),
+					fauxAssistantMessage("Follow-up handled"),
+				]);
+				assert.equal((await h.ask(input, ctx)).status, "done");
+				await durable.waitForIdle(ctx);
+			};
+			await queue("human");
+			await queue("other");
+			assert.equal(writes.length, 7);
+			await queue("notice");
+			assert.equal(writes.length, 8);
+			assert.equal(writes[7]?.answer, answer.text);
 			assert.deepEqual(h.errors, []);
 			assert.deepEqual(app.errors, []);
 		} finally {

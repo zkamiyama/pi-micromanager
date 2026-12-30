@@ -25,6 +25,7 @@ import {
 	hook,
 	hookTask,
 	InboxDoc,
+	type InboxItem,
 	LiveDoc,
 	ToolTask,
 	WorkerRuntime,
@@ -77,6 +78,20 @@ function isEvent(entry: Parameters<typeof inputAuthor>[0]) {
 	const a = inputAuthor(entry);
 	return entry?.kind === DagEntry.kind && a?.kind === "plugin" && a.plugin === mmPlugin.name;
 }
+// A retained follow-up from our notifier is data for a later run. It
+// neither supersedes the current human nor contributes any intent here.
+// This exception is local to existing-graph controls, never dispatch.
+function blocksControl(item: InboxItem) {
+	if (item.mode === "write") return item.entry.head !== undefined;
+	return (
+		item.mode !== "followUp" ||
+		item.onAbort !== "keep" ||
+		!item.entry ||
+		Object.hasOwn(item.entry, "head") ||
+		!isEvent(item.entry)
+	);
+}
+
 // Resolve the placed input by submission ID. A long implementation in the
 // same turn must not turn a recent tool message into the owner's command.
 async function liveOwner(durable: Harness, conversation: ConversationId, ctx: Context, write = false) {
@@ -110,7 +125,7 @@ async function liveOwner(durable: Harness, conversation: ConversationId, ctx: Co
 	if (!owner || !Number.isSafeInteger(owner.timestamp) || owner.timestamp > now || now - owner.timestamp > 60 * 60_000)
 		return;
 	const inbox = await durable.snapshot(InboxDoc, conversation, ctx);
-	if (inbox?.items.some((item) => item.mode !== "write" || item.entry.head !== undefined)) return;
+	if (inbox?.items.some(blocksControl)) return { ...owner, pending: true };
 	const current = (await durable.snapshot(LiveDoc, conversation, ctx))?.run;
 	if (current?.taskId !== live.run.taskId || current.inputs.length !== 1 || current.inputs[0] !== id) return;
 	return owner;
@@ -287,6 +302,8 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 								return fail("No current session binding. Do not repeat.");
 							const owner = await liveOwner(open.durable, api.conversationId, ctx, true);
 							const { evidence, ...action } = args;
+							if (owner && "pending" in owner)
+								return fail("Pending input before Home. Wait for the next owner instruction. Do not repeat.");
 							if (
 								!owner ||
 								owner.words !== evidence.trim() ||
