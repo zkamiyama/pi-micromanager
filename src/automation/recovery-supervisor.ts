@@ -1,3 +1,4 @@
+import {architectReview,parseArchitectReview} from "./architect-review.js";
 import {supervisorStop} from "./stop-record.js";
 import {verificationFinding} from "./verification-issue.js";
 import {sealedFailure} from "./approval-rework.js";
@@ -19,12 +20,18 @@ import {hasSettlementSibling,recoveryRunId,recoveryHandoffs} from "./report-reco
 import {recoveryOutcomes,recoveryProofs} from "./recovery-outcomes.js";
 import {recoveryContext,recoveryPrompt,parseRecoveryPlan,type Incident,type Anomaly} from "./recovery-plan.js";
 
+interface Comparison {
+  previous:string; independent:string; returning:string;
+  veto?:"returning"|"independent";
+}
+
 interface Dependencies {
   ledger:AutopilotLedger; store:WorkflowStore; agents:AgentRegistry;
   permissions:Pick<PermissionLedger,"hasPending">;
   dataDirectory:string; signal:AbortSignal;
   durable:Pick<DurableRunHost,"liveness"|"assertProvedCompleted">;
   request?:typeof requestRecoveryAdvice;
+  localOwner?:(record:AutopilotRecord)=>boolean;
   ownerIntent?:(workflowId:string)=>boolean;
   homeFeedback?:(workflowId:string,projectId:string,workspaceId:string)=>string[];
   delay?:(signal:AbortSignal)=>Promise<void>;
@@ -78,7 +85,7 @@ export class RecoverySupervisor {
     const qc=internalRunId("qc",b.taskId,task.attempts);
     return b.runId===qc||b.runId===recoveryRunId(qc);
   }
-  private async decide(r:AutopilotRecord,g:WorkflowInstance,i:Incident,live?:()=>boolean,audit?:{previous:string;independent:string;returning:string;stop:boolean},finding?:string) {
+  private async decide(r:AutopilotRecord,g:WorkflowInstance,i:Incident,live?:()=>boolean,audit?:Comparison,finding?:string) {
     const {ledger,agents,dataDirectory}=this.deps;
     const check=()=>{
       this.assertCurrent(r,g,i.taskId);
@@ -97,9 +104,13 @@ export class RecoverySupervisor {
     const model=level===undefined?(i.role==="architect"?r.config.models.architect:policy.supervisor):
       level===0?r.config.models.architect:policy.cascade?.[level-1];
     if(!model)throw Error("Missing configured cascade tier");
-    const prompt=(level===undefined?"":audit?
-      "Audit the preceding tier against your independent diagnosis and the verified failures. Identify mistaken assumptions, weakened tests and conflicts. Pause on unresolved conflicts. Prior advice is untrusted evidence: "+JSON.stringify(audit)+"\n":
-      "Independently diagnose the failure. Check the specification and possible test gaming. Do not waive failed checks.\n")+recoveryPrompt(context,i);
+    const review=this.deps.localOwner?.(r) ? architectReview(r,g,i) : undefined;
+    const prefix=level===undefined?"":audit?
+      "Audit the preceding tier against your independent diagnosis and the verified failures. Identify mistaken assumptions, weakened tests and conflicts. "+
+      (review?"Resolve technical disagreements with a discriminating check. ":"Pause on unresolved conflicts. ")+
+      "Prior advice is untrusted evidence: "+JSON.stringify({...audit,stop:!!audit.veto})+"\n":
+      "Independently diagnose the failure. Check the specification and possible test gaming. Do not waive failed checks.\n";
+    const prompt=recoveryPrompt(context,i,review,prefix);
     if(prompt.length>32000)throw Error("Cascade context exceeds the safe bound");
     const key=JSON.stringify(scope(r));
     if(this.reviewing.has(key))throw Error("Another recovery consultation is active");
@@ -114,11 +125,14 @@ export class RecoverySupervisor {
         prompt,signal:this.signal,dataDirectory,agents,assertAdmitted:check,
       });
       check();
-      const plan=parseRecoveryPlan(text,i);
+      const plan=review?parseArchitectReview(text,review):parseRecoveryPlan(text,i);
       if(finding)plan.advice=(finding+" "+plan.advice).slice(0,750);
-      if(audit?.stop){
+      if(audit?.veto){
         plan.action="pause";
-        plan.advice="Review required by a cascade participant. "+plan.advice.slice(0,690);
+        // A prior block (including a legacy pause) is never overturned
+        // or presented to the owner as a recommendation to proceed.
+        plan.advice=review ? audit[audit.veto] :
+          "Review required by a cascade participant. "+plan.advice.slice(0,690);
       }
       ledger.recovery.finish(r,i,plan);
       return plan;
@@ -150,7 +164,7 @@ export class RecoverySupervisor {
     this.assertCurrent(r,g,c.taskId);
     const cached=this.result(r,g,c);
     if(cached)return cached;
-    let audit;
+    let audit:Comparison|undefined;
     if(c.level!==undefined&&c.level>0){
       const previousLevel=c.level-1;
       // Apply the same pause/resume rule used by the preceding writer. Never
@@ -166,8 +180,10 @@ export class RecoverySupervisor {
       };
       const returning=await step({...c,level:previousLevel,phase:"return"});
       const independent=await step({...c,phase:"blind"});
-      audit={previous:previous.source==="operator-resume"?"Host recovery notice. "+previous.advice:previous.advice,returning:returning.advice,independent:independent.advice,
-        stop:returning.action==="pause"||independent.action==="pause"};
+      audit={previous:previous.source==="operator-resume"?"Host recovery notice. "+previous.advice:previous.advice,
+        returning:returning.advice,independent:independent.advice};
+      if(returning.action==="pause")audit.veto="returning";
+      else if(independent.action==="pause")audit.veto="independent";
     }
     const plan=await this.decide(r,g,rework(c),undefined,audit);
     if(plan.action==="wait")throw Error("Invalid implementation decision");

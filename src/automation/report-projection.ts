@@ -413,17 +413,17 @@ export function questions(state: ReportSnapshot): Question[] {
     const interrupted = auto.status.startsWith(
       "Paused after interrupted recovery review",
     );
-    const target =
-      reviewed ??
-      /^(?:Review (?:supervisor|architect) advice before resuming|Paused safely\. Supervisor unavailable or at capacity for) ([a-z][a-z0-9-]*)$/.exec(
-        auto.status,
-      )?.[1];
+    // A settlement-only generation can append another run's diagnostic.
+    // Only the host prefix identifies the original consultation.
+    const review = /^Review (supervisor|architect) advice before resuming ([a-z][a-z0-9-]*)( |$)/.exec(auto.status);
+    const target = reviewed ?? review?.[2] ??
+      /^Paused safely\. Supervisor unavailable or at capacity for ([a-z][a-z0-9-]*)$/.exec(auto.status)?.[1];
     const history = "recoveryHistory" in auto ? auto.recoveryHistory : [];
     const last = history.find(
       (e) =>
         (["pause", "failed"].includes(e.event) ||
           (interrupted && ["review", "wait"].includes(e.event))) &&
-        (interrupted || e.taskId === target) &&
+        (interrupted || e.taskId === target) && (!review || e.role === review[1]) &&
         g.tasks[e.taskId] &&
         !sidelined(g, e.taskId) &&
         !["passed", "done", "integrated"].includes(g.tasks[e.taskId]!.status),
@@ -440,7 +440,10 @@ export function questions(state: ReportSnapshot): Question[] {
     }
     const human = auto.status.startsWith("Paused by operator");
     const gap = /^Inconclusive QC for ([a-z][a-z0-9-]*); review missing evidence/.exec(auto.status)?.[1];
-    const reason = !human && last?.role === "supervisor" ? publicText(last.summary, 360) : undefined;
+    const advisor = last?.role === "supervisor" || last?.role === "architect" ? last.role : undefined;
+    const reason = !human && advisor ? publicText(last?.summary, 360) : undefined;
+    const settlement = review?.[3]
+      ? "Check the additional settlement issue before resuming. Never replay an uncertain job. " : "";
     const step =
       last?.taskId ?? gap ??
       live.find((t) => t.lastQc?.verdict === "inconclusive")?.spec.id;
@@ -449,11 +452,11 @@ export function questions(state: ReportSnapshot): Question[] {
       step,
       human
         ? "Scheduling is paused. Resume this assignment?"
-        : gap ? "Independent QC could not verify " + gap + "." : reason && reason!=="[withheld]" ? "Review the supervisor's finding for " + step + "." : "The workflow needs your attention.",
+        : gap ? "Independent QC could not verify " + gap + "." : reason && reason!=="[withheld]" ? "Review the " + advisor + "'s finding for " + step + "." : "The workflow needs your attention.",
       !canResume
         ? "Address the reported issue before continuing."
         : gap ? "Inspect the missing evidence for this attempt. Resuming does not change the verdict or authorize replay." :
-          reason && reason!=="[withheld]" ? reason : "Check the cause before resuming. Eligible steps can start.",
+          settlement + (reason && reason!=="[withheld]" ? reason : "Check the cause before resuming. Eligible steps can start."),
       canResume ? [resume] : [],
       {
         status: publicText(auto.status, 500),

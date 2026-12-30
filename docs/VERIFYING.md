@@ -16,6 +16,8 @@ A new check can be part of an implementation step or follow a separate prerequis
 
 **Trust boundary:** both Roam-only and combined Studio/Roam workspace launchers trust connected projects, agent-authored checks and their dependencies with the local account's privileges. Use a separate account or machine where needed. Old verification maps are not access controls for new owner goals. Keep legacy records for reconciliation. See [ADR 0054](adr/0054-owner-project-checks.md).
 
+**Technical rework:** For managed local YOLO Architect reviews, a concrete repair or investigation and a check can go to a new writer within the existing budget. A participant's technical objection goes to comparison. A required owner choice, new authority, unsafe or uncertain operation, or no remaining safe approach stops progress. A repair is not an approval, a measurement, or permission to repeat an earlier job. See [ADR 0030](adr/0030-cascade.md#repair-before-asking-the-owner).
+
 ### Planner context
 
 For a Coding order on the scoped Pi planner, mention the project specification by its repository-relative Markdown path. The planner can call `mm_read_project_document` for project instructions or specifications, at most four pages before proposing a plan. Each page uses the same pinned HEAD, up to 200 lines / 12,000 characters, from a regular UTF-8 Markdown file no larger than 512 KiB. This is not access to unrelated projects, dirty files, historical branches or a shell. Additional provider turns share the original 90-second deadline and are accounted individually. Keep secrets out of documents and requests; screening is not a guarantee. The persistent Home planner does not get this tool.

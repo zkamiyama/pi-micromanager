@@ -256,6 +256,8 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   });
   let reports:WorkflowReports|undefined;
   const supervisor:RecoverySupervisor=new RecoverySupervisor({ledger,store,agents,permissions,durable,
+    localOwner:r=>productionPolicy(host.dataDirectory)?.mode==="local-owner" &&
+      !!options.studioPlans && !!reports?.owns(r.projectId,r.orchestraWorkspaceId),
     ownerIntent:w=>!!reports?.hasOwnerIntent(w),
     homeFeedback:(w,p,o)=>reports?.owns(p,o)?reports.feedback(w):[],
     dataDirectory:host.dataDirectory,signal:host.lifetimeSignal});

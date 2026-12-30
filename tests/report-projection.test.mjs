@@ -205,6 +205,28 @@ test("Only host stop records, not words in advice, limit Resume or retirement", 
   assert.equal(mayResume("Implementation permission denied for writer"), false);
 });
 
+test("An Architect stop retains the correct finding and warns about appended settlement errors", () => {
+  const state = snapshot();
+  state.auto.status = "Review architect advice before resuming writer Missing or changed project-v1 evidence. Investigate the original job; do not replay.";
+  const decision = {event:"pause",role:"architect",taskId:"writer",summary:"Choose an input source",reviewId:"review"};
+  state.auto.recoveryHistory = [
+    {...decision,taskId:"elsewhere",summary:"wrong step"},
+    {...decision,role:"supervisor",summary:"wrong consultation"},decision,
+  ];
+  const [post]=questions(state);
+  assert.equal(post.kind,"recovery");
+  assert.equal(post.taskId,"writer");
+  assert.equal(post.reviewId,"review");
+  assert.match(post.question,/architect/);
+  assert.match(post.advice,/settlement.*Choose an input source/);
+  assert.doesNotMatch(JSON.stringify(post),/wrong/);
+  assert.deepEqual(ids(post),["resume"]);
+  decision.summary="private diagnostic: password";
+  assert.doesNotMatch(JSON.stringify(questions(state)),/password/);
+  state.auto.settling=true;
+  assert.deepEqual(ids(questions(state)[0]),[]);
+});
+
 test("Recovery advice is tied to the stopped step and cannot add choices", () => {
   const state = snapshot();
   state.workflow.tasks.elsewhere = {

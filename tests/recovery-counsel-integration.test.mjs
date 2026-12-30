@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { localPermissions } from "../dist/core/permissions.js";
 import { WorkflowStore } from "../dist/core/store.js";
 import { AgentRegistry } from "../dist/runtime/registry.js";
 import { AutopilotEngine } from "../dist/automation/engine.js";
@@ -23,7 +24,7 @@ const early = {architectAfter:1,supervisorAfter:2};
 
 // Exercise real workflow, permission and recovery transactions. The advisor
 // transport, worker execution and host checks use deterministic fixtures.
-function fixture(t,{gapReview=false,thresholds=early,permission="allow",quality,compare=false,parallel=false,maxQcRounds=6}={}) {
+function fixture(t,{owner=false,yolo=false,managedTrees=owner,gapReview=false,thresholds=early,permission="allow",quality,compare=false,parallel=false,maxQcRounds=6}={}) {
   const dir = mkdtempSync(join(tmpdir(),"mm-rework-integration-"));
   let store, agents, ledger, permissions, supervisor, engine;
   const x = {calls:[], jobs:[], pass:false, snapshotChecks:0, verifications:0};
@@ -39,6 +40,7 @@ function fixture(t,{gapReview=false,thresholds=early,permission="allow",quality,
     ledger = new AutopilotLedger(join(dir,"ledger.sqlite"));
     permissions = new PermissionLedger(join(dir,"permissions.sqlite"),store,ledger);
     supervisor = new RecoverySupervisor({
+      localOwner:()=>owner&&!x.legacy,
       store,agents,ledger,permissions,dataDirectory:dir,signal:new AbortController().signal,
       durable:{liveness:()=>undefined,assertProvedCompleted:b=>assert.equal(b.phase,"sealed")},
       async request(request) {
@@ -95,7 +97,7 @@ function fixture(t,{gapReview=false,thresholds=early,permission="allow",quality,
   t.after(async()=>{await close();rmSync(dir,{recursive:true,force:true});});
   store.create(ids[0],ids[1],{
     id:ids[2],title:"Release",maxQcRounds,
-    permissions:{actions:{"git.commit":permission}},
+    permissions:yolo?localPermissions(true):{actions:{"git.commit":permission}},
     maxParallelByRole:{implementer:parallel?2:1,reviewer:1,planner:1,architect:1},
     tasks:[{id:"api",title:"Implement endpoint",kind:"implementation",role:"implementer",dependsOn:[],
       ...(quality?{acceptanceCriteria:["Working interface","Observed invalid input"]}:{})},
@@ -103,6 +105,7 @@ function fixture(t,{gapReview=false,thresholds=early,permission="allow",quality,
         ...(quality?{acceptanceCriteria:["Shows interface","Rejects invalid input"]}:{})}]:[])],
   });
   ledger.save(...ids,{
+    ...(managedTrees?{managedWorktrees:true}:{}),
     ...(quality?{quality}:{}),
     ...(compare?{convergenceMode:"parallel",workspaces:{api:"linked","api-alt-2":"linked-b"}}:{workspaces:{api:"linked"}}),
     ...(parallel?{convergenceMode:"parallel",maxConcurrentRuns:2,workspaces:{api:"linked",ui:"linked-b"}}:{}),
@@ -343,6 +346,133 @@ const profile=projectProfile({
   defaults:{roles:{architect:{model:2},qc:{model:1},planner:{model:3},supervisor:{model:4}}},
 },"alpha");
 const studio={thresholds:profile.recovery,quality:profile.quality,permission:"ask"};
+
+const repair = {action:"repair",change:"Fix archive layout",check:"Prove loading from the pinned root"};
+const objection = {action:"impasse",obstacle:"Cannot explain the layout yet",need:"Resolve archive provenance"};
+const block = {action:"block",reason:"authority",obstacle:"No read access",need:"Provide the missing licensed input"};
+const repairMode = req => JSON.parse(req.prompt.split("\n").at(-1)).architectReview;
+const managed = {owner:true,yolo:true,quality:profile.quality,thresholds:{...early,cascade:[model("audit")]}};
+
+test("Technical objections go to comparison, never fence another active writer or replace QC",async t=>{
+  const x=fixture(t,{...managed,parallel:true});
+  const epoch=x.status().generation;
+  const old={action:"pause",advice:"Inspect archive layout and confirm pinned loading before proceeding"};
+  x.respond=req=>JSON.stringify(repairMode(req)?
+    (x.calls.length===1||x.calls.length===4?repair:objection):
+    (x.calls.length===1?{action:"advise",advice:"First strategy"}:old));
+  for(let i=0;i<4;i++)await x.tick();
+  assert.deepEqual(x.jobs.map(j=>j.runId),["impl-api-1","impl-ui-1"]);
+  await x.settle(undefined,"sealed",x.jobs[0]);
+  await x.fail();
+  await x.tick();
+  assert.equal(x.calls.length,4,x.status().status);
+  assert.equal(x.status().enabled,true,x.status().status);
+  assert.equal(x.status().generation,epoch);
+  assert.equal(x.task().attempts,3);
+  assert.equal(x.graph().tasks.ui.status,"running");
+  assert.deepEqual(x.calls.map(r=>repairMode(r).stage),["decision","return","blind","decision"]);
+  assert.doesNotMatch(x.calls[2].prompt,/Cannot explain|Fix archive/);
+  assert.match(x.calls[3].prompt,/Cannot explain/);
+  assert.ok(!x.history().some(e=>e.event==="pause"));
+  await x.restart();await x.tick();
+  assert.equal(x.calls.length,4);
+  const writer=x.jobs.at(-1);
+  assert.equal(writer.runId,"impl-api-3");
+  assert.match(writer.prompt,/Fix archive layout.*Prove loading/);
+  assert.doesNotMatch(writer.prompt,/Cannot explain/);
+  assert.equal(x.task().qcRounds,0);
+  x.pass=true;
+  await x.settle(undefined,"sealed",x.jobs[1]);
+  assert.equal(x.graph().tasks.ui.status,"awaiting_qc");
+  await x.settle(undefined,"sealed",writer);
+  assert.equal(x.task().status,"awaiting_qc");
+  await x.tick();
+  assert.equal(x.jobs.at(-1).kind,"qc");
+  assert.doesNotMatch(x.jobs.at(-1).prompt,/Fix archive layout/);
+  await x.settle("pass");
+  assert.equal(x.task().status,"passed");
+  assert.equal(x.status().generation,epoch);
+});
+
+for(const reason of ["owner","authority","uncertain","safety"])test("Hard blocker survives comparison and restart: "+reason,async t=>{
+  const x=fixture(t,managed);
+  x.respond=()=>JSON.stringify(x.calls.length===3?{...block,reason}:repair);
+  await x.fail();await x.fail();await x.tick();
+  assert.equal(x.calls.length,4,x.status().status);
+  assert.equal(x.status().enabled,false);
+  assert.equal(x.history()[0].event,"pause");
+  assert.match(x.history()[0].summary,/Provide the missing licensed input/);
+  assert.doesNotMatch(x.history()[0].summary,/Fix archive/);
+  await x.restart();await x.tick();
+  assert.equal(x.calls.length,4);assert.equal(x.jobs.length,2);
+  const post=questions(await x.snapshot())[0];
+  assert.equal(post.taskId,"api");
+  assert.match(post.advice,/Provide the missing licensed input/);
+  assert.equal(post.kind,"recovery");
+});
+
+test("Architect impasse names the missing decision; malformed advice never launches a writer",async t=>{
+  for(const plan of [objection,{action:"repair",change:"Guess"},{action:"pause",advice:"Guess"}]){
+    const x=fixture(t,managed);
+    x.respond=()=>JSON.stringify(plan);
+    await x.fail();await x.tick();
+    assert.equal(x.status().enabled,false);
+    assert.equal(x.history()[0].event,plan===objection?"pause":"failed");
+    if(plan===objection)assert.match(x.history()[0].summary,/Resolve archive provenance/);
+    await x.restart();await x.tick();
+    assert.equal(x.calls.length,1);assert.equal(x.jobs.length,1);
+  }
+});
+
+test("Architect protocol is restricted to the local managed YOLO profile",async t=>{
+  for(const overrides of [{owner:false},{yolo:false},{quality:undefined},{yolo:true,owner:true,managedTrees:false}]){
+    const x=fixture(t,{...managed,...overrides});
+    await x.fail();await x.tick();
+    assert.equal(x.calls.length,1);
+    assert.equal(repairMode(x.calls[0]),undefined);
+    assert.equal(x.task().attempts,2);
+  }
+});
+
+test("Architect protocol never reclassifies a persisted legacy pause or replays an advisor",async t=>{
+  const x=fixture(t,managed);
+  x.legacy=true;
+  x.respond=()=>JSON.stringify({action:"pause",advice:"An old proposed patch"});
+  await x.fail();await x.tick();
+  const before=x.history(), epoch=x.status().generation;
+  assert.equal(before[0].event,"pause");
+  x.legacy=false;
+  x.respond=()=>JSON.stringify(repair);
+  await x.restart();await x.tick();
+  assert.equal(x.status().enabled,false);
+  assert.equal(x.status().generation,epoch);
+  assert.deepEqual(x.history(),before);
+  assert.equal(x.calls.length,1);
+  x.resume();await x.tick();await x.tick();
+  assert.match(x.jobs.at(-1).prompt,/Host recovery notice/);
+  assert.doesNotMatch(x.jobs.at(-1).prompt,/An old proposed patch/);
+  assert.equal(x.calls.length,1);
+  await x.settle();await x.tick();await x.tick();
+  assert.equal(x.calls.length,4);
+  assert.match(x.calls[3].prompt,/Host recovery notice/);
+  assert.doesNotMatch(x.calls[3].prompt,/An old proposed patch/);
+  assert.match(x.jobs.at(-1).prompt,/Fix archive layout/);
+});
+
+test("Architect protocol cannot cross an owner stop or extend the cascade",async t=>{
+  for(const stale of [true,false]){
+    const x=fixture(t,managed);
+    x.respond=()=>{if(stale)x.pause();return JSON.stringify(repair);};
+    await x.fail();
+    if(!stale){await x.fail();await x.fail();}
+    await x.tick();
+    assert.equal(x.status().enabled,false);
+    assert.equal(x.calls.length,stale?1:4);
+    assert.equal(x.jobs.length,stale?1:3);
+    if(stale)assert.equal(x.history()[0].event,"stale");
+    else assert.equal(x.task().status,"needs_human");
+  }
+});
 
 async function qcAttempt(x,verdict){
   x.pass=true;

@@ -8,11 +8,57 @@ The host counts consecutive sealed failed attempts on an immutable started task.
 
 The host keeps separate counts for spending and advice. A sealed inconclusive QC result consumes one attempt and one QC round. It ends the failure streak, as does a sealed pass that the owner sends back for rework. The review must match the writer, commit and criteria. For example, an inconclusive review followed by two failures spends three attempts and counts as two consecutive failures. If a receipt is missing at a consultation check, Home identifies the task and attempt and asks the owner to recover the records before starting again.
 
-At the configured threshold the Architect advises. After another failure, the returning reviewer revisits its advice. A fresh auditor first diagnoses from the evidence without the earlier recommendations, then compares its conclusion with both recommendations. A pause from either participant forces a stop. Each additional configured tier repeats this protocol. A tier can use at most three consultations per task, each subject to host request, time and workflow limits. Native Pi conversations are scoped by workflow, task, tier, policy and model. Never share the audit context with ordinary QC.
+At the configured threshold the Architect advises. After another failure, the returning reviewer revisits its advice. A fresh auditor first diagnoses from the evidence without the earlier recommendations, then compares its conclusion with both recommendations. A pause from either participant forces a stop. For managed local YOLO rework, the protocol below distinguishes an objection from a pause. Each additional configured tier repeats this protocol. A tier can use at most three consultations per task, each subject to host request, time and workflow limits. Native Pi conversations are scoped by workflow, task, tier, policy and model. Never share the audit context with ordinary QC.
 
 After an owner resumes a recorded reviewer pause, the next tier receives a host notice that identifies that decision. It cannot attribute advice to the reviewer that paused. A missing or ambiguous receipt still blocks the next tier. Adding an unrelated checkout does not invalidate the earlier consultation. Refusal or exhaustion stops new dispatch while allowing already admitted siblings to record their outcomes.
 
 The automatic stop uses the total attempts spent, even when an inconclusive review resets the streak. At that stop, Home offers a single retry with the remaining lifetime budget, a fresh QC session, a fresh writer and QC pair, or continued suspension for a new approach. Start remains explicit. Each retry spends one attempt and returns to the same stop on failure. Review records, prior tests and charges survive resets. No additional paid audits run after exhaustion. Rethinking leaves the task paused. Changing the goal requires an owner decision and a new plan. No semantic deduplication is claimed across independently created workflows.
+
+### Repair before asking the owner
+
+A technical disagreement used to stop scheduling for the entire workflow.
+That also changed the admission generation of unrelated writers, including
+a writer about to submit its first check. Treating every pause as advice
+instead would discard real owner decisions and unsafe execution warnings.
+
+For **new Architect consultations** on proved failures in a managed local
+YOLO workflow, require a structured response. The host checks local-owner
+policy, Studio reporting scope, the exact local-only delegation (not an
+implicit default), managed Durable worktrees, sandbox checks, a quality
+profile and no publication, finalization or automatic diagnosis. It chooses
+the stage. This applies to the initial Architect as well as cascade tiers.
+Other profiles, Supervisor incidents, missing-proof stops and clarification
+screening retain their protocols.
+
+| Reply | Returning or independent participant | Final Architect decision |
+| --- | --- | --- |
+| `repair` with a change or investigation and a discriminating check | Pass the proposal to comparison | Advise the next eligible writer |
+| `impasse` with an obstacle and the minimum missing input | Pass a technical objection to comparison, not a veto | Stop and ask the owner if no safe approach survives |
+| `block` with a specific owner choice, authority, uncertain execution or safety reason, obstacle and required intervention | Mandatory stop, even if comparison proposes a repair | Mandatory stop |
+
+The model judges the technical meaning. The host validates the closed reply
+shape, field lengths and stage, not the wording. Wrong or unavailable
+responses cannot launch rework. The existing review key includes the phase.
+Participant advice is only for the comparison. A blind request receives no
+earlier proposals. Only a final repair without a veto goes into the fresh
+writer's prompt, as untrusted advice. The engine does not pause or advance
+the control generation for that advice. Every attempt still consumes its
+ordinary budget, requires its own admission and verification, and needs
+independent QC to pass. No new call, retry permit, approval, external job,
+answer or exception to a hold is granted.
+
+Keep the existing incident identity, claim and decision records. Never
+relabel an old pause by reading its prose or interpreting a restart as an
+owner decision. Existing participant pauses remain vetoes. The ordinary
+explicit resume rule above still applies. A recovery card identifies the
+stopped Architect and shows the public finding even if settlement appended
+another diagnostic. It does not gain new controls.
+
+`tests/recovery-counsel-integration.test.mjs` exercises parallel writers,
+restarts, old decisions, mandatory stops and independent QC with scripted
+model and worker ports. `tests/recovery-plan.test.mjs` checks scope and
+invalid replies. These tests do not certify model judgment or a real
+project's evidence. The core cascade arithmetic does not change.
 
 ### Comparisons without an eligible winner
 

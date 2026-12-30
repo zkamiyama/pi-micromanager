@@ -57,6 +57,8 @@ For real work, [connect a Git repository and configure your models](docs/QUICKST
 
 [Models and memory](roam/README.md#manage-the-workspace) · [Reference](docs/REFERENCE.md) · [Troubleshooting](docs/INSTALL.md#stop-restart-and-troubleshoot)
 
+In managed local YOLO workflows, the [Architect sends technical fixes and a check](docs/adr/0030-cascade.md#repair-before-asking-the-owner) to the next eligible writer without stopping unrelated work. A technical objection goes to the final comparison. Ask the owner when no safe approach remains or a real decision, access or safety issue blocks progress. Existing stops, attempt limits, execution reconciliation and independent QC still apply.
+
 With managed recovery enabled, the Supervisor screens a worker’s first missing-fact question before Home is notified. It can [cite the current criterion or the preceding failed check](docs/adr/0031-clarification.md#first-technical-reply-local-evidence-not-owner-delegation). This is not a human approval. A [verified inconclusive review](docs/adr/0022-workspace-quality.md#supervisor-first-evidence-review-for-managed-durable-workflows) can go to the Supervisor once for a new investigation without pausing sibling jobs. This is not a QC pass.
 
 ## Project checks in Roam
