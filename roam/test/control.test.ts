@@ -15,7 +15,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxToolCall, LiveDoc } from "@earendil-works/pi-roam/v1/worker";
 import { controls } from "../control-targets.ts";
-import { DagEntry } from "../dag-event.ts";
+import { DagEntry, eventFacts, noticeIdentity, retryOffer } from "../dag-event.ts";
 import type { HomeCards } from "../home-api.ts";
 import type { NodeInfo } from "../node-api.ts";
 import { mmPlugin } from "../plugin.ts";
@@ -110,6 +110,64 @@ const pauseCard = {
 	options: [],
 };
 const queuedHome: HomeCards = { ...stopped, title: queuedFlow.title, total: 3, cards: [pauseCard] };
+
+const exhausted: Flow = {
+	...pause,
+	steps: [{ ...flow.steps[0]!, status: "needs_human", attempts: 5, qcRounds: 0 }],
+};
+const retry = {
+	...pauseCard,
+	taskId: task,
+	kind: "intervention" as const,
+	question: "Goal unverified.",
+	advice: "One attempt left. Separate Start required.",
+	options: [
+		{ id: "continue", label: "Keep sessions" },
+		{ id: "reset-qc", label: "Fresh QC" },
+		{ id: "reset-all", label: "Fresh pair" },
+		{ id: "rethink", label: "Reconsider" },
+	],
+};
+const labels = retry.options.map((o) => o.label);
+const retryFrame: HomeCards = { ...stopped, cards: [retry], notifyChat: true };
+
+it("asks Coding for its own explained recommendation using only the live retry offer", () => {
+	const facts = eventFacts(retryFrame, retry, exhausted);
+	assert.deepEqual(facts && "choices" in facts && facts.choices, labels);
+	assert.deepEqual(facts && "retry" in facts && facts.retry, { attempts: 5, qcRounds: 0 });
+	assert.doesNotMatch(JSON.stringify(facts), /reset-qc|reset-all|binding/);
+	assert.equal(eventFacts({ ...retryFrame, notifyChat: false }, retry, exhausted), undefined);
+	assert.equal(eventFacts({ ...retryFrame, truncated: true }, retry, exhausted), undefined);
+	assert.deepEqual(controls(snap, exhausted, retryFrame), []);
+});
+
+it("does not let a wait consume the retry notice or infer options from the budget", () => {
+	const waiting = { ...retry, options: [] };
+	assert.notEqual(noticeIdentity(waiting, exhausted), noticeIdentity(retry, exhausted));
+	assert.equal(noticeIdentity(waiting, exhausted), noticeIdentity({ ...waiting, id: "rotated" }, exhausted));
+	assert.equal(noticeIdentity(retry, exhausted), retry.key);
+	assert.equal(noticeIdentity({ ...waiting, status: "Rebuild decision required" }, exhausted), retry.key);
+	assert.equal(noticeIdentity(waiting, pause), retry.key);
+	assert.equal(retryOffer(retryFrame, waiting, exhausted), undefined);
+	const only = { ...retry, options: [retry.options[3]!], report: "x".repeat(540) };
+	const limited = retryOffer({ ...retryFrame, cards: [only] }, only, exhausted);
+	assert.deepEqual(limited?.choices, ["Reconsider"]);
+	assert.equal(limited?.report?.length, 500);
+	assert.equal(retryOffer(retryFrame, retry, active), undefined);
+	assert.equal(retryOffer(retryFrame, retry, pause), undefined);
+	for (const patch of [{ generation: 9 }, { revision: 8 }, { running: 1 }, { enabled: true }, { complete: true }]) {
+		assert.equal(eventFacts({ ...retryFrame, ...patch }, retry, exhausted), undefined);
+	}
+	for (const other of [
+		retry.options[0]!,
+		{ id: "unknown", label: "Make up a permission" },
+		{ id: "rethink", label: "[withheld]" },
+		{ id: "rethink", label: "x".repeat(201) },
+	]) {
+		const invalid = { ...retry, options: [retry.options[0]!, other] };
+		assert.equal(eventFacts({ ...retryFrame, cards: [invalid] }, invalid, exhausted), undefined);
+	}
+});
 
 it("separates ordinary scheduler authority from Home display options and exceptional decisions", () => {
 	const view = controls(snap, queuedFlow, queuedHome);
@@ -324,6 +382,23 @@ it("links a live owner command across long tool work to the original Home post, 
 				act({ ...answer, binding: "0".repeat(64) }),
 			);
 			assert.equal(writes.length, 0);
+			current = exhausted;
+			home = { ...retryFrame, notifyChat: false };
+			const review = JSON.parse(await ask(status())).graphs[0];
+			const prompt = h.sections().get("micromanager") ?? "";
+			assert.match(prompt, /numbered list/);
+			assert.match(prompt, /your own recommendation/);
+			assert.deepEqual(review.requests[0].choices, labels);
+			assert.deepEqual(review.requests[0].retry, { attempts: 5, qcRounds: 0 });
+			assert.equal(review.controls, undefined);
+			home = { ...home, generation: 3 };
+			const stale = JSON.parse(await ask(status())).graphs[0];
+			assert.equal(stale.requests[0].choices, undefined);
+			assert.equal(stale.requests[0].retry, undefined);
+			assert.doesNotMatch(JSON.stringify(review), /reset-qc|reset-all|binding/);
+			assert.equal(writes.length, 0);
+			current = flow;
+			home = frame;
 			const read = JSON.parse(await ask(...Array.from({ length: 18 }, status)));
 			assert.equal(read.graphs[0].controls[0].binding, first.binding);
 			await ask(...Array.from({ length: 17 }, status), act(answer), act({ ...answer, text: "do not repeat" }));

@@ -10,7 +10,7 @@ import {
 import { OwnerAccess, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { SessionControl } from "@earendil-works/pi-roam/v1/sessions";
 import { snapshot, work } from "./bridge.ts";
-import { DagEntry, eventFacts } from "./dag-event.ts";
+import { DagEntry, eventFacts, noticeIdentity } from "./dag-event.ts";
 import type { HomeCards } from "./home-api.ts";
 import { eligible } from "./notify-policy.ts";
 import { mmPlugin } from "./plugin.ts";
@@ -84,12 +84,18 @@ export function serveNotifications(host: FacetHost<PiRoamPrincipal>) {
 									const owner = await authorized({ kind: "person", person }, ctx);
 									for (const card of frame.cards) {
 										if (!eventFacts(frame, card, flow)) continue;
+										const identity = noticeIdentity(card, flow);
 										const event =
-											card.kind === "complete" ? key : eventKey(receipt, project, workflowId, card.key);
+											card.kind === "complete" ? key : eventKey(receipt, project, workflowId, identity);
 										const delivered = await routes.delivered({ key: event }, ctx);
 										if (delivered) {
 											if (event === key) settled.add(key);
 											continue;
+										}
+										// Never replay a notice already sent under the original shared key.
+										if (identity !== card.key) {
+											const key = eventKey(receipt, project, workflowId, card.key);
+											if (await routes.delivered({ key }, ctx)) continue;
 										}
 										if (!owner.value) continue;
 										const worker = await ctx.get(SessionControl, { session });
@@ -102,7 +108,8 @@ export function serveNotifications(host: FacetHost<PiRoamPrincipal>) {
 										const item = live.cards.find(
 											(x) => x.id === card.id && x.kind === card.kind && x.key === card.key,
 										);
-										const facts = item && eventFacts(live, item, flow);
+										if (!item || noticeIdentity(item, flow) !== identity) continue;
+										const facts = eventFacts(live, item, flow);
 										if (!facts || !eligible(owner.value, exact, same, live.notifyChat === true, delivered))
 											continue;
 										await worker.send(

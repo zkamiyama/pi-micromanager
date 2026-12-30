@@ -4,6 +4,7 @@ import { OwnerAccess } from "@earendil-works/pi-roam/v1/server";
 import { pullLaunches, snapshot, work } from "./bridge.ts";
 import { ControlIndex, delegationKey } from "./control-server.ts";
 import { controls } from "./control-targets.ts";
+import { retryOffer } from "./dag-event.ts";
 import type { LaunchReport } from "./launch-report.ts";
 import { rebuildInProgress } from "./rebuild.ts";
 import { Routes, visibleReceipts } from "./return-server.ts";
@@ -125,6 +126,7 @@ export async function codingStatus(home: string, principal: PiRoamPrincipal, q: 
 							task: c.taskId,
 							question: c.question.slice(0, 550),
 							advice: c.advice.slice(0, 420),
+							...retryOffer(cards, c, f),
 						})),
 					steps: tasks.slice(0, 16).map((t) => ({
 						id: t.id,
