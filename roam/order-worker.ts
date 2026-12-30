@@ -1,9 +1,27 @@
-import { arr, contribute, type FacetHost, int, json, type PiRoamPrincipal, str } from "@earendil-works/pi-roam/v1";
-import { conversationKey, drawnInput, inputAuthor, saidParts } from "@earendil-works/pi-roam/v1/harness";
+import {
+	arr,
+	type Context,
+	contribute,
+	type FacetHost,
+	int,
+	json,
+	type PiRoamPrincipal,
+	str,
+} from "@earendil-works/pi-roam/v1";
+import {
+	conversationKey,
+	drawnInput,
+	inputAuthor,
+	inputChat,
+	inputMentions,
+	saidParts,
+} from "@earendil-works/pi-roam/v1/harness";
 import {
 	type AfterToolsDecision,
+	type ConversationId,
 	defineTask,
 	GenerationTask,
+	type Harness,
 	hook,
 	hookTask,
 	InboxDoc,
@@ -12,6 +30,7 @@ import {
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
 import { defineTool, HarnessPlugins, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
+import { CodingControl, controlTool } from "./control.ts";
 import { DagEntry } from "./dag-event.ts";
 import { permitTool, terminate } from "./notify-policy.ts";
 import { CodingOrder, dispatchInstructions, dispatchTool, lessonTool, repositoryTool, statusTool } from "./order.ts";
@@ -58,6 +77,45 @@ function isEvent(entry: Parameters<typeof inputAuthor>[0]) {
 	const a = inputAuthor(entry);
 	return entry?.kind === DagEntry.kind && a?.kind === "plugin" && a.plugin === mmPlugin.name;
 }
+// Resolve the placed input by submission ID. A long implementation in the
+// same turn must not turn a recent tool message into the owner's command.
+async function liveOwner(durable: Harness, conversation: ConversationId, ctx: Context, write = false) {
+	const live = await durable.snapshot(LiveDoc, conversation, ctx);
+	if (live?.run?.inputs.length !== 1) return;
+	const id = live.run.inputs[0]!;
+	const placed = await (await durable.submission(id, ctx))?.status(ctx);
+	if (
+		placed?.id !== id ||
+		placed.type !== "input" ||
+		placed.status !== "placed" ||
+		placed.conversationId !== conversation
+	)
+		return;
+	const target = await durable.conversation(conversation, ctx);
+	const entry = (await target?.entries({ minEntryId: placed.entry, maxEntryId: placed.entry }, 1, undefined, ctx))
+		?.items[0];
+	if (!entry || entry.id !== placed.entry || entry.conversationId !== conversation) return;
+	if (!write) {
+		const author = inputAuthor(entry),
+			message = entry.model?.find((m) => m.role === "user");
+		if (author?.kind !== "person" || !message || typeof message.content === "string") return;
+		const words = saidParts(message.content, entry)
+			.map((p) => (p.type === "text" ? p.text : ""))
+			.join(" ");
+		return { words, person: author.person, entry: String(entry.id) };
+	}
+	if (entry.byTaskId !== undefined || inputChat(entry) || inputMentions(entry).length) return;
+	const now = Date.now(),
+		owner = orderTurn([entry], conversation, now);
+	if (!owner || !Number.isSafeInteger(owner.timestamp) || owner.timestamp > now || now - owner.timestamp > 60 * 60_000)
+		return;
+	const inbox = await durable.snapshot(InboxDoc, conversation, ctx);
+	if (inbox?.items.some((item) => item.mode !== "write" || item.entry.head !== undefined)) return;
+	const current = (await durable.snapshot(LiveDoc, conversation, ctx))?.run;
+	if (current?.taskId !== live.run.taskId || current.inputs.length !== 1 || current.inputs[0] !== id) return;
+	return owner;
+}
+
 export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 	contribute(host, "micromanager.studio.orders", (self) => {
 		const runtime = self.registry(WorkerRuntime),
@@ -214,6 +272,51 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 						},
 					}),
 					defineTool({
+						...controlTool,
+						direct: true,
+						scope: "main",
+						async execute(args, api, ctx) {
+							const fail = (message: string) => ({
+								isError: true,
+								output: [{ type: "text" as const, text: message }],
+							});
+							const session = settings.value,
+								open = harness.value,
+								conversation = conversationKey(api.conversationId);
+							if (!session?.known || session.ended || session.main !== conversation || !open || open.closing)
+								return fail("No current session binding. Do not repeat.");
+							const owner = await liveOwner(open.durable, api.conversationId, ctx, true);
+							const { evidence, ...action } = args;
+							if (
+								!owner ||
+								owner.words !== evidence.trim() ||
+								((action.action === "steer" || action.action === "followUp") &&
+									(!action.text?.trim() || !owner.words.includes(action.text)))
+							)
+								return fail("No matching active owner instruction. Do not repeat.");
+							if (open !== harness.value || open.closing || settings.value !== session)
+								return fail("Session changed. Do not repeat.");
+							try {
+								const text = await runtime.value.host.root(
+									async (c) =>
+										(await c.get(CodingControl, {})).apply(
+											{
+												...action,
+												person: owner.person,
+												conversation,
+												entry: owner.entry,
+											},
+											c,
+										),
+									ctx,
+								);
+								return { output: [{ type: "text" as const, text }] };
+							} catch {
+								return fail("Delivery unconfirmed. Check status; never retry automatically.");
+							}
+						},
+					}),
+					defineTool({
 						...statusTool,
 						direct: true,
 						scope: "main",
@@ -229,26 +332,11 @@ export function codingTools(host: FacetHost<PiRoamPrincipal>) {
 								conversation = conversationKey(api.conversationId);
 							if (!session?.known || session.ended || session.main !== conversation || !open || open.closing)
 								return fail;
-							const target = await open.durable.conversation(api.conversationId, ctx);
-							if (!target) return fail;
-							const entries = await target.entries({}, 32, undefined, ctx);
-							const entry = entries.items.find((e) => inputAuthor(e) || e.model?.some((m) => m.role === "user"));
-							const author = inputAuthor(entry),
-								message = entry?.model?.find((m) => m.role === "user");
+							const author = await liveOwner(open.durable, api.conversationId, ctx);
 							if (
-								!entry ||
-								entry.conversationId !== api.conversationId ||
-								author?.kind !== "person" ||
-								!message ||
-								typeof message.content === "string"
-							)
-								return fail;
-							const words = saidParts(message.content, entry)
-								.map((p) => (p.type === "text" ? p.text : ""))
-								.join(" ");
-							if (
+								!author ||
 								!args.evidence.trim() ||
-								!words.includes(args.evidence.trim()) ||
+								!author.words.includes(args.evidence.trim()) ||
 								(args.task && !args.workflow) ||
 								(args.requestId && args.workflow)
 							)

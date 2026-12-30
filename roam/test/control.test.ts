@@ -1,0 +1,324 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { chmod, mkdir } from "node:fs/promises";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { it } from "node:test";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
+import {
+	owner,
+	ROOT_CONVERSATION,
+	TEST_MODEL_PROVIDER,
+	testHarness,
+	testServer,
+} from "@earendil-works/pi-roam/v1/testing";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import { controls } from "../control-targets.ts";
+import type { HomeCards } from "../home-api.ts";
+import type { NodeInfo } from "../node-api.ts";
+import { Routes } from "../return-server.ts";
+import type { Flow, Snapshot } from "../wire.ts";
+import { installedPlugin } from "./installed.ts";
+
+const receipt = "645a11d3-ef22-4171-b667-999a13bb30de";
+const workflow = `wk-b${receipt}-0`;
+const task = "step-4";
+const scope = { project: "demo", workflowId: workflow, revision: 7, generation: 2 };
+const flow: Flow = {
+	project: scope.project,
+	id: workflow,
+	title: "Build",
+	revision: 7,
+	generation: 2,
+	scheduling: "running",
+	canPause: true,
+	canResume: false,
+	approvals: [],
+	steps: [{ id: task, title: "SDK", role: "implementer", status: "waiting", attempts: 1, dependsOn: [], qcRounds: 0 }],
+};
+const snap: Snapshot = {
+	version: 1,
+	instance: "one",
+	mode: "workspace",
+	flows: [flow],
+	projects: ["demo"],
+	truncated: false,
+};
+const card = {
+	id: "1".repeat(64),
+	key: "2".repeat(64),
+	kind: "clarification" as const,
+	taskId: task,
+	question: "Which SDK?",
+	advice: "No fallback",
+	status: "missing · Criterion 1 · 0 downstream",
+	criteria: ["Check SDK 26.03"],
+	options: [{ id: "clarify", label: "Answer" }],
+};
+const frame: HomeCards = {
+	...scope,
+	title: "Test",
+	enabled: true,
+	complete: false,
+	running: 0,
+	passed: 0,
+	total: 1,
+	truncated: false,
+	cards: [card],
+};
+const first = controls(snap, flow, frame)[0]!.view;
+const active: Flow = { ...flow, steps: [{ ...flow.steps[0]!, status: "running" }] };
+const moving: HomeCards = { ...frame, cards: [], running: 1 };
+const node: NodeInfo = {
+	description: "Build",
+	criteria: [],
+	qcBudget: 1,
+	actions: ["steer", "followUp"],
+	activity: [],
+	runs: [{ seat: "implementer", phase: "running", runId: "run-a", target: "9".repeat(64), model: "faux" }],
+};
+const pause: Flow = {
+	...flow,
+	scheduling: "paused",
+	canPause: false,
+	canResume: true,
+	steps: [{ ...flow.steps[0]!, status: "ready" }],
+};
+const stopped = { ...frame, cards: [], enabled: false };
+
+it("never maps stale, truncated, ambiguous, approval, paused-hold or hidden data to a usable decision", () => {
+	for (const next of [
+		{ ...frame, complete: true },
+		{ ...frame, generation: 3 },
+		{ ...frame, revision: 8 },
+		{ ...frame, truncated: true },
+		{ ...frame, cards: [card, card] },
+		{ ...frame, cards: [{ ...card, kind: "permission" as const }] },
+		{ ...frame, cards: [{ ...card, options: [] }] },
+	])
+		assert.deepEqual(controls(snap, flow, next), []);
+	assert.deepEqual(controls({ ...snap, truncated: true }, flow, frame), []);
+	assert.deepEqual(controls(snap, { ...flow, archive: "retired" }, frame), []);
+	assert.deepEqual(controls(snap, { ...pause, steps: [{ ...flow.steps[0]!, status: "held" }] }, stopped), []);
+	assert.deepEqual(controls(snap, pause, { ...stopped, cards: [card] }), []);
+	assert.equal(first.criterion, undefined);
+	assert.equal(controls(snap, flow, frame, task, undefined, true)[0]?.view.criterion, card.criteria[0]);
+	for (const category of ["ambiguous", "access", "conflict"])
+		assert.equal(
+			controls(snap, flow, { ...frame, cards: [{ ...card, status: category }] }, task, undefined, true)[0]?.view
+				.criterion,
+			undefined,
+		);
+	for (const next of [
+		{ ...card, id: "8".repeat(64) },
+		{ ...card, key: "8".repeat(64) },
+		{ ...card, question: "Another?" },
+	])
+		assert.notEqual(controls(snap, flow, { ...frame, cards: [next] })[0]?.view.binding, first.binding);
+	assert.notEqual(controls({ ...snap, instance: "another" }, flow, frame)[0]?.view.binding, first.binding);
+	const runs = controls(snap, active, moving, task, node);
+	assert.deepEqual(
+		runs.map((c) => c.view.action),
+		["steer", "followUp"],
+	);
+	assert.notEqual(runs[0]?.view.binding, runs[1]?.view.binding);
+	assert.notEqual(
+		runs[0]?.view.binding,
+		controls(snap, active, moving, task, { ...node, runs: [{ ...node.runs[0]!, target: "3".repeat(64) }] })[0]?.view
+			.binding,
+	);
+	assert.deepEqual(controls(snap, active, moving, task, { ...node, actions: [] }), []);
+});
+
+it("links a live owner command across long tool work to the original Home post, run and schedule only once", async (t) => {
+	const plugin = await installedPlugin(t),
+		app = await testServer({ plugins: [plugin, TEST_MODEL_PROVIDER] }, ctx);
+	let current = flow,
+		home = frame,
+		lose = false;
+	const writes: Record<string, unknown>[] = [];
+	let preference = "v1",
+		launches = 0,
+		changeDuringPlan = false;
+	const server = createServer(async (req, res) => {
+		res.setHeader("content-type", "application/json");
+		if (req.url === "/v1/snapshot")
+			return res.end(
+				JSON.stringify({
+					...snap,
+					localModes: [{ project: scope.project, enabled: true, version: preference }],
+					flows: [current],
+				}),
+			);
+		let raw = "";
+		for await (const c of req) raw += c;
+		const command = JSON.parse(raw);
+		if (req.url === "/v1/command") {
+			writes.push(command);
+			return res.end(JSON.stringify({ outcome: "ok" }));
+		}
+		const reply = (x: unknown) => res.end(JSON.stringify({ ok: true, value: JSON.stringify(x) }));
+		if (command.op === "goal.context")
+			return reply({ autoStart: true, autoFollow: false, version: "v1", routing: "test" });
+		if (command.op === "goal.submit") {
+			const { requestId } = JSON.parse(command.payload);
+			launches++;
+			if (changeDuringPlan) preference = "v2";
+			current = { ...flow, id: `wk-b${requestId}-0` };
+			home = { ...frame, workflowId: current.id };
+		}
+		if (command.op === "goal.status" || command.op === "goal.submit")
+			return reply({
+				phase: "complete",
+				results: [{ ...scope, workflowId: current.id, started: true, existing: false }],
+			});
+		if (command.op === "home.cards") return reply(home);
+		if (command.op === "node.info") return reply(node);
+		if (command.op === "home.reply" || command.op === "node.act") {
+			const data = JSON.parse(command.payload);
+			writes.push(data);
+			if (lose) return res.destroy();
+			return reply({ status: "accepted", requestId: data.requestId });
+		}
+		return res.end(JSON.stringify({ ok: false, error: "Unavailable" }));
+	});
+	try {
+		const dir = join(app.home, ".config", "pi-micromanager"),
+			path = join(dir, "roam.sock");
+		await mkdir(dir, { recursive: true, mode: 0o700 });
+		server.listen(path);
+		await once(server, "listening");
+		await chmod(path, 0o600);
+		const h = await testHarness(app, { plugins: [plugin] }, ctx);
+		try {
+			const me = await owner(app, ctx);
+			let input = "再ビルドして構わない。続行";
+			const call = (name: string, args: Record<string, string>) =>
+				fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+			const status = () => call("micromanager_status", { evidence: input, workflow, task });
+			const act = (args: Record<string, string>) =>
+				call("micromanager_intervene", { workflow, evidence: input, basis: "owner", ...args });
+			const ask = async (...replies: ReturnType<typeof call>[]) => {
+				h.respond([...replies, fauxAssistantMessage("Done")]);
+				assert.equal((await h.ask(input, ctx)).status, "done");
+				await (await h.harness(ctx)).durable.waitForIdle(ctx);
+				return h.results().at(-1)?.text ?? "";
+			};
+			const answer = { action: "answer", task, binding: first.binding, text: "SDK 26.03 を隔離再ビルド。" };
+			await ask(act(answer));
+			assert.equal(writes.length, 0);
+			await app.host.root(async (c) => {
+				const r = await c.get(Routes, {});
+				const origin = { workspace: h.session, session: h.session, conversation: ROOT_CONVERSATION };
+				assert.equal(await r.reserve({ receipt, person: me.person, origin }, c), true);
+			}, ctx);
+			await ask(
+				act({ ...answer, evidence: "続行" }),
+				act({ ...answer, basis: "technical" }),
+				act({ ...answer, binding: "0".repeat(64) }),
+			);
+			assert.equal(writes.length, 0);
+			const read = JSON.parse(await ask(...Array.from({ length: 18 }, status)));
+			assert.equal(read.graphs[0].controls[0].binding, first.binding);
+			await ask(...Array.from({ length: 17 }, status), act(answer), act({ ...answer, text: "do not repeat" }));
+			assert.deepEqual([...writes], [{ ...scope, id: card.id, choice: "clarify", answer: answer.text }]);
+			home = { ...frame, cards: [{ ...card, id: "4".repeat(64) }] };
+			await ask(act(answer));
+			assert.equal(writes.length, 1);
+			lose = true;
+			const lost = act({ ...answer, binding: controls(snap, flow, home)[0]!.view.binding });
+			assert.match(await ask(lost, lost), /Already attempted/);
+			assert.equal(writes.length, 2);
+			lose = false;
+			current = active;
+			home = moving;
+			const binding = controls(snap, active, moving, task, node)[0]!.view.binding;
+			await ask(act({ action: "steer", task, binding, text: "invented" }));
+			assert.equal(writes.length, 2);
+			assert.match(await ask(act({ action: "steer", task, binding, text: input })), /Instruction acknowledged/);
+			assert.equal(writes[2]?.target, node.runs[0]!.target);
+			current = pause;
+			home = stopped;
+			assert.match(
+				await ask(act({ action: "resume", binding: controls(snap, pause, stopped)[0]!.view.binding })),
+				/Resume acknowledged/,
+			);
+			assert.deepEqual(writes[3], { ...scope, instance: snap.instance, action: "resume" });
+			assert.equal(writes.length, 4);
+			assert.equal(launches, 0);
+
+			// A single owner direction may address two different outstanding
+			// questions. A duplicate within that turn cannot consume a third.
+			const other = {
+				...card,
+				taskId: "step-5",
+				question: "Which reference?",
+				key: "a".repeat(64),
+				id: "b".repeat(64),
+			};
+			current = { ...flow, steps: [...flow.steps, { ...flow.steps[0]!, id: other.taskId }] };
+			home = { ...frame, total: 2, cards: [card, other] };
+			const second = controls(snap, current, home, other.taskId)[0]!.view;
+			await ask(
+				act(answer),
+				act({ ...answer, task: other.taskId, binding: second.binding, text: "Use the reference renderer." }),
+				act(answer),
+			);
+			assert.deepEqual(
+				writes.slice(4).map((w) => w.id),
+				[card.id, other.id],
+			);
+			const launch = async (mode: string) => {
+				input = `Start the demo graph now, ${mode} mode.`;
+				const receipt = await ask(
+					call("micromanager_dispatch", {
+						target: "task_graph",
+						intent: "run_now",
+						basis: "direct",
+						project: "demo",
+						evidence: input,
+						context: "",
+						mode,
+						...(mode === "default" ? {} : { modeEvidence: mode }),
+					}),
+				);
+				assert.match(receipt, /Home started work/);
+				input = "Answer with the current criterion if it resolves the question.";
+				const view = JSON.parse(
+					await ask(call("micromanager_status", { evidence: input, workflow: current.id, task })),
+				).graphs[0].controls[0];
+				return view;
+			};
+			assert.equal((await launch("review")).criterion, undefined);
+			changeDuringPlan = true;
+			assert.equal((await launch("default")).criterion, undefined);
+			changeDuringPlan = false;
+			assert.equal((await launch("default")).criterion, card.criteria[0]);
+			const offered = await launch("yolo");
+			assert.equal(offered.criterion, card.criteria[0]);
+			const cite = {
+				...answer,
+				workflow: current.id,
+				basis: "technical",
+				binding: offered.binding,
+				text: offered.criterion,
+			};
+			await h.reload(ctx);
+			await h.restart(ctx);
+			await (await h.harness(ctx)).durable.waitForIdle(ctx);
+			await ask(act({ ...cite, text: "A model suggestion." }));
+			assert.equal(writes.length, 6);
+			assert.match(await ask(act(cite)), /Home recorded/);
+			assert.equal(writes[6]?.answer, `Current criterion (not a new permission): ${offered.criterion}`);
+			assert.equal(writes.length, 7);
+			assert.equal(launches, 4);
+			assert.deepEqual(h.errors, []);
+			assert.deepEqual(app.errors, []);
+		} finally {
+			await h.close(ctx);
+		}
+	} finally {
+		server.close();
+		await app.close(ctx);
+	}
+});

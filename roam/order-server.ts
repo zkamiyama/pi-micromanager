@@ -7,6 +7,7 @@ import { OwnerAccess, ServerRuntime, Things } from "@earendil-works/pi-roam/v1/s
 import { MachineConnections, reachMachine, scratchRootOf } from "@earendil-works/pi-roam/v1/server/environments";
 import { pullLaunches, snapshot, work } from "./bridge.ts";
 import { codingStatus } from "./coding-status.ts";
+import { ControlIndex, delegationKey, serveControls } from "./control-server.ts";
 import { saveLesson } from "./dag-notify.ts";
 import { launchNote } from "./launch-report.ts";
 import { CodingOrder } from "./order.ts";
@@ -23,6 +24,7 @@ export function statusDelay(elapsedMs: number, phase: string) {
 }
 
 export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
+	serveControls(host);
 	host.serve(
 		CodingOrder,
 		(_params, principal, _admitted, self) => {
@@ -176,8 +178,40 @@ export function serveOrders(host: FacetHost<PiRoamPrincipal>) {
 								progress.phase === "complete" &&
 								progress.results.length > 0 &&
 								progress.results.every((r: { started: boolean }) => r.started)
-							)
-								return `Home started work in ${project} (local YOLO: ${(mode ? mode === "yolo" : current.localModes?.find((m) => m.project === project)?.enabled) ? "on" : "off"}). Request ${requestId}. Progress is in this conversation. The host enforces project permissions.`;
+							) {
+								const yolo = mode
+									? mode === "yolo"
+									: current.localModes?.find((m) => m.project === project)?.enabled;
+								if (
+									yolo &&
+									progress.results.length === 1 &&
+									progress.results[0].project === project &&
+									!progress.results[0].existing
+								) {
+									const key = delegationKey(requestId, project, progress.results[0].workflowId);
+									// A project default may change while Planner works. Only a
+									// stable version or a graph-specific override can enroll.
+									try {
+										const after = mode ? current : await snapshot(home, ctx.abortSignal);
+										const version = current.localModes?.find((m) => m.project === project)?.version;
+										if (
+											after?.instance === current.instance &&
+											!after.truncated &&
+											(mode === "yolo" ||
+												(version &&
+													after.localModes?.some(
+														(m) => m.project === project && m.enabled && m.version === version,
+													))) &&
+											owner.owner.value &&
+											!ctx.abortSignal?.aborted
+										)
+											await (await ctx.get(ControlIndex, {})).claim({ key }, ctx);
+									} catch {
+										// Failure to enroll does not undo or repeat a confirmed launch.
+									}
+								}
+								return `Home started work in ${project} (local YOLO: ${yolo ? "on" : "off"}). Request ${requestId}. Progress is in this conversation. The host enforces project permissions.`;
+							}
 							if (progress.phase === "planning" || progress.phase === "starting")
 								return `Request ${requestId}: ${progress.phase}. Use micromanager_status with this requestId. Do not submit again.`;
 							if (progress.phase === "answer")

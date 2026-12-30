@@ -38,6 +38,10 @@ The ledger records the source and permits one consumption. This reply is not an 
 
 Parking a first missing-fact request is not an owner escalation. The outbox and live owner view defer it during the first 30 seconds for scheduler admission, then only while its single durable screening claim has a live reviewer (125 seconds at most from parking, including a bounded model turn). A successful search suggestion or grounded reply stays private to the worker and is consumed once. A pause, invalid response, lost reviewer on restart or exhausted window exposes the unresolved input on refresh without repeating the consultation. Recheck the active session, generation, task, review window and owner intent before delivering advice. The scheduler refreshes after ticks and the control plane also refreshes after review. The answer ledger, approval path, real access and repeated or conflicting questions remain independent. Lean checks the projection predicate, not delivery, time or model accuracy.
 
+### Owner-mediated chat replies
+
+A separate [Coding intervention](0055-structured-order-intent.md#existing-graph-interventions) is an explicit decision on an active owner turn, not another Supervisor attempt. It uses the live Home post and the same serialized answer ledger as the card. A delegated missing-fact citation on this path carries the whole visible current criterion and a fixed label, never a model-written technical answer or a new permission. The automatic Supervisor review above remains independent. Neither a notification nor an owner answer changes the host's actual access.
+
 ### Access stays with the owner
 
 [ADR 0053](0053-project-neutral-verification.md) retires the special tool replies, installation notices and automatic denial explanations recorded in `git show 574623b:docs/adr/0031-clarification.md`. Installing a verifier, naming a check or receiving a refusal cannot answer an access question. Do not enroll old questions retroactively, rewrite their receipts or infer consent from an earlier technical reply.

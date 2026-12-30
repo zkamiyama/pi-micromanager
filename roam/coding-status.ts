@@ -2,6 +2,8 @@ import type { Ctx, PersonId, PiRoamPrincipal } from "@earendil-works/pi-roam/v1"
 import { callerKeyOf } from "@earendil-works/pi-roam/v1";
 import { OwnerAccess } from "@earendil-works/pi-roam/v1/server";
 import { pullLaunches, snapshot, work } from "./bridge.ts";
+import { ControlIndex, delegationKey } from "./control-server.ts";
+import { controls } from "./control-targets.ts";
 import type { LaunchReport } from "./launch-report.ts";
 import { rebuildInProgress } from "./rebuild.ts";
 import { Routes, visibleReceipts } from "./return-server.ts";
@@ -86,7 +88,21 @@ export async function codingStatus(home: string, principal: PiRoamPrincipal, q: 
 				if (!tasks.length) continue;
 				const task = q.task ?? tasks.find((t) => t.status === "running")?.id;
 				const info = task ? await get("node.info", { ...scope, taskId: task }).catch(() => undefined) : undefined;
+				let delegated = false;
+				if (q.workflow && cards.cards.some((c) => c.kind === "clarification" && (!q.task || c.taskId === q.task))) {
+					try {
+						const key = delegationKey(receipt, project, workflowId);
+						delegated = await (await ctx.get(ControlIndex, {})).has({ key }, ctx);
+					} catch {
+						// Missing enrollment cannot confer authority or hide the read-only report.
+						more = true;
+					}
+				}
+				const actions = q.workflow
+					? controls(current, f, cards, q.task, q.task ? info : undefined, delegated).map((t) => t.view)
+					: [];
 				const graph = {
+					...(actions.length && { controls: actions.slice(0, 8) }),
 					project,
 					workflowId,
 					title: f.title.slice(0, 140),
@@ -96,7 +112,13 @@ export async function codingStatus(home: string, principal: PiRoamPrincipal, q: 
 					total: cards.total,
 					...(cards.cards.some((c) => c.kind === "exhausted") && { outcome: "exhausted" }),
 					requests: cards.cards
-						.filter((c) => c.kind !== "complete" && c.kind !== "exhausted" && !rebuildInProgress(f, cards, c))
+						.filter(
+							(c) =>
+								(!q.task || c.taskId === q.task) &&
+								c.kind !== "complete" &&
+								c.kind !== "exhausted" &&
+								!rebuildInProgress(f, cards, c),
+						)
 						.slice(0, 4)
 						.map((c) => ({
 							kind: c.kind,

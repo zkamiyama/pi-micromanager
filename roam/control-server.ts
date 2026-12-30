@@ -1,0 +1,181 @@
+// Worker only. Use the live card, run and scheduling APIs, not a second queue.
+import {
+	allow,
+	bool,
+	type Ctx,
+	callerKeyOf,
+	constant,
+	deny,
+	type FacetHost,
+	method,
+	obj,
+	type PiRoamPrincipal,
+	str,
+} from "@earendil-works/pi-roam/v1";
+import { OwnerAccess, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { send, snapshot, work } from "./bridge.ts";
+import { CodingControl, type ControlRequest } from "./control.ts";
+import { controls, fingerprint } from "./control-targets.ts";
+import { mmPlugin } from "./plugin.ts";
+import { Routes, visibleReceipts } from "./return-server.ts";
+import type { WorkspaceApi } from "./workspace-api.ts";
+
+type Caller = Ctx<PiRoamPrincipal>;
+const Key = obj({ key: str({ min: 64, max: 64 }) });
+// Distinct domains for new YOLO launches and attempted owner operations.
+// Never store a message, question, model output or credential in this index.
+const Entries = mmPlugin.table("control-index", { version: 1, columns: { key: str() }, key: ["key"] });
+export const ControlIndex = mmPlugin.local("control-index-store", {
+	version: 1,
+	params: {},
+	members: { has: method(Key, bool()), claim: method(Key, bool()) },
+});
+export const delegationKey = (receipt: string, project: string, workflow: string) =>
+	fingerprint("coding-yolo-v1", receipt, project, workflow);
+
+function commandId(key: string) {
+	return [key.slice(0, 8), key.slice(8, 12), `4${key.slice(13, 16)}`, `8${key.slice(17, 20)}`, key.slice(20, 32)].join(
+		"-",
+	);
+}
+
+const denied = "No verified current control for this request. Do not resubmit.";
+const unknown = "Delivery unconfirmed. Check status; do not repeat the action.";
+
+async function apply(home: string, principal: PiRoamPrincipal, q: ControlRequest, ctx: Caller) {
+	if (principal.kind !== "worker") return denied;
+	const { person, conversation, workflow: workflowId, task, action, basis } = q;
+	if (action === "resume" ? !!task || q.text !== undefined : !task || !q.text?.trim()) return denied;
+	if (basis === "technical" && action !== "answer") return denied;
+	const owner = await ctx.get(OwnerAccess, { callerKey: callerKeyOf({ kind: "person", person }) });
+	if (!owner.owner.value) return denied;
+	const state = await snapshot(home, ctx.abortSignal);
+	if (!state || state.mode !== "workspace" || state.truncated) return denied;
+	const matched = [...visibleReceipts(state)].flatMap(([receipt, flows]) =>
+		flows.filter((f) => f.id === workflowId).map((flow) => ({ receipt, flow })),
+	);
+	if (matched.length !== 1) return denied;
+	const { receipt, flow } = matched[0]!;
+	const project = flow.project;
+	const routes = await ctx.get(Routes, {});
+	const route = await routes.lookup({ receipt, person }, ctx);
+	if (
+		!route ||
+		route.origin.session !== principal.session ||
+		route.origin.workspace !== principal.session ||
+		route.origin.conversation !== conversation
+	)
+		return denied;
+	const index = await ctx.get(ControlIndex, {});
+	const key = fingerprint(
+		"control-v1",
+		person,
+		principal.session,
+		conversation,
+		q.entry,
+		workflowId,
+		task ?? "schedule",
+	);
+	const get = async <K extends "goal.status" | "home.cards" | "node.info">(
+		op: K,
+		input: WorkspaceApi[K][0],
+	): Promise<WorkspaceApi[K][1]> => {
+		const res = await work(home, { instance: state.instance, op, payload: JSON.stringify(input) }, ctx.abortSignal);
+		if (!res.ok) throw Error("Read failed");
+		return JSON.parse(res.value);
+	};
+	const launch = await get("goal.status", { requestId: receipt });
+	if (
+		launch.phase !== "complete" ||
+		!launch.results.some((r) => r.workflowId === workflowId && r.project === project && (r.started || r.existing))
+	)
+		return denied;
+	const cards = await get("home.cards", { project, workflowId });
+	const scope = { project, workflowId, revision: cards.revision, generation: cards.generation };
+	const delegated =
+		basis === "technical" && (await index.has({ key: delegationKey(receipt, project, workflowId) }, ctx));
+	const node =
+		task && (action === "steer" || action === "followUp")
+			? await get("node.info", { ...scope, taskId: task })
+			: undefined;
+	const matches = controls(state, flow, cards, task, node, delegated).filter(
+		({ view }) => view.action === action && view.task === task && view.binding === q.binding,
+	);
+	if (matches.length !== 1) return denied;
+	const { view, card, target } = matches[0]!;
+	if (basis === "technical" && (!view.criterion || view.criterion !== q.text)) return denied;
+	const text = basis === "technical" ? `Current criterion (not a new permission): ${view.criterion}` : q.text?.trim();
+	if (text && (text.length > 700 || text.includes("[withheld]"))) return denied;
+	// Home screens clarification replies; instructions do not pass through Home.
+	if (text && Array.from(text).some((c) => c.charCodeAt(0) < 32 && c !== "\t" && c !== "\n")) return denied;
+	if (
+		text &&
+		action !== "answer" &&
+		/password|passwd|bearer|credential|api[_ -]?key|private[ _-]?key|authorization|\.env\b|auth\.json|github_pat_|gh[pousr]_|(?<![a-z])sk-[\w-]{8}|[\w+/=-]{32,}|[\w.+-]+@[\w.-]+\.|token|secret/i.test(
+			text,
+		)
+	)
+		return denied;
+	if (!owner.owner.value || ctx.abortSignal?.aborted) return denied;
+	// One mutation per live owner entry and target, even if two tools race,
+	// a caller changes the payload, or the receipt is lost across restart.
+	if (!(await index.claim({ key }, ctx))) return "Already attempted in this turn. Check status; do not repeat.";
+	if (!owner.owner.value || ctx.abortSignal?.aborted) return denied;
+	try {
+		if (action === "resume") {
+			const result = await send(home, { ...scope, instance: state.instance, action }, ctx.abortSignal);
+			if (!owner.owner.value || ctx.abortSignal?.aborted) return unknown;
+			return result === "ok" ? "Resume acknowledged. Check scheduling." : result === "unknown" ? unknown : denied;
+		}
+		const requestId = commandId(key);
+		const body =
+			action === "answer"
+				? { ...scope, id: card!.id, choice: "clarify", answer: text }
+				: { ...scope, taskId: task, action, requestId, target, text };
+		const res = await work(
+			home,
+			{
+				instance: state.instance,
+				op: action === "answer" ? "home.reply" : "node.act",
+				payload: JSON.stringify(body),
+			},
+			ctx.abortSignal,
+		);
+		if (!res.ok || !owner.owner.value || ctx.abortSignal?.aborted) return unknown;
+		const reply = JSON.parse(res.value);
+		if (action !== "answer" && reply?.requestId !== requestId) return unknown;
+		if (reply?.status === "accepted")
+			return action === "answer"
+				? "Home recorded this answer. Check step status."
+				: "Instruction acknowledged. Check the run.";
+		if (reply?.status === "withheld") return "Withheld. Check length or sensitive content; do not repeat.";
+		if (reply?.status === "failed" && action !== "answer")
+			return "Instruction delivery failed. Check the run; do not repeat.";
+		return reply?.status === "stale" ? denied : unknown;
+	} catch {
+		return unknown;
+	}
+}
+
+export function serveControls(host: FacetHost<PiRoamPrincipal>) {
+	host.serve(ControlIndex, (_params, self) => {
+		const table = self.table(Entries);
+		return {
+			has: (row, ctx) => self.tx(async (tx) => !!(await tx.get(table, row)), ctx),
+			claim: (row, ctx) =>
+				self.tx(async (tx) => {
+					if (await tx.get(table, row)) return false;
+					tx.put(table, row);
+					return true;
+				}, ctx),
+		};
+	});
+	host.serve(
+		CodingControl,
+		(_params, principal, _admitted, self) => {
+			const runtime = self.registry(ServerRuntime);
+			return { apply: (q, ctx) => apply(runtime.value.home, principal, q, ctx).catch(() => unknown) };
+		},
+		{ admit: (_p, p) => constant(p.kind === "worker" ? allow({}) : deny("Session worker required")), untraced: true },
+	);
+}
