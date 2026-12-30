@@ -18,7 +18,8 @@ import type { PiSessionBridge } from "../runtime/session-bridge.js";
 import {isDurableSession,type DurableRunHost} from "../runtime/durable-runner.js";
 import {assertRecoveryJob} from "./report-recovery.js";
 import type { AgentRuntime, AutopilotLedger } from "./ledger.js";
-import type { ExecutorPort, LaunchJob } from "./engine.js";
+import { dialogueScope, type ExecutorPort, type LaunchJob } from "./engine.js";
+import { isProjectLane } from "../core/verification-lane.js";
 import { finalMergeShas } from "./final-sources.js";
 
 // Prevent Git environment inherited from a Pi host from redirecting
@@ -122,8 +123,9 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
       throw new Error("Git root does not match the resolved linked worktree");
     return w;
   }
+  const policyFingerprint=()=>createHash("sha256").update(JSON.stringify(host.dataDirectory?productionPolicy(host.dataDirectory)??null:null)).digest("hex");
   return {
-    policyFingerprint:()=>createHash("sha256").update(JSON.stringify(host.dataDirectory?productionPolicy(host.dataDirectory)??null:null)).digest("hex"),
+    policyFingerprint,
     ownerFacts:bindings=>options.durable?.ownerFacts?.(bindings)??"",
     waiting:b=>!!options.durable?.waiting?.(b),
     queued:b=>!!options.durable?.queued?.(b),
@@ -139,6 +141,10 @@ export function createHostExecutor(options:HostPortOptions):ExecutorPort & {
           live.abortRequested||job.workspaceId!==b.workspaceId||job.taskId!==b.taskId||
           options.validateRun(current.tasks[b.taskId]!,b.seat)!==b.runId)
           throw Error("Clarification scope changed");
+        if(job.kind==="implementation" && isProjectLane(job.verification) &&
+           ledger.verificationEpoch(b)!==r.generation && job.dialogue?.scope!==
+             dialogueScope(current,r.config,policyFingerprint(),job.requiredAncestors??[],job.verification))
+          throw Error("Project policy changed during clarification");
       };
       check();
       const w=await linkedWorktree(b.projectId,b.workspaceId);

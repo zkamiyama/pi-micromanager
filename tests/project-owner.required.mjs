@@ -16,7 +16,12 @@ import { executionHost } from "../studio/execution-host.mjs";
 import { roamDashboard } from "../studio/roam.mjs";
 import { routingUsage } from "../studio/planner-usage.mjs";
 
-test("Owner goal → prepare check → local execution → transcript + source → sealed QC", async (t) => {
+for (const scenario of ["ordinary", "failed", "parked"]) test({
+  ordinary: "Owner goal → prepare check → local execution → transcript + source → sealed QC",
+  failed: "Joined project failure → fresh writer and changed SHA → independent sealed QC",
+  parked: "A parked project writer can use its first check after pause, owner reply, restart and resume",
+}[scenario], async (t) => {
+  const failed = scenario === "failed", parked = scenario === "parked";
   const root = mkdtempSync(join(tmpdir(),"mm-project-owner-")), state = join(root,"state"), repo = join(root,"repo");
   const previous = ModelRuntime.create, home = process.env.HOME;
   process.env.HOME = root;
@@ -54,7 +59,7 @@ test("Owner goal → prepare check → local execution → transcript + source �
     if (messages.some(m=>m.toolsAdded?.some(t=>t.name==="mm_read_project_document"))) documentTools.push(i);
     if (i===1) sawDocument=last?.role==="toolResult" && last.toolName==="mm_read_project_document" &&
       JSON.stringify(last.content).includes("sum of twelve and eight");
-    if (i===2 || i===6) scopes.push(messages.some(m=>m.role==="user" &&
+    if (i===2 || i===6+(failed?4:parked?3:0)) scopes.push(messages.some(m=>m.role==="user" &&
       (typeof m.content==="string" ? [m.content] : m.content.map(part=>part.text??""))
         .some(text=>text.includes(JSON.stringify({owner,reference})))));
     if(last?.role==="toolResult"&&last.isError) errors.push([last.toolName,last.content?.[0]?.text?.slice(0,200)]);
@@ -62,6 +67,17 @@ test("Owner goal → prepare check → local execution → transcript + source �
   faux.setResponses([
     call("mm_read_project_document",{path:"PROCEDURE.md",line:1}),
     call("propose_workspace_plan",{message:"Prepare local check",tasks:[{project,goal,steps:[step]}]}),
+    ...(failed ? [
+      call("write",{path:entry,content:"echo 19; exit 1\n"}),
+      call("mm_git_commit",{message:"First check"}),
+      call("mm_project_check",{entry}),
+      fauxAssistantMessage("The arithmetic check failed."),
+    ] : parked ? [
+      call("read",{path:"PROCEDURE.md"}),
+      call("mm_request_input",{category:"ambiguous",criterion:1,question:"Which numeric base?",
+        impact:"The expected result depends on it.",alternative:"Use decimal."}),
+      fauxAssistantMessage("Waiting for clarification."),
+    ] : []),
     call("write",{path:entry,content:"n=$((12 + 8)); echo $n; test $n = 20\n"}),
     call("mm_git_commit",{message:"Verify the sum"}),
     call("mm_project_check",{entry}),
@@ -78,11 +94,15 @@ test("Owner goal → prepare check → local execution → transcript + source �
     fauxAssistantMessage("Reviewed the sum."),
   ].map((reply,i) => ctx=>{observe(ctx,i);return reply;}));
   ModelRuntime.create = async () => models;
-  h = await executionHost({state,projects:{[project]:repo},defaults:{tdd:"off"},semanticMemory:false,
-    models:[{provider:"faux",model:"faux-1"}]},true);
-  h.attach();
-  const dashboard = roamDashboard(h.engine,"workspace",()=>{});
-  const { instance } = await dashboard.snapshot();
+  let dashboard, instance;
+  async function start(){
+    h = await executionHost({state,projects:{[project]:repo},defaults:{tdd:"off"},semanticMemory:false,
+      models:[{provider:"faux",model:"faux-1"}]},true);
+    h.attach();
+    dashboard = roamDashboard(h.engine,"workspace",()=>{});
+    instance = (await dashboard.snapshot()).instance;
+  }
+  await start();
   async function request(op,args) {
     const result = await dashboard.owner.request({op,instance,payload:JSON.stringify(args)});
     assert.ok(result.ok,result.error);
@@ -95,6 +115,26 @@ test("Owner goal → prepare check → local execution → transcript + source �
   const status=await request("goal.status",{requestId});
   assert.equal(status.phase,"complete",JSON.stringify({status,calls:faux.state.callCount, diagnostics:await request("goal.diagnostics",{requestId})}));
   const until = Date.now()+45000;
+  if (parked) {
+    const {workflowId} = status.results[0];
+    const frame = () => request("home.cards",{project,workflowId});
+    const command = async action => {
+      const {revision,generation} = await frame();
+      assert.equal(await dashboard.command({instance,project,workflowId,revision,generation,action}),"ok");
+    };
+    while (!(await frame()).cards.some(c=>c.kind==="clarification")) {
+      assert.ok(Date.now()<until,JSON.stringify({errors,calls:faux.state.callCount}));
+      await delay(100);
+    }
+    await command("pause");
+    const {cards,revision,generation} = await frame();
+    assert.equal((await request("home.reply",{project,workflowId,revision,generation,
+      id:cards.find(c=>c.kind==="clarification").id,choice:"clarify",answer:"Use decimal."})).status,"accepted");
+    await h.close();
+    await start();
+    assert.equal(faux.state.callCount,5);
+    await command("resume");
+  }
   let task, record;
   do {
     await delay(100);
@@ -118,6 +158,14 @@ test("Owner goal → prepare check → local execution → transcript + source �
   try {
     const rows = db.prepare("SELECT run_id, receipt FROM quality_receipts WHERE stage='verification-v1'").all();
     assert.equal(rows.length,2);
+    assert.equal(task.attempts,failed?2:1);
+    const negatives=db.prepare("SELECT run_id FROM quality_receipts WHERE stage='project-failure-v1'").all();
+    assert.deepEqual(negatives.map(r=>r.run_id),failed?["impl-step-1-1"]:[]);
+    assert.ok(!rows.some(row=>row.run_id===negatives[0]?.run_id));
+    if (parked) {
+      const epochs=db.prepare("SELECT stage FROM quality_receipts WHERE stage LIKE 'verification-input-v1:%'").all();
+      assert.equal(epochs.length,1);
+    }
     assert.ok(rows.some(row => row.run_id === task.lastQc.runId));
     assert.notEqual(rows[0].run_id, rows[1].run_id);
     assert.match(rows[0].receipt,/^[a-f0-9]{64}$/);
@@ -128,5 +176,5 @@ test("Owner goal → prepare check → local execution → transcript + source �
   } finally { db.close(); }
   const files = readdirSync(join(state,"host-"+project,"project-checks"));
   assert.equal(files.filter(name=>name.endsWith(".verified")).length,1);
-  assert.equal(files.filter(name=>name.endsWith(".request")).length,1);
+  assert.equal(files.filter(name=>name.endsWith(".request")).length,failed?2:1);
 });

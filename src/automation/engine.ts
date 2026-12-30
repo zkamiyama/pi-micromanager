@@ -1,4 +1,4 @@
-import { isExclusiveLane, isExternalLane, selectedLane, type ExternalLane, type VerificationLane } from "../core/verification-lane.js";
+import { isExclusiveLane, isExternalLane, isProjectLane, selectedLane, type ExternalLane, type VerificationLane } from "../core/verification-lane.js";
 import {MissingCompletion,wasInterrupted} from "../runtime/completion.js";
 import {attemptLimit,implementationDenied,integrationDenied} from "./stop-record.js";
 import {verificationFinding} from "./verification-issue.js";
@@ -16,7 +16,7 @@ import {internalRunId,internalCommandId} from "../core/identifiers.js";
 import {automaticDiagnosisDirective,type DiagnosticRunBudget} from "../core/automatic-diagnosis.js";
 import { WorkflowStore } from "../core/store.js";
 import { AgentRegistry, type AgentBinding, type Seat } from "../runtime/registry.js";
-import { StaleControlError, AutopilotLedger, type AutopilotConfig, type ModelProfile, type AutopilotRecord } from "./ledger.js";
+import { StaleControlError, AutopilotLedger, type ProjectFailure, type AutopilotConfig, type ModelProfile, type AutopilotRecord } from "./ledger.js";
 
 import {digest,makeContract,protocol,type Contract} from "./quality.js";
 import { failureHistory, cascadeContract, checkedCounsel, counselRequest, markFailure, writerAdvice, type CounselRequest, type CounselResult } from "./counsel.js";
@@ -49,7 +49,7 @@ export interface Verification {
   testsCompleted?:boolean;
 }
 export interface ExecutorPort {
-  verifyLane?(binding:AgentBinding,record:AutopilotRecord,lane:ExternalLane,sha:string):Promise<boolean>;
+  verifyLane?(binding:AgentBinding,record:AutopilotRecord,lane:ExternalLane,sha:string):Promise<boolean|ProjectFailure>;
   canReviewEvidence?(record:AutopilotRecord):boolean;
   ownerFacts?(bindings:AgentBinding[]):string;
   ownerScope?(workflowId:string):{owner:string;reference:string}|undefined;
@@ -151,6 +151,13 @@ function implementationWorkspace(task:TaskState,config:AutopilotConfig):string|u
 function boundedPrompt(value:string):string {
   if(!value.trim()||value.length>16000)throw new Error("Unsafe automatic prompt length");
   return value;
+}
+/** A reply may make a parked writer runnable, not change its policy,
+ * verification obligation, upstream inputs or quality requirements. */
+export function dialogueScope(workflow:WorkflowInstance,config:AutopilotConfig,
+  policy:string|undefined,ancestors:readonly string[],lane:VerificationLane|undefined) {
+  return digest(JSON.stringify([workflow.definition.permissions,policy,config.quality,config.test,
+    ancestors,...(lane===undefined?[]:[lane])]));
 }
 export function buildJobPrompt(workflow:WorkflowInstance,task:TaskState,kind:JobKind,
   reportSnippets:readonly string[]=[],pagedFinalContracts=false,
@@ -825,8 +832,7 @@ export class AutopilotEngine {
       const dialogue=record.config.runtime==="durable"&&!task.spec.systemPurpose&&
         (next.kind==="implementation"||next.kind==="qc")?{
           native:true,attempt:task.attempts,
-          scope:digest(JSON.stringify([current.definition.permissions,this.port.policyFingerprint?.(),
-            record.config.quality,record.config.test,requiredAncestors,...(verification===undefined?[]:[verification])])),
+          scope:dialogueScope(current,record.config,this.port.policyFingerprint?.(),requiredAncestors,verification),
           ...((task.cascade ? task.cascade.permit===task.attempts&&
             (task.cascade.reset==="reset-all"||task.cascade.reset==="reset-qc"&&next.kind==="qc")
             :next.kind==="qc"&&feedback.repeatedFailure(task))?{reset:true}:{})
@@ -1234,7 +1240,8 @@ export class AutopilotEngine {
     if(this.stopping)return;
     // Re-read saved observations even for a prepared CAS. A failed local suite
     // must not silently permit a new writer after an uncertain external job.
-    const lane=selectedLane(task.spec),action=prepared.action;
+    const lane=selectedLane(task.spec);
+    let action=prepared.action;
     if(kind==="implementation"||kind==="qc"){
       if(kind==="implementation" ? action.type!=="implementation_finished"||action.taskId!==task.spec.id :
         action.type!=="qc_finalized"||action.taskId!==task.spec.id||action.runId!==binding.runId)
@@ -1244,8 +1251,23 @@ export class AutopilotEngine {
     if(isExternalLane(lane) && (action.type==="implementation_finished" ||
        (action.type==="qc_finalized" && action.verdict==="pass"))){
       let verified=false;
-      try { verified=await this.port.verifyLane?.(binding,record,lane,action.headSha)===true; }
-      catch { /* Raw broker failures can contain private paths. */ }
+      try {
+        const outcome=await this.port.verifyLane?.(binding,record,lane,action.headSha);
+        if(this.stopping)return;
+        if(isProjectLane(lane) && action.type==="implementation_finished" &&
+           typeof outcome==="object" && outcome?.state==="failed"){
+          this.ledger.assertCurrent(record,record.enabled);
+          if(!prior && outcome.generation!==(record.enabled?record.generation:record.generation-1))
+            throw Error("Cannot reconstruct a previous generation");
+          prepared=this.ledger.recordProjectFailure(binding,outcome);
+          action=prepared.action;
+          if(record.config.recovery)markFailure(this.ledger,binding,task.attempts,action,prepared.details);
+          verified=action.type==="implementation_finished" && !action.testsPassed;
+        }else verified=outcome===true && this.ledger.qualityReceipt(binding,"project-failure-v1")===undefined;
+      }catch(error){
+        if(error instanceof StaleControlError)throw error;
+        // Raw broker failures can contain private paths.
+      }
       if(!verified){
         if(!this.stopping&&record.enabled&&record.config.recovery)
           await this.port.anomaly?.(record,current,"verification-error",binding.taskId,binding.runId);

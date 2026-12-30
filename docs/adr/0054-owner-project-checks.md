@@ -27,6 +27,14 @@ The host binds the owner/reference split to the existing filtered Home request a
 
 A request consumes the writer even if it later changes HEAD. Exclusive work uses a workspace queue, owner lock and persistent active marker. A known pre-launch failure or a fully joined process releases the marker. A lost or uncertain process does not. Recorded terminal failures remain readable, without a passing seal or automatic replay.
 
+### A joined failure is a negative observation, not an unknown job
+
+A supervised check that returns nonzero or produces no observations has failed. Do not pause unrelated work just because that receipt has no positive seal. The owner adapter checks the exact ticket, writer, claim, job, local trust, entry blob, inventory, failure status and both stream digests. A pending exclusive marker for this ticket, contradictory success, revoked claim, missing or changed receipt, interrupted process or uncertain completion still stops scheduling for reconciliation. The installed-worker protocol does not inherit this rule.
+
+At writer settlement record a separate immutable `project-failure-v1` receipt. The effective transition is the conjunction of the frozen local suite and this project observation. A negative can only veto success. Never edit a prepared local result, mint a measurement, admit QC for this attempt or release its consumers. After a lost workflow write, recheck the same negative before committing. When upgrading a paused graph, a retained negative may settle only the exact prepared writer at its frozen epoch and SHA. No positive observation or permission crosses that boundary.
+
+Use ordinary bounded rework, including writer authorization and recovery advice. A prior negative is resolved for admission only when the producer was sealed with that exact failure and its artifacts still match. A new attempt requires a different writer and a changed commit. Never repeat the prior operation, increase a retry limit, release a hold or waive independent review. For a missing prerequisite, use the existing scoped clarification before running a check; a missing-input question parks only its own run. The host does not classify transcript text or guess a business reason from a process code. See [0031](0031-clarification.md) for admission after an answer.
+
 The evidence inventory and UTF-8 transcript must be read in full along with the entry file. QC may submit a pass only after a subsequent root model request, not as another tool in the same read batch. Revalidate the original Run deadline and authority, not an already completed tool call's abort signal. Recheck the actual Git blob on disk even if Git status ignores a modified file. The writer and reviewer must bind the same observation through settlement.
 
 ## Assurance and limits

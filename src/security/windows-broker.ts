@@ -126,6 +126,19 @@ export function assertCurrentRequest(root: string, key: BuildKey, run: string) {
     throw Error("Windows request revoked or producer changed");
 }
 
+/** A parked owner writer may cross a scheduling pause before its first
+ * reservation. Never move a ticket (even a partial one) to another epoch. */
+export function assertUnissuedProjectWriter(root: string, scope: Omit<WindowsScope, "generation">, run: string) {
+  if (!present(root)) return;
+  for (const name of readdirSync(inbox(root))) {
+    if (!/^[0-9a-f]{64}\.request$/.test(name)) continue;
+    const prior = readEnvelope(root, name.slice(0, 64));
+    if (prior.key.projectId === scope.projectId && prior.key.orchestraWorkspaceId === scope.orchestraWorkspaceId &&
+        prior.key.workflowId === scope.workflowId && prior.run === run)
+      throw Error("A reserved project check cannot cross a pause. Inspect the original job; do not replay.");
+  }
+}
+
 /** Consume a request once, even across generation changes. A new version of
  * the same task is not reconciliation of a lost exclusive operation. */
 export function requestWindowsBuild(
@@ -133,6 +146,7 @@ export function requestWindowsBuild(
   key: BuildKey,
   run: string,
   resolved?: (prior: BuildKey, manifest: string, trust: string) => boolean,
+  rejected?: (prior: BuildKey, producer: string, manifest: string, trust: string) => boolean,
 ) {
   const ticket = ticketFor(key);
   const prefix = join(inbox(root), ticket);
@@ -155,11 +169,12 @@ export function requestWindowsBuild(
       if (isExclusiveLane(key.profile) || isProjectLane(key.profile)) {
         const previous = readRequest(root, id).key;
         const proof = windowsEvidence(root, previous);
-        if (proof.state !== "measured" || !proof.manifest)
+        if (proof.state !== "measured" && !(proof.state === "failed" && isProjectLane(previous.profile) && rejected))
           throw Error("Unresolved exclusive Windows request. Do not replay.");
         const trust = readClaim(join(root, id), id, previous.profile).trustDigest;
-        if (resolved?.(previous, proof.manifest, trust) !== true)
-          throw Error("Unverified exclusive Windows request. Do not replay.");
+        const settled = proof.state === "failed" ? rejected?.(previous, producer, proof.manifest, trust) :
+          resolved?.(previous, proof.manifest, trust);
+        if (settled !== true) throw Error("Unverified exclusive Windows request. Do not replay.");
       }
     }
   };
@@ -304,6 +319,31 @@ export function windowsEvidence(root: string, key: BuildKey, index?: number, off
   const end = Math.min(offset + 24000, page.length);
   return { ...result, ...file, offset, next: end < page.length ? end : null,
     base64: page.subarray(offset, end).toString("base64") };
+}
+
+/** Return only a bounded, integrity-checked terminal record to the owner
+ * adapter. This is negative evidence, never a measurement or a QC read. */
+export function failedProjectPayload(root: string, key: BuildKey, manifest: string, trust: string) {
+  const ticket = ticketFor(key), dir = join(inbox(root), ticket);
+  const { run } = readRequest(root, ticket);
+  if (!isProjectLane(key.profile) || present(dir + ".verified") || present(dir + ".job.local"))
+    throw Error("Conflicting project result");
+  const claim = readClaim(dir, ticket, key.profile);
+  const saved = stored(dir, key, 1), files = saved.receipt.files;
+  if (claim.trustDigest !== trust || saved.manifest !== manifest || saved.receipt.state !== "failed" ||
+      files.length !== 2 || files[0]?.name !== "outcome.json" || files[1]?.name !== "transcript.txt" ||
+      !saved.page || saved.page.length > 800000 ||
+      digest(JSON.stringify({ ...saved.receipt, files: files.map(({ name, bytes, sha256 }) =>
+        ({ name, bytes, sha256 })) })) !== manifest)
+    throw Error("Invalid failed project observation");
+  const outcome = saved.observations["outcome.json"];
+  if (!outcome) throw Error("Missing failed project outcome");
+  const { stdout, stderr } = JSON.parse(saved.page.toString("utf8"));
+  if (typeof stdout !== "string" || typeof stderr !== "string" ||
+      Buffer.byteLength(stdout) + Buffer.byteLength(stderr) > 128 * 1024 ||
+      digest(JSON.stringify({ stdout, stderr })) !== files[1].sha256)
+    throw Error("Invalid failed project transcript");
+  return { run, sourceDigest: claim.sourceDigest, outcome, empty: !stdout.trim() && !stderr.trim() };
 }
 
 /** Transport evidence only. A caller must also require the configured adapter's

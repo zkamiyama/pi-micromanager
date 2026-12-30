@@ -16,6 +16,7 @@ import {
   type WindowsScope,
 } from "../security/windows-broker.js";
 import type { SandboxLimits } from "../security/sandbox.js";
+import type { ProjectFailure } from "../automation/ledger.js";
 
 /** A host capability, not a tool argument. The provider owns the claim,
  * committed inputs and resource locks. Recheck authority and the original
@@ -36,6 +37,7 @@ export interface LocalWindowsBuild {
     deadline: number;
   }): Promise<void>;
   verify(root: string, key: BuildKey, manifest: string, trust: string, currentCheckout?: string): boolean;
+  failed?(root: string, key: BuildKey, manifest: string, trust: string, currentCheckout?: string): ProjectFailure;
 }
 
 type Evidence = ReturnType<typeof windowsEvidence>;
@@ -100,6 +102,7 @@ export function windowsTools(
   lane: ExternalLane,
   observed: (stillSaved: () => boolean, manifest: string, entry?: string) => void,
   deadline: () => number,
+  sealedFailure?: (producer: string, proof: ProjectFailure) => boolean,
 ): ToolRegistration[] {
   const project = isProjectLane(lane);
   const label = project ? "Project" : "Windows";
@@ -254,7 +257,12 @@ export function windowsTools(
           const trust = authority(key);
           current();
           mkdirSync(root, { recursive: true, mode: 0o700 });
-          const { ticket } = requestWindowsBuild(root, key, run, verified);
+          const { ticket } = requestWindowsBuild(root, key, run, verified,
+            project && sealedFailure && local.failed ? (prior, producer, manifest, trust) => {
+              current();
+              const failure = local.failed!(root, prior, manifest, trust);
+              return authority(prior) === trust && sealedFailure(producer, failure);
+            } : undefined);
           let active = true;
           const assertCurrent = () => {
             if (!active) throw Error(`Inactive ${label} reservation`);

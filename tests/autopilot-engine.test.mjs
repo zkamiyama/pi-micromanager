@@ -950,6 +950,62 @@ test("A settled sibling can read its frozen generation in immediate settlement o
   }
 });
 
+test("A joined project failure vetoes a frozen portable pass across pause without blocking unrelated dispatch",async()=>{
+  const lane="project-v1", spec=tagged(lane), other={...spec.tasks[0],id:"peer",title:"Unrelated"};
+  const child={...spec.tasks[0],id:"child",title:"Downstream",dependsOn:[{taskId:"api",gate:"qc_passed"}]};
+  let verdict=false;
+  const x=setup({...spec,tasks:[...spec.tasks,other,child]},
+    {...managed,workspaces:{...managed.workspaces,peer:"linked-peer",child:"linked-child"}},
+    async()=>verdict);
+  try{
+    await x.tick();await x.tick();await x.tick();await x.tick();
+    const writer=x.settled("impl-api-1"),generation=x.status().generation;
+    x.ledger.recordQuality(writer,"verification-generation-v1",String(generation));
+    // The pre-upgrade engine reached the portable prepare point, then paused.
+    await x.tick();
+    assert.equal(x.status().enabled,false);
+    assert.equal(x.ledger.preparedTransition(writer).action.testsPassed,true);
+    assert.equal(x.ledger.evidence(writer),undefined);
+    x.ledger.setStatus("project","orchestra","wf",true,"start");
+    assert.throws(()=>x.ledger.evidenceGeneration(writer));
+    verdict={state:"failed",ticket:"1".repeat(64),manifest:"2".repeat(64),sha,generation,exitCode:1};
+    await x.tick();
+    assert.equal(x.status().enabled,true,x.status().status);
+    assert.equal(x.wf().tasks.api.status,"ready");
+    assert.equal(x.wf().tasks.child.status,"blocked");
+    assert.equal(x.wf().tasks.peer.status,"running");
+    assert.equal(x.ledger.preparedTransition(writer).action.testsPassed,false);
+    assert.match(x.ledger.evidence(writer).text,/Project check failed/);
+    assert.equal(x.ledger.qualityReceipt(writer,"verification-v1"),undefined);
+    assert.equal(x.run(writer.runId).phase,"sealed");
+    await x.tick();await x.tick();
+    assert.deepEqual(x.launches.map(j=>j.runId).sort(),["impl-api-1","impl-api-2","impl-peer-1"]);
+  }finally{x.close();}
+});
+
+test("A joined project failure cannot cross a changed SHA, generation, conflicting observation or QC boundary",async()=>{
+  for(const change of ["commit","epoch","different","qc","installed"]){
+    let outcome=true;
+    const x=setup(tagged(change==="installed"?checkLane:"project-v1"),managed,async()=>outcome);
+    try{
+      await x.tick();await x.tick();
+      const b=x.settled("impl-api-1"),generation=x.status().generation;
+      x.ledger.recordQuality(b,"verification-generation-v1",String(generation));
+      if(change==="qc"){
+        await x.tick();await x.tick();recordPass(x);
+      }
+      outcome={state:"failed",ticket:"1".repeat(64),manifest:"2".repeat(64),
+        sha:change==="commit"?"b".repeat(40):sha,generation:generation+Number(change==="epoch"),exitCode:1};
+      if(change==="different") x.ledger.recordQuality(b,"project-failure-v1",
+        JSON.stringify({...outcome,manifest:"3".repeat(64)}));
+      await x.tick();
+      assert.equal(x.status().enabled,false,change);
+      assert.notEqual(x.wf().tasks.api.status,"passed");
+      assert.equal(x.wf().tasks.api.attempts,1);
+    }finally{x.close();}
+  }
+});
+
 test("Without an external verifier, only plain and portable tasks can start",async()=>{
   for(const lane of [undefined,"portable",checkLane,exclusiveLane]){
     const x=setup(lane ? tagged(lane) : definition, lane ? managed : config);

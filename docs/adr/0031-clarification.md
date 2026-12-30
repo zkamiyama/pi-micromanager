@@ -18,6 +18,10 @@ On restart, an idle turn can enter the waiting state only after the runtime veri
 
 Home confirms a repeated answer only when its text matches the accepted answer after trimming whitespace. A different answer for the same question is rejected. The reporting ledger stores the run ID, question ID and answer digest so it can recover an interrupted receipt from the runtime, even after the worker has consumed the answer. A receipt from an older installation without this binding cannot confirm a resubmission.
 
+### Unissued owner project checks across a pause
+
+An explicit schedule restart changes the control generation. An answered, parked owner-project writer that has not reserved a check can continue its original input session. The host revalidates the exact role, launch, policy, dependencies, checkout, task, live question, idle harness and capacity. It checks for any writer reservation before opening and again before consuming the answer. Keep the initial safety fingerprint, original generation receipt, tool counts and budget. Add a session-bound admission receipt for the new generation only after consuming the scoped answer. Fenced tools and settlement must agree on this admission. Reopening storage alone cannot create it. Do not transfer a reservation, evidence read, measurement, QC session or installed-worker authorization. A lost submission acknowledgement is not permission to submit again.
+
 ## File references in owner replies
 
 A relative path can look like a single opaque value because `/` is also part of the base64 alphabet. For **owner clarification answers only**, screen the components of a delimited, slash-separated relative filename with an extension individually. Retain every component and the surrounding prose in the sensitivity check. Do not open files or interpret references as permissions. A long opaque component, a sensitive marker or an unrelated opaque string still blocks the entire reply. URLs, absolute paths and arbitrary slash-separated data do not get this exception. Generic public evidence, worker questions and Planner discussions retain the stricter filter.

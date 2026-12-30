@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { ownerProjectChecks } from "../application/project-checks.mjs";
 import { identity } from "../application/repository.mjs";
 import { isProjectLane, isExternalLane, isExclusiveLane, isProjectScript, verificationCriteria } from "../dist/core/verification-lane.js";
-import { digest, windowsSnapshot, ticketFor, verifyLocal, requestWindowsBuild } from "../dist/security/windows-broker.js";
+import { assertUnissuedProjectWriter, digest, windowsSnapshot, ticketFor, verifyLocal, requestWindowsBuild } from "../dist/security/windows-broker.js";
 import { windowsTools } from "../dist/runtime/windows-tools.js";
 import { agentInstructions } from "../dist/automation/quality.js";
 
@@ -134,6 +134,46 @@ test("Silent success and failed tests cannot become measured acceptance", async 
       {...key,generation:2,sha:"b".repeat(40)}, "new", () => true), /replay/i);
     await assert.rejects(call(tools()[1], {entry}), /replay/i);
   }
+});
+
+for (const lane of [normal,exclusive]) test("A joined project failure binds the original bytes without a passing seal: "+lane, async t => {
+  const { root, state, cwd, scope, tools, host, entry, target } = linked(t, {lane,body:"echo absent; exit 1"});
+  const inbox=join(root,"project-checks");
+  assertUnissuedProjectWriter(inbox,scope,"writer");
+  const proof=await call(tools()[1],{entry});
+  const key=await windowsSnapshot(cwd,scope,limits,undefined,lane);
+  const trust=host.verificationTrust(key), prefix=join(inbox,proof.ticket);
+  const verify=()=>host.failed(inbox,key,proof.manifest,trust,cwd);
+  const negative=verify();
+  assert.deepEqual(negative,{state:"failed",exitCode:1,ticket:proof.ticket,manifest:proof.manifest,sha:key.sha,generation:1});
+  assert.equal(verifyLocal(inbox,key,proof.manifest,trust),false);
+  assert.equal(host.verify(inbox,key,proof.manifest,trust,cwd),false);
+  assert.throws(()=>assertUnissuedProjectWriter(inbox,scope,"writer"),/do not replay/);
+  assertUnissuedProjectWriter(inbox,scope,"other");
+  assert.throws(()=>host.failed(inbox,key,"f".repeat(64),trust,cwd));
+  assert.throws(()=>host.failed(inbox,key,proof.manifest,"a".repeat(64),cwd));
+  const pin=target.key; target.key="changed";assert.throws(verify);target.key=pin;
+  for (const file of [prefix+".job",prefix+".claimed",join(prefix,"0"),join(prefix,"1"),
+    join(prefix,"receipt"),join(cwd,entry)]) {
+    const original=readFileSync(file);
+    writeFileSync(file,"{}");assert.throws(verify);writeFileSync(file,original);
+  }
+  for (const suffix of [".verified",".busy",".stop",".refused"]) {
+    writeFileSync(prefix+suffix,"stale",{mode:0o600});
+    assert.throws(verify);
+    rmSync(prefix+suffix);
+  }
+  if (lane===exclusive) {
+    const active=join(state,"project-exclusive","active");
+    writeFileSync(active,proof.ticket,{mode:0o600});assert.throws(verify);rmSync(active);
+  }
+  assert.deepEqual(verify(),negative);
+  const next={...key,generation:3,sha:"b".repeat(40)};
+  assert.throws(()=>requestWindowsBuild(inbox,next,"new",()=>true),/replay/i);
+  assert.throws(()=>requestWindowsBuild(inbox,next,"new",()=>true,()=>false),/replay/i);
+  assert.throws(()=>requestWindowsBuild(inbox,next,"writer",()=>true,()=>true),/replay/i);
+  assert.throws(()=>requestWindowsBuild(inbox,{...next,sha:key.sha},"new",()=>true,()=>true),/replay/i);
+  assert.throws(()=>requestWindowsBuild(inbox,{...next,profile:lane===exclusive?normal:exclusive},"new",()=>true,()=>true),/replay/i);
 });
 
 test("A rejected entry or joined failed check releases the queue; an unknown shutdown does not", async t => {

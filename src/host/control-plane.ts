@@ -619,8 +619,14 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
         b.projectId!==r.projectId || b.orchestraWorkspaceId!==r.orchestraWorkspaceId || b.workflowId!==r.workflowId ||
         r.config.runtime!=="durable" || !r.config.managedWorktrees || r.config.workspaces[b.taskId]!==b.workspaceId ||
         b.phase!=="settled" || b.abortRequested || !isDurableSession(b.sessionId) || verificationLane(b)!==lane)return false;
-      const generation=ledger.evidenceGeneration(b);
-      if(generation!==(r.enabled?r.generation:r.generation-1))return false;
+      // Only a negative result can be recovered across a pause, and only
+      // for the original prepared writer at its original admission epoch.
+      const generation=ledger.verificationEpoch(b);
+      const current=r.enabled?r.generation:r.generation-1;
+      const old=generation!==current;
+      ledger.assertCurrent(r,r.enabled);
+      if(old && (!owner || generation>current || b.seat!=="implementer" || !r.enabled ||
+         ledger.preparedTransition(b)?.action.type!=="implementation_finished"))return false;
       const job=ledger.launchFor(b);
       if(!job.contract || job.contract.version!==r.config.quality?.version || job.model.provider==="agy" ||
         job.kind!==(b.seat==="qc"?"qc":"implementation") || job.verification!==lane ||
@@ -630,11 +636,24 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       const producer=internalRunId("impl",b.taskId,job.contract.attempt);
       const checkout=await durablePath(b);
       const key=await windowsSnapshot(checkout,{...b,generation},policy,host.lifetimeSignal,lane);
-      if(ledger.evidenceGeneration(b)!==generation ||
+      if(ledger.verificationEpoch(b)!==generation ||
         key.sha!==sha || key.profile!==lane || key.generation!==generation || verificationLane(b)!==lane)return false;
       const trust=broker.verificationTrust(key),root=join(host.dataDirectory,owner?"project-checks":"windows-builds"),proof=windowsEvidence(root,key);
-      if(!trust || proof.state!=="measured" || !proof.manifest || proof.ticket!==ticketFor(key))return false;
+      if(!trust || proof.ticket!==ticketFor(key))return false;
       assertCurrentRequest(root,key,producer);
+      if(owner && proof.state==="failed" && broker.failed && b.seat==="implementer" && b.runId===producer &&
+         ledger.qualityReceipt(b,"verification-v1")===undefined){
+        const failure=broker.failed(root,key,proof.manifest,trust,checkout);
+        if(failure.ticket!==proof.ticket || failure.manifest!==proof.manifest || failure.sha!==sha ||
+           failure.generation!==generation || broker.verificationTrust(key)!==trust || verificationLane(b)!==lane)
+          return false;
+        assertCurrentRequest(root,key,producer);
+        host.lifetimeSignal.throwIfAborted();
+        ledger.assertCurrent(r,r.enabled);
+        return failure;
+      }
+      if(old || proof.state!=="measured" || !proof.manifest || ledger.evidenceGeneration(b)!==generation ||
+         ledger.qualityReceipt(b,"project-failure-v1")!==undefined)return false;
       const manifest=proof.manifest;
       // A replacement reviewer needs its own read. Neither that read nor a
       // prepared transition can replace the original producer's manifest.

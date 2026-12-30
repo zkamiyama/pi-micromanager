@@ -44,6 +44,7 @@ import {validateModelAuthFile} from "../security/auth-source.js";
 import {verifyQuality} from "./quality-checks.js";
 import {capabilities} from "./capabilities.js";
 import {projectPassBlocked,windowsTools} from "./windows-tools.js";
+import {assertUnissuedProjectWriter} from "../security/windows-broker.js";
 import {productionTools,restrictedTest} from "./production-tools.js";
 import {sandboxExec,type SandboxLimits} from "../security/sandbox.js";
 import {reportTools} from "./durable-reports.js";
@@ -302,7 +303,7 @@ export class DurableRunHost {
   private current(b:AgentBinding):AgentBinding|undefined{
     return this.options.agents.getRun(b.projectId,b.orchestraWorkspaceId,b.workflowId,b.runId);
   }
-  private safetyContract(r:Reservation,cwd:string,kind:DurableKind,model:ModelProfile,startedAt:number){
+  private safetyContract(r:Reservation,cwd:string,kind:DurableKind,model:ModelProfile,startedAt:number,writer?:AgentBinding,inputEpoch?:number){
     const base=productionPolicy(this.options.dataDirectory)?.limits??this.options.limits??DEFAULT_LIMITS;
     const job=this.options.ledger.findLaunch(r),lane=job?.verification;
     if(lane!==undefined && (!job || !isVerificationLane(lane) || job.kind!==kind ||
@@ -319,13 +320,20 @@ export class DurableRunHost {
     const limits=budget?{...base,maxModelRequests:Math.min(base.maxModelRequests,budget.maxModelRequests),
       maxToolCalls:Math.min(base.maxToolCalls,budget.maxToolCalls),
       maxRunMs:Math.min(base.maxRunMs,budget.deadline-startedAt)}:base;
-    // Preserve ordinary untagged fingerprints. A tagged Run cannot acquire a
-    // different lane or external control generation by reopening its session.
+    // Keep the initial safety identity and spent budget. Reopening is not
+    // admission. Only resumeInput can arrange a new first-check fence.
+    let pinned=control?.generation;
+    if(control && writer?.sessionId && kind==="implementation" && isProjectLane(lane)){
+      const ledger=this.options.ledger;
+      if(ledger.verificationEpoch(writer)!==control.generation && inputEpoch!==control.generation)
+        throw Error("Frozen project admission changed");
+      pinned=Number(ledger.qualityReceipt(writer,"verification-generation-v1"));
+    }
     const fingerprint=hash(JSON.stringify([kind,cwd,model,...(budget?[budget]:[]),
-      ...(lane===undefined?[]:[lane]),...(control?[control.generation]:[])]));
+      ...(lane===undefined?[]:[lane]),...(control?[pinned]:[])]));
     return {limits,fingerprint,maxOutputTokens:budget?.maxOutputTokens,job,control};
   }
-  private async open(binding:AgentBinding,cwd:string,kind:DurableKind,model:ModelProfile):Promise<Active>{
+  private async open(binding:AgentBinding,cwd:string,kind:DurableKind,model:ModelProfile,inputEpoch?:number):Promise<Active>{
     this.assertLive();
     const r=this.reservation(binding),sid=identity(r),key=sessionHash(r);
     if(binding.sessionId!==null&&binding.sessionId!==sid)throw new Error("Durable session ID does not match its scoped Run");
@@ -338,7 +346,7 @@ export class DurableRunHost {
     const future=(async()=>{
       const models=await this.validatedModels(model,kind);
       if(this.closing)throw new Error("Durable host shutting down during open");
-      const contract=this.safetyContract(r,canonical,kind,model,Date.parse(binding.createdAt));
+      const contract=this.safetyContract(r,canonical,kind,model,Date.parse(binding.createdAt),binding,inputEpoch);
       const record=this.safety.reserve(key,contract.fingerprint,contract.limits,Date.parse(binding.createdAt));
       const registry=createRegistry();
       const finalQc=kind==="qc"&&binding.taskId==="mm-final-integration";
@@ -502,18 +510,32 @@ export class DurableRunHost {
           !externalAccess(project||production.windowsBuild===true,lane,local.profiles))
           throw Error("No local authority for the frozen verification profile");
         ledger.assertCurrent(control);
-        ledger.recordQuality(binding,"verification-generation-v1",String(control.generation));
+        if(!(project && kind==="implementation" && binding.sessionId))
+          ledger.recordQuality(binding,"verification-generation-v1",String(control.generation));
         const trusted=windowsTools(this.options.dataDirectory,canonical,
           {...binding,generation:control.generation},binding.runId,production,
           kind==="qc"?{kind:"qc",headSha:job.headSha!}:{kind:"implementation",locked:()=>!!restrictedTest(environment)},()=>{
             this.assertLive();this.safety.assertActive(key);ledger.assertCurrent(control);
             const current=this.current(binding);
             if(!current || current.phase!=="running" || current.sessionId!==sid || current.abortRequested ||
-              questions.current(key) || ledger.report(contractBinding) || productionPolicy(this.options.dataDirectory)!==production ||
+              questions.current(key) || ledger.verificationEpoch(current)!==control.generation ||
+              ledger.report(contractBinding) || productionPolicy(this.options.dataDirectory)!==production ||
               this.options.verificationLane?.(current)!==lane || ledger.launchFor(current).verification!==lane)
               throw Error("Inactive local verification scope");
           },local,lane,(stillSaved,manifest,entry)=>{observed={stillSaved,manifest,...(entry?{entry}:{})};},
-          ()=>this.safety.assertActive(key).deadline);
+          ()=>this.safety.assertActive(key).deadline,
+          (producer,failure)=>{
+            const prior=this.options.agents.getRun(binding.projectId,binding.orchestraWorkspaceId,binding.workflowId,producer);
+            if(!prior || prior.taskId!==binding.taskId || prior.workspaceId!==binding.workspaceId ||
+               prior.phase!=="sealed" || prior.seat!=="implementer" || !prior.evidenceRef || prior.abortRequested ||
+               ledger.evidence(prior)?.ref!==prior.evidenceRef ||
+               ledger.qualityReceipt(prior,"project-failure-v1")!==JSON.stringify(failure))return false;
+            const launch=ledger.launchFor(prior);
+            if(launch.verification!==lane || !launch.contract || launch.contract.attempt>=quality.attempt ||
+               failure.generation>control.generation || ledger.verificationEpoch(prior)!==failure.generation)return false;
+            const previous=ledger.preparedTransition(prior)?.action;
+            return previous?.type==="implementation_finished" && !previous.testsPassed && previous.headSha===failure.sha;
+          });
         if(!trusted.length)throw Error("No tools available for the frozen verification profile");
         coding.push(...trusted);
       }
@@ -909,6 +931,21 @@ export class DurableRunHost {
     if(!current||this.waiting(current)?.id!==id)throw Error("Question changed");
     this.safety.questions.answer(sessionHash(current),id,text,source);
   }
+  private pendingProjectEpoch(b:AgentBinding,kind:DurableKind){
+    const ledger=this.options.ledger;
+    const job=ledger.findLaunch(b);
+    if(kind!=="implementation" || !isProjectLane(job?.verification))return;
+    const control=ledger.get(b.projectId,b.orchestraWorkspaceId,b.workflowId);
+    const prior=ledger.verificationEpoch(b);
+    if(!control?.enabled || control.archive || control.generation<prior || !this.queued(b) ||
+       job.kind!==kind || b.seat!=="implementer" || !b.sessionId || !this.options.ownerInput ||
+       this.options.verificationLane?.(b)!==job.verification || ledger.report(b) || ledger.preparedTransition(b) ||
+       ledger.qualityReceipt(b,"verification-v1") || ledger.qualityReceipt(b,"project-failure-v1"))
+      throw Error("Invalid project clarification admission");
+    if(prior===control.generation)return;
+    assertUnissuedProjectWriter(join(this.options.dataDirectory,"project-checks"),b,b.runId);
+    return control.generation;
+  }
   async resumeInput(b:AgentBinding,cwd:string,kind:DurableKind,check:()=>void){
     const q=this.waiting(b),key=sessionHash(b);
     if(!q||!this.queued(b)||!b.provider||!b.model)throw Error("Cannot resume question");
@@ -920,7 +957,9 @@ export class DurableRunHost {
     if(!existsSync(this.path(b)))throw Error("Missing suspended conversation");
     const production=productionPolicy(this.options.dataDirectory);
     if(production)await this.checkSandbox(cwd,production);
-    const live=await this.open(b,cwd,kind,{provider:b.provider,model:b.model,...(b.effort?{effort:b.effort}:{})});
+    check();
+    const inputEpoch=this.pendingProjectEpoch(b,kind);
+    const live=await this.open(b,cwd,kind,{provider:b.provider,model:b.model,...(b.effort?{effort:b.effort}:{})},inputEpoch);
     const snapshot=await live.harness.inspect(BACKGROUND_CONTEXT);
     if(snapshot.tasks.length||snapshot.submissions.length)throw Error("Suspended conversation is not idle");
     // Refresh declarations on an admitted idle turn, never replay a tool.
@@ -932,7 +971,9 @@ export class DurableRunHost {
       await this.stopRun(b);
       return;
     }
+    if(this.pendingProjectEpoch(b,kind)!==inputEpoch)throw Error("Stale project input admission");
     const row=this.safety.questions.take(key,q.id);
+    if(inputEpoch!==undefined)this.options.ledger.recordQuality(b,"verification-input-v1:"+inputEpoch,b.sessionId!);
     const requestId="mm:answer:"+q.id;
     const until=this.safety.assertActive(key).deadline;
     live.timer=setTimeout(()=>{void this.expire(live);},until-Date.now());

@@ -61,4 +61,6 @@ With managed recovery enabled, the Supervisor screens a worker’s first missing
 
 Describe the result you need, including measurements, constraints and exclusions. For a single-project owner goal the planner can schedule setup, sandbox work and [local project checks](docs/VERIFYING.md) without a test registry or installed adapter. The implementer can prepare a missing check. QC must read the committed script and observed output; exit zero is not a pass.
 
+A recorded project check failure sends that step back for correction within its existing limits. Independent steps can continue. If an input is missing, the worker can ask before checking. A lost or unverified job still stops scheduling: inspect it rather than repeating the operation.
+
 **Only connect trusted projects to the Roam owner host.** Project checks run outside the ordinary worker sandbox with your OS account's privileges. Old installed-worker settings are not restrictions on new Roam goals. Read [the migration and trust model](docs/adr/0054-owner-project-checks.md) before upgrading. Standalone Studio without Roam and strict production do not acquire this execution path.

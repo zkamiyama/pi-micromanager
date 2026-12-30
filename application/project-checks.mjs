@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { isExclusiveLane, isProjectLane, isProjectScript } from "../dist/core/verification-lane.js";
 import { acquireStateOwner } from "../dist/security/state-owner.js";
 import {
-  assertCurrentRequest, digest, inbox, putOnce, readRequest, ticketFor, verifyLocal, windowsEvidence,
+  assertCurrentRequest, digest, failedProjectPayload, inbox, putOnce, readRequest, ticketFor, verifyLocal, windowsEvidence,
 } from "../dist/security/windows-broker.js";
 import { windowsQueue } from "./gpu-admission.mjs";
 import { checkReviewSource, runProjectScript } from "./project-run.mjs";
@@ -119,6 +119,28 @@ export function ownerProjectChecks(state) {
         return false;
       }
     }
+    // record() publishes the receipt last, only after a joined process,
+    // closed output streams, a clean snapshot and the live authority checks.
+    // Older such receipts can disprove success, never supply it.
+    function failed(root, key, manifest, trust, currentCheckout) {
+      const ticket = ticketFor(key), prefix = join(inbox(root), ticket);
+      const { run, outcome, sourceDigest, empty } = failedProjectPayload(root, key, manifest, trust);
+      const { entry, blob, exitCode } = JSON.parse(outcome);
+      requireState(verificationTrust(key) === trust && isProjectScript(entry) &&
+        typeof blob === "string" && /^[0-9a-f]{40}$/.test(blob) &&
+        Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255 && (exitCode !== 0 || empty) &&
+        sourceDigest === sourceOf(ticket, entry) && matches(prefix + ".job", jobOf(ticket, run, entry)) &&
+        outcome === JSON.stringify({ticket, sha:key.sha, profile:key.profile, state:"failed",
+          entry, blob, exitCode, empty, sourceDigest}));
+      if (isExclusiveLane(key.profile)) {
+        const active = join(state, "project-exclusive", "active");
+        // Never release a lock or infer a join from a missing process.
+        if (lstatSync(active, {throwIfNoEntry:false})) requireState(!matches(active, ticket));
+      }
+      if (currentCheckout !== undefined) checkReviewSource(currentCheckout, entry, blob);
+      assertCurrentRequest(root, key, run);
+      return {state:"failed", ticket, manifest, sha:key.sha, generation:key.generation, exitCode};
+    }
     async function execute({ root, cwd, ticket, entry, assertCurrent, assertSnapshot, deadline }) {
       requireState(isProjectScript(entry) && typeof assertSnapshot === "function" && Number.isSafeInteger(deadline));
       const { key, run } = readRequest(root, ticket);
@@ -160,6 +182,6 @@ export function ownerProjectChecks(state) {
         ? queue(current, () => exclusive(ticket, current, perform))
         : perform(current);
     }
-    return Object.freeze({ kind: "project", profiles, verificationReady, verificationTrust, verify, execute });
+    return Object.freeze({ kind: "project", profiles, verificationReady, verificationTrust, verify, failed, execute });
   };
 }

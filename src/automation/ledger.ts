@@ -1,4 +1,5 @@
 import { nextAttempt, type AttemptPolicy } from "./attempt.js";
+import { isProjectLane } from "../core/verification-lane.js";
 import {installArchive, type Disposition} from "./workflow-archive.js";
 import {RecoveryLog} from "./recovery-log.js";
 /** Durable opt-in autonomous execution settings and evidence. No credentials are stored. */
@@ -12,6 +13,18 @@ import { parseRunReport, type RunReport } from "./report.js";
 import type {LaunchJob} from "./engine.js";
 import type {WorkflowAction} from "../core/workflow.js";
 import {parseAutomaticDiagnosisPolicy,type AutomaticDiagnosisPolicy} from "../core/automatic-diagnosis.js";
+
+/** Proof of a joined negative process result. Not a verification-v1 seal. */
+export type ProjectFailure = {
+  state:"failed"; ticket:string; manifest:string; sha:string; generation:number; exitCode:number;
+};
+function checkedNegative(proof:ProjectFailure,sha:string) {
+  if(proof.state!=="failed" || !/^[a-f0-9]{64}$/.test(proof.ticket) || !/^[a-f0-9]{64}$/.test(proof.manifest) ||
+     proof.sha!==sha || !/^[a-f0-9]{40}$/.test(sha) || !Number.isSafeInteger(proof.generation) || proof.generation<1 ||
+     !Number.isInteger(proof.exitCode) || proof.exitCode<0 || proof.exitCode>255)
+    throw Error("Invalid project failure receipt");
+  return proof;
+}
 
 export interface ModelProfile { provider:string; model:string; effort?:string }
 export interface PublicationConfig {
@@ -375,13 +388,31 @@ export class AutopilotLedger {
     if(!latest||latest.archive||latest.generation!==record.generation||(requireEnabled&&!latest.enabled))
       throw new StaleControlError();
   }
+  /** Keep the original safety fingerprint. Only a consumed clarification
+   * can admit a previously unissued project writer at a newer fence. */
+  verificationEpoch(binding:AgentBinding):number {
+    const pin=this.qualityReceipt(binding,"verification-generation-v1"),original=Number(pin);
+    if(!Number.isSafeInteger(original)||original<1||pin!==String(original))throw new StaleControlError();
+    const row=this.db.prepare(`SELECT stage,receipt FROM quality_receipts
+      WHERE scope=? AND workflow_id=? AND run_id=? AND stage GLOB 'verification-input-v1:*'
+      ORDER BY length(stage) DESC,stage DESC LIMIT 1`).get(
+      automationScope(binding.projectId,binding.orchestraWorkspaceId),binding.workflowId,binding.runId
+    ) as {stage:string;receipt:string}|undefined;
+    if(!row)return original;
+    const epoch=Number(row.stage.split(":")[1]);
+    const launch=this.launchFor(binding);
+    if(!Number.isSafeInteger(epoch)||epoch<=original||row.stage!=="verification-input-v1:"+epoch||
+        binding.seat!=="implementer"||!binding.sessionId||launch.kind!=="implementation"||!isProjectLane(launch.verification)||
+        row.receipt!==binding.sessionId)throw new StaleControlError();
+    return epoch;
+  }
   /** Only for reading the evidence of a finished sibling. Never admit a
    * process or tool with a settlement-only generation. */
   evidenceGeneration(binding:AgentBinding):number {
     const r=this.get(binding.projectId,binding.orchestraWorkspaceId,binding.workflowId);
     if(!r || r.archive || (!r.enabled && !r.settling))throw new StaleControlError();
     const original=r.enabled?r.generation:r.generation-1;
-    if(original<1 || this.qualityReceipt(binding,"verification-generation-v1")!==String(original))
+    if(original<1 || this.verificationEpoch(binding)!==original)
       throw new StaleControlError();
     return original;
   }
@@ -526,8 +557,30 @@ export class AutopilotLedger {
     if(!row)return;
     if(row.session_id!==binding.sessionId)
       throw new Error("Prepared transition belongs to another Pi Session");
-    return {kind:row.kind,action:JSON.parse(row.action_json) as WorkflowAction,
-      details:row.details};
+    const action=JSON.parse(row.action_json) as WorkflowAction;
+    const negative=this.qualityReceipt(binding,"project-failure-v1");
+    if(negative!==undefined){
+      if(row.kind!=="implementation"||action.type!=="implementation_finished"||action.taskId!==binding.taskId||
+         binding.seat!=="implementer"||this.qualityReceipt(binding,"verification-v1")!==undefined)
+        throw Error("Conflicting project failure");
+      const proof=checkedNegative(JSON.parse(negative),action.headSha);
+      // Never overwrite a prepared portable result, even on upgrade. The
+      // conjunction can only downgrade it. Preserve an existing failure proof.
+      if(action.testsPassed)return {kind:row.kind,action:{...action,testsPassed:false},
+        details:("Project check failed ("+(proof.exitCode?"exit "+proof.exitCode:"empty output")+
+          "). Fix the cause on a new commit; ask for missing inputs before checking. | "+row.details).slice(0,3500)};
+    }
+    return {kind:row.kind,action,details:row.details};
+  }
+  recordProjectFailure(binding:AgentBinding,proof:ProjectFailure):PreparedTransition {
+    const prepared=this.preparedTransition(binding);
+    if(binding.phase!=="settled"||binding.abortRequested||binding.seat!=="implementer"||
+        prepared?.action.type!=="implementation_finished"||prepared.action.taskId!==binding.taskId||
+        !isProjectLane(this.launchFor(binding).verification)||proof.generation!==this.verificationEpoch(binding)||
+        this.qualityReceipt(binding,"verification-v1")!==undefined)
+      throw Error("Project failure does not match this writer");
+    this.recordQuality(binding,"project-failure-v1",JSON.stringify(checkedNegative(proof,prepared.action.headSha)));
+    return this.preparedTransition(binding)!;
   }
   prepareTransition(binding:AgentBinding,kind:string,action:WorkflowAction,
     details:string):PreparedTransition{
