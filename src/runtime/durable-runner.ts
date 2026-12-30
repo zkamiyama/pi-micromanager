@@ -12,6 +12,7 @@ import {compatibleAttempts,restoreDialogue} from "./dialogue.js";
 import {agyModels} from "./agy-model.js";
 import {validateAgyWorker} from "../security/agy-worker.js";
 import {ToolProgress,recoveryHint,cycleHint} from "./tool-progress.js";
+import {directPublicationCommand} from "./publication-guard.js";
 import {internalRunId} from "../core/identifiers.js";
 import {agentInstructions} from "../automation/quality.js";
 /** Pi Durable one-shot sessions. Runtime success is proved from committed input
@@ -95,10 +96,19 @@ function shellEnvironment():NodeJS.ProcessEnv{
   for(const key of Object.keys(env))if(/(?:^GH_|^GITHUB_|^GIT_ASKPASS|^GIT_CONFIG|^AWS_|^AZURE_|^OPENAI_|^ANTHROPIC_|^GOOGLE_|^GEMINI_|^CLOUDFLARE_|^RADIUS_|API[_-]?KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|PRIVATE_KEY)/i.test(key))delete env[key];
   return env;
 }
-export function isSafeBashCommand(command:string,allowFinalLocalMerge=false):boolean{
+export function isSafeBashCommand(command:string,allowFinalLocalMerge=false,ownerBuild=false):boolean{
   const c=command.toLowerCase();
   if(!allowFinalLocalMerge&&/\bgit\s+merge\b/.test(c))return false;
-  return !/\b(?:git\s+(?:push|remote|fetch|pull|rebase|reset|checkout|switch|worktree\s+remove)|gh\s+(?:pr|repo|api|workflow|release)\s+|git\s+config\s+.*(?:credential|http\.)|curl\s+.*github\.com|wget\s+.*github\.com)\b/.test(c);
+  if(directPublicationCommand("bash",{command}) ||
+    /\b(?:git\s+(?:push|remote|fetch|pull|rebase|reset|checkout|switch|worktree\s+remove)|gh\s+(?:pr|repo|api|workflow|release)\s+|git\s+config\s+.*(?:credential|http\.))\b/.test(c))return false;
+  // Guard common accidental writes, not arbitrary network-capable code. GETs
+  // for GitHub sources are normal on the explicitly trusted owner host.
+  if(/\b(?:curl|wget)\s+.*github\.com\b/.test(c)){
+    if(!ownerBuild)return false;
+    if(/\s(?:--(?:data|form|post|upload|body)|-[dFT])/.test(command)||
+      /(?:-X|--request|--method)[=\s]*["']?(?:POST|PUT|PATCH|DELETE)\b/i.test(command))return false;
+  }
+  return true;
 }
 export function durableActivity(event:AgentEvent,text:string,sequence:number):{event:RuntimeActivity;text:string}|undefined{
   const at=Date.now(),bounded=(s:string)=>s.slice(-512);
@@ -463,7 +473,8 @@ export class DurableRunHost {
         if(tool.name!=="bash")return tool;
         return {...tool,async execute(args:never,api:never,context:never){
           const command=String((args as {command?:string}).command??"");
-          if(!isSafeBashCommand(command,kind==="implementation"&&binding.taskId==="mm-final-integration"))
+          if(!isSafeBashCommand(command,kind==="implementation"&&binding.taskId==="mm-final-integration",
+            production?.mode==="local-owner"&&kind==="implementation"))
             throw new Error("Direct GitHub publication and dangerous Git mutations must use the Orchestrator's exact QC/permission gates");
           return tool.execute(args,api,context);
         }};
@@ -596,7 +607,7 @@ export class DurableRunHost {
           progress.nextRequest();liveness.progress();
           return observe;
         },contract.maxOutputTokens,context=>capabilities(context,{
-          kind,isolated:!!production,writeTestOnly:kind==="implementation"?restrictedTest(environment):"",
+          kind,isolated:!!production,ownerBuild:production?.mode==="local-owner"&&kind==="implementation",writeTestOnly:kind==="implementation"?restrictedTest(environment):"",
           submitted:!!ledger.report(contractBinding),passBlocked:kind==="qc"?passBlocked():"",
         }),ctx=>{const view=trim?.(ctx)??ctx;return history?.(view)??view;}),registry,settings:{toolExecution:"sequential",compaction:{enabled:native},
           stream:{maxRetries:0,timeoutMs:120_000},retry:{maxRetries:2},

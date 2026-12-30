@@ -218,7 +218,7 @@ export function redTool(e: Environment, assertActive: () => void) {
       )
         throw Error("Before RED, add only " + c.testFile);
       const hash = await fingerprint(e, signal, !ledger.qualityReceipt(binding, "red"));
-      const r = await sandboxExec(root, focused(c, true), true, limits, signal);
+      const r = await sandboxExec(root, focused(c, true), true, limits, signal, undefined, "build");
       const output = r.stdout + "\n" + r.stderr;
       if (
         c.coverageBase &&
@@ -297,7 +297,7 @@ export async function checkLean(
     limits,
     signal,
     JSON.stringify(p),
-    true,
+    "lean",
   );
   return r.exitCode === 0;
 }
@@ -375,6 +375,8 @@ export async function verifyQuality(
         true,
         e.limits,
         signal,
+        undefined,
+        "build",
       );
       green = r.exitCode === 0 && r.stdout === "pass";
     }

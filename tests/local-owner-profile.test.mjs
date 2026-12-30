@@ -28,6 +28,7 @@ test('ADR20 public local-owner server allows explicit YOLO but preserves native,
  try{
   await x.activate();const ready=await x.peer('security.readiness',null);
   assert.equal(ready.mode,'local-owner');assert.equal(ready.workerTools,'sandbox-only-with-fixed-git-broker');
+  assert.equal(ready.buildNetwork,'host');assert.equal(ready.buildEnvironment,'inherited');
   assert.equal(ready.supportedAutomation,'durable-only');assert.equal(ready.universalSafetyGuarantee,false);
   assert.equal(ready.controlPlaneOwnership,'locked');
   await x.peer('create',{...workflow,permissions:{default:'deny',actions:{'git.commit':'allow','git.push':'allow','github.pr.create':'allow','github.pr.merge':'allow'}}});

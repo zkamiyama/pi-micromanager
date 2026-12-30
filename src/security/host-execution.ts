@@ -22,7 +22,7 @@ export function guardedHostExecution(exec:(request:HostRequest)=>Promise<HostRes
       if(!request.cwd||split<0)throw new Error("Invalid production test invocation");
       admitted();
       const r=await sandboxExec(request.cwd,args.slice(split+1),true,
-        {...policy,maxCommandMs:Math.min(policy.maxCommandMs,request.timeoutMs??policy.maxCommandMs)},request.signal);
+        {...policy,maxCommandMs:Math.min(policy.maxCommandMs,request.timeoutMs??policy.maxCommandMs)},request.signal,undefined,"build");
       return {exitCode:r.exitCode,signal:null,stdout:r.stdout,stderr:r.stderr,stdoutTruncated:false,stderrTruncated:false};
     }
     if(request.file==="git"||request.file==="/usr/bin/git"){

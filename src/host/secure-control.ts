@@ -155,6 +155,8 @@ export async function openControlPlane(host:HostContext,options:ControlOptions):
           controlPlaneOwnership:owner&&!owner.lost.aborted?"locked":"not-enforced",
           workerTools:policy?"sandbox-only-with-fixed-git-broker":"unconfined-compatibility",
           testExecution:policy?"sandbox-only":"operator-configurable",
+          ...(policy?{buildNetwork:policy.mode==="local-owner"?"host":"isolated",
+            buildEnvironment:policy.mode==="local-owner"?"inherited":"minimal"}:{}),
           universalSafetyGuarantee:false,
           // Evidence statuses distinguish enforced code-level controls from
           // operator/deployment facts. No application result certifies the host.

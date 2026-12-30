@@ -22,6 +22,8 @@ YOLO means executing without repeated approval **inside the project, model, repo
 
 Preserve the existing `ask`/`deny` requirement for external mutations under `productionSecurity.mode="production"`. The proposed `local-owner` profile requires explicit owner settings and a fresh, dedicated state root. No implicit downgrade or migration of old production/native state is allowed. Adoption of this ADR does not itself make the new setting available.
 
+[ADR 0056](0056-local-owner-build-access.md) changes network and environment isolation for trusted local-owner build processes, not the strict profile.
+
 Both profiles require Bubblewrap, control-data/Workspace separation, the fixed Git broker, host allowlists, the ownership lock, cancellation and joined completion, operation generations, finite budgets, persisted outcomes, exact-SHA merge, and GitHub protections. A Workflow or model cannot self-certify isolation or disable it to obtain a passing result.
 
 ## 3. Local Journal and Git-owned ADRs

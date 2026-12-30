@@ -85,9 +85,11 @@ export function productionTools(cwd:string,writable:boolean,allowedMergeShas:rea
     defineTool({name:"edit",description:"Replace exactly one text match inside the isolated Workspace.",replay:"unsafe",
       parameters:Type.Object({path,oldText:Type.String({minLength:1,maxLength:1_000_000}),content:Type.String({maxLength:1_000_000})}),
       async execute(args,_api,ctx){return file("edit",args,ctx.abortSignal);}}),
-    defineTool({name:"bash",description:"Run in an isolated Workspace with no host home, network or Git metadata. Use mm_git_commit for commits.",replay:"unsafe",
+    defineTool({name:"bash",description:limits.mode==="local-owner"
+      ? "Build in the mounted Workspace with host network and inherited service environment. No host home mount or Git metadata. Never print secrets or publish. Use mm_git_commit for commits."
+      : "Run in an isolated Workspace with no host home, network or Git metadata. Use mm_git_commit for commits.",replay:"unsafe",
       parameters:Type.Object({command:Type.String({minLength:1,maxLength:16000})}),
-      async execute(args,_api,ctx){assertActive();return result(await sandboxExec(cwd,["/bin/bash","--noprofile","--norc","-c",args.command],locked(),limits,ctx.abortSignal));}}),
+      async execute(args,_api,ctx){assertActive();return result(await sandboxExec(cwd,["/bin/bash","--noprofile","--norc","-c",args.command],locked(),limits,ctx.abortSignal,undefined,"build"));}}),
     defineTool({name:"mm_git_status",description:"Inspect the host-bound local Worktree's Git status.",replay:"safe",parameters:Type.Object({}),
       async execute(_args,_api,ctx){assertActive();return result(await brokerGit(cwd,"status",undefined,[],limits,ctx.abortSignal));}}),
     defineTool({name:"mm_git_diff",description:"Inspect local diff without external diff helpers.",replay:"safe",parameters:Type.Object({}),

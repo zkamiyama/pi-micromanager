@@ -10,6 +10,7 @@ interface Conditions {
   submitted: boolean;
   passBlocked?: string;
   isolated: boolean;
+  ownerBuild?: boolean;
 }
 
 /** Derive the live set from the very declarations the SDK is about to send.
@@ -46,7 +47,9 @@ export function capabilities(context: Context, state: Conditions) {
   if (!tools.has("mm_check_proof"))
     deny("mm_check_proof", "No writer proof tool for this role and profile");
   if (state.isolated && tools.has("bash"))
-    limited.bash = "Sandbox only, no network or Git metadata";
+    limited.bash = state.ownerBuild
+      ? "Workspace filesystem only, no Git metadata. Host network and service environment available for builds and dependency reads. Never print environment values or credentials; do not publish."
+      : "Sandbox only, no network or Git metadata";
   if (tools.has("mm_project_check")) {
     if (state.writeTestOnly) deny("mm_project_check", "Requires the witnessed failing assertion first");
     else if (state.submitted) deny("mm_project_check", "The report is already submitted");

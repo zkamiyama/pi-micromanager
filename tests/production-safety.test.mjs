@@ -13,6 +13,8 @@ import {acquireStateOwner,privateStateRoot} from '../dist/security/state-owner.j
 import {gitExecutionEnvironment,assertPassiveRepositoryConfig} from '../dist/security/git-guard.js';
 import {guardedHostExecution} from '../dist/security/host-execution.js';
 import {brokerGit} from '../dist/security/git-broker.js';
+import { productionTools } from '../dist/runtime/production-tools.js';
+import { testInvocation } from '../dist/automation/test-execution.js';
 import {sandboxExec,inspectSandboxWorkspace,boundedProcess,FILE_SERVICE} from '../dist/security/sandbox.js';
 const temp=()=>mkdtempSync(join(tmpdir(),'mm-security-'));
 const hash=x=>createHash('sha256').update(x).digest('hex');
@@ -146,6 +148,66 @@ test('Production isolation success: a reachable host-loopback service cannot be 
  const code=`const c=require('node:net').connect(${port},'127.0.0.1');c.on('connect',()=>process.exit(2));c.on('error',()=>process.exit(0));setTimeout(()=>process.exit(0),250);`;
  const r=await sandboxExec(root,['/runtime/node','-e',code],false,limits);assert.equal(r.exitCode,0,r.stderr);
  }finally{await new Promise(resolve=>server.close(resolve));rmSync(root,{recursive:true,force:true});}
+});
+
+test('Owner build shells and suites inherit the service environment and network, not its files', async t => {
+  if (!await sandboxAvailable(t)) return;
+  const x = repository(), outside = join(x.root, 'outside');
+  const server = createServer(socket => { socket.on('error', () => {}); socket.end('ok'); });
+  const saved = { ...process.env };
+  try {
+    writeFileSync(outside, 'fixture');
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    Object.assign(process.env, {
+      MM_BUILD_UNLISTED: 'alpha beta=γ', MM_SYNTHETIC_TOKEN: 'fixture-only', MM_EMPTY_VAR: '',
+      WSL_DISTRO_NAME: 'Fixture Distro', HOME: x.root,
+    });
+    const probe = `
+      const fs = require('node:fs');
+      if (fs.existsSync(${JSON.stringify(outside)}) ||
+          !fs.statSync('.git').isCharacterDevice()) process.exit(3);
+      const env = process.env;
+      const inherited = env.MM_BUILD_UNLISTED === 'alpha beta=γ' &&
+        env.MM_SYNTHETIC_TOKEN === 'fixture-only' && env.MM_EMPTY_VAR === '' &&
+        env.HOME === ${JSON.stringify(x.root)} && env.WSL_DISTRO_NAME === 'Fixture Distro';
+      const absent = ['MM_BUILD_UNLISTED','MM_SYNTHETIC_TOKEN','MM_EMPTY_VAR','WSL_DISTRO_NAME']
+        .every(k => env[k] === undefined);
+      const client = require('node:net').connect(${port},'127.0.0.1');
+      client.on('connect', () => process.exit(inherited ? 0 : 4));
+      client.on('error', () => process.exit(absent ? 7 : 5));
+      setTimeout(() => process.exit(6), 2000);
+    `;
+    writeFileSync(join(x.wt,'probe.cjs'), probe);
+    for (const mode of ['production','local-owner']) {
+      const policy = parseProductionPolicy({ mode, projectRoots:[x.repo], models:[{provider:'faux', model:'faux-1'}] });
+      const tools = productionTools(x.wt, true, [], policy, () => {});
+      const shell = tools.find(tool => tool.name === 'bash');
+      const result = await shell.execute({command:'node probe.cjs'}, null, {abortSignal: AbortSignal.timeout(9000)});
+      assert.equal(!!result.isError, mode === 'production');
+      assert.equal(productionTools(x.wt,false,[],policy,()=>{}).some(tool => tool.name === 'bash'), false);
+      const execute = guardedHostExecution(() => assert.fail('native fallback'), policy);
+      const suite = testInvocation({file:process.execPath, args:['probe.cjs'], execution:'sandbox'}, x.wt);
+      const outcome = await execute({...suite, signal:AbortSignal.timeout(9000)});
+      assert.equal(outcome.exitCode, mode === 'local-owner' ? 0 : 7, mode + ' suite');
+      if (mode === "local-owner") {
+        // This fixture is itself a node:test child. A nested runner must
+        // actually execute the script, not just return a zero exit status.
+        const nested = testInvocation({file:"node",args:["--test","probe.cjs"],execution:"sandbox"},x.wt);
+        const ran = await execute({...nested,signal:AbortSignal.timeout(9000)});
+        assert.equal(ran.exitCode, 0);
+        assert.match(ran.stdout,/probe\.cjs/);
+      }
+      // A local policy alone is not enough for inspection helpers to inherit privileges.
+      assert.equal((await sandboxExec(x.wt, ['/runtime/node','probe.cjs'], true, policy)).exitCode, 7);
+    }
+  } finally {
+    for (const k of ['MM_BUILD_UNLISTED','MM_SYNTHETIC_TOKEN','MM_EMPTY_VAR','WSL_DISTRO_NAME','HOME']) {
+      if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+    }
+    await new Promise(resolve => server.close(resolve));
+    rmSync(x.root,{recursive:true,force:true});
+  }
 });
 
 test('S02 real production Git host wrapper rejects executable local config before any native mutation',async()=>{

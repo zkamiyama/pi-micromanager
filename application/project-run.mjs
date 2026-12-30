@@ -192,7 +192,9 @@ export async function runProjectScript({ cwd, entry, sha, assertCurrent, deadlin
   checkReviewSource(cwd, entry, blob);
   const [file, ...args] = entry.endsWith(".sh") ? ["/bin/bash", "--noprofile", "--norc"] :
     entry.endsWith(".py") ? ["/usr/bin/python3", "-B"] : [process.execPath];
-  const env = { ...base, PATH: projectPath(), WSL_INTEROP: process.env.WSL_INTEROP };
+  // This is a trusted owner build. Preserve the full launcher environment,
+  // including WSL and SDK settings. Only the Git probes use the sealed gitEnv.
+  const env = { ...process.env, PATH: projectPath() };
   const decoder = () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const streams = { stdout: decoder(), stderr: decoder() }, output = { stdout: "", stderr: "" };
   let bytes = 0;

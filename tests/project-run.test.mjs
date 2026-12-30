@@ -47,11 +47,17 @@ test("Fixed interpreters run ordinary files without arguments; preserve raw obse
     "checks/check.sh": `printf '%s:%s' "$PWD" "$#"; printf 'detail\\n' >&2; exit 23`,
     "checks/text.mjs": `export default "\\uFEFFhello 🌱";`,
     "checks/check.mjs": `import text from './text.mjs';
-      if (process.argv.length !== 2 || process.env.TEST_CREDENTIAL || process.env.NODE_OPTIONS) throw Error();
-      process.stdout.write(text); process.stderr.write(process.env.WSL_INTEROP);`,
+      const env = process.env;
+      if (process.argv.length !== 2 || env.TEST_CREDENTIAL !== "private" || env.NODE_OPTIONS !== "--no-warnings" ||
+          env.WSL_DISTRO_NAME !== "Test Distro" || env.MM_TEST_SETTING !== "with spaces=x" ||
+          env.UNCATEGORIZED !== "" || env.HOME !== process.cwd()) throw Error();
+      process.stdout.write(text); process.stderr.write(env.WSL_INTEROP);`,
     "check.py": `import sys\nprint(sys.dont_write_bytecode, len(sys.argv))`,
   });
-  hostEnv(t, { TEST_CREDENTIAL: "private", NODE_OPTIONS: "--no-warnings", WSL_INTEROP: "fixture" });
+  hostEnv(t, { TEST_CREDENTIAL: "private", NODE_OPTIONS: "--no-warnings", WSL_INTEROP: "fixture",
+    WSL_DISTRO_NAME: "Test Distro", MM_TEST_SETTING: "with spaces=x", UNCATEGORIZED: "", HOME: cwd,
+    GIT_CONFIG_COUNT: "not-a-count", // the snapshot probes must not inherit this
+  });
   for (const [entry, stdout, stderr, exitCode] of [
     ["checks/check.sh", cwd + ":0", "detail\n", 23],
     ["checks/check.mjs", "\uFEFFhello 🌱", "fixture", 0],

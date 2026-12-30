@@ -14,6 +14,8 @@ Persist request/tool/input/deadline limits independently of model reports. At ru
 
 Pin CI actions to verified upstream full SHAs, do not persist checkout credentials, and distinguish mandatory successful isolation from portable refusal tests. Publish controls and unknowns through a readiness projection rather than an unconditional safe boolean.
 
+The separate trusted local-owner profile now shares the network and service environment for build commands. See [ADR 0056](0056-local-owner-build-access.md). The strict production isolation criteria still apply to production.
+
 ## Checking isolation after a restart
 
 Before a production or local-owner Run accepts its first input or resumes

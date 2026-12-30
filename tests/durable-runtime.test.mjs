@@ -139,6 +139,18 @@ test("Durable real Harness rejects unsupported models without allocating Pi Sess
  }finally{await x.close();}
 });
 
+test("Owner build GitHub reads do not grant publication",()=>{
+  for (const command of ["curl -fsSL https://github.com/a/b/archive/main.tar.gz",
+    "wget -q https://raw.githubusercontent.com/a/b/main/file", "wget https://github.com/a/b"]) {
+    assert.equal(isSafeBashCommand(command,false,true),true);
+  }
+  assert.equal(isSafeBashCommand("curl https://github.com/a/b"),false);
+  for(const command of ["git push origin main","gh release create x","gh pr create --fill",
+    "curl -X POST https://api.github.com/repos/a/b/releases","git reset --hard",
+    "wget --post-data=body https://github.com/a/b"])
+    assert.equal(isSafeBashCommand(command,false,true),false);
+});
+
 test("Only the final integration Durable worker may request local Git merges",()=>{
   assert.equal(isSafeBashCommand("git merge --no-ff deadbeef"),false);
   assert.equal(isSafeBashCommand("git merge --no-ff deadbeef",true),true);

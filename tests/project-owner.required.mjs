@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -16,12 +17,26 @@ import { executionHost } from "../studio/execution-host.mjs";
 import { roamDashboard } from "../studio/roam.mjs";
 import { routingUsage } from "../studio/planner-usage.mjs";
 
-for (const scenario of ["ordinary", "failed", "parked"]) test({
+for (const scenario of ["ordinary", "failed", "parked", "online"]) test({
+  online: "On restart a waiting owner build uses the current service environment and loopback",
   ordinary: "Owner goal → prepare check → local execution → transcript + source → sealed QC",
   failed: "Joined project failure → fresh writer and changed SHA → independent sealed QC",
   parked: "A parked project writer can use its first check after pause, owner reply, restart and resume",
 }[scenario], async (t) => {
-  const failed = scenario === "failed", parked = scenario === "parked";
+  const failed = scenario === "failed", parked = scenario === "parked", online = scenario === "online";
+  let endpoint = "";
+  if (online) {
+    const marker = process.env.MM_SYNTHETIC_BUILD_FLAG;
+    delete process.env.MM_SYNTHETIC_BUILD_FLAG;
+    const server = createServer((_req, res) => res.end("fixture"));
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    endpoint = "http://127.0.0.1:" + server.address().port;
+    t.after(async () => {
+      if (marker === undefined) delete process.env.MM_SYNTHETIC_BUILD_FLAG;
+      else process.env.MM_SYNTHETIC_BUILD_FLAG = marker;
+      await new Promise(resolve => server.close(resolve));
+    });
+  }
   const root = mkdtempSync(join(tmpdir(),"mm-project-owner-")), state = join(root,"state"), repo = join(root,"repo");
   const previous = ModelRuntime.create, home = process.env.HOME;
   process.env.HOME = root;
@@ -41,7 +56,7 @@ for (const scenario of ["ordinary", "failed", "parked"]) test({
   const project = "reports", entry = "reproduce.sh", goal = "Test local arithmetic and report the actual result.";
   const owner = "Implement PROCEDURE.md. Do not contact production.", reference = "\n\nReferenced work: local fixture only.";
   const criteria = ["Compute 12 + 8.", "Check the observed result is 20."];
-  const step = { title: "Check addition", requirements:goal, constraints:"Local", nonGoals:"No network",
+  const step = { title: "Check addition", requirements:goal, constraints:"Local", nonGoals:online ? "No off-host traffic" : "No network",
     resource:"project-exclusive",criteria,after:[] };
   const models = createModels(), faux = fauxProvider({tokensPerSecond:100000});
   models.setProvider(faux.provider);
@@ -59,7 +74,7 @@ for (const scenario of ["ordinary", "failed", "parked"]) test({
     if (messages.some(m=>m.toolsAdded?.some(t=>t.name==="mm_read_project_document"))) documentTools.push(i);
     if (i===1) sawDocument=last?.role==="toolResult" && last.toolName==="mm_read_project_document" &&
       JSON.stringify(last.content).includes("sum of twelve and eight");
-    if (i===2 || i===6+(failed?4:parked?3:0)) scopes.push(messages.some(m=>m.role==="user" &&
+    if (i===2 || i===6+(failed||online?4:parked?3:0)) scopes.push(messages.some(m=>m.role==="user" &&
       (typeof m.content==="string" ? [m.content] : m.content.map(part=>part.text??""))
         .some(text=>text.includes(JSON.stringify({owner,reference})))));
     if(last?.role==="toolResult"&&last.isError) errors.push([last.toolName,last.content?.[0]?.text?.slice(0,200)]);
@@ -72,13 +87,16 @@ for (const scenario of ["ordinary", "failed", "parked"]) test({
       call("mm_git_commit",{message:"First check"}),
       call("mm_project_check",{entry}),
       fauxAssistantMessage("The arithmetic check failed."),
-    ] : parked ? [
+    ] : parked || online ? [
       call("read",{path:"PROCEDURE.md"}),
       call("mm_request_input",{category:"ambiguous",criterion:1,question:"Which numeric base?",
         impact:"The expected result depends on it.",alternative:"Use decimal."}),
       fauxAssistantMessage("Waiting for clarification."),
     ] : []),
-    call("write",{path:entry,content:"n=$((12 + 8)); echo $n; test $n = 20\n"}),
+    ...(online ? [call("bash", {command:
+      `test -n "$MM_SYNTHETIC_BUILD_FLAG" && node -e 'fetch("${endpoint}").then(r=>r.text()).then(t=>process.exit(t==="fixture"?0:1))'`})] : []),
+    call("write",{path:entry,content:(online ? 'test -n "$MM_SYNTHETIC_BUILD_FLAG" || exit 1\n' : "") +
+      "n=$((12 + 8)); echo $n; test $n = 20\n"}),
     call("mm_git_commit",{message:"Verify the sum"}),
     call("mm_project_check",{entry}),
     fauxAssistantMessage("Computed the sum."),
@@ -115,7 +133,7 @@ for (const scenario of ["ordinary", "failed", "parked"]) test({
   const status=await request("goal.status",{requestId});
   assert.equal(status.phase,"complete",JSON.stringify({status,calls:faux.state.callCount, diagnostics:await request("goal.diagnostics",{requestId})}));
   const until = Date.now()+45000;
-  if (parked) {
+  if (parked || online) {
     const {workflowId} = status.results[0];
     const frame = () => request("home.cards",{project,workflowId});
     const command = async action => {
@@ -126,14 +144,21 @@ for (const scenario of ["ordinary", "failed", "parked"]) test({
       assert.ok(Date.now()<until,JSON.stringify({errors,calls:faux.state.callCount}));
       await delay(100);
     }
-    await command("pause");
+    if (online) {
+      await h.close();
+      process.env.MM_SYNTHETIC_BUILD_FLAG = randomUUID();
+      await start();
+      assert.equal(faux.state.callCount,5);
+    } else await command("pause");
     const {cards,revision,generation} = await frame();
     assert.equal((await request("home.reply",{project,workflowId,revision,generation,
       id:cards.find(c=>c.kind==="clarification").id,choice:"clarify",answer:"Use decimal."})).status,"accepted");
-    await h.close();
-    await start();
-    assert.equal(faux.state.callCount,5);
-    await command("resume");
+    if (parked) {
+      await h.close();
+      await start();
+      assert.equal(faux.state.callCount,5);
+      await command("resume");
+    }
   }
   let task, record;
   do {
