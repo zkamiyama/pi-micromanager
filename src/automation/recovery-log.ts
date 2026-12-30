@@ -68,6 +68,23 @@ export class RecoveryLog {
     return (this.db.prepare("SELECT entry FROM recovery_events WHERE scope=? ORDER BY rowid DESC")
       .all(scope(r)) as {entry:string}[]).map(x=>JSON.parse(x.entry) as Entry);
   }
+  /** Legacy preflight errors are ambiguous without an earlier same-epoch
+   * sibling stop. Use the host's claim and decision, not the advice text. */
+  siblingVerificationPause(b:AgentBinding,generation:number):number|undefined {
+    const row=this.db.prepare(`SELECT json_extract(d.entry,'$.at') AS at FROM recovery_calls c
+      JOIN recovery_events q ON q.scope=c.scope AND q.token=c.id
+      JOIN recovery_events d ON d.scope=c.scope AND d.token=c.id||':decision'
+      WHERE c.scope=? AND c.generation=? AND c.role='supervisor' AND c.status='pause'
+        AND json_extract(q.entry,'$.reason')='verification-error'
+        AND json_extract(q.entry,'$.event')='review' AND json_extract(d.entry,'$.event')='pause'
+        AND json_extract(q.entry,'$.taskId')=json_extract(d.entry,'$.taskId')
+        AND json_extract(q.entry,'$.runId')=json_extract(d.entry,'$.runId')
+        AND json_extract(q.entry,'$.taskId')<>? AND json_extract(q.entry,'$.runId')<>?
+        AND json_extract(q.entry,'$.at')<=json_extract(d.entry,'$.at')
+      ORDER BY c.rowid LIMIT 1`).get(scope(b),generation,b.taskId,b.runId);
+    const at=row?.at;
+    return typeof at==="number"&&Number.isSafeInteger(at)&&at>0?at:undefined;
+  }
   reminder(b:AgentBinding,n:number) {
     if(n!==1&&n!==2)throw Error("Invalid reminder count");
     this.add(b,"nudge:"+b.runId+":"+n,{role:"host",taskId:b.taskId,runId:b.runId,at:Date.now(),

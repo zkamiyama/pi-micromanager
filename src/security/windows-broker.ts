@@ -139,6 +139,20 @@ export function assertUnissuedProjectWriter(root: string, scope: Omit<WindowsSco
   }
 }
 
+/** Negative settlement needs both the complete tool inventory and an
+ * intact inbox. Even an orphan for an unknown key can hide this writer. */
+export function assertNoProjectAdmission(root: string, key: BuildKey, run: string) {
+  if (!isProjectLane(key.profile)) throw Error("Project admission required");
+  assertUnissuedProjectWriter(root, key, run);
+  if (!present(root)) return;
+  const ticket = ticketFor(key);
+  for (const name of readdirSync(inbox(root))) {
+    const id = name.slice(0, 64);
+    if (!isDigest(id) || id === ticket || !present(join(root, id + ".request")))
+      throw Error("Incomplete project reservation. Inspect the original job; do not replay.");
+  }
+}
+
 /** Consume a request once, even across generation changes. A new version of
  * the same task is not reconciliation of a lost exclusive operation. */
 export function requestWindowsBuild(

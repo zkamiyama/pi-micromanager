@@ -63,7 +63,7 @@ With managed recovery enabled, the Supervisor screens a worker’s first missing
 
 Describe the result you need, including measurements, constraints and exclusions. For a single-project owner goal the planner can schedule setup, sandbox work and [local project checks](docs/VERIFYING.md) without a test registry or installed adapter. The implementer can prepare a missing check. QC must read the committed script and observed output; exit zero is not a pass.
 
-A recorded project check failure sends that step back for correction within its existing limits. Independent steps can continue. If an input is missing, the worker can ask before checking. A lost or unverified job still stops scheduling: inspect it rather than repeating the operation.
+A recorded project check failure sends that step back for correction within its existing limits. The same applies if the host can prove that the writer never issued the required check. Neither case passes the step. Independent steps can continue. If an input is missing, the worker can ask before checking. A lost or unverified job still stops scheduling: inspect it rather than repeating the operation.
 
 **Local-owner builds inherit the host network and the service environment by default.** This includes access to local services, credentials in environment variables and dependency install hooks. Use a dedicated service account and remove secrets from its environment before connecting projects. [Build access and isolation](docs/adr/0056-local-owner-build-access.md) describes what changes for existing installations. Strict production remains offline.
 

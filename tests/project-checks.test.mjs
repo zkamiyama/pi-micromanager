@@ -9,6 +9,8 @@ import { identity } from "../application/repository.mjs";
 import { isProjectLane, isExternalLane, isExclusiveLane, isProjectScript, verificationCriteria } from "../dist/core/verification-lane.js";
 import { assertUnissuedProjectWriter, digest, windowsSnapshot, ticketFor, verifyLocal, requestWindowsBuild } from "../dist/security/windows-broker.js";
 import { windowsTools } from "../dist/runtime/windows-tools.js";
+import { StaleControlError } from "../dist/automation/ledger.js";
+import { refusedBeforeRequest } from "../dist/runtime/project-admission.js";
 import { agentInstructions } from "../dist/automation/quality.js";
 
 const limits = { maxCommandMs: 10000, maxWorkspaceBytes: 1024 ** 2 };
@@ -46,6 +48,32 @@ function linked(t, { lane = normal, state, provider, project = "one", body = "pr
 }
 const call = async (tool, args = {}) =>
   JSON.parse((await tool.execute(args, null, { abortSignal: new AbortController().signal })).output[0].text);
+
+test("Unissued proof rejects orphan tickets, prior claims and a retained workspace marker",async t=>{
+  const {state,root,cwd,scope,host,tools,entry}=linked(t,{lane:exclusive});
+  const key=await windowsSnapshot(cwd,scope,limits,undefined,exclusive);
+  const inbox=join(root,"project-checks"), trust=host.verificationTrust(key);
+  const unissued=()=>host.unissued(inbox,key,trust,"writer");
+  assert.equal(unissued(),true);
+  const fail=()=>{ throw new StaleControlError(); };
+  await assert.rejects(call(tools(false,noop,fail).find(t=>t.name==="mm_project_check"),{entry}),
+    e=>e.message===refusedBeforeRequest);
+  assert.equal(existsSync(inbox),false);
+  mkdirSync(inbox,{mode:0o700});
+  const lock=join(state,"project-exclusive");
+  mkdirSync(lock,{mode:0o700});
+  writeFileSync(join(lock,"active"),ticketFor(key));
+  assert.equal(unissued(),false);
+  rmSync(join(lock,"active"));
+  for(const suffix of ["",".claimed",".job",".stop",".verified",".busy",".refused"]){
+    const marker=join(inbox,"1".repeat(64)+suffix);
+    writeFileSync(marker,"");
+    assert.throws(unissued);
+    rmSync(marker);
+  }
+  requestWindowsBuild(inbox,{...key,generation:2},"writer");
+  assert.throws(unissued);
+});
 
 test("Project resources are disjoint from historical profiles; an entry is not a command", () => {
   for (const lane of [normal, exclusive]) {

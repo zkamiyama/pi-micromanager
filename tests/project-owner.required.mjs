@@ -17,13 +17,16 @@ import { executionHost } from "../studio/execution-host.mjs";
 import { roamDashboard } from "../studio/roam.mjs";
 import { routingUsage } from "../studio/planner-usage.mjs";
 
-for (const scenario of ["ordinary", "failed", "parked", "online"]) test({
+for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fenced"]) test({
+  fenced: "Unissued check after pause → restart without replay → new writer and independent QC",
+  omitted: "Unissued check without a tool call → bounded new writer → genuinely verified independent QC",
   online: "On restart a waiting owner build uses the current service environment and loopback",
   ordinary: "Owner goal → prepare check → local execution → transcript + source → sealed QC",
   failed: "Joined project failure → fresh writer and changed SHA → independent sealed QC",
   parked: "A parked project writer can use its first check after pause, owner reply, restart and resume",
 }[scenario], async (t) => {
-  const failed = scenario === "failed", parked = scenario === "parked", online = scenario === "online";
+  const fenced = scenario === "fenced";
+  const omitted = scenario === "omitted", failed = scenario === "failed", parked = scenario === "parked", online = scenario === "online";
   let endpoint = "";
   if (online) {
     const marker = process.env.MM_SYNTHETIC_BUILD_FLAG;
@@ -74,7 +77,7 @@ for (const scenario of ["ordinary", "failed", "parked", "online"]) test({
     if (messages.some(m=>m.toolsAdded?.some(t=>t.name==="mm_read_project_document"))) documentTools.push(i);
     if (i===1) sawDocument=last?.role==="toolResult" && last.toolName==="mm_read_project_document" &&
       JSON.stringify(last.content).includes("sum of twelve and eight");
-    if (i===2 || i===6+(failed||online?4:parked?3:0)) scopes.push(messages.some(m=>m.role==="user" &&
+    if (i===2 || i===6+(failed||online||fenced?4:parked||omitted?3:0)) scopes.push(messages.some(m=>m.role==="user" &&
       (typeof m.content==="string" ? [m.content] : m.content.map(part=>part.text??""))
         .some(text=>text.includes(JSON.stringify({owner,reference})))));
     if(last?.role==="toolResult"&&last.isError) errors.push([last.toolName,last.content?.[0]?.text?.slice(0,200)]);
@@ -82,11 +85,11 @@ for (const scenario of ["ordinary", "failed", "parked", "online"]) test({
   faux.setResponses([
     call("mm_read_project_document",{path:"PROCEDURE.md",line:1}),
     call("propose_workspace_plan",{message:"Prepare local check",tasks:[{project,goal,steps:[step]}]}),
-    ...(failed ? [
+    ...(failed || omitted || fenced ? [
       call("write",{path:entry,content:"echo 19; exit 1\n"}),
       call("mm_git_commit",{message:"First check"}),
-      call("mm_project_check",{entry}),
-      fauxAssistantMessage("The arithmetic check failed."),
+      ...(omitted ? [] : [call("mm_project_check",{entry})]),
+      fauxAssistantMessage(omitted ? "No check." : "The arithmetic check failed."),
     ] : parked || online ? [
       call("read",{path:"PROCEDURE.md"}),
       call("mm_request_input",{category:"ambiguous",criterion:1,question:"Which numeric base?",
@@ -110,7 +113,13 @@ for (const scenario of ["ordinary", "failed", "parked", "online"]) test({
     ],{stopReason:"toolUse"}),
     call("mm_qc_report",verdict),
     fauxAssistantMessage("Reviewed the sum."),
-  ].map((reply,i) => ctx=>{observe(ctx,i);return reply;}));
+  ].map((reply,i) => async ctx=>{
+    observe(ctx,i);
+    if(fenced && i===4)await gate;
+    return reply;
+  }));
+  let release;
+  const gate=new Promise(resolve=>{release=resolve;});
   ModelRuntime.create = async () => models;
   let dashboard, instance;
   async function start(){
@@ -133,6 +142,24 @@ for (const scenario of ["ordinary", "failed", "parked", "online"]) test({
   const status=await request("goal.status",{requestId});
   assert.equal(status.phase,"complete",JSON.stringify({status,calls:faux.state.callCount, diagnostics:await request("goal.diagnostics",{requestId})}));
   const until = Date.now()+45000;
+  if (fenced) {
+    const {workflowId} = status.results[0];
+    async function change(action) {
+      const {revision,generation} = await request("home.cards",{project,workflowId});
+      assert.equal(await dashboard.command({instance,project,workflowId,revision,generation,action}),"ok");
+    }
+    while(faux.state.callCount<5){assert.ok(Date.now()<until);await delay(50);}
+    try { await change("pause"); } finally { release(); }
+    const runs=new DatabaseSync(join(state,"host-"+project,"agents.sqlite"),{readOnly:true});
+    try{
+      while(!runs.prepare("SELECT 1 FROM execution_runs WHERE phase='settled' AND run_id='impl-step-1-1'").get()){
+        assert.ok(Date.now()<until,JSON.stringify({errors,calls:faux.state.callCount}));await delay(50);
+      }
+    } finally {runs.close();}
+    await h.close();await start();
+    assert.equal(faux.state.callCount,6);
+    await change("resume");
+  }
   if (parked || online) {
     const {workflowId} = status.results[0];
     const frame = () => request("home.cards",{project,workflowId});
@@ -176,6 +203,10 @@ for (const scenario of ["ordinary", "failed", "parked", "online"]) test({
   assert.deepEqual(documentTools,[0,1],"No planner-only document tool in either worker");
   assert.equal(routingUsage(state)?.planner,2,"Account both the document turn and the single proposal");
   assert.deepEqual(scopes,[true,true],"Both workers must see the original owner boundary, not just the plan");
+  if(fenced) {
+    assert.equal(errors[0]?.[0],"mm_project_check");
+    assert.match(errors.shift()[1],/fenced before reservation/);
+  }
   assert.deepEqual(errors.map(([name])=>name),["mm_qc_report","mm_qc_report"]);
   assert.match(errors[0][1],/mm_project_evidence/);
   assert.match(errors[1][1],/in a separate response/);
@@ -184,7 +215,10 @@ for (const scenario of ["ordinary", "failed", "parked", "online"]) test({
   try {
     const rows = db.prepare("SELECT run_id, receipt FROM quality_receipts WHERE stage='verification-v1'").all();
     assert.equal(rows.length,2);
-    assert.equal(task.attempts,failed?2:1);
+    assert.equal(task.attempts,failed||omitted||fenced?2:1);
+    const skipped=db.prepare("SELECT run_id FROM quality_receipts WHERE stage='project-unissued-v1'").all();
+    assert.deepEqual(skipped.map(r=>r.run_id),omitted||fenced?["impl-step-1-1"]:[]);
+    assert.ok(!rows.some(row=>row.run_id===skipped[0]?.run_id));
     const negatives=db.prepare("SELECT run_id FROM quality_receipts WHERE stage='project-failure-v1'").all();
     assert.deepEqual(negatives.map(r=>r.run_id),failed?["impl-step-1-1"]:[]);
     assert.ok(!rows.some(row=>row.run_id===negatives[0]?.run_id));

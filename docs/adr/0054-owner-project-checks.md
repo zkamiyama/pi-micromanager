@@ -37,6 +37,16 @@ Use ordinary bounded rework, including writer authorization and recovery advice.
 
 The evidence inventory and UTF-8 transcript must be read in full along with the entry file. QC may submit a pass only after a subsequent root model request, not as another tool in the same read batch. Revalidate the original Run deadline and authority, not an already completed tool call's abort signal. Recheck the actual Git blob on disk even if Git status ignores a modified file. The writer and reviewer must bind the same observation through settlement.
 
+### A required check that was never issued
+
+A writer can finish without requesting a check. Another step's Supervisor pause can also fence the writer before reservation. Treating both as a lost job repeatedly stops independent work on resume. A timeout cannot distinguish these cases. Preserve the distinction between non-admission, a joined failure and an unresolved handoff.
+
+Only an intact, completed, native owner writer may supply a negative non-admission proof. Bind the existing safety fingerprint, original epoch, current verification epoch, limits, run, managed checkout, launch, frozen portable result and exact ticket. Inspect the current attempt's committed input and answer range, including all consumed clarifications, in the public Durable SDK. Bound the scan and require complete input, model and tool accounting, including terminal tasks, call owners and result identities. Neither model prose nor the bounded activity feed is authoritative. Do not submit an input or resume a tool. Hash structural facts, not private output.
+
+Every check call must be absent or proved refused before reservation. New tools distinguish a stale initial preflight from later loss of authority. For earlier hosts the same diagnostic could also occur after handoff: require a strictly earlier same-generation sibling verification pause in host records, a changed generation and the committed tool diagnostic. Require an intact private inbox without a matching ticket, any reservation by this writer, orphan artifacts or an active exclusive marker. An interrupted task, an unexplained refusal or a missing observation after admission still blocks. These are consistency checks on a trusted owner machine, not protection against a malicious OS account.
+
+Freeze a separate `project-unissued-v1` veto. Preserve the portable result and any existing failure marker, recheck the inventory before a lost workflow write, and reject conflicting seals. This is not an execution receipt, a measured failure, a QC read or a reason to replay the old writer. An authorized new writer may prepare the missing check within the original attempt and review budgets. This does not release a hold, alter a deadline or start a paused workflow.
+
 ## Assurance and limits
 
 The owner trusts the project and its generated checks with the OS account's privileges. A check can call other programs. [ADR 0056](0056-local-owner-build-access.md) replaces the original minimal build environment with service environment inheritance. Fixed interpreters and exact Git blob checks are not a sandbox. Test authors must handle actual device locks, resource limits and external descendants. Host observations cannot prove semantic completeness or defend against malicious same-user code. See [verification](../VERIFYING.md).

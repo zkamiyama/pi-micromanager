@@ -1,6 +1,7 @@
 import {externalAccess,isExternalLane,isProjectLane,isVerificationLane,type VerificationLane} from "../core/verification-lane.js";
 import {inspectStoredGeneration,inspectGeneration,resumeGate,stopReceipt,treeSeal,type ReviewedStop} from "./generation-checkpoint.js";
 import {isDeepStrictEqual} from "node:util";
+import {projectAdmission,storedAdmission} from "./project-admission.js";
 import {modelOptions} from "./pi-cli-models.js";
 import {MissingCompletion} from "./completion.js";
 import {screenBeforeHome,failureRoute} from "../core/clarification.js";
@@ -90,6 +91,11 @@ const ID=/^durable:([a-f0-9]{64})$/;
 const hash=(v:string)=>createHash("sha256").update(v).digest("hex");
 function sessionHash(r:Reservation):string{return hash(JSON.stringify([r.projectId,r.orchestraWorkspaceId,r.workflowId,r.runId]));}
 function identity(r:Reservation):string{return "durable:"+sessionHash(r);}
+function runFingerprint(kind:DurableKind,cwd:string,model:ModelProfile,budget:unknown,
+  lane:VerificationLane|undefined,epoch:number|undefined){
+  return hash(JSON.stringify([kind,cwd,model,...(budget?[budget]:[]),
+    ...(lane===undefined?[]:[lane]),...(epoch===undefined?[]:[epoch])]));
+}
 export function isDurableSession(id:string|null):boolean{return id!==null&&ID.test(id);}
 function shellEnvironment():NodeJS.ProcessEnv{
   const env:NodeJS.ProcessEnv={...process.env};
@@ -232,6 +238,36 @@ export class DurableRunHost {
       this.safety.get(sessionHash(this.reservation(binding)))?.outcome!=="completed")
       throw new MissingCompletion(binding.runId,"Durable Run lacks a persisted successful input outcome");
   }
+  /** A negative-only inspection. Never renew the admission epoch, consume
+   * an input, reconnect a session or start a process to fill an evidence gap. */
+  async unissuedProjectProof(b:AgentBinding,cwd:string,changed:boolean) {
+    this.assertLive();this.assertProvedCompleted(b);
+    const {ledger,dataDirectory}=this.options, policy=productionPolicy(dataDirectory);
+    const key=sessionHash(b), state=this.safety.get(key), job=ledger.launchFor(b);
+    const original=ledger.qualityReceipt(b,"verification-generation-v1");
+    const epoch=ledger.verificationEpoch(b);
+    if(policy?.mode!=="local-owner"||!state||b.sessionId!==identity(b)||b.phase!=="settled"||
+       b.seat!=="implementer"||!b.requestId.startsWith("auto:")||!job.dialogue?.native||
+       job.kind!=="implementation"||!isProjectLane(job.verification)||job.diagnosticBudget||
+       job.model.provider!==b.provider||job.model.model!==b.model||(job.model.effort??null)!==b.effort||
+       ledger.qualityReceipt(b,"pi-authority")!==hash(cwd)||cwd!==realpathSync(cwd)||!ledger.qualityReceipt(b,"pi-root")||
+       this.safety.questions.current(key)||this.safety.retirement(key)||this.safety.hasSegment(key)||ledger.report(b)||
+       state.fingerprint!==runFingerprint("implementation",cwd,job.model,undefined,job.verification,Number(original))||
+       !isDeepStrictEqual(state.limits,policy.limits)||!isDeepStrictEqual(this.current(b),b))
+      throw Error("Unproved writer identity");
+    const siblingPause=changed?ledger.recovery.siblingVerificationPause(b,epoch):undefined;
+    const x={key,inputs:this.safety.inputs(key),requests:state.requests,tools:state.tools,changed,
+      ...(siblingPause===undefined?{}:{siblingPause})};
+    const live=this.active.get(b.sessionId);
+    if(this.stoppingRuns.has(b.sessionId)||this.opening.has(b.sessionId)||
+       live&&(!live.verified||!live.finishing||live.closed||live.abortRequested))throw Error("Writer still active");
+    const proof=live?await projectAdmission(live.harness,x):await storedAdmission(this.path(b),x);
+    this.assertLive();this.assertProvedCompleted(b);
+    if(!isDeepStrictEqual(this.current(b),b)||!isDeepStrictEqual(this.safety.get(key),state)||
+       !isDeepStrictEqual(this.safety.inputs(key),x.inputs)||ledger.verificationEpoch(b)!==epoch)
+      throw Error("Writer changed during inspection");
+    return proof;
+  }
   private configuredModels():Promise<Models>{
     if(this.options.models)return Promise.resolve(this.options.models);
     const policy=productionPolicy(this.options.dataDirectory);
@@ -339,8 +375,7 @@ export class DurableRunHost {
         throw Error("Frozen project admission changed");
       pinned=Number(ledger.qualityReceipt(writer,"verification-generation-v1"));
     }
-    const fingerprint=hash(JSON.stringify([kind,cwd,model,...(budget?[budget]:[]),
-      ...(lane===undefined?[]:[lane]),...(control?[pinned]:[])]));
+    const fingerprint=runFingerprint(kind,cwd,model,budget,lane,pinned);
     return {limits,fingerprint,maxOutputTokens:budget?.maxOutputTokens,job,control};
   }
   private async open(binding:AgentBinding,cwd:string,kind:DurableKind,model:ModelProfile,inputEpoch?:number):Promise<Active>{

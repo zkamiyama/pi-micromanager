@@ -18,6 +18,16 @@ import {parseAutomaticDiagnosisPolicy,type AutomaticDiagnosisPolicy} from "../co
 export type ProjectFailure = {
   state:"failed"; ticket:string; manifest:string; sha:string; generation:number; exitCode:number;
 };
+export type UnissuedProject = {
+  state:"unissued"; ticket:string; proof:string; sha:string; generation:number;
+};
+type Rejection = ProjectFailure | UnissuedProject;
+function checkedUnissued(proof:UnissuedProject,sha:string) {
+  if(proof.state!=="unissued" || !/^[a-f0-9]{64}$/.test(proof.ticket) || !/^[a-f0-9]{64}$/.test(proof.proof) ||
+     proof.sha!==sha || !/^[a-f0-9]{40}$/.test(sha) || !Number.isSafeInteger(proof.generation) || proof.generation<1)
+    throw Error("Invalid project non-admission receipt");
+  return proof;
+}
 function checkedNegative(proof:ProjectFailure,sha:string) {
   if(proof.state!=="failed" || !/^[a-f0-9]{64}$/.test(proof.ticket) || !/^[a-f0-9]{64}$/.test(proof.manifest) ||
      proof.sha!==sha || !/^[a-f0-9]{40}$/.test(sha) || !Number.isSafeInteger(proof.generation) || proof.generation<1 ||
@@ -559,27 +569,35 @@ export class AutopilotLedger {
       throw new Error("Prepared transition belongs to another Pi Session");
     const action=JSON.parse(row.action_json) as WorkflowAction;
     const negative=this.qualityReceipt(binding,"project-failure-v1");
-    if(negative!==undefined){
-      if(row.kind!=="implementation"||action.type!=="implementation_finished"||action.taskId!==binding.taskId||
+    const unissued=this.qualityReceipt(binding,"project-unissued-v1");
+    if(negative!==undefined||unissued!==undefined){
+      if((negative!==undefined&&unissued!==undefined)||row.kind!=="implementation"||action.type!=="implementation_finished"||action.taskId!==binding.taskId||
          binding.seat!=="implementer"||this.qualityReceipt(binding,"verification-v1")!==undefined)
         throw Error("Conflicting project failure");
-      const proof=checkedNegative(JSON.parse(negative),action.headSha);
+      const proof=negative!==undefined?checkedNegative(JSON.parse(negative),action.headSha):
+        checkedUnissued(JSON.parse(unissued!),action.headSha);
       // Never overwrite a prepared portable result, even on upgrade. The
       // conjunction can only downgrade it. Preserve an existing failure proof.
       if(action.testsPassed)return {kind:row.kind,action:{...action,testsPassed:false},
-        details:("Project check failed ("+(proof.exitCode?"exit "+proof.exitCode:"empty output")+
-          "). Fix the cause on a new commit; ask for missing inputs before checking. | "+row.details).slice(0,3500)};
+        details:((proof.state==="unissued"?
+          "Required project check not issued. Resolve missing inputs before checking in a new authorized attempt.":
+          "Project check failed ("+(proof.exitCode?"exit "+proof.exitCode:"empty output")+
+          "). Fix the cause on a new commit; ask for missing inputs before checking.")+" | "+row.details).slice(0,3500)};
     }
     return {kind:row.kind,action,details:row.details};
   }
-  recordProjectFailure(binding:AgentBinding,proof:ProjectFailure):PreparedTransition {
+  recordProjectFailure(binding:AgentBinding,proof:Rejection):PreparedTransition {
     const prepared=this.preparedTransition(binding);
     if(binding.phase!=="settled"||binding.abortRequested||binding.seat!=="implementer"||
         prepared?.action.type!=="implementation_finished"||prepared.action.taskId!==binding.taskId||
         !isProjectLane(this.launchFor(binding).verification)||proof.generation!==this.verificationEpoch(binding)||
         this.qualityReceipt(binding,"verification-v1")!==undefined)
       throw Error("Project failure does not match this writer");
-    this.recordQuality(binding,"project-failure-v1",JSON.stringify(checkedNegative(proof,prepared.action.headSha)));
+    const skipped=proof.state==="unissued";
+    if(this.qualityReceipt(binding,skipped?"project-failure-v1":"project-unissued-v1")!==undefined)
+      throw Error("Conflicting project rejection");
+    if(skipped)this.recordQuality(binding,"project-unissued-v1",JSON.stringify(checkedUnissued(proof,prepared.action.headSha)));
+    else this.recordQuality(binding,"project-failure-v1",JSON.stringify(checkedNegative(proof,prepared.action.headSha)));
     return this.preparedTransition(binding)!;
   }
   prepareTransition(binding:AgentBinding,kind:string,action:WorkflowAction,

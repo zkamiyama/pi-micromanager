@@ -2,6 +2,7 @@ import {externalAccess,isExternalLane,isProjectLane,selectedLane,validVerificati
 import {assertCurrentRequest,windowsSnapshot,windowsEvidence,verifyLocal,ticketFor} from "../security/windows-broker.js";
 import {mayRelayFact,maySuggestSearch} from "../core/clarification.js";
 import {spentRebuild} from "../automation/exhaustion.js";
+import {failureProof} from "../automation/counsel.js";
 import {stopRecord} from "../automation/stop-record.js";
 import {declinedStep} from "../automation/report-projection.js";
 import {WorkflowReports,type ReportPort,reportCommand} from "../automation/workflow-reports.js";
@@ -640,6 +641,28 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
         key.sha!==sha || key.profile!==lane || key.generation!==generation || verificationLane(b)!==lane)return false;
       const trust=broker.verificationTrust(key),root=join(host.dataDirectory,owner?"project-checks":"windows-builds"),proof=windowsEvidence(root,key);
       if(!trust || proof.ticket!==ticketFor(key))return false;
+      if(owner && proof.state==="no request" && broker.unissued && b.seat==="implementer" && b.runId===producer){
+        const local=ledger.qualityReceipt(b,"verification"), prepared=ledger.preparedTransition(b);
+        if(!r.enabled || !local || prepared?.action.type!=="implementation_finished" ||
+            prepared.action.headSha!==sha || !prepared.details.includes("implementation "+sha+" quality="+local+" file=") ||
+            ledger.qualityReceipt(b,"verification-v1")!==undefined ||
+            ledger.qualityReceipt(b,"project-failure-v1")!==undefined ||
+            broker.unissued(root,key,trust,producer)!==true)return false;
+        const passed:unknown=JSON.parse(local).passed;
+        if(typeof passed!=="boolean" || (ledger.qualityReceipt(b,"project-unissued-v1")===undefined &&
+            (passed!==prepared.action.testsPassed || !prepared.details.startsWith("implementation "+sha+" quality="))))return false;
+        if(!passed && r.config.recovery && ledger.qualityReceipt(b,"rework-failure-v1")!==
+            failureProof(b,job.contract.attempt,prepared.action,prepared.details))return false;
+        const inventory=await durable.unissuedProjectProof(b,checkout,old);
+        if(ticketFor(await windowsSnapshot(checkout,{...b,generation},policy,host.lifetimeSignal,lane))!==proof.ticket ||
+           ledger.verificationEpoch(b)!==generation || verificationLane(b)!==lane ||
+           broker.unissued(root,key,trust,producer)!==true)return false;
+        host.lifetimeSignal.throwIfAborted();
+        ledger.assertCurrent(r);
+        return {state:"unissued" as const, ticket:proof.ticket, sha, generation,
+          proof:createHash("sha256").update(JSON.stringify([proof.ticket,trust,b.sessionId,inventory,local])).digest("hex")};
+      }
+      if(ledger.qualityReceipt(b,"project-unissued-v1")!==undefined)return false;
       assertCurrentRequest(root,key,producer);
       if(owner && proof.state==="failed" && broker.failed && b.seat==="implementer" && b.runId===producer &&
          ledger.qualityReceipt(b,"verification-v1")===undefined){

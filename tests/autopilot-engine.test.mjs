@@ -983,19 +983,57 @@ test("A joined project failure vetoes a frozen portable pass across pause withou
   }finally{x.close();}
 });
 
+test("Unissued project obligation vetoes a prepared pass; keeps a local failure without inventing a job",async()=>{
+  for (const passed of [true,false]) {
+    let verdict=false;
+    const x=setup(tagged("project-exclusive-v1"),managed,async()=>verdict);
+    try{
+      await x.tick();await x.tick();
+      const b=x.settled("impl-api-1"), generation=x.status().generation;
+      x.ledger.recordQuality(b,"verification-generation-v1",String(generation));
+      x.setVerification({clean:true,headSha:sha,testsCompleted:true,testsPassed:passed,details:"portable"});
+      await x.tick();
+      assert.equal(x.status().enabled,false);
+      const prepared=x.ledger.preparedTransition(b);
+      assert.equal(prepared.action.testsPassed,passed);
+      x.ledger.setStatus("project","orchestra","wf",true,"start");
+      verdict={state:"unissued",ticket:"1".repeat(64),proof:"2".repeat(64),sha,generation};
+      await x.tick();
+      assert.equal(x.status().enabled,true,x.status().status);
+      assert.equal(x.wf().tasks.api.status,"ready");
+      assert.equal(x.wf().tasks.api.attempts,1);
+      assert.equal(x.wf().tasks.api.qcRounds,0);
+      assert.equal(x.ledger.preparedTransition(b).action.testsPassed,false);
+      assert.equal(x.run(b.runId).phase,"sealed");
+      assert.equal(x.ledger.qualityReceipt(b,"project-unissued-v1"),JSON.stringify(verdict));
+      for(const stage of ["project-failure-v1","verification-v1"]) assert.equal(x.ledger.qualityReceipt(b,stage),undefined);
+      if(!passed)assert.deepEqual(x.ledger.preparedTransition(b),prepared);
+      else assert.match(x.ledger.evidence(b).text,/not issued/);
+    }finally{x.close();}
+  }
+});
+
 test("A joined project failure cannot cross a changed SHA, generation, conflicting observation or QC boundary",async()=>{
-  for(const change of ["commit","epoch","different","qc","installed"]){
+  for(const change of ["commit","epoch","different","qc","installed","issued","seal","unissued",
+      "skipped-qc","skipped-installed","skipped-sha","skipped-epoch","skipped-conflict"]){
     let outcome=true;
-    const x=setup(tagged(change==="installed"?checkLane:"project-v1"),managed,async()=>outcome);
+    const x=setup(tagged(change.endsWith("installed")?checkLane:"project-v1"),managed,async()=>outcome);
     try{
       await x.tick();await x.tick();
       const b=x.settled("impl-api-1"),generation=x.status().generation;
       x.ledger.recordQuality(b,"verification-generation-v1",String(generation));
-      if(change==="qc"){
+      if(change.endsWith("qc")){
         await x.tick();await x.tick();recordPass(x);
       }
       outcome={state:"failed",ticket:"1".repeat(64),manifest:"2".repeat(64),
         sha:change==="commit"?"b".repeat(40):sha,generation:generation+Number(change==="epoch"),exitCode:1};
+      const unissued={state:"unissued",ticket:"1".repeat(64),proof:"3".repeat(64),
+        sha:change==="skipped-sha"?"b".repeat(40):sha,generation:generation+Number(change==="skipped-epoch")};
+      if(change==="issued")x.ledger.recordQuality(b,"project-failure-v1",JSON.stringify(outcome));
+      if(change==="unissued")x.ledger.recordQuality(b,"project-unissued-v1",JSON.stringify(unissued));
+      if(change==="seal")x.ledger.recordQuality(b,"verification-v1","5".repeat(64));
+      if(change==="skipped-conflict")x.ledger.recordQuality(b,"project-unissued-v1",JSON.stringify({...unissued,proof:"4".repeat(64)}));
+      if(change.startsWith("skipped-")||change==="issued"||change==="seal")outcome=unissued;
       if(change==="different") x.ledger.recordQuality(b,"project-failure-v1",
         JSON.stringify({...outcome,manifest:"3".repeat(64)}));
       await x.tick();

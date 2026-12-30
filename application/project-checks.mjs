@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { isExclusiveLane, isProjectLane, isProjectScript } from "../dist/core/verification-lane.js";
 import { acquireStateOwner } from "../dist/security/state-owner.js";
 import {
-  assertCurrentRequest, digest, failedProjectPayload, inbox, putOnce, readRequest, ticketFor, verifyLocal, windowsEvidence,
+  assertCurrentRequest, assertNoProjectAdmission, digest, failedProjectPayload, inbox, putOnce, readRequest, ticketFor, verifyLocal, windowsEvidence,
 } from "../dist/security/windows-broker.js";
 import { windowsQueue } from "./gpu-admission.mjs";
 import { checkReviewSource, runProjectScript } from "./project-run.mjs";
@@ -182,6 +182,11 @@ export function ownerProjectChecks(state) {
         ? queue(current, () => exclusive(ticket, current, perform))
         : perform(current);
     }
-    return Object.freeze({ kind: "project", profiles, verificationReady, verificationTrust, verify, failed, execute });
+    function unissued(root, key, trust, run) {
+      assertNoProjectAdmission(root, key, run);
+      return verificationTrust(key) === trust &&
+        !lstatSync(join(state, "project-exclusive", "active"), { throwIfNoEntry:false });
+    }
+    return Object.freeze({ kind: "project", profiles, verificationReady, verificationTrust, verify, failed, unissued, execute });
   };
 }

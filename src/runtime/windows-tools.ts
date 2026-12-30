@@ -16,7 +16,8 @@ import {
   type WindowsScope,
 } from "../security/windows-broker.js";
 import type { SandboxLimits } from "../security/sandbox.js";
-import type { ProjectFailure } from "../automation/ledger.js";
+import { StaleControlError, type ProjectFailure } from "../automation/ledger.js";
+import { refusedBeforeRequest } from "./project-admission.js";
 
 /** A host capability, not a tool argument. The provider owns the claim,
  * committed inputs and resource locks. Recheck authority and the original
@@ -38,6 +39,7 @@ export interface LocalWindowsBuild {
   }): Promise<void>;
   verify(root: string, key: BuildKey, manifest: string, trust: string, currentCheckout?: string): boolean;
   failed?(root: string, key: BuildKey, manifest: string, trust: string, currentCheckout?: string): ProjectFailure;
+  unissued?(root: string, key: BuildKey, trust: string, run: string): boolean;
 }
 
 type Evidence = ReturnType<typeof windowsEvidence>;
@@ -253,9 +255,16 @@ export function windowsTools(
             entry = value;
           } else if (keys?.length !== 0) throw Error("Only argument-free Windows build requests are allowed");
           const { current, snapshot, expires } = operation(ctx.abortSignal);
-          const key = await snapshot();
-          const trust = authority(key);
-          current();
+          let key: BuildKey, trust: string;
+          try {
+            key = await snapshot();
+            trust = authority(key);
+            current();
+          } catch (error) {
+            // Never emit this discriminator in or after reservation.
+            if (project && error instanceof StaleControlError) throw Error(refusedBeforeRequest);
+            throw error;
+          }
           mkdirSync(root, { recursive: true, mode: 0o700 });
           const { ticket } = requestWindowsBuild(root, key, run, verified,
             project && sealedFailure && local.failed ? (prior, producer, manifest, trust) => {
