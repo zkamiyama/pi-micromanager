@@ -169,6 +169,15 @@ async function scenario() {
   return { state, task, auto, decisions, dashboard, read: () => call("home.cards", scope), send: (i) => call("home.reply", i) };
 }
 
+test("Home relays only recognized host control scopes, never infers them from a visible pause",async()=>{
+ const {auto,state,read}=await scenario();
+ auto.enabled=false;auto.status="Paused by operator";
+ for(const mode of [undefined,"default",true,"siblings","yolo"]){
+  state.beforeRead=data=>{data.localControl=mode;};
+  assert.equal((await read()).localControl,["siblings","yolo"].includes(mode)?mode:undefined);
+ }
+});
+
 test("Home shows provider sign-in guidance and keeps Resume available without exposing the error", async () => {
   const { state, auto, read, send, decisions } = await scenario();
   auto.enabled = false;

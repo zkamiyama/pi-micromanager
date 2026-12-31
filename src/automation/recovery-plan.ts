@@ -54,7 +54,7 @@ export function recoveryContext(record: AutopilotRecord, graph: WorkflowInstance
   };
 }
 
-export type RecoveryPlan = { action:"advise" | "pause" | "wait"; advice:string };
+export type RecoveryPlan = { action:"advise" | "pause" | "wait"; advice:string; ifHostFails?:import("./local-yolo.js").RetryChoice };
 
 function permitted(incident:Incident) {
   if (incident.reason === "rework") return ["advise","pause"];

@@ -128,9 +128,78 @@ const retry = {
 		{ id: "rethink", label: "Reconsider" },
 	],
 };
+const mixed: Flow = {
+	...queuedFlow,
+	steps: [exhausted.steps[0]!, ...queuedFlow.steps.slice(1).map((s) => ({ ...s, status: "queued" }))],
+};
+const shared = {
+	...queuedHome,
+	localControl: "siblings" as const,
+	cards: [pauseCard, { ...retry, id: "5".repeat(64), key: "6".repeat(64), options: [] }],
+};
+it("shares only a host-proved sibling Start with two queued replies and an exhausted step", () => {
+	const offered = controls(snap, mixed, shared);
+	assert.deepEqual(
+		offered.map((i) => i.view.action),
+		["resume"],
+	);
+	assert.deepEqual(controls(snap, mixed, { ...shared, localControl: "yolo" }), []);
+	assert.deepEqual(controls(snap, mixed, { ...shared, localControl: undefined }), []);
+	for (const kind of ["review", "permission", "recovery", "compare"] as const)
+		assert.deepEqual(controls(snap, mixed, { ...shared, cards: [pauseCard, { ...shared.cards[1]!, kind }] }), []);
+	for (const status of ["held", "stopping", "uncertain", "failed"])
+		assert.deepEqual(
+			controls(snap, { ...mixed, steps: [{ ...mixed.steps[0]!, status }, ...mixed.steps.slice(1)] }, shared),
+			[],
+		);
+	assert.deepEqual(controls(snap, mixed, { ...shared, running: 1 }), []);
+	assert.deepEqual(controls(snap, mixed, { ...shared, cards: [pauseCard, pauseCard] }), []);
+	assert.deepEqual(controls(snap, mixed, { ...shared, truncated: true }), []);
+	assert.deepEqual(controls(snap, { ...mixed, canResume: false }, shared), []);
+	assert.notEqual(
+		controls(snap, mixed, { ...shared, cards: [{ ...pauseCard, key: "7".repeat(64) }, shared.cards[1]!] })[0]?.view
+			.binding,
+		offered[0]?.view.binding,
+	);
+});
 const labels = retry.options.map((o) => o.label);
 const retryFrame: HomeCards = { ...stopped, cards: [retry], notifyChat: true };
 
+it("binds the exact live choices or sealed proposal, not guessed decisions", () => {
+	const local = { ...retryFrame, localControl: "yolo" as const };
+	const targets = controls(snap, exhausted, local, task);
+	assert.equal(controls(snap, flow, { ...frame, localControl: "yolo" }, task)[0]?.view.criterion, card.criteria[0]);
+	assert.deepEqual(
+		controls(snap, active, { ...moving, localControl: "yolo" }).map((x) => x.view.action),
+		["pause"],
+	);
+	assert.deepEqual(
+		targets.map((t) => t.view.choice),
+		retry.options.map((o) => o.id),
+	);
+	assert.equal(new Set(targets.map((t) => t.view.binding)).size, 4);
+	assert.deepEqual(controls(snap, exhausted, { ...local, cards: [retry, retry] }, task), []);
+	const qc = { verdict: "fail" as const, headSha: "a".repeat(40), runId: "qc-step-4-5" };
+	const f = { ...exhausted, steps: [{ ...exhausted.steps[0]!, qc }] };
+	const proposal = {
+		...local,
+		cards: [{ ...retry, title: "SDK", options: [], status: "Rebuild decision required", criteria: node.criteria }],
+	};
+	const info = {
+		...node,
+		rebuild: { profile: "known", direction: "Investigate failure", investigations: ["One"] },
+		runs: [{ ...qc, phase: "sealed", seat: "qc", model: "test" }],
+	};
+	assert.deepEqual(
+		controls(snap, f, proposal, task, info).map((t) => t.view.choice),
+		["approveAndResume", "decline"],
+	);
+	assert.deepEqual(controls(snap, f, proposal, task, { ...info, runs: [] }), []);
+	assert.deepEqual(
+		controls(snap, f, proposal, task, { ...info, rebuild: { ...info.rebuild, profile: "[withheld]" } }),
+		[],
+	);
+});
 it("asks Coding for its own explained recommendation using only the live retry offer", () => {
 	const facts = eventFacts(retryFrame, retry, exhausted);
 	assert.deepEqual(facts && "choices" in facts && facts.choices, labels);
@@ -615,6 +684,28 @@ it("links a live owner command across long tool work to the original Home post, 
 			assert.equal(await ask(replyOnce), "Withheld. Check length or sensitive content; do not repeat.");
 			assert.match(await ask(replyOnce, replyOnce), /Already attempted/);
 			assert.equal(writes.length, 14);
+			withheld = "";
+			current = exhausted;
+			home = { ...retryFrame, localControl: "yolo" };
+			input = "Allow a fresh review seat, then resume eligible work.";
+			const options = JSON.parse(await ask(status())).graphs[0].controls;
+			assert.deepEqual(
+				options.map((o: { choice: string }) => o.choice),
+				retry.options.map((o) => o.id),
+			);
+			const picked = options[1];
+			home = retryFrame;
+			assert.match(await ask(act(picked)), /No verified/);
+			home = { ...retryFrame, localControl: "yolo" };
+			assert.match(await ask(act({ ...picked, choice: "continue" })), /No verified/);
+			assert.match(await ask(act(picked), act(picked)), /Already attempted/);
+			assert.deepEqual(writes.slice(14), [{ ...scope, choice: "reset-qc", id: retry.id }]);
+			current = mixed;
+			home = shared;
+			const mixedStart = JSON.parse(await ask(call("micromanager_status", { workflow, evidence: input }))).graphs[0]
+				.controls[0];
+			assert.match(await ask(act(mixedStart)), /Resume acknowledged/);
+			assert.deepEqual(writes.slice(15), [{ ...scope, instance: snap.instance, action: "resume" }]);
 			assert.deepEqual(h.errors, []);
 			assert.deepEqual(app.errors, []);
 		} finally {

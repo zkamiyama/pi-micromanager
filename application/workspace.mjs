@@ -611,6 +611,7 @@ export function createWorkspaceService({
           if (preparing && !auto?.enabled) presentation.posts = [];
           tasks.push({
             workflow: w,
+            ...(state.localControl && { localControl: state.localControl }),
             version: auto?.config?.quality?.version,
             tdd: auto?.config?.quality?.tdd,
             enabled: auto?.enabled,

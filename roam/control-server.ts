@@ -17,6 +17,7 @@ import { send, snapshot, work } from "./bridge.ts";
 import { CodingControl, type ControlRequest } from "./control.ts";
 import { controls, fingerprint } from "./control-targets.ts";
 import { mmPlugin } from "./plugin.ts";
+import { approveAndResume } from "./rebuild-server.ts";
 import { Routes, visibleReceipts } from "./return-server.ts";
 import type { WorkspaceApi } from "./workspace-api.ts";
 
@@ -45,7 +46,15 @@ const unknown = "Delivery unconfirmed. Check status; do not repeat the action.";
 async function apply(home: string, principal: PiRoamPrincipal, q: ControlRequest, ctx: Caller) {
 	if (principal.kind !== "worker") return denied;
 	const { person, conversation, workflow: workflowId, task, action, basis } = q;
-	if (action === "resume" ? !!task || q.text !== undefined : !task || !q.text?.trim()) return denied;
+	const schedule = action === "resume" || action === "pause";
+	const decision = action === "choose" || action === "rebuild";
+	const message = action === "answer" || action === "steer" || action === "followUp" || action === "investigate";
+	if (
+		(schedule ? !!task : action !== "choose" && !task) ||
+		(message ? !q.text?.trim() : q.text !== undefined) ||
+		decision !== (q.choice !== undefined)
+	)
+		return denied;
 	if (basis === "technical" && action !== "answer") return denied;
 	const owner = await ctx.get(OwnerAccess, { callerKey: callerKeyOf({ kind: "person", person }) });
 	if (!owner.owner.value) return denied;
@@ -95,14 +104,13 @@ async function apply(home: string, principal: PiRoamPrincipal, q: ControlRequest
 	const delegated =
 		basis === "technical" && (await index.has({ key: delegationKey(receipt, project, workflowId) }, ctx));
 	const node =
-		task && (action === "steer" || action === "followUp")
-			? await get("node.info", { ...scope, taskId: task })
-			: undefined;
+		task && !schedule && action !== "answer" ? await get("node.info", { ...scope, taskId: task }) : undefined;
 	const matches = controls(state, flow, cards, task, node, delegated).filter(
-		({ view }) => view.action === action && view.task === task && view.binding === q.binding,
+		({ view }) =>
+			view.action === action && view.choice === q.choice && view.task === task && view.binding === q.binding,
 	);
 	if (matches.length !== 1) return denied;
-	const { view, card, target } = matches[0]!;
+	const { view, card, target, amendmentId } = matches[0]!;
 	if (basis === "technical" && (!view.criterion || view.criterion !== q.text)) return denied;
 	const text = basis === "technical" ? `Current criterion (not a new permission): ${view.criterion}` : q.text?.trim();
 	if (text && (text.length > 700 || text.includes("[withheld]"))) return denied;
@@ -122,28 +130,58 @@ async function apply(home: string, principal: PiRoamPrincipal, q: ControlRequest
 	if (!(await index.claim({ key }, ctx))) return "Already attempted in this turn. Check status; do not repeat.";
 	if (!owner.owner.value || ctx.abortSignal?.aborted) return denied;
 	try {
-		if (action === "resume") {
+		if (schedule) {
 			const result = await send(home, { ...scope, instance: state.instance, action }, ctx.abortSignal);
 			if (!owner.owner.value || ctx.abortSignal?.aborted) return unknown;
-			return result === "ok" ? "Resume acknowledged. Check scheduling." : result === "unknown" ? unknown : denied;
+			return result === "ok"
+				? action === "pause"
+					? "Pause acknowledged. Check scheduling."
+					: "Resume acknowledged. Check scheduling."
+				: result === "unknown"
+					? unknown
+					: denied;
+		}
+		if (action === "rebuild" && q.choice === "approveAndResume") {
+			const receipt = await approveAndResume(
+				home,
+				{
+					instance: state.instance,
+					op: "node.approveAndResume",
+					payload: JSON.stringify({ ...scope, taskId: task }),
+				},
+				ctx.abortSignal,
+			);
+			if (!receipt.ok || !owner.owner.value || ctx.abortSignal?.aborted) return unknown;
+			const result = JSON.parse(receipt.value);
+			if (result?.approved !== true) return unknown;
+			return result.resume === "ok"
+				? "Rebuild and Start acknowledged. Check scheduling."
+				: "Rebuild recorded. Start unconfirmed. Check status; do not resubmit.";
 		}
 		const requestId = commandId(key);
+		const homeReply = action === "answer" || action === "choose";
 		const body =
-			action === "answer"
-				? { ...scope, id: card!.id, choice: "clarify", answer: text }
-				: { ...scope, taskId: task, action, requestId, target, text };
+			action === "rebuild"
+				? { ...scope, taskId: task, approve: false }
+				: homeReply
+					? { ...scope, id: card!.id, choice: action === "answer" ? "clarify" : q.choice, answer: text }
+					: { ...scope, taskId: task, action, requestId, target, text, amendmentId };
 		const res = await work(
 			home,
 			{
 				instance: state.instance,
-				op: action === "answer" ? "home.reply" : "node.act",
+				op: action === "rebuild" ? "node.rebuild" : homeReply ? "home.reply" : "node.act",
 				payload: JSON.stringify(body),
 			},
 			ctx.abortSignal,
 		);
 		if (!res.ok || !owner.owner.value || ctx.abortSignal?.aborted) return unknown;
 		const reply = JSON.parse(res.value);
-		if (action !== "answer" && reply?.requestId !== requestId) return unknown;
+		if (action === "rebuild")
+			return reply?.approved === false ? "Supervisor decision recorded. Check scheduling separately." : unknown;
+		if (!homeReply && reply?.requestId !== requestId) return unknown;
+		if (action === "choose" && reply?.status === "accepted")
+			return "Decision acknowledged. Recheck the current graph; a retry permit is not Start.";
 		if (reply?.status === "accepted")
 			return action === "answer"
 				? "Home recorded this answer. Check step status."

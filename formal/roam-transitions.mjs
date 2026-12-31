@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { hasSettlementSibling, recheckTransition, recoveryRunId } from "../dist/automation/report-recovery.js";
+import { preserveSibling } from "../dist/automation/local-yolo.js";
 import { questions } from "../dist/automation/report-projection.js";
 import { launchState, reviewForRetry, revisionChoices } from "../roam/draft-state.ts";
 import { confirmedProject, dispatchGoal, resolveOrder } from "../roam/order-intent.ts";
@@ -97,6 +98,9 @@ for (const row of rows) {
   assert(!seen.has(key), row);
   seen.add(key);
   switch (kind) {
+    case "keepSibling":
+      assert.equal(preserveSibling(...[0,1,2,3,4].map(i => bit(a,i))), yes(b), row);
+      break;
     case "reported_start": {
       const id = "48502bcb-e2fb-40cc-b4dc-1af4563a9c33";
       const batch = "b" + (bit(a,1) ? id : "other");
@@ -162,5 +166,5 @@ for (const row of rows) {
     default: assert.fail(row);
   }
 }
-assert.equal(seen.size, 32 + 256 + 8 + 8 + 4 * 4 * 6 * 2 * 3 + 10 + 48 + 66 + 88 + 160);
+assert.equal(seen.size, 32 + 32 + 256 + 8 + 8 + 4 * 4 * 6 * 2 * 3 + 10 + 48 + 66 + 88 + 160);
 console.log(seen.size, "Lean / Roam dispatch, consent, live work, recovery and scheduling cases passed");

@@ -242,6 +242,7 @@ export function homeOperations(engine, instance, notify, projectFlow) {
       project, workflowId, revision, generation, title,
       ...(data.home.coding && {notifyChat:data.home.coding.notify===1}),
       enabled: data.enabled, complete: false,
+      ...(["siblings","yolo"].includes(data.localControl) && { localControl: data.localControl }),
       total: steps.filter((s) => s.qcEligible !== false).length,
       passed: steps.filter((s) => s.qc?.verdict === "pass").length,
       running: steps.reduce((n, s) => n + s.active, 0),

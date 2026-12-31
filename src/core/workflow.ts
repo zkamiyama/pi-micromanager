@@ -710,7 +710,7 @@ export function applyAction(current: WorkflowInstance, action: WorkflowAction, a
         c.permit=t.attempts+1;
         t.status="ready";
       }
-      message="Owner cascade decision "+action.decision+" for "+t.spec.id+" after attempt "+t.attempts;
+      message="Cascade decision "+action.decision+" for "+t.spec.id+" after attempt "+t.attempts;
       break;
     }
     case "extend_qc_budget": {

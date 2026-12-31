@@ -8,6 +8,7 @@ import {evidenceReview,reviewStage} from "./evidence-review.js";
 import {launchFeedback} from "./launch-feedback.js";
 import {plannerTransition} from "./intervention-planner.js";
 import {canContinueInput} from "../core/clarification.js";
+import {contingentRetry,parallelScope,preserveSibling} from "./local-yolo.js";
 import {checkedVerdict} from "../core/cascade.js";
 import {criticalOrder,mayDispatch} from "../core/parallel.js";
 /** Durable DAG-to-Pi dispatcher. No unverified model prose advances a Task. */
@@ -51,6 +52,7 @@ export interface Verification {
 }
 export interface ExecutorPort {
   verifyLane?(binding:AgentBinding,record:AutopilotRecord,lane:ExternalLane,sha:string,purpose?:"inspect-unissued"):Promise<boolean|Rejection>;
+  localControl?(record:AutopilotRecord,g:WorkflowInstance):boolean;
   canReviewEvidence?(record:AutopilotRecord):boolean;
   ownerFacts?(bindings:AgentBinding[]):string;
   ownerScope?(workflowId:string):{owner:string;reference:string}|undefined;
@@ -85,7 +87,7 @@ export interface ExecutorPort {
     Promise<"acted"|"waiting"|"denied"|"none">;
   /** Read-only advice for a single proved rework boundary. The host owns the
    * durable claim and must persist a result before admission can continue. */
-  rebuild?(r:AutopilotRecord,g:WorkflowInstance,id:string):Promise<import("../core/workflow.js").RebuildPlan>;
+  rebuild?(r:AutopilotRecord,g:WorkflowInstance,id:string):Promise<import("../core/workflow.js").RebuildPlan & {localDecision?:"apply"}>;
   consult?(record:AutopilotRecord,workflow:WorkflowInstance,request:CounselRequest):Promise<CounselResult>;
   counselResult?(record:AutopilotRecord,workflow:WorkflowInstance,request:CounselRequest):CounselResult|undefined;
   /** Authorize a modifying Pi attempt before opening its Session. */
@@ -973,8 +975,21 @@ export class AutopilotEngine {
     }
     const exhaustedQc=Object.values(current.tasks).find(t=>t.status==="needs_human"&&!contestFor(current,t.spec.id));
     if(exhaustedQc){
+      const delegated=()=>this.port.localControl?.(record,current)===true && parallelScope(record,current);
+      const open=known.filter(b=>b.phase!=="sealed");
+      if(preserveSibling(delegated(), record.enabled, !!exhaustedQc.cascade &&
+         exhaustedQc.attempts>=exhaustedQc.cascade.limit, open.length>0,
+         open.every(b=>b.taskId!==exhaustedQc.spec.id && !!currentWorkerRun(current,b))))return;
       if(exhaustedQc.cascade&&exhaustedQc.attempts>=exhaustedQc.cascade.limit){
         const t=exhaustedQc,taskId=t.spec.id;
+        if(delegated()&&!open.length){
+          const decision=contingentRetry(record,current,t,known,this.ledger,this.workflow);
+          if(decision){
+            this.act(record,current,{type:"resolve_cascade",taskId,decision},
+              internalCommandId("auto:contingency:"+taskId+":"+t.attempts+":"+record.generation));
+            return;
+          }
+        }
         if(!current.rebuild&&this.port.rebuild&&record.config.runtime==="durable"&&record.config.recovery&&
            !t.spec.systemPurpose&&t.lastQc?.attempt===t.attempts&&t.lastQc.verdict==="fail"&&
            t.attempts===t.cascade!.limit&&t.attempts<t.cascade!.ceiling&&t.attempts<record.config.maxAttempts&&
@@ -982,10 +997,13 @@ export class AutopilotEngine {
            failureHistory(record,t,known,this.ledger,this.workflow).length===t.cascade!.limit){
           if(this.needsSettlement(record))return;
           const claimed=this.act(record,current,{type:"claim_rebuild",taskId},"auto:rebuild:claim");
-          const plan=await this.port.rebuild(record,claimed,taskId);
+          const {localDecision,...plan}=await this.port.rebuild(record,claimed,taskId);
           if(this.stopping)return;
           const staged=this.act(record,claimed,{type:"stage_rebuild",taskId,plan},"auto:rebuild:stage");
-          if(process.env.MM_AUTO_REBUILD==="1"&&!this.ledger.attemptPolicy(p,o,workflowId,taskId).implementer)
+          const policy=this.ledger.attemptPolicy(p,o,workflowId,taskId);
+          const local=localDecision==="apply" && !policy.qc && !open.length &&
+            this.port.localControl?.(record,staged)===true && parallelScope(record,staged);
+          if((local||process.env.MM_AUTO_REBUILD==="1")&&!policy.implementer)
             this.act(record,staged,{type:"decide_rebuild",taskId,approve:true},"auto:rebuild:apply");
           else this.pauseForReview(record,"Review the Supervisor proposal in Task Graph: "+taskId);
           return;

@@ -104,6 +104,7 @@ export async function codingStatus(home: string, principal: PiRoamPrincipal, q: 
 					: [];
 				const graph = {
 					...(actions.length && { controls: actions.slice(0, 8) }),
+					...(cards.localControl && { localControl: cards.localControl }),
 					project,
 					workflowId,
 					title: f.title.slice(0, 140),
@@ -126,6 +127,13 @@ export async function codingStatus(home: string, principal: PiRoamPrincipal, q: 
 							task: c.taskId,
 							question: c.question.slice(0, 550),
 							advice: c.advice.slice(0, 420),
+							...(cards.localControl &&
+								c.taskId === q.task &&
+								c.kind === "intervention" && {
+									criteria: c.criteria,
+									requirements: c.requirements,
+									report: c.report,
+								}),
 							...retryOffer(cards, c, f),
 						})),
 					steps: tasks.slice(0, 16).map((t) => ({
@@ -153,7 +161,7 @@ export async function codingStatus(home: string, principal: PiRoamPrincipal, q: 
 							}
 						: undefined,
 				};
-				if (cards.truncated || tasks.length > 16 || cards.cards.length > 4) more = true;
+				if (actions.length > 8 || cards.truncated || tasks.length > 16 || cards.cards.length > 4) more = true;
 				if (JSON.stringify({ launches, graphs: [...graphs, graph] }).length <= 11800) graphs.push(graph);
 				else more = true;
 			}

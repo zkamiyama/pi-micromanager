@@ -1,5 +1,4 @@
-import { isDeepStrictEqual } from "node:util";
-import { localPermissions } from "../core/permissions.js";
+import { managedYolo, retryChoice } from "./local-yolo.js";
 import type { WorkflowInstance } from "../core/workflow.js";
 import type { AutopilotRecord } from "./ledger.js";
 import type { Incident, RecoveryPlan } from "./recovery-plan.js";
@@ -8,6 +7,7 @@ export interface ArchitectReview {
   stage: "return" | "blind" | "decision";
   attemptsUsed: number;
   automaticLimit: number;
+  contingency?: true;
 }
 
 // This is a narrower reply protocol, not a new authority or model call.
@@ -15,10 +15,12 @@ export interface ArchitectReview {
 export function architectReview(r: AutopilotRecord, g: WorkflowInstance, i: Incident): ArchitectReview | undefined {
   const c = r.config, task = g.tasks[i.taskId];
   if (i.reason !== "rework" || i.role !== "architect" || i.gap || !i.failures.length ||
-      !c.recovery || !c.quality || !c.managedWorktrees || c.runtime !== "durable" || c.test.execution !== "sandbox" ||
-      c.automaticDiagnosis || c.publication || c.finalization || !isDeepStrictEqual(g.definition.permissions, localPermissions(true)) ||
+      !managedYolo(r,g) ||
       task?.spec.kind !== "implementation" || task.spec.systemPurpose) return;
   return { stage: i.phase ?? "decision", attemptsUsed: task.attempts,
+    ...(!i.phase && c.convergenceMode==="parallel" && c.recovery?.cascade &&
+      i.level===c.recovery.cascade.length && task.cascade?.limit===task.attempts+1 &&
+      task.cascade.limit<c.maxAttempts && {contingency:true}),
     automaticLimit: Math.min(c.maxAttempts, task.cascade?.limit ?? c.maxAttempts) };
 }
 
@@ -26,6 +28,7 @@ export function architectInstructions(review: ArchitectReview) {
   return [
     "Read-only Architect. Find a safe, concrete next step for a fresh writer under the unchanged contract. Return exactly one JSON object:",
     '{"action":"repair","change":"specific fix or investigation","check":"observation that can falsify it"} whenever a safe path remains.',
+    ...(review.contingency ? ['Only for a safe technical repair, optionally add "ifHostFails":"continue" (reuse), "reset-qc" (fresh QC) or "reset-all" (fresh pair) if the next definite host test failure warrants one further attempt within the existing budget. Omit for uncertainty, changed requirements, safety or owner decisions. This cannot waive QC.'] : []),
     "A technical disagreement, repeated failure, incomplete test or missing evidence is work for the writer. Identify how to inspect or reproduce it. A proved unissued check is not a failed execution.",
     '{"action":"impasse","obstacle":"why no safe technical path remains","need":"smallest missing fact or decision"} only after ruling out available alternatives.',
     review.stage === "decision"
@@ -49,8 +52,8 @@ export function parseArchitectReview(text: string, review: ArchitectReview): Rec
         /[\u0000-\u0008\u000b-\u001f\u007f]/u.test(value)) throw invalid();
     return value.trim();
   };
-  if (plan.action === "repair" && size === 3)
-    return { action: "advise", advice: "Repair: " + field("change") + " Check: " + field("check") };
+  if (plan.action === "repair" && (size === 3 || (size===4 && review.contingency && retryChoice(plan.ifHostFails))))
+    return { action: "advise", ...(size===4 && retryChoice(plan.ifHostFails) && {ifHostFails:plan.ifHostFails}), advice: "Repair: " + field("change") + " Check: " + field("check") };
   if (plan.action === "block" && size === 4 &&
       typeof plan.reason === "string" && ["owner", "authority", "uncertain", "safety"].includes(plan.reason))
     return { action: "pause", advice: "Blocked (" + plan.reason + "): " + field("need") + " Cause: " + field("obstacle") };

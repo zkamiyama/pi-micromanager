@@ -34,6 +34,7 @@ export interface HomeCard {
 }
 export interface HomeCards extends DagScope {
 	notifyChat?: boolean;
+	localControl?: "yolo" | "siblings";
 	title: string;
 	enabled: boolean;
 	complete: boolean;

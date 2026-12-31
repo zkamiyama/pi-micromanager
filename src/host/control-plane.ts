@@ -34,7 +34,8 @@ import {linearizeImplementationDag} from "../automation/dag-linearization.js";
 import {assertFinalizationCapacity,validateExecutionPlan} from "../automation/admission.js";
 import {newWorkflow,parseDefinition} from "../core/workflow.js";
 import {stopReceipt,treeSeal,type ReviewedStop} from "../runtime/generation-checkpoint.js";
-import { AutopilotEngine,workerAttempt } from "../automation/engine.js";
+import {managedYolo,siblingStart} from "../automation/local-yolo.js";
+import { AutopilotEngine,currentInputRun,workerAttempt } from "../automation/engine.js";
 import { createHostExecutor } from "../automation/host-port.js";
 import { DurableRunHost,isDurableSession,type DurableKind } from "../runtime/durable-runner.js";
 import type { AgentRuntime } from "../automation/ledger.js";
@@ -639,6 +640,15 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             !permissions.hasPending(p,o,w) && !stopRecord(r.status).reason));
       }});
   }
+  function localControl(r:AutopilotRecord,g:ReturnType<typeof store.get>){
+    const {projectId:p,orchestraWorkspaceId:o,workflowId:w}=r;
+    const key=JSON.stringify([p,o,w]);
+    return !!(automationReady && !r.settling && !r.archive && managedYolo(r,g) &&
+      productionPolicy(host.dataDirectory)?.mode==="local-owner" && options.studioPlans &&
+      reports?.owns(p,o) && !reports.hasOwnerIntent(w) && !permissions.hasPending(p,o,w) &&
+      !declinedStep(r,permissions.list(p,o,w,true)) && !durable.hasUnconfirmedRetirement(p,o,w) &&
+      !startFlights.has(key) && !recoveryFlights.has(key));
+  }
   function probeEligible(r:AutopilotRecord){
     const {projectId:p,orchestraWorkspaceId:o,workflowId:w}=r;
     const graph=store.get(p,o,w);
@@ -802,6 +812,7 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
       if(b.seat==="implementer")ledger.recordQuality(b,"verification-v1",manifest);
       return true;
     },
+    localControl,
     canReviewEvidence:r=>!!(automationReady&&r.config.managedWorktrees&&!r.config.publication&&
       reports?.owns(r.projectId,r.orchestraWorkspaceId)&&!reports.hasOwnerIntent(r.workflowId)&&
       !permissions.hasPending(r.projectId,r.orchestraWorkspaceId,r.workflowId)),
@@ -1381,7 +1392,12 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
             if(ctx.operation==="auto.report.inspect")await reports.refresh(w);
             else await reports.settled(w);
             const workflow=store.get(p,o,w),cfg=ledger.get(p,o,w);
-            return j({workflow,delivered:reports.acknowledged(w),auto:cfg?supervisor.status(cfg,workflow):undefined,
+            const delivered=reports.acknowledged(w);
+            const shared=cfg && delivered && localControl(cfg,workflow);
+            const siblings=shared && siblingStart(cfg,workflow,
+              agents.listWorkflow(p,o,w,"all").filter(b=>b.phase!=="sealed"),
+              b=>currentInputRun(workflow,b) && !!durable.waiting(b) && durable.queued(b));
+            return j({workflow,delivered,...(shared && {localControl:siblings?"siblings":"yolo"}),auto:cfg?supervisor.status(cfg,workflow):undefined,
               approvals:permissions.list(p,o,w,true,agents)});
           }
           case "auto.plan.info":

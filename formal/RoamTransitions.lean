@@ -172,10 +172,26 @@ theorem reported_start_bound (b r g s c : Bool) (h : reportStart b r g s c = tru
   simp [reportStart, and_assoc] at h
   exact h
 
+-- Keeping scheduling open is not a Start or a retry decision. A stopped
+-- task can never resume its own admission through this branch.
+def keepSibling (delegated enabled cascade occupied allCurrent : Bool) : Bool :=
+  delegated && enabled && cascade && occupied && allCurrent
+
+theorem fencedSibling (d e c o a : Bool) (h : keepSibling d e c o a = true) :
+    d = true ∧ e = true ∧ c = true ∧ o = true ∧ a = true := by
+  simp [keepSibling, and_assoc] at h
+  exact h
+
+theorem pausedNeverStarts (d c o a : Bool) : keepSibling d false c o a = false := by
+  simp [keepSibling]
+
 end RoamTransitions
 open RoamTransitions
 
 def main : IO Unit := do
+  for i in [:32] do
+    let keep := keepSibling (i.testBit 0) (i.testBit 1) (i.testBit 2) (i.testBit 3) (i.testBit 4)
+    IO.println s!"keepSibling {i} {keep}"
   for i in [:32] do
     let visible := reportStart (i.testBit 0) (i.testBit 1) (i.testBit 2) (i.testBit 3) (i.testBit 4)
     IO.println s!"reported_start {i} {visible}"

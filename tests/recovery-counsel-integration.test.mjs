@@ -11,6 +11,7 @@ import { AutopilotLedger } from "../dist/automation/ledger.js";
 import { PermissionLedger } from "../dist/automation/permissions.js";
 import { RecoverySupervisor } from "../dist/automation/recovery-supervisor.js";
 import { digest } from "../dist/automation/quality.js";
+import { siblingStart } from "../dist/automation/local-yolo.js";
 
 import { nodeOperations } from "../studio/roam-node.mjs";
 import { projectProfile } from "../studio/profiles.mjs";
@@ -51,6 +52,14 @@ function fixture(t,{owner=false,yolo=false,managedTrees=owner,gapReview=false,th
       },
     });
     engine = new AutopilotEngine(store,agents,ledger,{
+      localControl:()=>x.share===true,
+      waiting:b=>x.parked?.has(b.runId),
+      queued:b=>x.parked?.has(b.runId),
+      acquire:()=>x.noCapacity?undefined:()=>{},
+      async continueInput(b){
+        assert.ok(x.parked.delete(b.runId));
+        x.consumed.push(b.runId);
+      },
       canReviewEvidence:()=>gapReview&&!x.transientBarrier,
       consult:supervisor.consult.bind(supervisor),
       rebuild:supervisor.rebuild.bind(supervisor),
@@ -98,17 +107,19 @@ function fixture(t,{owner=false,yolo=false,managedTrees=owner,gapReview=false,th
   store.create(ids[0],ids[1],{
     id:ids[2],title:"Release",maxQcRounds,
     permissions:yolo?localPermissions(true):{actions:{"git.commit":permission}},
-    maxParallelByRole:{implementer:parallel?2:1,reviewer:1,planner:1,architect:1},
+    maxParallelByRole:{implementer:parallel===3?3:parallel?2:1,reviewer:1,planner:1,architect:1},
     tasks:[{id:"api",title:"Implement endpoint",kind:"implementation",role:"implementer",dependsOn:[],
       ...(quality?{acceptanceCriteria:["Working interface","Observed invalid input"]}:{})},
-      ...(parallel?[{id:"ui",title:"Independent client",kind:"implementation",role:"implementer",dependsOn:[],
+      ...(parallel===3?[{id:"sdk",title:"Independent SDK",kind:"implementation",role:"implementer",dependsOn:[],
+        acceptanceCriteria:["Check binary","Inspect loading"]}]:[]),
+      ...(parallel && parallel!=="solo"?[{id:"ui",title:"Independent client",kind:"implementation",role:"implementer",dependsOn:[],
         ...(quality?{acceptanceCriteria:["Shows interface","Rejects invalid input"]}:{})}]:[])],
   });
   ledger.save(...ids,{
     ...(managedTrees?{managedWorktrees:true}:{}),
     ...(quality?{quality}:{}),
     ...(compare?{convergenceMode:"parallel",workspaces:{api:"linked","api-alt-2":"linked-b"}}:{workspaces:{api:"linked"}}),
-    ...(parallel?{convergenceMode:"parallel",maxConcurrentRuns:2,workspaces:{api:"linked",ui:"linked-b"}}:{}),
+    ...(parallel==="solo"?{convergenceMode:"parallel"}:parallel?{convergenceMode:"parallel",maxConcurrentRuns:parallel===3?3:2,workspaces:{api:"linked",ui:"linked-b",...(parallel===3?{sdk:"linked-c"}:{})}}:{}),
     test:{file:"node",args:["--test"]}, maxAttempts:6,
     models:{implementer:model("writer"),qc:model("reviewer"),architect:model("senior"),planner:model("planner")},
     recovery:{supervisor:model("monitor"),...thresholds},
@@ -618,6 +629,81 @@ test("A future step and its new checkout cannot recharge a settled Architect con
   assert.notEqual(x.pending()[0].id,first.id,"A prior permission still cannot transfer between revisions");
 });
 
+for(const mode of ["delegate","pause","veto","off"])test("Typed contingent strategy spends one existing round only: "+mode,async t=>{
+ const x=fixture(t,{...managed,parallel:"solo"});
+ x.share=mode!=="off";
+ x.respond=req=>JSON.stringify(mode==="veto"&&x.calls.length===3?block:
+   repairMode(req)?.contingency?{...repair,ifHostFails:"reset-all"}:repair);
+ await x.fail();await x.fail();await x.tick();
+ assert.equal(x.calls.length,4,x.status().status);
+ if(mode==="veto"){
+  assert.equal(x.status().enabled,false);assert.equal(x.task().attempts,2);return;
+ }
+ await x.tick();await x.settle();
+ assert.equal(x.task().status,"needs_human");
+ if(mode==="pause"){x.pause();x.resume();}
+ await x.restart();await x.tick();
+ assert.equal(x.calls.length,4);
+ assert.equal(x.task().attempts,3);
+ assert.equal(x.task().qcRounds,0);
+ if(mode!=="delegate"){
+   assert.equal(x.status().enabled,false);assert.equal(x.task().cascade.permit,undefined);return;
+ }
+ assert.equal(x.task().status,"ready",x.status().status);
+ assert.equal(x.task().cascade.permit,4);
+ assert.equal(x.task().cascade.reset,"reset-all");
+ await x.restart();await x.fail();await x.tick();
+ assert.equal(x.status().enabled,false);
+ assert.equal(x.task().attempts,4);
+ assert.equal(x.jobs.length,4);
+ assert.equal(x.calls.length,4);
+});
+
+test("YOLO keeps the same two queued workers across a sibling stop, capacity loss, Start and restart",async t=>{
+  const x=fixture(t,{...managed,parallel:3});
+  x.respond=()=>JSON.stringify(repair);
+  for(let j=0;j<6;j++)await x.tick();
+  assert.equal(x.jobs.length,3);
+  const api=x.jobs.find(j=>j.taskId==="api");
+  const other=x.jobs.filter(j=>j!==api);
+  await x.settle(undefined,"sealed",api);
+  await x.fail();await x.fail();
+  assert.equal(x.task().status,"needs_human");
+  x.parked=new Set(other.map(j=>j.runId));x.consumed=[];
+  // An old automatic pause may have already closed admission.
+  x.pause("Cascade exhausted for api. Owner review required.");
+  const open=other.map(({runId})=>({runId}));
+  const g=x.graph(),r=x.status(),ok=()=>true;
+  assert.equal(siblingStart(r,g,open,ok),true);
+  for(const change of [{enabled:true},{settling:true},{status:r.status+" fault"},{status:"Paused by operator"},
+    {config:{...r.config,publication:{}}},{config:{...r.config,managedWorktrees:false}}])
+    assert.equal(siblingStart({...r,...change},g,open,ok),false);
+  assert.equal(siblingStart(r,{...g,definition:{...g.definition,permissions:localPermissions(false)}},open,ok),false);
+  assert.equal(siblingStart(r,{...g,rebuild:{phase:"pending"}},open,ok),false);
+  assert.equal(siblingStart(r,{...g,tasks:{...g.tasks,ui:{...g.tasks.ui,status:"held"}}},open,ok),false);
+  assert.equal(siblingStart(r,g,open,b=>b!==open[0]),false);
+  assert.equal(siblingStart(r,g,[],ok),false);
+  x.share=true;await x.restart();await x.tick();
+  assert.deepEqual(x.consumed,[]);
+  x.resume();const epoch=x.status().generation;
+  x.noCapacity=true;await x.tick();
+  assert.equal(x.status().enabled,true,x.status().status);
+  assert.deepEqual(x.consumed,[]);
+  x.noCapacity=false;await x.tick();await x.restart();await x.tick();await x.tick();
+  assert.deepEqual([...x.consumed].sort(),other.map(j=>j.runId).sort());
+  assert.equal(x.status().generation,epoch);
+  assert.equal(x.jobs.length,5);
+  assert.equal(x.status().enabled,true,x.status().status);
+  assert.equal(x.task().attempts,3);
+  assert.equal(x.task().status,"needs_human");
+  x.pass=true;await x.settle(undefined,"sealed",other[0]);await x.tick();
+  assert.equal(x.jobs.at(-1).kind,"qc");
+  assert.equal(x.jobs.at(-1).taskId,other[0].taskId);
+  assert.equal(x.task().qcRounds,0);
+  x.pause();await x.tick();assert.equal(x.status().enabled,false);
+  assert.equal(x.consumed.length,2);
+});
+
 test("At a cascade stop, a parallel worker can finish without admitting QC or another session",async t=>{
   const x=fixture(t,{thresholds:{...early,cascade:[model("audit")]},parallel:true});
   for(let i=0;i<4;i++)await x.tick();
@@ -745,6 +831,25 @@ test("Explicit Pause still fences automatic settlement",async t=>{
   x.resume();
   await x.tick();
   assert.equal(x.graph().tasks.ui.status,"awaiting_qc");
+});
+
+test("A bounded YOLO Supervisor rebuild is staged before application and never verifies a failed step",async t=>{
+ const x=fixture(t,{...managed,parallel:"solo"});
+ x.share=true;x.pass=true;
+ x.respond=req=>req.incidentId.startsWith("rebuild-")?
+   JSON.stringify({direction:"Check boundary",profile:0,investigations:["Trace input"],localDecision:"apply"}):JSON.stringify(repair);
+ for(let i=0;i<3;i++){
+  await x.tick();await x.tick();await x.settle();await x.tick();await x.settle("fail");
+ }
+ await x.tick();
+ assert.equal(x.graph().rebuild?.phase,"applied",x.status().status);
+ assert.equal(x.task().status,"held");
+ assert.equal(x.task().qcRounds,3);
+ assert.equal(x.task().lastQc.verdict,"fail");
+ assert.equal(x.task().cascade.permit,4);
+ assert.equal(x.status().enabled,true);
+ await x.restart();await x.tick();
+ assert.equal(x.calls.filter(req=>req.incidentId.startsWith("rebuild-")).length,1);
 });
 
 for(const decision of ["accept","decline","automatic"])test("QC cascade rebuild is finite and replay-safe: "+decision,async t=>{

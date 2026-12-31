@@ -1,3 +1,4 @@
+import { retryChoice } from "./local-yolo.js";
 import type { DatabaseSync } from "node:sqlite";
 import type { AutopilotRecord } from "./ledger.js";
 import type { WorkflowInstance } from "../core/workflow.js";
@@ -130,6 +131,13 @@ export class RecoveryLog {
       return id;
     });
   }
+  contingency(r:AutopilotRecord,i:Incident) {
+    const row=this.db.prepare(`SELECT json_extract(e.entry,'$.ifHostFails') AS choice
+      FROM recovery_calls c JOIN recovery_events e ON e.scope=c.scope AND e.token=c.id||':decision'
+      WHERE c.id=? AND c.scope=? AND c.generation=? AND c.status='advise' AND c.role='architect'`)
+      .get(incidentId(r,i),scope(r),r.generation);
+    return retryChoice(row?.choice)?row.choice:undefined;
+  }
   finish(r:AutopilotRecord,i:Incident,result:RecoveryPlan|"failed"|"stale") {
     this.transaction(()=>{
       const id=incidentId(r,i),runId=run(i);
@@ -138,7 +146,9 @@ export class RecoveryLog {
         result==="stale"?"Discarded the review after the observed state changed.":result.advice;
       if(this.db.prepare("UPDATE recovery_calls SET status=?,advice=? WHERE id=? AND scope=? AND generation=? AND status='pending'")
         .run(event,summary,id,scope(r),r.generation).changes!==1)throw Error("Recovery claim changed");
-      this.add(r,id+":decision",{taskId:i.taskId,...(runId?{runId}:{}),role:i.role,at:Date.now(),event,summary});
+      this.add(r,id+":decision",{taskId:i.taskId,...(runId?{runId}:{}),role:i.role,at:Date.now(),event,summary,
+        ...(typeof result==="object" && event==="advise" && i.role==="architect" && retryChoice(result.ifHostFails) &&
+          {ifHostFails:result.ifHostFails})});
     });
   }
   observation(r:AutopilotRecord,i:Incident,progress:boolean) {
