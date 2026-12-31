@@ -15,7 +15,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ArchiveAction, ArchiveHistory, archiveLabel } from "./archive.tsx";
 import styles from "./chat-cards.module.css";
 import { originOf, ReturnSource } from "./chat-goal.tsx";
-import type { DagNotification } from "./dag-event.ts";
+import { type DagNotification, isRetry, retryOffer } from "./dag-event.ts";
 import { Discussion } from "./discussion.tsx";
 import { claimReply, homePart, type ReplyAttempt, settleReply } from "./draft-state.ts";
 import { draftWarning, useWords, words } from "./drafts.ts";
@@ -28,7 +28,8 @@ import { useUiMessages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
 import { ChatProposal } from "./proposal.tsx";
 import { pendingRebuild, rebuildInProgress } from "./rebuild.ts";
-import type { ReturnLink } from "./return-link.ts";
+import { RetryButtons } from "./retry.tsx";
+import type { Decision, ReturnLink } from "./return-link.ts";
 import { ReworkNote } from "./rework-note.tsx";
 import type { DashboardProps, Flow } from "./wire.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
@@ -71,11 +72,10 @@ export function ChatEntry({
 export function RebuildEntry({ entry, committed, session, conversation }: EntryRendererProps<DagNotification>) {
 	const { links } = useDashboard();
 	const data = entry.data;
-	if (!committed || data?.kind !== "intervention") return null;
+	if (!committed || data?.kind !== "intervention" || !data.event) return null;
 	const link = links?.find(
 		(l) =>
-			l.rebuild &&
-			l.rebuild.event === data.event &&
+			(l.rebuild?.event === data.event || l.retries?.some((r) => r.event === data.event)) &&
 			l.receipt === data.receipt &&
 			l.project === data.project &&
 			l.workflowId === data.workflowId &&
@@ -83,7 +83,15 @@ export function RebuildEntry({ entry, committed, session, conversation }: EntryR
 			l.origin.workspace === session &&
 			l.origin.conversation === conversation,
 	);
-	return link?.rebuild ? (
+	if (!link) return null;
+	const retry = link.retries?.find((r) => r.event === data.event);
+	if (retry)
+		return (
+			<div data-mm-home="notification">
+				<ChatCard key={retry.id} binding={link.binding} retry={retry} />
+			</div>
+		);
+	return link.rebuild && link.rebuild.event === data.event ? (
 		<div data-mm-home="notification">
 			<ChatCard key={link.binding} binding={link.binding} decision={link.rebuild.key} />
 		</div>
@@ -161,10 +169,24 @@ export function ReturnBar(props: ComposerButtonProps) {
 	const count = targets.reduce((n, l) => n + l.attention, 0);
 	const label = ja ? "この会話の案件" : "Conversation goals";
 	const proposals = targets.filter((l) => l.rebuild);
+	const offers = targets.flatMap((l) => l.retries?.map((retry) => ({ binding: l.binding, retry })) ?? []);
+	const [single] = offers;
 	const [, select] = usePageSlot(openCard);
 	return (
 		<>
 			<ReturnSource {...props} />
+			{single && offers.length === 1 && <ChatCard {...single} key={single.retry.id} compact />}
+			{offers.length > 1 && (
+				<Button
+					type="button"
+					density="compact"
+					data-mm-home="open-retries"
+					aria-haspopup="dialog"
+					onClick={() => open("goals")}
+				>
+					{ja ? `再試行の判断 ${offers.length} 件` : `Retry decisions (${offers.length})`}
+				</Button>
+			)}
 			<RunMeter snapshot={snapshot} status={status} ja={ja} />
 			{proposals.map((l) => (
 				<Button
@@ -295,10 +317,19 @@ export function Monitor() {
 	);
 }
 
-type CardProps = { binding: string; decision?: string; onNavigate?: () => void };
+type CardProps = { binding: string; decision?: string; retry?: Decision; compact?: boolean; onNavigate?: () => void };
 export function ChatCard(props: CardProps) {
 	const { links, snapshot, call, send } = useDashboard();
 	const link = links?.find((l) => l.binding === props.binding);
+	const ref = props.retry;
+	if (
+		ref &&
+		(snapshot?.truncated ||
+			!link?.retries?.some(
+				(r) => r.id === ref.id && r.taskId === ref.taskId && r.key === ref.key && r.event === ref.event,
+			))
+	)
+		return null;
 	const flow = snapshot?.flows.find((f) => f.project === link?.project && f.id === link?.workflowId);
 	if (!link || !snapshot || !flow || !call) return null;
 	return (
@@ -319,6 +350,8 @@ function LiveCard({
 	link,
 	instance,
 	decision,
+	retry,
+	compact,
 	flow,
 	call,
 	send,
@@ -424,6 +457,24 @@ function LiveCard({
 			reload((n) => n + 1);
 		}
 	};
+	const retryButtons = (card: HomeCard, place: "card" | "notification" | "composer") =>
+		current && retryOffer(current, card, flow) ? (
+			<RetryButtons
+				key={JSON.stringify([token, card.id])}
+				frame={current}
+				card={card}
+				instance={instance}
+				call={call}
+				ja={ja}
+				place={place}
+			>
+				<Facts card={card} ja={ja} title={current.title} />
+			</RetryButtons>
+		) : null;
+	if (retry) {
+		const c = cards.find((v) => v.id === retry.id && v.key === retry.key && v.taskId === retry.taskId);
+		return c && !flow.archive ? retryButtons(c, compact ? "composer" : "notification") : null;
+	}
 	const pause = ja ? "自動実行を一時停止" : "Pause new work";
 	const action = selected?.label ?? pause;
 	const feedback = {
@@ -522,6 +573,7 @@ function LiveCard({
 					.map((card) => (
 						<Question
 							key={card.key}
+							retry={retryButtons(card, "card")}
 							proposal={
 								step &&
 								!busy &&
@@ -685,6 +737,7 @@ function Facts({ card: c, ja, title }: { card: HomeCard; ja: boolean; title: str
 	);
 }
 function Question({
+	retry,
 	proposal,
 	card: c,
 	call,
@@ -695,6 +748,7 @@ function Question({
 	ja,
 	ask,
 }: {
+	retry: ReactNode;
 	proposal: ReactNode;
 	card: HomeCard;
 	call: WorkspaceCall;
@@ -722,10 +776,6 @@ function Question({
 		accept_pass: "合格を採用",
 		rework: "手直しを依頼",
 		close_failed: "再試行せず調査を終了",
-		continue: "同じセッションで1回再試行",
-		"reset-qc": "QC を新規セッションで1回再試行",
-		"reset-all": "実装と QC を新規セッションで1回再試行",
-		rethink: "一時停止したまま方針を再検討",
 	};
 	const { question, advice } = wording(c, ja, frame.enabled);
 	return (
@@ -771,30 +821,34 @@ function Question({
 			)}
 			{clarify && (failed || rejected) && <output>{draftWarning(ja)}</output>}
 			{sending && <output>{ja ? "回答を送信中…" : "Sending answer…"}</output>}
-			<div className={styles.actions}>
-				{c.options.map((o) => {
-					const label = ja
-						? (labels[o.id] ?? o.label)
-						: o.label === "Allow attempt"
-							? "Allow edit and commit"
-							: o.label === "Answer this step"
-								? "Review reply"
-								: o.label;
-					return (
-						<Button
-							type="button"
-							key={o.id}
-							hierarchy={o.id === "rejected" || o.id === "close_failed" ? "secondary" : "primary"}
-							density="compact"
-							data-mm-reply={o.id}
-							disabled={busy || sending || (o.id === "clarify" && (withheld || !answer.trim()))}
-							onClick={() => ask({ card: c, choice: o.id, label, ...(o.id === "clarify" && { answer }) })}
-						>
-							{label}
-						</Button>
-					);
-				})}
-			</div>
+			{isRetry(c) ? (
+				retry
+			) : (
+				<div className={styles.actions}>
+					{c.options.map((o) => {
+						const label = ja
+							? (labels[o.id] ?? o.label)
+							: o.label === "Allow attempt"
+								? "Allow edit and commit"
+								: o.label === "Answer this step"
+									? "Review reply"
+									: o.label;
+						return (
+							<Button
+								type="button"
+								key={o.id}
+								hierarchy={o.id === "rejected" || o.id === "close_failed" ? "secondary" : "primary"}
+								density="compact"
+								data-mm-reply={o.id}
+								disabled={busy || sending || (o.id === "clarify" && (withheld || !answer.trim()))}
+								onClick={() => ask({ card: c, choice: o.id, label, ...(o.id === "clarify" && { answer }) })}
+							>
+								{label}
+							</Button>
+						);
+					})}
+				</div>
+			)}
 			{c.planner && (
 				<Discussion
 					card={c}

@@ -375,6 +375,130 @@ const info: NodeInfo = {
 };
 const target = { project: "site", workflowId: "report", revision: 1, generation: 0, taskId: "api" };
 
+const retries = [
+	{ id: "continue", label: "Keep both sessions" },
+	{ id: "reset-qc", label: "New QC session" },
+	{ id: "reset-all", label: "New implementation and QC sessions" },
+	{ id: "rethink", label: "Stay paused and reconsider" },
+];
+
+async function retryFixture(outcome = "accepted") {
+	const writes: unknown[] = [];
+	const f = await setup((op, payload) => {
+		assert.equal(op, "home.reply");
+		writes.push(JSON.parse(payload));
+		return { status: outcome };
+	});
+	const { frame, props, feed, state, receipt } = f;
+	const request = {
+		...rebuild,
+		question: "Review the last attempt",
+		status: "Owner decision required",
+		advice: "One attempt left. Start separately.",
+		requirements: "Check the dependency",
+		options: retries,
+	};
+	frame.enabled = false;
+	frame.cards = [request];
+	const publish = (stamp: string) => {
+		const live = state(stamp);
+		assert.ok(live.status === "ready" && live.links);
+		live.snapshot.flows[0].steps = [step];
+		live.links[0].retries = [{ id: request.id, key: request.key, taskId: step.id, event: "retry" }];
+		feed.set(live);
+	};
+	publish("one");
+	const where = { workspace: props.session, session: props.session, conversation: props.conversation };
+	const data = { receipt, project: target.project, workflowId: target.workflowId, kind: request.kind, event: "retry" };
+	const notification = (event: string) => (
+		<RebuildEntry {...props} entry={{ kind: "micromanager.studio.dag-event", data: { ...data, event } }} />
+	);
+	const bar = (conversation = where.conversation) => (
+		<ReturnBar where={{ ...where, conversation }} focus={() => {}} insert={() => {}} />
+	);
+	return { ...f, request, writes, publish, notification, bar };
+}
+
+for (const [index, choice] of retries.entries())
+	it(`retry buttons: review and record only ${choice.id} on the exact owner post, never Start`, async (t) => {
+		const { page, notification, bar, writes, request, operations } = await retryFixture();
+		t.after(() => page.close(context));
+		const { screen, user } = page;
+		page.render(
+			<>
+				{notification("old")}
+				{bar(ids.conversation("2"))}
+				{notification("retry")}
+				{bar()}
+			</>,
+		);
+		const name = new RegExp(`${index + 1}.*${choice.label}`);
+		await waitFor(() => assert.equal(screen.getAllByRole("button", { name }).length, 2));
+		const button = screen.getAllByRole("button", { name })[index % 2];
+		await user.click(button);
+		const dialog = within(await screen.findByRole("dialog"));
+		dialog.getByText(request.advice);
+		dialog.getByText(request.requirements);
+		dialog.getByText(request.criteria[0]);
+		assert.deepEqual(writes, []);
+		await user.click(dialog.getByRole("button", { name: choice.label }));
+		await waitFor(() => assert.equal(writes.length, 1));
+		assert.deepEqual(writes, [
+			{ project: "site", workflowId: "report", revision: 1, generation: 0, id: request.id, choice: choice.id },
+		]);
+		await waitFor(() => assert.equal(screen.queryAllByRole("button", { name }).length, 0));
+		assert.ok(operations.every((op) => op === "home.cards" || op === "home.reply"));
+		assert.deepEqual(page.errors, []);
+	});
+
+it("retry buttons: withdraw on rotation, on changed terms at confirmation and disconnect", async (t) => {
+	const { page, frame, bar, publish, writes, feed, request } = await retryFixture();
+	t.after(() => page.close(context));
+	const { screen, user } = page;
+	page.render(bar());
+	const name = /1.*Keep both sessions/;
+	await user.click(await screen.findByRole("button", { name }));
+	await screen.findByRole("dialog");
+	frame.revision++;
+	frame.cards = [{ ...request, id: "different" }];
+	publish("two");
+	await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
+	assert.ok(!screen.queryByRole("button", { name }));
+	frame.cards = [request];
+	publish("three");
+	await user.click(await screen.findByRole("button", { name }));
+	const dialog = within(await screen.findByRole("dialog"));
+	frame.cards = [{ ...request, options: [retries[3]] }];
+	await user.click(dialog.getByRole("button", { name: retries[0].label }));
+	await screen.findByText(/request changed/i);
+	feed.set({ status: "offline" });
+	await waitFor(() => assert.ok(!screen.queryByText(/request changed/i)));
+	assert.deepEqual(writes, []);
+});
+
+it("retry buttons: share uncertain delivery with all views without retrying", async (t) => {
+	const { page, props, notification, bar, writes, publish } = await retryFixture("unconfirmed");
+	t.after(() => page.close(context));
+	const { screen, user } = page;
+	page.render(
+		<>
+			{notification("retry")}
+			{bar()}
+			<ChatEntry {...props} />
+		</>,
+	);
+	const name = /4.*Stay paused and reconsider/;
+	await waitFor(() => assert.equal(screen.getAllByRole("button", { name }).length, 3));
+	await user.click(screen.getAllByRole("button", { name })[0]);
+	const dialog = within(await screen.findByRole("dialog"));
+	await user.click(dialog.getByRole("button", { name: retries[3].label }));
+	await waitFor(() => assert.equal(screen.getAllByText(/Unconfirmed/).length, 3));
+	publish("refresh");
+	await waitFor(() => assert.equal(screen.getAllByText(/Unconfirmed/).length, 3));
+	assert.ok(!screen.queryByRole("button", { name }));
+	assert.equal(writes.length, 1);
+});
+
 it("distinguishes a reviewable rebuild from a generic intervention, private proposal or new Home delivery", () => {
 	const frame: HomeCards = {
 		...target,

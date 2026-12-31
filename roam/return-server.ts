@@ -20,6 +20,7 @@ import {
 import type { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { ArchivePage, type LaunchFailure } from "./archive-api.ts";
 import { pullLaunches, work } from "./bridge.ts";
+import { retryOffer } from "./dag-event.ts";
 import type { HomeCards } from "./home-api.ts";
 import { actionable } from "./inbox-policy.ts";
 import { syncInbox } from "./inbox-server.ts";
@@ -310,7 +311,20 @@ export function returnIndex(runtime: ServerRuntime, principal: PiRoamPrincipal) 
 				.map((c) => ({ id: c.key, kind: c.kind }));
 			const summary = frame.complete && frame.cards.find((c) => c.kind === "complete")?.summary;
 			const proposal = pendingRebuild(frame);
+			const retries = frame.cards.flatMap((card) =>
+				card.taskId && retryOffer(frame, card, flow)
+					? [
+							{
+								event: eventKey(receipt, project, workflowId, card.key),
+								key: card.key,
+								id: card.id,
+								taskId: card.taskId,
+							},
+						]
+					: [],
+			);
 			const link = {
+				...(retries.length && { retries }),
 				...(proposal && {
 					rebuild: {
 						event: eventKey(receipt, project, workflowId, proposal.key),

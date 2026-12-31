@@ -1,3 +1,53 @@
+.retry {
+	display: grid;
+	gap: 0.45rem;
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	overflow-wrap: anywhere;
+}
+.retry[data-mm-retry="composer"] {
+	flex-basis: 100%;
+	justify-items: center;
+	gap: 0.25rem;
+}
+.retry[data-mm-retry="notification"] {
+	border-inline-start: 3px solid var(--semantic-color-icon-information);
+	padding: 0.5rem 0.75rem;
+}
+.retryActions {
+	margin: 0;
+	border: 0;
+	padding: 0;
+	min-inline-size: 0;
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 0.35rem;
+}
+.retryActions button {
+	height: auto;
+	min-block-size: 2.2rem;
+	max-inline-size: 100%;
+	white-space: normal;
+	line-height: 1.35;
+}
+.choiceNumber {
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	color: var(--semantic-color-icon-information);
+	margin-inline-end: 0.25rem;
+}
+@media (width >= 42rem) {
+	.retry[data-mm-retry="composer"] .retryActions {
+		display: flex;
+		justify-content: center;
+		flex-wrap: wrap;
+	}
+}
+@media (width < 32rem) {
+	.retry:not([data-mm-retry="composer"]) .retryActions {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
 .runMeter {
 	display: inline-flex;
 	align-items: center;

@@ -13,7 +13,11 @@ import { routeGoal } from "../return-server.ts";
 import { codingSession } from "./coding-session.mjs";
 import { installedPlugin } from "./installed.ts";
 
-test("a delivered Supervisor request reopens in Coding and one tap records approval before resuming once", async (t) => {
+test("a delivered Supervisor request reopens in Coding and one tap records approval before resuming once", (t) =>
+	delivery(t, false));
+test("retry buttons survive reload on a phone and only confirm the selected live choice", (t) => delivery(t, true));
+
+async function delivery(t, retry) {
 	const plugin = await installedPlugin(t);
 	const page = await openPage({ plugins: [plugin, TEST_MODEL_PROVIDER], as: owner, viewport: PHONE }, context);
 	const { server, browser: b } = page;
@@ -52,6 +56,20 @@ test("a delivered Supervisor request reopens in Coding and one tap records appro
 		requirements: "[withheld]",
 		criteria: ["No regressions"],
 	};
+	if (retry) {
+		Object.assign(card, {
+			question: "Cascade exhausted after 5 attempts. Goal unverified.",
+			status: "Owner decision required",
+			advice: "1 attempt and 1 QC round left. A retry requires a separate Start. Leave paused to defer a decision.",
+			requirements: "Match the observed build.",
+			options: [
+				{ id: "continue", label: "Allow one retry with existing sessions" },
+				{ id: "reset-qc", label: "Allow one retry with a fresh QC session" },
+				{ id: "reset-all", label: "Allow one retry with fresh writer and QC sessions" },
+				{ id: "rethink", label: "Keep paused and reconsider the approach" },
+			],
+		});
+	}
 	const writes = [];
 	const studio = createServer(async (req, res) => {
 		const revision = writes.length ? 31 : 30;
@@ -110,6 +128,9 @@ test("a delivered Supervisor request reopens in Coding and one tap records appro
 						: { rebuild: plan }),
 					runs: [{ ...qc, seat: "qc", phase: "sealed" }],
 				});
+			case "home.reply":
+				writes.push(JSON.parse(payload));
+				return reply({ status: "accepted" });
 			case "node.rebuild":
 				writes.push(JSON.parse(payload));
 				return reply({ approved: true });
@@ -128,7 +149,9 @@ test("a delivered Supervisor request reopens in Coding and one tap records appro
 	studio.listen(path);
 	await once(studio, "listening");
 	await chmod(path, 0o600);
-	const chat = await codingSession(page, "Trace builds", ["Check the live proposal below."]);
+	const chat = await codingSession(page, "Trace builds", [
+		retry ? "Compare the four choices." : "Check the live proposal below.",
+	]);
 	const session = chat.split("?")[0].split("/").at(-1);
 	await server.host.root(
 		async (ctx) => {
@@ -164,6 +187,50 @@ test("a delivered Supervisor request reopens in Coding and one tap records appro
 		confirm = "[data-things-confirm-go]";
 	try {
 		await page.open(chat);
+		if (retry) {
+			const buttons = "[data-mm-retry=composer]";
+			const row = "[data-mm-retry=notification]";
+			await has(buttons);
+			await has(row);
+			await page.open(chat);
+			await has(row);
+			await has(buttons);
+			for (const group of [buttons, row]) {
+				const labels = await b.evaluate(
+					`Array.from(document.querySelectorAll('${group} [data-mm-reply]'), btn=>[btn.dataset.mmReply, btn.getAttribute("aria-label")])`,
+				);
+				assert.deepEqual(
+					labels.map(([id]) => id),
+					card.options.map((o) => o.id),
+				);
+				assert.ok(labels.every(([, label], i) => label.startsWith(`${i + 1}. `)));
+				assert.ok(
+					await b.evaluate(
+						`Array.from(document.querySelectorAll('${group} [data-mm-reply]')).every(btn=>btn.getBoundingClientRect().x>=0 && btn.getBoundingClientRect().right<=innerWidth+1)`,
+					),
+				);
+			}
+			const keep = `${buttons} [data-mm-reply=continue]`;
+			await click(keep);
+			await has(confirm);
+			const dialog = await b.evaluate(
+				"document.querySelector('[data-things-confirm-go]').closest('[role=dialog],[role=alertdialog]').innerText",
+			);
+			assert.match(dialog, /残りは試行 1 回/);
+			assert.match(dialog, /Match the observed build/);
+			assert.deepEqual(writes, []);
+			await click(confirm);
+			// Hiding the buttons only proves submission began. Wait for Home to
+			// withdraw the decision itself before checking the exact recorded reply.
+			await b.wait('!document.querySelector("[data-mm-retry]")');
+			assert.deepEqual(writes, [
+				{ project, workflowId, revision: 30, generation: 5, id: card.id, choice: "continue" },
+			]);
+			assert.deepEqual(server.pageErrors, []);
+			assert.deepEqual(server.errors, []);
+			assert.deepEqual(b.errors, []);
+			return;
+		}
 		await has(open);
 		await has(inline);
 		assert.match(await b.text(inline), /承認して再開/);
@@ -202,4 +269,4 @@ test("a delivered Supervisor request reopens in Coding and one tap records appro
 		);
 		throw error;
 	}
-});
+}
