@@ -430,7 +430,7 @@ async function retryFixture(outcome = "accepted") {
 	return { ...f, request, writes, publish, notification, bar, controls };
 }
 
-it("retry buttons: only the original header gets ordered Japanese choices and cancelling does not send", async (t) => {
+it("retry buttons: only the original header gets Japanese choices and checking the terms does not send", async (t) => {
 	const { page, bar, frame, request, writes, operations, props } = await retryFixture();
 	t.after(() => page.close(context));
 	frame.cards = [{ ...request, options: [retries[3], retries[0]] }];
@@ -444,14 +444,19 @@ it("retry buttons: only the original header gets ordered Japanese choices and ca
 	);
 	const one = within(await screen.findByTestId(`header-${props.conversation}`));
 	const other = within(screen.getByTestId(`header-${otherId}`));
-	const rethink = await one.findByRole("button", { name: "1. 一時停止のまま方針を再検討する" });
+	await one.findByRole("button", { name: "1. 一時停止のまま方針を再検討する" });
 	one.getByRole("button", { name: "2. 実装と QC のセッションを引き継ぐ" });
 	assert.equal(one.queryAllByRole("button", { name: /^\d+\./ }).length, 2);
 	assert.equal(other.queryAllByRole("button").length, 0);
-	await user.click(rethink);
-	await screen.findByRole("dialog");
-	await user.keyboard("{Escape}");
-	await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
+	const terms = one.getByText("条件と残り回数");
+	await user.click(terms);
+	assert.ok(terms.closest("details")?.open);
+	one.getByText(request.advice);
+	one.getByText(request.requirements);
+	one.getByText(request.criteria[0]);
+	await user.click(terms);
+	assert.ok(!terms.closest("details")?.open);
+	assert.ok(!screen.queryByRole("dialog"));
 	await user.click(one.getByRole("button", { name: "English" }));
 	one.getByRole("button", { name: "1. Stay paused and reconsider" });
 	assert.deepEqual(writes, []);
@@ -468,7 +473,7 @@ it("retry buttons: without a composer header point to Goals and never render cho
 });
 
 for (const [index, choice] of retries.entries())
-	it(`retry buttons: review and record only ${choice.id} on the exact owner post, never Start`, async (t) => {
+	it(`retry buttons: one press records only ${choice.id} on the exact owner post, never Start`, async (t) => {
 		const { page, notification, bar, writes, request, operations } = await retryFixture();
 		t.after(() => page.close(context));
 		const { screen, user } = page;
@@ -484,41 +489,59 @@ for (const [index, choice] of retries.entries())
 		const name = new RegExp(`${index + 1}.*${choice.label}`);
 		await waitFor(() => assert.equal(screen.getAllByRole("button", { name }).length, 2));
 		const button = screen.getAllByRole("button", { name })[index % 2];
-		await user.click(button);
-		const dialog = within(await screen.findByRole("dialog"));
-		dialog.getByText(request.advice);
-		dialog.getByText(request.requirements);
-		dialog.getByText(request.criteria[0]);
 		assert.deepEqual(writes, []);
-		await user.click(dialog.getByRole("button", { name: choice.label }));
+		await user.click(button);
+		assert.ok(!screen.queryByRole("dialog"));
+		assert.ok(!button.hasAttribute("aria-haspopup"));
 		await waitFor(() => assert.equal(writes.length, 1));
 		assert.deepEqual(writes, [
 			{ project: "site", workflowId: "report", revision: 1, generation: 0, id: request.id, choice: choice.id },
 		]);
 		await waitFor(() => assert.equal(screen.queryAllByRole("button", { name }).length, 0));
+		assert.deepEqual(operations.slice(-2), ["home.cards", "home.reply"]);
 		assert.ok(operations.every((op) => op === "home.cards" || op === "home.reply"));
 		assert.deepEqual(page.errors, []);
 	});
 
-it("retry buttons: withdraw on rotation, on changed terms at confirmation and disconnect", async (t) => {
+it("retry buttons: overlapping presses on different surfaces record only the first choice", async (t) => {
+	const { page, bar, notification, writes, operations } = await retryFixture();
+	t.after(() => page.close(context));
+	const { screen } = page;
+	page.render(
+		<>
+			{bar()}
+			{notification("retry")}
+		</>,
+	);
+	const first = await screen.findByRole("button", { name: "1. 実装と QC のセッションを引き継ぐ" });
+	const second = await screen.findByRole("button", { name: "3. New implementation and QC sessions" });
+	operations.length = 0;
+	// Same turn, before either view has repainted.
+	first.click();
+	second.click();
+	await screen.findByText(/Decision recorded/);
+	assert.deepEqual(operations, ["home.cards", "home.reply"]);
+	assert.equal(writes.length, 1);
+	assert.equal((writes[0] as { choice: string }).choice, "continue");
+	assert.ok(!screen.queryByRole("dialog"));
+});
+
+it("retry buttons: withdraw on rotation, on changed terms at press and disconnect", async (t) => {
 	const { page, frame, bar, publish, writes, feed, request } = await retryFixture();
 	t.after(() => page.close(context));
 	const { screen, user } = page;
 	page.render(bar());
 	const name = /1.*実装と QC のセッションを引き継ぐ/;
-	await user.click(await screen.findByRole("button", { name }));
-	await screen.findByRole("dialog");
+	await screen.findByRole("button", { name });
 	frame.revision++;
 	frame.cards = [{ ...request, id: "different" }];
 	publish("two");
-	await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
-	assert.ok(!screen.queryByRole("button", { name }));
+	await waitFor(() => assert.ok(!screen.queryByRole("button", { name })));
 	frame.cards = [request];
 	publish("three");
-	await user.click(await screen.findByRole("button", { name }));
-	const dialog = within(await screen.findByRole("dialog"));
+	const button = await screen.findByRole("button", { name });
 	frame.cards = [{ ...request, options: [retries[3]] }];
-	await user.click(dialog.getByRole("button", { name: /1回の再試行を許可/ }));
+	await user.click(button);
 	await screen.findByText(/選択肢が変わりました/);
 	feed.set({ status: "offline" });
 	await waitFor(() => assert.ok(!screen.queryByText(/選択肢が変わりました/)));
@@ -538,9 +561,8 @@ it("retry buttons: share uncertain delivery with all views without retrying", as
 	);
 	const name = /4.*(Stay paused and reconsider|一時停止のまま方針を再検討する)/;
 	await waitFor(() => assert.equal(screen.getAllByRole("button", { name }).length, 3));
-	await user.click(screen.getAllByRole("button", { name })[0]);
-	const dialog = within(await screen.findByRole("dialog"));
-	await user.click(dialog.getByRole("button", { name: retries[3].label }));
+	await user.click(screen.getAllByRole("button", { name })[2]);
+	assert.ok(!screen.queryByRole("dialog"));
 	const unsure = /Unconfirmed|結果が未確認/;
 	await waitFor(() => assert.equal(screen.getAllByText(unsure).length, 3));
 	publish("refresh");

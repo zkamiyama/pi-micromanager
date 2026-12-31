@@ -15,7 +15,7 @@ import { installedPlugin } from "./installed.ts";
 
 test("a delivered Supervisor request reopens in Coding and one tap records approval before resuming once", (t) =>
 	delivery(t, false));
-test("retry buttons stack in Japanese above the desktop and phone input after reload and require confirmation", (t) =>
+test("retry buttons stack above the input on desktop and phone and one tap confirms without Start", (t) =>
 	delivery(t, true));
 
 async function delivery(t, retry) {
@@ -248,15 +248,13 @@ async function delivery(t, retry) {
 				});
 			}
 			const keep = `${buttons} [data-mm-reply=continue]`;
-			await click(keep);
-			await has(confirm);
-			const dialog = await b.evaluate(
-				"document.querySelector('[data-things-confirm-go]').closest('[role=dialog],[role=alertdialog]').innerText",
-			);
-			assert.match(dialog, /残りは試行 1 回/);
-			assert.match(dialog, /Match the observed build/);
+			assert.match(await b.text(buttons), /選択で確定/);
+			const terms = await b.evaluate(`document.querySelector("${buttons} details").textContent`);
+			assert.match(terms, /残りは試行 1 回/);
+			assert.match(terms, /Match the observed build/);
 			assert.deepEqual(writes, []);
-			await click(confirm);
+			await click(keep);
+			assert.equal(await b.evaluate(`!!document.querySelector("${confirm}")`), false);
 			// Hiding the buttons only proves submission began. Wait for Home to
 			// withdraw the decision itself before checking the exact recorded reply.
 			await b.wait('!document.querySelector("[data-mm-retry]")');

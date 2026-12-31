@@ -41,6 +41,23 @@
 	border-inline-start: 3px solid var(--semantic-color-icon-information);
 	padding: 0.5rem 0.75rem;
 }
+.retryTerms summary {
+	cursor: pointer;
+	font: var(--semantic-typography-ui-secondary);
+	padding-block: 0.2rem;
+}
+.retryTerms:not([open]) summary {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.retryTerms summary span {
+	text-decoration: underline;
+	text-underline-offset: 0.18em;
+}
+.retry[data-mm-retry="composer"] > :is(.retryTerms, .meta) {
+	padding-inline: 0.5rem;
+}
 .retryActions {
 	margin: 0;
 	border: 0;

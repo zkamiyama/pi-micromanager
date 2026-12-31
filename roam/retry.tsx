@@ -1,7 +1,7 @@
 // Retry actions come from live Home data, not the assistant's numbered text.
 import { Button } from "@earendil-works/elanor-react";
-import { ConfirmSheet, createPortal, plugin, slotOf, useHost, usePageSlot } from "@earendil-works/pi-roam/v1/web";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { createPortal, plugin, slotOf, useHost, usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 import styles from "./chat-cards.module.css";
 import type { HomeCard, HomeCards, HomeReceipt } from "./home-api.ts";
 import { wording } from "./home-copy.ts";
@@ -76,7 +76,7 @@ export function RetryButtons({
 	const { project, workflowId, revision, generation } = frame;
 	const part = JSON.stringify([instance, project, workflowId, revision, generation, card.id]);
 	const [status] = usePageSlot(attempts, part);
-	const [choice, choose] = useState<string>();
+	const notice = useId();
 	const active = useRef(false);
 	useLayoutEffect(() => {
 		active.current = true;
@@ -90,7 +90,6 @@ export function RetryButtons({
 		title: ja ? names[id][1] : label,
 		text: ja && composer ? names[id][0] : ja ? names[id][1] : label,
 	}));
-	const selected = labels.find((o) => o.id === choice);
 	const { question, advice } = wording(card, ja, frame.enabled);
 	const messages: Record<State, string> = {
 		checking: ja ? "最新の選択肢を確認中…" : "Checking choices…",
@@ -107,7 +106,6 @@ export function RetryButtons({
 	async function submit(id: string) {
 		const slot = slotOf(host, attempts, part);
 		if (!active.current || slot.read() || !slot.set("checking")) return;
-		choose(undefined);
 		try {
 			const live = await call("home.cards", { project, workflowId });
 			if (!active.current || JSON.stringify(live) !== JSON.stringify(frame)) {
@@ -153,45 +151,55 @@ export function RetryButtons({
 			{status ? (
 				<output>{messages[status]}</output>
 			) : (
-				<fieldset className={styles.retryActions} aria-label={card.title}>
-					{labels.map((o) => (
-						<Button
-							key={o.id}
-							type="button"
-							data-mm-reply={o.id}
-							density="compact"
-							hierarchy={composer ? "tertiary" : "secondary"}
-							aria-haspopup="dialog"
-							aria-label={`${o.number}. ${o.text}`}
-							title={o.title}
-							onClick={() => choose(o.id)}
-						>
-							<span className={styles.choiceNumber}>{o.number}</span>
-							<span>{o.text}</span>
-						</Button>
-					))}
-				</fieldset>
-			)}
-			{selected && !status && (
-				<ConfirmSheet
-					title={selected.title}
-					act={selected.title}
-					danger={selected.id === "reset-all"}
-					text={question}
-					onClose={() => choose(undefined)}
-					onConfirm={() => submit(selected.id)}
-				>
-					<div className={styles.content}>
-						<strong>
-							{project} / {card.taskId} · {card.title}
-						</strong>
-						<div>
-							{frame.title} · {workflowId} · {ja ? "リビジョン" : "Revision"} {revision}
-						</div>
-						<div className={styles.target}>{advice}</div>
-						{children(ja)}
-					</div>
-				</ConfirmSheet>
+				<>
+					{place !== "card" && (
+						<details className={styles.retryTerms}>
+							<summary>
+								<span>{ja ? "条件と残り回数" : "Terms and remaining budget"}</span>
+								{composer && card.title && <> · {card.title}</>}
+							</summary>
+							<div className={styles.content}>
+								<strong>
+									{project} / {card.taskId} · {card.title}
+								</strong>
+								<div>
+									{frame.title} · {workflowId} · {ja ? "リビジョン" : "Revision"} {revision}
+								</div>
+								{composer && (
+									<>
+										<div>{question}</div>
+										<div className={styles.target}>{advice}</div>
+									</>
+								)}
+								{children(ja)}
+							</div>
+						</details>
+					)}
+					<span className={styles.meta} id={notice}>
+						{ja
+							? "選択で確定します。実行開始は別操作です。"
+							: "One click records your choice. Start is separate."}
+					</span>
+					<fieldset className={styles.retryActions} aria-label={card.title}>
+						{labels.map((o) => (
+							<Button
+								key={o.id}
+								type="button"
+								data-mm-reply={o.id}
+								density="compact"
+								hierarchy={composer ? "tertiary" : "secondary"}
+								semantic={o.id === "reset-all" ? "negative" : "neutral"}
+								aria-describedby={notice}
+								aria-label={`${o.number}. ${o.text}`}
+								title={o.title}
+								onClick={() => void submit(o.id)}
+							>
+								<span className={styles.choiceNumber}>{o.number}</span>
+								<span>{o.text}</span>
+							</Button>
+						))}
+					</fieldset>
+				</>
 			)}
 		</div>
 	);
