@@ -1,6 +1,6 @@
 // Retry actions come from live Home data, not the assistant's numbered text.
 import { Button } from "@earendil-works/elanor-react";
-import { ConfirmSheet, plugin, slotOf, useHost, usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { ConfirmSheet, createPortal, plugin, slotOf, useHost, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import styles from "./chat-cards.module.css";
 import type { HomeCard, HomeCards, HomeReceipt } from "./home-api.ts";
@@ -11,11 +11,45 @@ import type { WorkspaceCall } from "./workspace-api.ts";
 type State = HomeReceipt["status"] | "checking" | "sending";
 const attempts = plugin(mmPlugin.name).pageSlot<State | undefined>("retry-attempt", { initial: undefined });
 
-const names: Record<string, [string, string, string]> = {
-	continue: ["同じセッション", "Keep both", "同じセッションで1回の再試行を許可"],
-	"reset-qc": ["QC のみ新規", "Fresh QC", "QC のみ新規セッションで1回の再試行を許可"],
-	"reset-all": ["両方新規", "Both fresh", "実装と QC を新規セッションで1回の再試行を許可"],
-	rethink: ["方針を再検討", "Reconsider", "一時停止したまま方針を再検討"],
+// Roam's public "below" part is the row immediately after Elanor's composer.
+// Portal only into that panel's own Header (before its InputGroup). This keeps
+// the choices in normal flow and never searches another pane or moves the field.
+export function RetryHeader({ children, openGoals, ja }: { children: ReactNode; openGoals: () => void; ja: boolean }) {
+	const marker = useRef<HTMLSpanElement>(null);
+	const [header, setHeader] = useState<Element | null>();
+	useLayoutEffect(() => {
+		const panel = marker.current?.closest("div")?.previousElementSibling;
+		// Other composer layouts must not receive a decision in an arbitrary container.
+		const top = panel?.firstElementChild;
+		setHeader(
+			panel &&
+				window.getComputedStyle(panel).containerName === "composer" &&
+				top?.tagName === "DIV" &&
+				top.nextElementSibling?.querySelector("[contenteditable]")
+				? top
+				: null,
+		);
+	}, []);
+	return (
+		<>
+			<span ref={marker} hidden />
+			{header && createPortal(children, header)}
+			{header === null && (
+				<Button type="button" density="compact" aria-haspopup="dialog" onClick={openGoals}>
+					{ja
+						? "この入力欄では表示できません。案件で再試行の選択肢を確認"
+						: "No composer header. Review retry options in Goals"}
+				</Button>
+			)}
+		</>
+	);
+}
+
+const names: Record<string, [string, string]> = {
+	continue: ["実装と QC のセッションを引き継ぐ", "実装と QC のセッションを引き継いで1回の再試行を許可"],
+	"reset-qc": ["実装は引き継ぎ、QC だけ新しくする", "実装は引き継ぎ、QC だけ新しくして1回の再試行を許可"],
+	"reset-all": ["実装と QC のセッションを新しくする", "実装と QC のセッションを新しくして1回の再試行を許可"],
+	rethink: ["一時停止のまま方針を再検討する", "一時停止のまま方針を再検討する"],
 };
 
 export function RetryButtons({
@@ -23,7 +57,7 @@ export function RetryButtons({
 	card,
 	instance,
 	call,
-	ja,
+	ja: uiJapanese,
 	place,
 	children,
 }: {
@@ -33,9 +67,12 @@ export function RetryButtons({
 	call: WorkspaceCall;
 	ja: boolean;
 	place: "composer" | "notification" | "card";
-	children: ReactNode;
+	children: (ja: boolean) => ReactNode;
 }) {
 	const host = useHost();
+	const composer = place === "composer";
+	const [english, setEnglish] = useState(false);
+	const ja = uiJapanese || (composer && !english);
 	const { project, workflowId, revision, generation } = frame;
 	const part = JSON.stringify([instance, project, workflowId, revision, generation, card.id]);
 	const [status] = usePageSlot(attempts, part);
@@ -50,8 +87,8 @@ export function RetryButtons({
 	const labels = card.options.map(({ id, label }, i) => ({
 		id,
 		number: i + 1,
-		title: ja ? names[id][2] : label,
-		short: names[id][ja ? 0 : 1],
+		title: ja ? names[id][1] : label,
+		text: ja && composer ? names[id][0] : ja ? names[id][1] : label,
 	}));
 	const selected = labels.find((o) => o.id === choice);
 	const { question, advice } = wording(card, ja, frame.enabled);
@@ -91,14 +128,20 @@ export function RetryButtons({
 			slot.set("unconfirmed");
 		}
 	}
-	const compact = place === "composer";
 	return (
 		<div data-mm-retry={place} className={styles.retry} lang={ja ? "ja" : "en"}>
 			{place !== "card" && (
-				<span className={styles.meta}>
-					<strong>{ja ? "再試行の判断" : "Retry decision"}</strong> · <bdi>{project}</bdi> /{" "}
-					<bdi>{card.taskId}</bdi>
-				</span>
+				<div className={styles.retryHeading}>
+					<strong>{ja ? "再試行をどうしますか？" : "Retry decision"}</strong>
+					<span className={styles.meta}>
+						<bdi>{project}</bdi> / <bdi>{card.taskId}</bdi>
+					</span>
+					{composer && !uiJapanese && !status && (
+						<Button type="button" hierarchy="tertiary" density="compact" onClick={() => setEnglish(!english)}>
+							{english ? "日本語" : "English"}
+						</Button>
+					)}
+				</div>
 			)}
 			{place === "notification" && (
 				<>
@@ -117,14 +160,14 @@ export function RetryButtons({
 							type="button"
 							data-mm-reply={o.id}
 							density="compact"
-							hierarchy="secondary"
+							hierarchy={composer ? "tertiary" : "secondary"}
 							aria-haspopup="dialog"
-							aria-label={`${o.number}. ${o.title}`}
+							aria-label={`${o.number}. ${o.text}`}
 							title={o.title}
 							onClick={() => choose(o.id)}
 						>
 							<span className={styles.choiceNumber}>{o.number}</span>
-							{compact ? o.short : o.title}
+							<span>{o.text}</span>
 						</Button>
 					))}
 				</fieldset>
@@ -146,7 +189,7 @@ export function RetryButtons({
 							{frame.title} · {workflowId} · {ja ? "リビジョン" : "Revision"} {revision}
 						</div>
 						<div className={styles.target}>{advice}</div>
-						{children}
+						{children(ja)}
 					</div>
 				</ConfirmSheet>
 			)}

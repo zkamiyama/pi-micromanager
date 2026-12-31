@@ -8,14 +8,15 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
 import { BACKGROUND_CONTEXT as context, LocaleChoice } from "@earendil-works/pi-roam/v1";
-import { openPage, owner, PHONE, TEST_MODEL_PROVIDER } from "@earendil-works/pi-roam/v1/testing";
+import { DESKTOP, openPage, owner, PHONE, TEST_MODEL_PROVIDER } from "@earendil-works/pi-roam/v1/testing";
 import { routeGoal } from "../return-server.ts";
 import { codingSession } from "./coding-session.mjs";
 import { installedPlugin } from "./installed.ts";
 
 test("a delivered Supervisor request reopens in Coding and one tap records approval before resuming once", (t) =>
 	delivery(t, false));
-test("retry buttons survive reload on a phone and only confirm the selected live choice", (t) => delivery(t, true));
+test("retry buttons stack in Japanese above the desktop and phone input after reload and require confirmation", (t) =>
+	delivery(t, true));
 
 async function delivery(t, retry) {
 	const plugin = await installedPlugin(t);
@@ -209,6 +210,42 @@ async function delivery(t, retry) {
 						`Array.from(document.querySelectorAll('${group} [data-mm-reply]')).every(btn=>btn.getBoundingClientRect().x>=0 && btn.getBoundingClientRect().right<=innerWidth+1)`,
 					),
 				);
+			}
+			for (const viewport of [PHONE, DESKTOP, { ...PHONE, width: 360 }]) {
+				await b.size(viewport);
+				// Changing the shell width can remount the conversation.
+				await page.open(chat);
+				await has(buttons);
+				await b.settled(buttons);
+				if (process.env.MM_ROAM_SHOTS)
+					await b.screenshot(join(process.env.MM_ROAM_SHOTS, `roam-retry-${viewport.width}.png`));
+				const layout = await b.evaluate(`(() => {
+					const panel = document.querySelector("${buttons}");
+					const items = [...panel.querySelectorAll("[data-mm-reply]")];
+					const field = document.querySelector("[data-composer-field]").getBoundingClientRect();
+					const rect = panel.getBoundingClientRect();
+					const rows = items.map(item => item.getBoundingClientRect());
+					return {
+						above: rect.top >= 0 && rect.bottom <= field.top && field.bottom <= innerHeight + 1,
+						vertical: rows.every((r,i) => r.height >= 32 && (!i || r.top >= rows[i-1].bottom && Math.abs(r.x-rows[0].x)<1)),
+						visible: rows.every((r,i) => r.top >= rect.top && r.bottom <= rect.bottom + 1 &&
+							r.width >= rect.width * .9 && items[i].scrollWidth <= items[i].clientWidth + 1),
+						below: !!document.querySelector("[data-composer-below] [data-mm-reply]"),
+						copy: items.map(item => item.textContent.trim()),
+					};
+				})()`);
+				assert.deepEqual(layout, {
+					above: true,
+					vertical: true,
+					visible: true,
+					below: false,
+					copy: [
+						"1実装と QC のセッションを引き継ぐ",
+						"2実装は引き継ぎ、QC だけ新しくする",
+						"3実装と QC のセッションを新しくする",
+						"4一時停止のまま方針を再検討する",
+					],
+				});
 			}
 			const keep = `${buttons} [data-mm-reply=continue]`;
 			await click(keep);

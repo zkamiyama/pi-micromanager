@@ -28,7 +28,7 @@ import { useUiMessages } from "./messages.ts";
 import { mmPlugin } from "./plugin.ts";
 import { ChatProposal } from "./proposal.tsx";
 import { pendingRebuild, rebuildInProgress } from "./rebuild.ts";
-import { RetryButtons } from "./retry.tsx";
+import { RetryButtons, RetryHeader } from "./retry.tsx";
 import type { Decision, ReturnLink } from "./return-link.ts";
 import { ReworkNote } from "./rework-note.tsx";
 import type { DashboardProps, Flow } from "./wire.ts";
@@ -175,17 +175,22 @@ export function ReturnBar(props: ComposerButtonProps) {
 	return (
 		<>
 			<ReturnSource {...props} />
-			{single && offers.length === 1 && <ChatCard {...single} key={single.retry.id} compact />}
-			{offers.length > 1 && (
-				<Button
-					type="button"
-					density="compact"
-					data-mm-home="open-retries"
-					aria-haspopup="dialog"
-					onClick={() => open("goals")}
-				>
-					{ja ? `再試行の判断 ${offers.length} 件` : `Retry decisions (${offers.length})`}
-				</Button>
+			{single && (
+				<RetryHeader ja={ja} openGoals={() => open("goals")}>
+					{offers.length === 1 ? (
+						<ChatCard {...single} key={single.retry.id} inComposer />
+					) : (
+						<Button
+							type="button"
+							density="compact"
+							data-mm-home="open-retries"
+							aria-haspopup="dialog"
+							onClick={() => open("goals")}
+						>
+							{ja ? `再試行の判断 ${offers.length} 件` : `Retry decisions (${offers.length})`}
+						</Button>
+					)}
+				</RetryHeader>
 			)}
 			<RunMeter snapshot={snapshot} status={status} ja={ja} />
 			{proposals.map((l) => (
@@ -317,7 +322,13 @@ export function Monitor() {
 	);
 }
 
-type CardProps = { binding: string; decision?: string; retry?: Decision; compact?: boolean; onNavigate?: () => void };
+type CardProps = {
+	binding: string;
+	decision?: string;
+	retry?: Decision;
+	inComposer?: boolean;
+	onNavigate?: () => void;
+};
 export function ChatCard(props: CardProps) {
 	const { links, snapshot, call, send } = useDashboard();
 	const link = links?.find((l) => l.binding === props.binding);
@@ -351,7 +362,7 @@ function LiveCard({
 	instance,
 	decision,
 	retry,
-	compact,
+	inComposer,
 	flow,
 	call,
 	send,
@@ -468,12 +479,12 @@ function LiveCard({
 				ja={ja}
 				place={place}
 			>
-				<Facts card={card} ja={ja} title={current.title} />
+				{(japanese) => <Facts card={card} ja={japanese} title={current.title} />}
 			</RetryButtons>
 		) : null;
 	if (retry) {
 		const c = cards.find((v) => v.id === retry.id && v.key === retry.key && v.taskId === retry.taskId);
-		return c && !flow.archive ? retryButtons(c, compact ? "composer" : "notification") : null;
+		return c && !flow.archive ? retryButtons(c, inComposer ? "composer" : "notification") : null;
 	}
 	const pause = ja ? "自動実行を一時停止" : "Pause new work";
 	const action = selected?.label ?? pause;

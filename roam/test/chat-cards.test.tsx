@@ -413,11 +413,59 @@ async function retryFixture(outcome = "accepted") {
 	const notification = (event: string) => (
 		<RebuildEntry {...props} entry={{ kind: "micromanager.studio.dag-event", data: { ...data, event } }} />
 	);
-	const bar = (conversation = where.conversation) => (
+	const controls = (conversation = where.conversation) => (
 		<ReturnBar where={{ ...where, conversation }} focus={() => {}} insert={() => {}} />
 	);
-	return { ...f, request, writes, publish, notification, bar };
+	const bar = (conversation = where.conversation) => (
+		<div>
+			<div style={{ containerName: "composer" }}>
+				<div data-testid={`header-${conversation}`} />
+				<div>
+					<div contentEditable />
+				</div>
+			</div>
+			<div>{controls(conversation)}</div>
+		</div>
+	);
+	return { ...f, request, writes, publish, notification, bar, controls };
 }
+
+it("retry buttons: only the original header gets ordered Japanese choices and cancelling does not send", async (t) => {
+	const { page, bar, frame, request, writes, operations, props } = await retryFixture();
+	t.after(() => page.close(context));
+	frame.cards = [{ ...request, options: [retries[3], retries[0]] }];
+	const { screen, user } = page;
+	const otherId = ids.conversation("2");
+	page.render(
+		<>
+			{bar(otherId)}
+			{bar()}
+		</>,
+	);
+	const one = within(await screen.findByTestId(`header-${props.conversation}`));
+	const other = within(screen.getByTestId(`header-${otherId}`));
+	const rethink = await one.findByRole("button", { name: "1. 一時停止のまま方針を再検討する" });
+	one.getByRole("button", { name: "2. 実装と QC のセッションを引き継ぐ" });
+	assert.equal(one.queryAllByRole("button", { name: /^\d+\./ }).length, 2);
+	assert.equal(other.queryAllByRole("button").length, 0);
+	await user.click(rethink);
+	await screen.findByRole("dialog");
+	await user.keyboard("{Escape}");
+	await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
+	await user.click(one.getByRole("button", { name: "English" }));
+	one.getByRole("button", { name: "1. Stay paused and reconsider" });
+	assert.deepEqual(writes, []);
+	assert.ok(operations.every((op) => op === "home.cards"));
+});
+
+it("retry buttons: without a composer header point to Goals and never render choices under the field", async (t) => {
+	const { page, controls, writes } = await retryFixture();
+	t.after(() => page.close(context));
+	page.render(<div>{controls()}</div>);
+	await page.screen.findByRole("button", { name: /No composer header/ });
+	assert.equal(page.screen.queryAllByRole("button", { name: /^\d+\./ }).length, 0);
+	assert.deepEqual(writes, []);
+});
 
 for (const [index, choice] of retries.entries())
 	it(`retry buttons: review and record only ${choice.id} on the exact owner post, never Start`, async (t) => {
@@ -432,6 +480,7 @@ for (const [index, choice] of retries.entries())
 				{bar()}
 			</>,
 		);
+		await user.click(await screen.findByRole("button", { name: "English" }));
 		const name = new RegExp(`${index + 1}.*${choice.label}`);
 		await waitFor(() => assert.equal(screen.getAllByRole("button", { name }).length, 2));
 		const button = screen.getAllByRole("button", { name })[index % 2];
@@ -456,7 +505,7 @@ it("retry buttons: withdraw on rotation, on changed terms at confirmation and di
 	t.after(() => page.close(context));
 	const { screen, user } = page;
 	page.render(bar());
-	const name = /1.*Keep both sessions/;
+	const name = /1.*実装と QC のセッションを引き継ぐ/;
 	await user.click(await screen.findByRole("button", { name }));
 	await screen.findByRole("dialog");
 	frame.revision++;
@@ -469,10 +518,10 @@ it("retry buttons: withdraw on rotation, on changed terms at confirmation and di
 	await user.click(await screen.findByRole("button", { name }));
 	const dialog = within(await screen.findByRole("dialog"));
 	frame.cards = [{ ...request, options: [retries[3]] }];
-	await user.click(dialog.getByRole("button", { name: retries[0].label }));
-	await screen.findByText(/request changed/i);
+	await user.click(dialog.getByRole("button", { name: /1回の再試行を許可/ }));
+	await screen.findByText(/選択肢が変わりました/);
 	feed.set({ status: "offline" });
-	await waitFor(() => assert.ok(!screen.queryByText(/request changed/i)));
+	await waitFor(() => assert.ok(!screen.queryByText(/選択肢が変わりました/)));
 	assert.deepEqual(writes, []);
 });
 
@@ -487,14 +536,15 @@ it("retry buttons: share uncertain delivery with all views without retrying", as
 			<ChatEntry {...props} />
 		</>,
 	);
-	const name = /4.*Stay paused and reconsider/;
+	const name = /4.*(Stay paused and reconsider|一時停止のまま方針を再検討する)/;
 	await waitFor(() => assert.equal(screen.getAllByRole("button", { name }).length, 3));
 	await user.click(screen.getAllByRole("button", { name })[0]);
 	const dialog = within(await screen.findByRole("dialog"));
 	await user.click(dialog.getByRole("button", { name: retries[3].label }));
-	await waitFor(() => assert.equal(screen.getAllByText(/Unconfirmed/).length, 3));
+	const unsure = /Unconfirmed|結果が未確認/;
+	await waitFor(() => assert.equal(screen.getAllByText(unsure).length, 3));
 	publish("refresh");
-	await waitFor(() => assert.equal(screen.getAllByText(/Unconfirmed/).length, 3));
+	await waitFor(() => assert.equal(screen.getAllByText(unsure).length, 3));
 	assert.ok(!screen.queryByRole("button", { name }));
 	assert.equal(writes.length, 1);
 });
