@@ -517,7 +517,18 @@ for(const first of ["inconclusive","fail"]){
       assert.equal(x.task().status,"needs_human");
       assert.equal(x.task().attempts,5);
       assert.equal(x.status().enabled,false);
-      x.decide("continue"); x.resume();
+      await x.tick(); // Finish settlement before the owner chooses.
+      assert.ok(!x.status().settling);
+      x.decide("continue");
+      await x.restart();
+      const posts = questions(await x.snapshot());
+      assert.deepEqual(posts.map(p => [p.kind, p.taskId, p.options.map(o => o.id)]),
+        [["paused", "api", ["resume"]]]);
+      assert.equal(x.status().enabled, false);
+      assert.equal(x.task().attempts, 5);
+      assert.equal(x.task().cascade.permit, 6);
+      assert.equal(x.pending().length, 0);
+      x.resume();
       await qcAttempt(x,"pass");
       assert.equal(x.calls.length,1);
       assert.equal(x.task().attempts,6);

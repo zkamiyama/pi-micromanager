@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { stopRecord } from "../dist/automation/stop-record.js";
+import { cascadeStop, stopRecord } from "../dist/automation/stop-record.js";
 import { questions, schedulingState } from "../dist/automation/report-projection.js";
 import {
   publicText,
@@ -266,6 +266,47 @@ test("exhaustion requires a scoped owner decision, never extend, accept or unbou
   assert.match(post.question,/cascade/i);
   state.workflow.tasks.writer.attempts=3;
   assert.deepEqual(ids(questions(state)[0]),["rethink"]);
+});
+
+test("A settled single cascade permit exposes Start, not another recovery decision", () => {
+  const s = snapshot();
+  const t = s.workflow.tasks.writer;
+  s.canExtend = true;
+  s.auto.status = cascadeStop(t.spec.id);
+  t.cascade = { limit: 1, ceiling: 2, permit: 2 };
+  s.workflow.tasks.peer = { spec: { id: "peer", title: "Independent" }, status: "ready" };
+  for (const reset of [undefined, "reset-qc", "reset-all"]) {
+    t.cascade.reset = reset;
+    const before = structuredClone(s);
+    const posts = questions(s);
+    assert.deepEqual(posts.map(p => [p.kind, p.taskId, ids(p)]), [["paused", "writer", ["resume"]]]);
+    assert.deepEqual(s, before);
+  }
+
+  for (const change of [
+    x => { delete x.workflow.tasks.writer.cascade.permit; },
+    x => { x.workflow.tasks.writer.cascade.permit = 1; },
+    x => { x.workflow.tasks.writer.cascade.permit = 3; },
+    x => { x.workflow.tasks.writer.cascade.rethink = true; },
+    x => { x.workflow.tasks.writer.cascade.limit = 2; },
+    x => { x.workflow.tasks.writer.cascade.ceiling = 1; },
+    x => { x.auto.config.maxAttempts = 1; },
+    x => { x.workflow.tasks.writer.qcRounds = x.workflow.definition.maxQcRounds; },
+    x => { x.canExtend = false; },
+    x => { x.auto.status = cascadeStop("peer"); },
+    x => { x.auto.status += " Missing or changed evidence."; },
+    x => { x.auto.status = "Paused for supervisor review of writer. " + cascadeStop("writer"); },
+    x => { x.auto.status = "Manual reconciliation required"; },
+  ]) {
+    const other = structuredClone(s);
+    change(other);
+    assert.equal(questions(other)[0].kind, "recovery", String(change));
+  }
+  s.auto.settling = true;
+  assert.deepEqual(questions(s).map(ids), [[]]);
+  s.auto.settling = false;
+  s.auto.enabled = true;
+  assert.deepEqual(questions(s), []);
 });
 
 test("Home ranks clarification by downstream impact and cannot offer an approval",()=>{

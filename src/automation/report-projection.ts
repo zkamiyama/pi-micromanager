@@ -1,4 +1,4 @@
-import { stopRecord } from "./stop-record.js";
+import { cascadeStop, stopRecord } from "./stop-record.js";
 import { recoveryBudget } from "../core/cascade.js";
 import {impact} from "../core/clarification.js";
 import { contestFor, sidelined } from "../core/future-plan.js";
@@ -312,8 +312,12 @@ export function questions(state: ReportSnapshot): Question[] {
   // A retry permit belongs to one step, even outside comparisons. A stopped
   // sibling still needs its own permit and cannot hide the Start decision.
   const stopped = live.some(t => t.status === "needs_human" || t.status === "held");
+  // Once the last owner decision is recorded there may be no sibling post
+  // left. Match the exact host stop, never a different or appended fault.
   const retry = live.find(t => t.status === "ready" && t.cascade?.permit === t.attempts + 1 &&
-    (stopped || posts.length || contestFor(g, t.spec.id)) && budget(t.spec.id).canRetry);
+    (stopped || posts.length || contestFor(g, t.spec.id) ||
+      (t.attempts >= t.cascade.limit && !t.cascade.rethink && auto.status === cascadeStop(t.spec.id))) &&
+    budget(t.spec.id).canRetry);
   const { reviewed, canResume } = schedulingState(auto);
   if (queued && !auto.enabled) {
     const count = state.queuedInputs.length;

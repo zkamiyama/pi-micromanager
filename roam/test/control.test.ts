@@ -169,6 +169,24 @@ it("does not let a wait consume the retry notice or infer options from the budge
 	}
 });
 
+it("binds only a separate scheduler Start after the host replaces the last retry decision", () => {
+	const current = {
+		...exhausted,
+		title: "[withheld]",
+		revision: 8,
+		steps: [{ ...exhausted.steps[0]!, status: "ready" }],
+	};
+	const post = { ...pauseCard, taskId: task, question: "A retry is authorized. Resume scheduling?" };
+	const home = { ...stopped, title: current.title, revision: current.revision, cards: [post] };
+	assert.deepEqual(controls(snap, current, retryFrame), []);
+	assert.deepEqual(controls(snap, current, { ...home, cards: [{ ...post, kind: "recovery" }] }), []);
+	assert.deepEqual(controls(snap, current, home, task), []);
+	assert.deepEqual(
+		controls(snap, current, home).map((c) => c.view.action),
+		["resume"],
+	);
+});
+
 it("separates ordinary scheduler authority from Home display options and exceptional decisions", () => {
 	const view = controls(snap, queuedFlow, queuedHome);
 	assert.equal(view.length, 1);

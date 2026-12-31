@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { digest } from "../dist/automation/quality.js";
 import { questions } from "../dist/automation/report-projection.js";
+import { cascadeStop } from "../dist/automation/stop-record.js";
 import { roamDashboard } from "../studio/roam.mjs";
 import { fixture, scope, step, wait } from "./helpers/roam-node.mjs";
 
@@ -290,6 +291,27 @@ test("Large conversations omit whole questions and cannot answer a missing card"
   assert.ok(partial.cards.every((c) => c.advice.length === 2400));
   assert.deepEqual(await send(reply(last, "clarify", { answer: "seconds" })), { status: "stale" });
   assert.equal(decisions.length, 0);
+});
+
+test("An authorized retry with a private title leaves a task-bound pause and only scheduler authority", async () => {
+  const { state, task, auto, read, dashboard, decisions } = await scenario();
+  auto.enabled = false;
+  auto.status = cascadeStop(task.spec.id);
+  state.canExtend = true;
+  task.status = "ready";
+  task.cascade = { limit: 1, ceiling: 3, permit: 2 };
+  const visible = await read();
+  assert.deepEqual(visible.cards.map(c => [c.kind, c.taskId, c.options.map(o => o.id)]),
+    [["paused", "step", ["resume"]]]);
+  state.workflow.definition.title = "Compare " + "a".repeat(40);
+  const hidden = await read();
+  assert.equal(hidden.title, "[withheld]");
+  assert.deepEqual(hidden.cards.map(c => [c.kind, c.taskId, c.options]), [["paused", "step", []]]);
+  const [flow] = (await dashboard.snapshot()).flows;
+  assert.equal(flow.canResume, true);
+  assert.equal(flow.scheduling, "paused");
+  assert.equal(task.cascade.permit, 2);
+  assert.deepEqual(decisions, []);
 });
 
 test("Retry requires a fully screened contract; a Git reference needs the pinned repository on every read", async () => {
