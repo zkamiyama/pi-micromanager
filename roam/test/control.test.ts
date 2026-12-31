@@ -387,6 +387,7 @@ it("links a live owner command across long tool work to the original Home post, 
 		lose = false,
 		withheld = "";
 	const writes: Record<string, unknown>[] = [];
+	let onAnswer: (() => void) | undefined;
 	let preference = "v1",
 		launches = 0,
 		changeDuringPlan = false;
@@ -427,6 +428,7 @@ it("links a live owner command across long tool work to the original Home post, 
 		if (command.op === "home.reply" || command.op === "node.act") {
 			const data = JSON.parse(command.payload);
 			writes.push(data);
+			if (data.choice === "clarify") onAnswer?.();
 			if (lose) return res.destroy();
 			if (withheld) return reply({ status: "withheld", reason: withheld });
 			return reply({ status: "accepted", requestId: data.requestId });
@@ -706,6 +708,43 @@ it("links a live owner command across long tool work to the original Home post, 
 				.controls[0];
 			assert.match(await ask(act(mixedStart)), /Resume acknowledged/);
 			assert.deepEqual(writes.slice(15), [{ ...scope, instance: snap.instance, action: "resume" }]);
+
+			// A later live question for the same step is not a resubmission.
+			// Rotate Home's post as a real report would, without changing the step.
+			input = "Resolve the live SDK and fixture questions from my instructions.";
+			const local: HomeCards = { ...frame, localControl: "yolo" };
+			const next = { ...card, id: "3".repeat(64), key: "4".repeat(64), question: "Which fixture?" };
+			const follow = { ...local, cards: [next] };
+			const live = (view: HomeCards) => ({ ...flow, revision: view.revision, generation: view.generation });
+			const replies = (view: HomeCards) =>
+				act({
+					...answer,
+					binding: controls(snap, live(view), view, task).find((c) => c.view.action === "answer")!.view.binding,
+					text: "Use the approved test fixture.",
+				});
+			const pair = async (a: HomeCards, b: HomeCards, lost = false, rejected = false) => {
+				current = flow;
+				home = a;
+				lose = lost;
+				withheld = rejected ? "format" : "";
+				const start = writes.length;
+				onAnswer = () => {
+					current = live(b);
+					home = b;
+				};
+				await ask(status(), replies(a), status(), replies(b), replies(b));
+				return writes.slice(start).map((w) => w.id);
+			};
+			assert.deepEqual(await pair(local, follow), [card.id, next.id]);
+			assert.deepEqual(await pair(local, { ...follow, generation: 3 }), [card.id]);
+			assert.deepEqual(await pair(local, { ...follow, revision: 8 }), [card.id, next.id]);
+			assert.deepEqual(await pair(local, { ...follow, cards: [{ ...next, key: card.key }] }), [card.id]);
+			assert.deepEqual(await pair(local, { ...follow, cards: [{ ...next, id: card.id }] }), [card.id]);
+			assert.deepEqual(await pair(frame, follow), [card.id]);
+			assert.deepEqual(await pair(local, { ...follow, localControl: undefined }), [card.id]);
+			assert.deepEqual(await pair(local, follow, true), [card.id]);
+			assert.deepEqual(await pair(local, follow, false, true), [card.id]);
+			onAnswer = undefined;
 			assert.deepEqual(h.errors, []);
 			assert.deepEqual(app.errors, []);
 		} finally {

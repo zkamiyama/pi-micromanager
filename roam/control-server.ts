@@ -22,14 +22,21 @@ import { Routes, visibleReceipts } from "./return-server.ts";
 import type { WorkspaceApi } from "./workspace-api.ts";
 
 type Caller = Ctx<PiRoamPrincipal>;
-const Key = obj({ key: str({ min: 64, max: 64 }) });
+const Digest = str({ min: 64, max: 64 });
+const Key = obj({ key: Digest });
+const Answer = obj({ key: Digest, chain: Digest, post: Digest, question: Digest });
 // Distinct domains for new YOLO launches and attempted owner operations.
 // Never store a message, question, model output or credential in this index.
 const Entries = mmPlugin.table("control-index", { version: 1, columns: { key: str() }, key: ["key"] });
 export const ControlIndex = mmPlugin.local("control-index-store", {
-	version: 1,
+	version: 2,
 	params: {},
-	members: { has: method(Key, bool()), claim: method(Key, bool()) },
+	members: {
+		has: method(Key, bool()),
+		claim: method(Key, bool()),
+		beginAnswer: method(Answer, bool()),
+		confirmAnswer: method(Answer, bool()),
+	},
 });
 export const delegationKey = (receipt: string, project: string, workflow: string) =>
 	fingerprint("coding-yolo-v1", receipt, project, workflow);
@@ -125,9 +132,37 @@ async function apply(home: string, principal: PiRoamPrincipal, q: ControlRequest
 	)
 		return denied;
 	if (!owner.owner.value || ctx.abortSignal?.aborted) return denied;
-	// One mutation per live owner entry and target, even if two tools race,
-	// a caller changes the payload, or the receipt is lost across restart.
-	if (!(await index.claim({ key }, ctx))) return "Already attempted in this turn. Check status; do not repeat.";
+	// Only a confirmed local answer can make room for a different question.
+	// Keep the original entry/step claim for all other operations and old clients.
+	const step = flow.steps.find((s) => s.id === task);
+	const answer =
+		action === "answer" &&
+		card &&
+		step &&
+		cards.localControl === "yolo" &&
+		cards.enabled &&
+		flow.scheduling === "running" &&
+		!flow.approvals.length &&
+		!flow.steps.some((s) => s.status === "uncertain" || s.status === "stopping") &&
+		!cards.cards.some((c) => c.approval || c.kind === "permission")
+			? {
+					key,
+					chain: fingerprint(
+						"answer-chain-v1",
+						key,
+						receipt,
+						project,
+						state.instance,
+						flow.generation,
+						step.attempts,
+						step.qcRounds,
+					),
+					post: fingerprint("answer-post-v1", key, card.id),
+					question: fingerprint("answer-input-v1", key, card.key),
+				}
+			: undefined;
+	const claimed = answer ? await index.beginAnswer(answer, ctx) : await index.claim({ key }, ctx);
+	if (!claimed) return "Already attempted in this turn. Check status; do not repeat.";
 	if (!owner.owner.value || ctx.abortSignal?.aborted) return denied;
 	try {
 		if (schedule) {
@@ -182,6 +217,7 @@ async function apply(home: string, principal: PiRoamPrincipal, q: ControlRequest
 		if (!homeReply && reply?.requestId !== requestId) return unknown;
 		if (action === "choose" && reply?.status === "accepted")
 			return "Decision acknowledged. Recheck the current graph; a retry permit is not Start.";
+		if (reply?.status === "accepted" && answer && !(await index.confirmAnswer(answer, ctx))) return unknown;
 		if (reply?.status === "accepted")
 			return action === "answer"
 				? "Home recorded this answer. Check step status."
@@ -206,6 +242,32 @@ export function serveControls(host: FacetHost<PiRoamPrincipal>) {
 		const table = self.table(Entries);
 		return {
 			has: (row, ctx) => self.tx(async (tx) => !!(await tx.get(table, row)), ctx),
+			beginAnswer: ({ key, chain, post, question }, ctx) =>
+				self.tx(async (tx) => {
+					const claimed = !!(await tx.get(table, { key }));
+					const ready = !!(await tx.get(table, { key: chain }));
+					// Legacy, busy and uncertain entries have no confirmed handoff.
+					if (
+						claimed !== ready ||
+						(await tx.get(table, { key: post })) ||
+						(await tx.get(table, { key: question }))
+					)
+						return false;
+					if (ready) tx.delete(table, { key: chain });
+					else tx.put(table, { key });
+					tx.put(table, { key: post });
+					tx.put(table, { key: question });
+					tx.put(table, { key: fingerprint("answer-flight-v1", chain, post, question) });
+					return true;
+				}, ctx),
+			confirmAnswer: ({ chain, post, question }, ctx) =>
+				self.tx(async (tx) => {
+					const flight = { key: fingerprint("answer-flight-v1", chain, post, question) };
+					if (!(await tx.get(table, flight))) return false;
+					tx.delete(table, flight);
+					tx.put(table, { key: chain });
+					return true;
+				}, ctx),
 			claim: (row, ctx) =>
 				self.tx(async (tx) => {
 					if (await tx.get(table, row)) return false;
