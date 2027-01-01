@@ -6,7 +6,7 @@ import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/test
 import { waitFor, within } from "@testing-library/dom";
 import { Roles } from "../roles.tsx";
 import type { RoleSettings, RolesApi } from "../roles-api.ts";
-import type { WorkspaceCall } from "../workspace-api.ts";
+import type { AttemptLimit, WorkspaceCall } from "../workspace-api.ts";
 
 const defaults: RoleSettings = {
 	revision: "v1",
@@ -29,6 +29,51 @@ async function choose(label: string, name: string) {
 	await page.user.click(await page.screen.findByRole("button", { name: new RegExp(`^${label}`) }));
 	await page.user.click(await page.screen.findByRole("menuitemradio", { name }));
 }
+
+it("reviews a project attempt limit on mobile and reloads rather than replaying an uncertain reset", async () => {
+	page.behavior.setViewport(PHONE);
+	const writes: unknown[] = [];
+	let value: AttemptLimit = {
+		project: "alpha",
+		version: "v1",
+		limit: null,
+		inherited: 6,
+		choices: [5, 6, 7].map((attempts) => ({ attempts, qcRounds: attempts, stop: 5 })),
+	};
+	const call = (async (op: string, input: unknown) => {
+		if (op === "roles.list") return defaults;
+		if (op === "attempts.get") return value;
+		assert.equal(op, "attempts.set");
+		writes.push(input);
+		if (writes.length > 1) throw Error("lost");
+		value = { ...value, limit: 7, version: "v2" };
+		return value;
+	}) as WorkspaceCall;
+	page.render(<Roles project="alpha" instance="studio" call={call} ja={false} />);
+	await page.user.click(await page.screen.findByText("Implementation attempt limit"));
+	const pick = async (name: string) => {
+		await page.user.click(await page.screen.findByRole("button", { name: /^Attempts per step/ }));
+		await page.user.click(within(await page.screen.findByRole("dialog")).getByRole("button", { name }));
+	};
+	await pick("7");
+	await page.user.click(page.screen.getByRole("button", { name: "Review limit" }));
+	const sheet = within(await page.screen.findByRole("dialog"));
+	assert.ok(sheet.getByText("alpha · 6 → 7"));
+	assert.ok(sheet.getByText(/7 QC rounds.*5 unsuccessful/));
+	assert.deepEqual(writes, []);
+	await page.user.click(sheet.getByRole("button", { name: "Save limit" }));
+	await page.screen.findByText("Limit saved for new DAGs.");
+	assert.deepEqual(writes, [{ project: "alpha", version: "v1", limit: 7 }]);
+	await pick("Default (6)");
+	await page.user.click(page.screen.getByRole("button", { name: "Review limit" }));
+	await page.user.click(
+		within(await page.screen.findByRole("dialog")).getByRole("button", { name: "Restore default" }),
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: "Reload limit" }));
+	await page.screen.findByText(/7 QC rounds/);
+	assert.deepEqual(writes[1], { project: "alpha", version: "v2", limit: null });
+	assert.equal(writes.length, 2);
+});
 
 it("requires an exact review for five roles and confirms project reset on a phone", async () => {
 	page.behavior.setViewport(PHONE);

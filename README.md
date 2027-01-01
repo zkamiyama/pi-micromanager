@@ -34,6 +34,8 @@ An owner can update an existing request while Coding works. After the update is 
 
 The arrows show which steps must finish before others can start. If a quality check (QC) requests changes, the worker can revise the same step and submit it again, up to the retry limit.
 
+An owner can set the [implementation attempt limit](docs/adr/0022-workspace-quality.md#project-attempt-limits-in-roam) in **Models → select a project → Implementation attempt limit**. Review the total per step, including the first attempt, and the corresponding QC and recovery limits. Saving affects future DAGs only. It neither grants a retry nor changes a paused DAG.
+
 Swipe or press **←** or **→** to follow a running step. When it finishes or waits, the view follows the next connected step as it starts. **Fit graph** ends tracking.
 
 ![Focus stays on address wrapping through quality control, moves to the dependent test, then returns to the full graph](docs/images/roam-follow.gif)

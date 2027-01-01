@@ -73,6 +73,14 @@ Each new workflow saves a copy of its policy. The profile fingerprint includes r
 
 Once Studio has saved the profile, repeating the same launch for that project and workflow cannot replace it or restart scheduling. If the launch response is lost, open the workflow DAG to check its status and resume it explicitly if needed.
 
+## Project attempt limits in Roam
+
+Only a human Pi owner can read and change this preference through the private Roam workspace. Select a registered project in **Models**, open **Implementation attempt limit**, select a value or the inherited default, then review the project, old and new values, QC rounds and cascade stop before confirming. Counts include the first implementation. Higher limits can incur more provider charges. If delivery is uncertain the editor discards the stale version and asks for a read, never an automatic repeat.
+
+The host offers total limits from 1 through 10. An explicit cascade requires room for the Architect threshold, all auditors and one further attempt. For automatic recovery, the existing profile parser selects the auditor when there is sufficient room. QC rounds equal the limit with recovery and remain three otherwise. A cascade may stop before the full limit. The remaining attempts still require the ordinary decisions and Start. Comparison caps, admission, permissions, model limits, QC evidence and uncertainty fences are unchanged.
+
+An atomic private preference file binds the setting to the project, canonical workspace root and initial owner policy. It is separate from repository, role, reasoning effort and YOLO preferences. Project or owner policy replacement does not inherit the old setting. A revision survives resetting to defaults, invalidating stale edits and reviewed Roam plans even across an edit/reset cycle. Global planning observes changes to any destination. Admission still freezes the full profile; previously created graphs, including stopped graphs and exhausted steps, retain their attempts and QC limits. No live workflow parameter, chat operation, unlimited sentinel or start action is accepted.
+
 ## Recover an incomplete launch
 
 If Start stops partway through a batch, reopen Home with the same workspace configuration. The inbox lists the ten most recent incomplete batches. Check each destination and current workflow status. **Retry remaining** asks for confirmation and can create projects and start work. It reuses the approved task order and workflow IDs. It cannot restart a configured workflow, including one paused by the operator. Review the configured workflow in Home before resuming it.

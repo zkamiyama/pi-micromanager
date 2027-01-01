@@ -49,8 +49,17 @@ export interface GoalInput {
 	evidenceDigest?: string;
 }
 export type LocalMode = { project: string; enabled: boolean; version: string };
+export type AttemptLimit = {
+	project: string;
+	inherited: number;
+	limit: number | null;
+	version: string;
+	choices: { attempts: number; qcRounds: number; stop: number | null }[];
+};
 export type Repository = { project: string; source: string; default: boolean; version: string };
 interface GoalsApi {
+	"attempts.get": [{ project: string }, AttemptLimit];
+	"attempts.set": [{ project: string; version: string; limit: number | null }, AttemptLimit];
 	"repository.get": [{ project: string }, Repository];
 	"repository.set": [{ project: string; source: string | null; version: string }, Repository];
 	"goal.create": [{ project: string }, { project: string }];
@@ -74,6 +83,8 @@ export const Work = obj({
 		"archive.failures",
 		"goal.context",
 		"goal.match",
+		"attempts.get",
+		"attempts.set",
 		"repository.get",
 		"repository.set",
 		"goal.create",

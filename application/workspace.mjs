@@ -10,6 +10,7 @@ import {useCliModels,modelOptions} from "../dist/runtime/pi-cli-models.js";
 import { folderTarget, sameDestination } from "./destination.mjs";
 import { advisorTurn, recentHomeTurns } from "../dist/runtime/advisor-session.js";
 import { withModelBudget } from "../dist/security/model-boundary.js";
+import { attemptLimits } from "./attempt-limits.mjs";
 import { localMode } from "./local-mode.mjs";
 import { ParallelCapacity } from "../dist/automation/parallel-capacity.js";
 import { declinedStep } from "../dist/automation/report-projection.js";
@@ -376,7 +377,11 @@ export function createWorkspaceService({
       catalog,
     );
     const modes = localMode(state, roots, choices.config);
-    config = modes.apply(choices.config);
+    const attempts = attemptLimits(state, roots, config, projectProfile);
+    const configured = () => attempts.apply(modes.apply(choices.config));
+    config = configured();
+    const showAttempts = (project, settings) => attempts.overridden(project)
+      ? { ...settings, attempts: config.profiles[project].attempts } : settings;
     const auth = createPiAuth(config, paths);
     const pool = new ParallelCapacity(limits.maxConcurrentRuns);
     const repositories = repositorySettings({state,appRoot,base,roots});
@@ -437,6 +442,7 @@ export function createWorkspaceService({
         useAgy && !custom ? { agy: digest(config.agyPlanner) } : profile.models.planner,
         ...(session ? [session] : []),
         ...(profile.localYolo ? ["local-yolo"] : []),
+        ...attempts.routing(project),
       ]));
     };
     const consult = (payload, tool, instructions, frozen, image) => {
@@ -721,13 +727,13 @@ export function createWorkspaceService({
       if (op === "pi.catalog") return piCatalog();
       if (op === "pi.auth") return auth.execute(i);
       if (op === "pi.models" || op === "pi.select") await choices.loadLevels();
-      if (op === "pi.models") return choices.list(i.project);
+      if (op === "pi.models") return showAttempts(i.project, choices.list(i.project));
       if (op === "pi.select") {
         check(!busy, "Wait until the launch has finished");
         const result = choices.save(i);
-        config = modes.apply(choices.config);
+        config = configured();
         notify();
-        return result;
+        return showAttempts(i.project, result);
       }
       if (op === "metrics") {
         const rows = [];
@@ -976,7 +982,8 @@ export function createWorkspaceService({
           if(retry && t.reviewedProfile && t.reviewedProfile !== profile.quality.version)
             profile = projectProfile(config,t.project,{previousRouting:true});
           check(
-            (!profile.localYolo && !profile.recovery && !Object.hasOwn(t, "reviewedProfile")) ||
+            (!profile.localYolo && !profile.recovery && !attempts.overridden(t.project) &&
+              !Object.hasOwn(t, "reviewedProfile")) ||
               t.reviewedProfile === profile.quality.version,
             "The project profile changed. Review the latest models and checks before starting.",
           );
@@ -1184,11 +1191,20 @@ export function createWorkspaceService({
           return execute("plan",input,mode,mark);
         }, undefined, true);
       },
+      attemptLimit(project) { return attempts.read(project, choices.config); },
+      setAttemptLimit(input) {
+        return launchIfIdle(async () => {
+          const result = attempts.change(input, choices.config);
+          config = configured();
+          notify();
+          return result;
+        });
+      },
       localModes: () => [...roots.keys()].map(modes.read),
       setLocalMode(input) {
         check(!busy, "Wait until launch has finished");
         const result = modes.change(input);
-        config = modes.apply(choices.config);
+        config = configured();
         notify();
         return result;
       },

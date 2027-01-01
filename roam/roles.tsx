@@ -10,6 +10,7 @@ import {
 	usePageSlot,
 } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useState } from "react";
+import { AttemptLimitEditor } from "./attempt-limit.tsx";
 import { mmPlugin } from "./plugin.ts";
 import { RepositoryEditor } from "./repository.tsx";
 import styles from "./roles.module.css";
@@ -231,6 +232,14 @@ function RoleEditor({ project, instance, call, ja, onReload }: Props & { onReloa
 	return (
 		<Stack gap="small" align="stretch" data-mm-roles="ready">
 			{project && <RepositoryEditor key={project} project={project} call={call} ja={ja} />}
+			{project && (
+				<AttemptLimitEditor
+					key={JSON.stringify([instance, project, current.revision])}
+					project={project}
+					call={call}
+					ja={ja}
+				/>
+			)}
 			<div>
 				<RowHeading>{text("Models by role", "役割別モデル")}</RowHeading>
 				<RowList>

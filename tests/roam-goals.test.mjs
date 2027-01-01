@@ -469,6 +469,58 @@ for (const mode of ["default", "review"]) test(`a saved YOLO switch governs new 
   assert.equal(calls.length, 1);
 });
 
+test("only an exact owner project edit updates future launches, not the saved DAG", async t => {
+  const {open}=await fixture(t);
+  const h=await open();
+  try {
+    const before=await h.call("attempts.get",{project:"alpha"});
+    assert.equal(before.inherited,3);
+    const stale=await h.goal();
+    const reviewInput={...await h.goal("Review before changing limits"),autoStart:false};
+    await h.call("goal.submit",reviewInput);
+    await h.drain();
+    const review=await h.call("goal.status",{requestId:reviewInput.requestId});
+    assert.equal(review.phase,"review");
+    const set={project:"alpha",version:before.version,limit:2};
+    for(const input of [{...set,limit:0},{...set,limit:11},{...set,limit:"2"},{...set,workflowId:"live"},
+      {...set,project:"bravo"},{...set,project:""},{...set,project:"absent"},{...set,start:true}])
+      assert.equal((await h.rpc("attempts.set",input)).ok,false);
+    assert.equal((await h.rpc("attempts.get",{project:"alpha",extra:0})).ok,false);
+    assert.equal((await h.rpc("attempts.set",set,"old")).ok,false);
+    assert.equal((await h.call("attempts.set",set)).limit,2);
+    assert.equal((await h.rpc("attempts.set",set)).ok,false);
+    assert.notEqual((await h.goal()).routing,stale.routing);
+    await h.call("goal.start",{requestId:reviewInput.requestId,ticket:review.ticket,steps:[[step]]});
+    await h.drain();
+    assert.equal((await h.call("goal.status",{requestId:reviewInput.requestId})).phase,"failed");
+    assert.equal((await h.engine.execute("pi.models",{project:"alpha"})).attempts,2);
+    const mode=h.engine.localModes().find(m=>m.project==="alpha");
+    await h.call("goal.yolo",{...mode,enabled:true});
+    assert.equal((await h.engine.execute("overview")).profiles.alpha.maxAttempts,2);
+    await h.call("goal.yolo",{...h.engine.localModes().find(m=>m.project==="alpha"),enabled:false});
+    assert.equal((await h.engine.execute("overview")).profiles.bravo.maxAttempts,3);
+    await assert.rejects(h.engine.execute("attempts.set",set));
+    await h.call("goal.submit",stale);
+    await h.drain();
+    assert.equal((await h.call("goal.status",{requestId:stale.requestId})).phase,"failed");
+  } finally {await h.close();}
+  const next=await open();
+  t.after(()=>next.close());
+  const saved=await next.call("attempts.get",{project:"alpha"});
+  assert.equal(saved.limit,2);
+  const goal=await next.goal();
+  await next.call("goal.submit",goal);
+  await next.drain();
+  const status=await next.call("goal.status",{requestId:goal.requestId});
+  assert.equal(status.phase,"complete");
+  const host=next.engine.activityHost("alpha"), workflowId=status.results[0].workflowId;
+  const policy=async()=> (await host.request("auto.status",{workflowId})).config.maxAttempts;
+  assert.equal(await policy(),2);
+  await next.call("attempts.set",{project:"alpha",version:saved.version,limit:null});
+  assert.equal((await next.engine.execute("overview")).profiles.alpha.maxAttempts,3);
+  assert.equal(await policy(),2);
+});
+
 // This is the owner's private socket operation, not a browser command. An
 // order may leave no visible workflow at all. Never retry it to find out.
 test("Coding launch diagnostics identify a rejected plan before the first DAG, even after restart", async t => {

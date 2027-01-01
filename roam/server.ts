@@ -154,7 +154,10 @@ export default defineFacet((host, facet) => {
 							if (saving) writing = false;
 						}
 					}
-					if (command.op === "goal.yolo" && principal.kind !== "person")
+					if (
+						(command.op === "goal.yolo" || command.op === "attempts.get" || command.op === "attempts.set") &&
+						principal.kind !== "person"
+					)
 						return { ok: false as const, error: "Owner only." };
 					if (command.op === "home.lesson") return { ok: false as const, error: "Worker only." };
 					if ((command.op === "repository.set" || command.op === "repository.get") && principal.kind !== "person")

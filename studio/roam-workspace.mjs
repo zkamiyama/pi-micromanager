@@ -27,6 +27,13 @@ export function ownerOperations(engine, instance, notify, projectFlow) {
         case "archive.page": case "archive.save":
           result = await archiveOperation(engine, goals, home, op, input); break;
         case "goal.yolo": result = engine.setLocalMode(input); break;
+        case "attempts.get":
+          if (Object.keys(input).length !== 1 || typeof input.project !== "string") return denied;
+          result = engine.attemptLimit(input.project); break;
+        case "attempts.set":
+          if (Object.keys(input).length !== 3 || typeof input.project !== "string" ||
+              typeof input.version !== "string" || !(input.limit === null || Number.isSafeInteger(input.limit))) return denied;
+          result = await engine.setAttemptLimit(input); break;
         case "repository.get":
           if (Object.keys(input).length !== 1 || typeof input.project !== "string") return denied;
           result = engine.repository(input.project); break;
