@@ -52,32 +52,40 @@ export function impact(
   }
   return seen.size - 1;
 }
-/** Only one search suggestion per run. A new question always gets an owner decision. */
-export function maySuggestSearch(
-  access: boolean,
-  first: boolean,
-  advised: boolean,
+/** Only a fresh, host-attested missing fact from a current worker is
+ * eligible for extended local review. An owner decision cannot be inferred. */
+export function mayDelegateInput(
+  managed: boolean, live: boolean, missing: boolean, worker: boolean, distinct: boolean,
 ) {
-  return !access && first && advised;
+  return managed && live && missing && worker && distinct;
 }
 
-/** A technical reply is a fact, not a decision. A new open question after
- * the first answer is always escalated. Older questions have no eligibility. */
+/** Ordinary first-question screening; the caller also checks the separate
+ * managed-owner gate before allowing a distinct follow-up. */
+export function maySuggestSearch(
+  access: boolean,
+  reviewable: boolean,
+  advised: boolean,
+) {
+  return !access && reviewable && advised;
+}
+
+/** A technical reply is a fact, not a decision. Older questions never acquire new authority. */
 export function mayRelayFact(
   eligible: boolean,
-  first: boolean,
+  reviewable: boolean,
   missing: boolean,
   writer: boolean,
   sourced: boolean,
 ) {
-  return eligible && first && missing && writer && sourced;
+  return eligible && reviewable && missing && writer && sourced;
 }
 
-/** Only a first missing-fact question can be private to a live review. A
+/** Only an eligible missing-fact question can be private to a live review. A
  * crashed reviewer has no live lease, and a consumed claim cannot be replayed. */
-export function screenBeforeHome(enabled: boolean, first: boolean, missing: boolean,
+export function screenBeforeHome(enabled: boolean, reviewable: boolean, missing: boolean,
   claimed: boolean, reviewing: boolean, withinAdmissionWindow: boolean) {
-  return enabled && first && missing && (claimed ? reviewing : withinAdmissionWindow);
+  return enabled && reviewable && missing && (claimed ? reviewing : withinAdmissionWindow);
 }
 
 /** Eligibility for one advisory consultation only, never permission to write. */

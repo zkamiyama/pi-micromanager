@@ -217,6 +217,16 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
   const startFlights=new Map<string,Promise<AutopilotRecord>>();
   const durable=new DurableRunHost({
     ownerInput:!!(options.reporting&&options.studioPlans),
+    localInputScope(b){
+      const {projectId:p,orchestraWorkspaceId:o,workflowId:w}=b;
+      const r=ledger.get(p,o,w);
+      if(!r?.enabled||(b.seat!=="implementer"&&b.seat!=="qc")||r.config.workspaces[b.taskId]!==b.workspaceId)return;
+      const g=store.get(p,o,w), current=agents.getRun(p,o,w,b.runId);
+      if(!current||current.sessionId!==b.sessionId||current.workspaceId!==b.workspaceId||
+        current.seat!==b.seat||current.taskId!==b.taskId||
+        g.tasks[b.taskId]?.spec.systemPurpose||!localControl(r,g)||!supervisor.canNudge(current))return;
+      return {generation:r.generation,revision:g.revision};
+    },
     verificationLane,
     ...(options.modelRecovery?{modelStop:(b:AgentBinding,cwd:string)=>{
       try{
@@ -819,19 +829,27 @@ export function createControlPlane(host:HostContext,options:ControlOptions):Cont
     async screenInput(b,r,g){
       const q=durable.waiting(b);
       if(!q||!r.config.recovery)return;
-      const access=q.category==="access",first=durable.firstQuestion(b);
-      if(!first||q.category!=="missing"||!durable.reviewingInput(b)||!durable.claimScreen(b))return;
+      const access=q.category==="access";
+      const eligible=q.localGeneration===undefined?durable.firstQuestion(b):durable.localQuestion(b,q);
+      if(!eligible||q.category!=="missing"||!durable.reviewingInput(b)||!durable.claimScreen(b))return;
       try{
-        const result=await supervisor.assessInput(r,g,b,q);
-        if(!result||durable.waiting(b)?.id!==q.id||!durable.reviewingInput(b)||reports?.hasOwnerIntent(b.workflowId)||
-          !supervisor.canNudge(b))return;
+        const live=()=>durable.waiting(b)?.id===q.id&&durable.reviewingInput(b)&&
+          store.get(b.projectId,b.orchestraWorkspaceId,b.workflowId).revision===g.revision&&
+          !reports?.hasOwnerIntent(b.workflowId)&&supervisor.canNudge(b);
+        const result=await supervisor.assessInput(r,g,b,q,live);
+        if(!result||!live())return;
+        if(result.action==="observation"){
+          durable.observe(b,q,result.fact,result.architect);
+          return;
+        }
         if(result.action==="cite"){
-          if(mayRelayFact(q.technical===true,first,q.category==="missing",b.seat==="implementer",!!result.advice))
+          if(mayRelayFact(q.technical===true,eligible,q.category==="missing",b.seat==="implementer",!!result.advice))
             durable.answer(b,q.id,result.advice,result.source);
           return;
         }
-        if(maySuggestSearch(access,first,result.action==="advise"))
-          durable.answer(b,q.id,result.advice,"Supervisor search suggestion only");
+        if(maySuggestSearch(access,eligible,result.action==="advise"))
+          durable.answer(b,q.id,result.advice,("architect" in result && result.architect ?
+            "Architect":"Supervisor")+" search suggestion only");
         else durable.advise(b,q.id,result.advice);
       }catch{/* A stale, invalid or unavailable review leaves the question with its owner. */}
       finally{durable.finishScreen(q.id);reportChange(b.projectId,b.orchestraWorkspaceId,b.workflowId);}

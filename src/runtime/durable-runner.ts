@@ -4,7 +4,7 @@ import {isDeepStrictEqual} from "node:util";
 import {projectAdmission,storedAdmission} from "./project-admission.js";
 import {modelOptions} from "./pi-cli-models.js";
 import {MissingCompletion} from "./completion.js";
-import {screenBeforeHome,failureRoute} from "../core/clarification.js";
+import {screenBeforeHome,failureRoute,mayDelegateInput} from "../core/clarification.js";
 import {validatedInput,type Question} from "../security/clarification.js";
 import {publicText} from "../automation/public-evidence.js";
 import {continuePi} from "../core/memory.js";
@@ -63,6 +63,7 @@ export interface FinalQcContract {
   taskId:string;title:string;description?:string;acceptanceCriteria?:string[];qcSha:string;
 }
 interface DurableCallbacks {
+  localInputScope?:(b:AgentBinding)=>{generation:number;revision:number}|undefined;
   modelStop?(b:AgentBinding,cwd:string):void;
   localWindowsBuild?:import("./windows-tools.js").LocalWindowsBuild;
   ownerInput?:boolean;
@@ -619,8 +620,14 @@ export class DurableRunHost {
         async execute(args){
           if(!ask||ledger.report(contractBinding))throw Error("No open question allowed");
           const q=validatedInput(args as Parameters<typeof validatedInput>[0],inspected,quality?.count??1);
-          if(kind==="implementation" && q.category==="missing" && questions.first(key) &&
-            !ledger.qualityReceipt(binding,"technical-reply")) q.technical=true;
+          if(q.category==="missing" && !ledger.qualityReceipt(binding,"technical-reply")){
+            const scope=thisHost.options.localInputScope?.(contractBinding);
+            if(scope && questions.distinct(key,q)){
+              q.localGeneration=scope.generation;
+              q.localRevision=scope.revision;
+            }
+            if((kind==="implementation"&&questions.first(key))||q.localGeneration!==undefined)q.technical=true;
+          }
           questions.draft(key,q);
           return {output:[{type:"text" as const,text:"Request recorded. End your turn now. Do not use more tools."}]};
         }});
@@ -981,6 +988,25 @@ export class DurableRunHost {
   }
   soleParkedId(b:AgentBinding){return this.safety.questions.soleParkedId(sessionHash(b));}
   firstQuestion(b:AgentBinding){return this.safety.questions.first(sessionHash(b));}
+  answeredTopics(b:AgentBinding,q:Question){
+    const {agents,ledger}=this.options;
+    const prior=ledger.findLaunch(b)?.dialogue?
+      agents.listWorkflow(b.projectId,b.orchestraWorkspaceId,b.workflowId,"all")
+        .filter(a=>a.phase==="sealed"&&a.taskId===b.taskId&&a.requestId.startsWith("auto:")&&
+          (a.seat==="implementer"||a.seat==="qc")).map(sessionHash):[];
+    return this.safety.questions.answeredTopics(sessionHash(b),prior,q.criterion);
+  }
+  localQuestion(b:AgentBinding,q:Question) {
+    if(q.localGeneration===undefined || !q.technical)return false;
+    const scope=this.options.localInputScope?.(b);
+    return mayDelegateInput(scope?.generation===q.localGeneration && scope.revision===q.localRevision,
+      this.inputState(b)==="waiting" && this.waiting(b)?.id===q.id,
+      q.category==="missing",b.seat==="implementer"||b.seat==="qc",this.safety.questions.distinct(sessionHash(b),q));
+  }
+  observe(b:AgentBinding,q:Question,fact:import("../security/host-facts.js").HostFact,architect:boolean) {
+    if(!this.localQuestion(b,q)||!this.reviewingInput(b))throw Error("Changed observation scope");
+    this.safety.questions.observe(sessionHash(b),q.id,q.localGeneration!,q.localRevision!,fact,architect);
+  }
   private readonly activeScreens=new Set<string>();
   reviewingInput(b:AgentBinding){
     const row=this.parkedQuestion(b);
@@ -989,7 +1015,7 @@ export class DurableRunHost {
     const elapsed=Date.now()-row.parked;
     const q=this.waiting(b)!;
     return screenBeforeHome(!!(control?.enabled&&control.config.recovery&&control.config.runtime==="durable"),
-      this.firstQuestion(b),q.category==="missing",!!row.screened,
+      q.localGeneration===undefined?this.firstQuestion(b):this.localQuestion(b,q),q.category==="missing",!!row.screened,
       this.activeScreens.has(row.id)&&elapsed>=0&&elapsed<125000,elapsed>=0&&elapsed<30000);
   }
   claimScreen(b:AgentBinding){

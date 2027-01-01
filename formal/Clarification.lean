@@ -50,6 +50,17 @@ theorem groundedReply (e f m w s : Bool) (h : relayFact e f m w s = true) :
 theorem accessStaysWithOwner (e f w s : Bool) : relayFact e f false w s = false := by
   simp [relayFact]
 
+-- A follow-up does not gain authority just because an earlier reply was accepted.
+def localInput (managed live missing worker distinct : Bool) : Bool :=
+  managed && live && missing && worker && distinct
+
+theorem localBoundary (m l f w d : Bool) (h : localInput m l f w d = true) :
+    m = true ∧ l = true ∧ f = true ∧ w = true ∧ d = true := by
+  simpa [localInput, and_assoc] using h
+
+theorem noRepeat (m l f w : Bool) : localInput m l f w false = false := by
+  simp [localInput]
+
 -- Home may defer a question only for admission or its one live review.
 def screenBeforeHome (enabled first missing claimed live window : Bool) : Bool :=
   enabled && first && missing && (if claimed then live else window)
@@ -92,7 +103,7 @@ def main : IO Unit := do
     IO.println s!"reply {i} {ownerReply (b 0) (b 1) (b 2) (b 3)}"
   for i in [:32] do
     let b := i.testBit
-    IO.println s!"fact {i} {relayFact (b 0) (b 1) (b 2) (b 3) (b 4)}"
+    IO.println s!"fact {i} {relayFact (b 0) (b 1) (b 2) (b 3) (b 4)} {localInput (b 0) (b 1) (b 2) (b 3) (b 4)}"
   for i in [:64] do
     let b := i.testBit
     IO.println s!"screen {i} {screenBeforeHome (b 0) (b 1) (b 2) (b 3) (b 4) (b 5)} {mayReviewGap (b 0) (b 1) (b 2) (b 3) (b 4) (b 5)}"

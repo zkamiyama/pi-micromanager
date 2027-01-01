@@ -6,7 +6,7 @@ Studio workers check local evidence at the start of work and when a new blocker 
 
 The runtime requires a successful repository inspection, a criterion number, a bounded question, the impact and an alternative. It records the observed tool and location. A request freezes further tools. Only a proved idle turn can release capacity. The scheduler leaves the DAG step active and its dependents blocked. Other branches can proceed within the existing role and host limits.
 
-Access questions go directly to Home. With recovery configured, the Supervisor may suggest one further local investigation on the first question. It has no execution tools. A second question in that run goes to Home. There are at most three accepted requests per run. Authentication lookup retries only recognized transient failures twice. Git decisions stay on their existing permission path.
+Access questions go directly to Home. With recovery configured, the Supervisor may suggest one further local investigation on the first question. It has no execution tools. Outside [managed local fact review](#managed-local-fact-review), a second question in that run goes to Home. There are at most three accepted requests per run. Authentication lookup retries only recognized transient failures twice. Git decisions stay on their existing permission path.
 
 ## Answer and recovery
 
@@ -41,6 +41,21 @@ The ledger records the source and permits one consumption. This reply is not an 
 ### Screen before notifying Home
 
 Parking a first missing-fact request is not an owner escalation. The outbox and live owner view defer it during the first 30 seconds for scheduler admission, then only while its single durable screening claim has a live reviewer (125 seconds at most from parking, including a bounded model turn). A successful search suggestion or grounded reply stays private to the worker and is consumed once. A pause, invalid response, lost reviewer on restart or exhausted window exposes the unresolved input on refresh without repeating the consultation. Recheck the active session, generation, task, review window and owner intent before delivering advice. The scheduler refreshes after ticks and the control plane also refreshes after review. The answer ledger, approval path, real access and repeated or conflicting questions remain independent. Lean checks the projection predicate, not delivery, time or model accuracy.
+
+### Managed local fact review
+
+A missing build fact is not automatically an owner decision. Extend first-question review only in a reporting local-owner host with **persisted** managed YOLO, Durable sandbox, independent quality, recovery and no publication. Stamp the current generation and revision on a new, inspected missing-fact question from the active ordinary implementation or QC session. Never take these fields from the tool. Recheck the workflow, role, attempt, workspace, run, session, question, owner intent, pending decisions, holds and live claim through delivery. Do not enroll old inputs. In the same run allow distinct follow-ups, not a repeat of a consumed question (exact trimmed text). The three-request cap and a fresh inspection after resuming still apply.
+
+The Supervisor can point to a new local search or a prior reply already in the worker's context. Only public question topics for the same task and criterion can enter that index, not answer text. Historical inputs must be consumed owner replies in completed, sealed runs. A criterion or failed-check citation is still writer-only. Both roles can receive a **host observation**, not a proposed answer written by an advisor:
+
+- `host-tools`: fixed executable names visible on the service build search path. Do not execute them.
+- `windows-tools` and `windows-build`: on WSL, compare fixed Windows application lookups to canonical WSL files. Check the round trip, stable identity, bounded file size and matching SHA-256. Report only names, numeric versions when available, aliases and digests, or non-resolution. Do not launch the applications.
+- `windows-temp`: the current Windows account's standard local Temp only. Check ownership, fixed drive, non-reparse ancestry, mapping and WSL access. Report drive, length, spaces and free GiB; do not write a test file.
+- `windows-prefixes`: report names and local directory counts for predefined Windows build environment hints, not their values. These checks do not establish package provenance, installation permission, write success, a toolchain selection or a measurement.
+
+The reviewer can select only an exact source ID. No model path, shell command, environment key or free-form exception is relayed. The host projects the data and binds it to the open screened question with a single-use handle. Worker history keeps the observation separate from owner replies. Recheck observations before use. These probes assume a trusted local system installation; they do not authenticate the software on the machine.
+
+A technical referral or unavailable observation allows **one** sequential independent Architect consultation in the existing scheduler slot, subject to the configured role limit, normal provider and model budgets and separate non-replayable reservations. The Architect may not repeat the unavailable probe or refer again. Both share the existing live review window. Never turn an explicit pause into a second vote. Invalid or stale responses, interrupted reviews, unavailable capacity, exhausted bounds and unresolvable issues leave the input with the owner. No new authority, retries, scheduling start, test, checkout or verdict is granted. The previous first-question behavior remains for other modes. Lean checks the additional eligibility predicate; integration tests use real parked sessions with scripted models, not a proof of semantic relevance.
 
 ### Owner-mediated chat replies
 

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
+import { hostReply, type HostFact } from "./host-facts.js";
 import { publicText } from "../automation/public-evidence.js";
 import { digest } from "../automation/quality.js";
 
@@ -16,6 +17,9 @@ export type Question = Request & {
   review?: string;
   /** Host-added; absent on old, already outstanding requests. */
   technical?: true;
+  /** Stamped at admission; never copied from a tool request or backfilled. */
+  localGeneration?: number;
+  localRevision?: number;
 };
 export function boundedInput(raw: unknown, size = 700) {
   if (
@@ -134,6 +138,25 @@ export class Clarifications {
     const rows=this.db.prepare("SELECT id FROM owner_questions WHERE run_key=? AND parked IS NOT NULL LIMIT 2").all(key);
     return rows.length===1 ? String(rows[0]!.id) : undefined;
   }
+  // Index public question topics, not private owner answers, for the advisor.
+  // The worker already has the answers in its task context. The same-run
+  // branch is limited to consumed inputs; historical runs must be completed.
+  answeredTopics(key: string, sealed: string[], criterion: number) {
+    return this.db.prepare(`SELECT json_extract(q.body,'$.question') AS topic
+      FROM owner_questions q JOIN current_runs r ON r.key=q.run_key
+      JOIN safety_inputs i ON i.run_key=q.run_key AND i.request_id='mm:answer:'||q.id
+      WHERE q.spent=1 AND q.source='owner' AND json_extract(q.body,'$.category')='missing'
+      AND json_extract(q.body,'$.criterion')=? AND
+      ((r.key=? AND r.outcome IS NULL) OR
+       (r.outcome='completed' AND r.key IN (SELECT value FROM json_each(?))))
+      ORDER BY q.rowid DESC LIMIT 3`).all(criterion,key,JSON.stringify(sealed))
+      .flatMap(({topic})=>typeof topic==="string" && topic.length<=350 && publicText(topic,350)!=="[withheld]"?[topic]:[]);
+  }
+  distinct(key: string, q: Question) {
+    return !this.db.prepare(
+      "SELECT 1 FROM owner_questions WHERE run_key=? AND spent=1 AND json_extract(body,'$.question')=?",
+    ).get(key,q.question);
+  }
   first(key: string) {
     return !this.db
       .prepare("SELECT 1 FROM owner_questions WHERE run_key=? AND spent=1")
@@ -182,6 +205,18 @@ export class Clarifications {
         .run(source === "owner" ? boundedOwnerReply(text) : boundedInput(text), source, id, key).changes
     )
       throw Error("Stale question");
+  }
+  // No raw string goes through this channel. Only a freshly minted, bounded
+  // observation may include a full executable digest. Never add to owner history.
+  observe(key: string, id: string, generation: number, revision: number, fact: HostFact, architect: boolean) {
+    const text=hostReply(fact,id);
+    const source=(architect?"Architect":"Supervisor")+" host fact: "+fact.topic;
+    if (!this.db.prepare(`UPDATE owner_questions SET answer=?,source=? WHERE run_key=? AND id=?
+      AND spent=0 AND parked IS NOT NULL AND answer IS NULL AND screened=1
+      AND json_extract(body,'$.localGeneration')=? AND json_extract(body,'$.localRevision')=?
+      AND json_extract(body,'$.category')='missing' AND json_extract(body,'$.technical')=1`)
+      .run(text,source,key,id,generation,revision).changes)
+      throw Error("Stale host observation");
   }
   // Restore only time spent waiting, never requests, tool calls or attempts.
   take(key: string, id: string) {

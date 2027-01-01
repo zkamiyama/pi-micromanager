@@ -5,7 +5,7 @@ import {
   canContinueInput,
   failureRoute,
   maySuggestSearch,
-  mayRelayFact, screenBeforeHome, mayReviewGap, mayExplainRefusal, mayRecheckMove,
+  mayRelayFact, mayDelegateInput, screenBeforeHome, mayReviewGap, mayExplainRefusal, mayRecheckMove,
 } from "../dist/core/clarification.js";
 const rows = execFileSync("lean", ["--run", "Clarification.lean"], {
   cwd: new URL(".", import.meta.url),
@@ -37,7 +37,7 @@ for (const [i, row] of rows.slice(32, 48).entries()) {
 }
 for (const [i, row] of rows.slice(48,80).entries()) {
   const flags = Array.from({length:5}, (_, k) => !!(i & (1 << k)));
-  assert.equal(row, `fact ${i} ${mayRelayFact(...flags)}`);
+  assert.equal(row, `fact ${i} ${mayRelayFact(...flags)} ${mayDelegateInput(...flags)}`);
 }
 for (const [i, row] of rows.slice(80,144).entries()) {
   const flags = Array.from({length:6}, (_, k) => !!(i & (1 << k)));
@@ -53,7 +53,7 @@ for (const [i, row] of rows.slice(208).entries()) {
 }
 console.log("64 local refusal and 64 reviewed movement gates matched Lean");
 console.log("Supervisor-first: 64 Home deferral + 64 evidence consultation checks");
-console.log("Clarification and retry gates: 32 Lean rows, 16 owner reply checks, 32 technical reply checks");
+console.log("Clarification and retry gates: 32 Lean rows, 16 owner reply checks, 32 technical reply and 32 managed follow-up checks");
 
 const { impact } = await import("../dist/core/clarification.js");
 const counts = execFileSync("lean", ["-DwarningAsError=true", "--run", "Blocked.lean"], {

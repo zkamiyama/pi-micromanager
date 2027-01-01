@@ -19,7 +19,8 @@ import { routingUsage } from "../studio/planner-usage.mjs";
 import { resourceAgent } from "../application/project-resources.mjs";
 import { AutopilotLedger } from "../dist/automation/ledger.js";
 
-for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fenced", "bytes", "retired", "automatic", "examined", "drain"]) test({
+for (const scenario of ["facts", "ordinary", "failed", "parked", "online", "omitted", "fenced", "bytes", "retired", "automatic", "examined", "drain"]) test({
+  facts:"Local YOLO screens two distinct facts including Architect referral, then independent QC input",
   drain:"A previously admitted writer with no check seals on automatic drain without another Start",
   automatic:"Technical quiescence vetoes only the interrupted attempt during local YOLO",
   examined:"A paused interruption gains a scheduling option after inspection and rechecks at start",
@@ -32,6 +33,7 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
   failed: "Joined project failure → fresh writer and changed SHA → independent sealed QC",
   parked: "A parked project writer can use its first check after pause, owner reply, restart and resume",
 }[scenario], async (t) => {
+  const facts=scenario==="facts";
   const fenced = scenario === "fenced";
   const automatic=scenario==="automatic",examined=scenario==="examined";
   const retired = scenario === "retired" || automatic || examined, bytes = scenario === "bytes";
@@ -97,15 +99,27 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
       JSON.stringify(last.content).includes("sum of twelve and eight");
     if(last?.role==="toolResult" && last.toolName==="mm_git_history" && !last.isError)
       history.push(JSON.parse(last.content[0].text));
-    if (i===2 || i===6+(online||examined?5:failed||fenced?4:parked||omitted?3:0)) scopes.push(messages.some(m=>m.role==="user" &&
+    if (i===2 || i===6+(facts?9:online||examined?5:failed||fenced?4:parked||omitted?3:0)) scopes.push(messages.some(m=>m.role==="user" &&
       (typeof m.content==="string" ? [m.content] : m.content.map(part=>part.text??""))
         .some(text=>text.includes(JSON.stringify({owner,reference})))));
     if(last?.role==="toolResult"&&last.isError) errors.push([last.toolName,last.content?.[0]?.text?.slice(0,200)]);
   }
+  const askFact=(question)=>[
+    call("mm_request_input",{category:"missing",criterion:1,question,
+      impact:"This check depends on it.",alternative:"Check locally."}),
+    fauxAssistantMessage("Waiting for a fact."),
+  ];
+  const inspect=fauxAssistantMessage(JSON.stringify({action:"observe",source:"host-tools"}));
   faux.setResponses([
     call("mm_read_project_document",{path:"PROCEDURE.md",line:1}),
     call("propose_workspace_plan",{message:"Prepare local check",tasks:[{project,goal,steps:[step]}]}),
-    ...(failed || omitted || fenced ? [
+    ...(facts ? [
+      call("read",{path:"PROCEDURE.md"}),
+      ...askFact("Which build tools are visible?"),inspect,
+      call("read",{path:"PROCEDURE.md"}),
+      ...askFact("Which two numbers were specified?"),fauxAssistantMessage('{"action":"architect"}'),
+      fauxAssistantMessage('{"action":"cite","source":"criterion"}'),
+    ] : failed || omitted || fenced ? [
       call("write",{path:entry,content:retired ? "kill -TERM $$\n" : bytes ? "printf '\\377'\n" : "echo 19; exit 1\n"}),
       call("mm_git_commit",{message:"First check"}),
       ...(omitted ? [] : [call("mm_project_check",{entry})]),
@@ -126,6 +140,7 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
     call("mm_project_check",{entry}),
     fauxAssistantMessage("Computed the sum."),
     online ? call("mm_git_history",{action:"file",path:entry}) : call("read",{path:entry}),
+    ...(facts?[...askFact("Is node visible to the build host?"),inspect]:[]),
     call("mm_qc_report", {...verdict,summary:"Premature verdict"}),
     fauxAssistantMessage([
       fauxToolCall("read",{path:entry},{id:"first-read"}),
@@ -145,7 +160,7 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
   ModelRuntime.create = async () => models;
   let dashboard, instance;
   async function start(){
-    h = await executionHost({state,projects:{[project]:repo},defaults:{tdd:"off",...((automatic||examined)&&{roles:{architect:{model:0}}})},semanticMemory:false,
+    h = await executionHost({state,projects:{[project]:repo},defaults:{tdd:"off",...((automatic||examined||facts)&&{roles:{architect:{model:0}}})},semanticMemory:false,
       models:[{provider:"faux",model:"faux-1"}]},true);
     h.attach();
     dashboard = roamDashboard(h.engine,"workspace",()=>{});
@@ -292,6 +307,19 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
   assert.equal(task.lastQc?.verdict,"pass",JSON.stringify({
     status:task.status, progress:record.status,calls:faux.state.callCount,errors,
   }));
+  if(facts){
+    const safety=new DatabaseSync(join(state,"host-"+project,"run-safety.sqlite"),{readOnly:true});
+    try{
+      const rows=safety.prepare("SELECT run_key,body,screened,spent,source,answer FROM owner_questions ORDER BY rowid").all();
+      assert.deepEqual(rows.map(x=>x.source),["Supervisor host fact: host-tools","Technical proxy: current acceptance criterion","Supervisor host fact: host-tools"]);
+      assert.ok(rows.every(x=>x.screened===1&&x.spent===1&&Number.isInteger(JSON.parse(x.body).localGeneration)));
+      assert.notEqual(rows[1].run_key,rows[2].run_key);
+      assert.equal(rows[1].run_key,rows[0].run_key);
+      assert.equal(rows[1].answer,criteria[0]);
+      assert.match(rows[2].answer,/node/);
+      assert.equal(safety.prepare("SELECT COUNT(*) n FROM safety_runs WHERE fingerprint='advice' AND outcome='completed'").get().n,4);
+    }finally{safety.close();}
+  }
   if (online) {
     assert.equal(history.length,2,JSON.stringify(errors));
     assert.match(history[0].text,/fixture/);
@@ -313,7 +341,7 @@ for (const scenario of ["ordinary", "failed", "parked", "online", "omitted", "fe
   }
   assert.deepEqual(errors.map(([name])=>name),["mm_qc_report","mm_qc_report"]);
   // A history read of the exact commit is useful but is not a citation.
-  assert.match(errors[0][1],online ? /must cite a line returned by read/ : /mm_project_evidence/);
+  assert.match(errors[0][1],online||facts ? /must cite a line returned by read/ : /mm_project_evidence/);
   assert.match(errors[1][1],/in a separate response/);
   assert.equal(task.spec.verification,"project-exclusive-v1");
   const db = new DatabaseSync(join(state,"host-"+project,"autopilot.sqlite"), { readOnly:true });
