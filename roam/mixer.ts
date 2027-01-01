@@ -128,6 +128,7 @@ type Channel = {
 };
 type Slot = { worker: Worker; guard?: (() => Promise<boolean>) | undefined; ready: boolean; channel?: Channel };
 export class Mixer {
+	ages: number[] = [];
 	private context = new AudioContext();
 	private gain = this.context.createGain();
 	private channels = new Map<string, Channel>();
@@ -253,7 +254,7 @@ export class Mixer {
 				}
 				this.pump();
 			};
-			worker.postMessage({ init: true });
+			worker.postMessage({ init: true, ages: this.ages });
 		});
 	}
 	say(key: string, parts: Line[], important = false, guard?: () => Promise<boolean>) {
@@ -337,7 +338,7 @@ export class Mixer {
 			message.started = true;
 			if (!message.parts.length) c.queue.shift();
 			c.queuedAt = message.queuedAt;
-			slot.worker.postMessage(line);
+			slot.worker.postMessage({ ...line, ages: this.ages });
 		}
 		const all = [...this.channels.values()];
 		this.update(

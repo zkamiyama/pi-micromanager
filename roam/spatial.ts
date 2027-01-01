@@ -1,9 +1,11 @@
 import type { Row } from "./activity.ts";
+import { femaleSlot } from "./voice-slots.ts";
 import type { Approval, Step } from "./wire.ts";
 
 export const voices = {
 	implementer: [0, 1, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
-	qc: [2, 3, 18, 19, 20, 21, 22, 23],
+	qc: [2, 3, 18, 19, 20, 21],
+	supervisor: [22, 23],
 	senior: [4, 24, 25, 26],
 	planner: [5, 27],
 	home: [28, 29],
@@ -11,6 +13,7 @@ export const voices = {
 export type Role = keyof typeof voices;
 export function roleOf(row: Row): Role | undefined {
 	switch (row.seat) {
+		case "supervisor":
 		case "implementer":
 		case "planner":
 		case "home":
@@ -39,6 +42,7 @@ export function position(index: number) {
 	return (index % 2 ? -1 : 1) * 0.75 * (1 - (side + 0.5) / slots);
 }
 export class Cast {
+	private readonly groups = new Map<string, boolean>();
 	positions = new Map<string, number>();
 	parts = new Map<string, number>();
 	assign(id: string, role: Role) {
@@ -49,9 +53,12 @@ export class Cast {
 		if (voice === undefined) {
 			const used = [...this.parts.values()];
 			const cost = (v: number) => used.filter((n) => n === v).length;
-			const min = Math.min(...voices[role].map(cost));
-			const pool = voices[role].filter((v) => cost(v) === min);
+			const group = this.groups.get(id);
+			const candidates = voices[role].filter((v) => group === undefined || femaleSlot(v) === group);
+			const min = Math.min(...candidates.map(cost));
+			const pool = candidates.filter((v) => cost(v) === min);
 			voice = pool[Math.floor(Math.random() * pool.length)] ?? 0;
+			this.groups.set(id, femaleSlot(voice));
 			this.parts.set(key, voice);
 		}
 		return { pan, voice: `v${voice}` };

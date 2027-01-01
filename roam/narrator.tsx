@@ -4,10 +4,17 @@ import type { Pull, Row } from "./activity.ts";
 import { Mixer } from "./mixer.ts";
 import styles from "./narrator.module.css";
 import { subscribe } from "./notice-inbox.ts";
-import { Cast, NoticeCursor, type Role, roleOf, SpeechCursor } from "./spatial.ts";
+import { Cast, NoticeCursor, type Role, roleOf, SpeechCursor, voices } from "./spatial.ts";
+import { ageEnabled } from "./voice-config.ts";
 import type { Approval, Step } from "./wire.ts";
 
-const roles: Role[] = ["implementer", "qc", "senior", "planner"];
+const roles: Role[] = ["implementer", "qc", "senior", "planner", "supervisor"];
+const defaults: Record<Role, number> = { implementer: 0, qc: 45, senior: 64, planner: 78, supervisor: 95, home: 50 };
+function ageTable(values: Record<Role, number>) {
+	const table = Array(30).fill(50);
+	for (const role of roles) for (const v of voices[role]) table[v] = values[role];
+	return table;
+}
 const keyOf = (r: Row) => `${r.taskId}/${r.runId}`;
 const empty: Row[] = [];
 export function Narrator({
@@ -33,6 +40,11 @@ export function Narrator({
 	const [cursors] = useState(() => new Map<string, SpeechCursor>());
 	const mixer = useRef<Mixer | undefined>(undefined);
 	const [state, set] = useState<"off" | "loading" | "on" | "error">("off");
+	const [ages, setAges] = useState(defaults);
+	function changeAges(next: Record<Role, number>) {
+		setAges(next);
+		if (mixer.current) mixer.current.ages = ageTable(next);
+	}
 	const [volume, level] = useState(65);
 	const [open, expand] = useState(false);
 	const [muted, mute] = useState<string[]>([]);
@@ -49,8 +61,15 @@ export function Narrator({
 		),
 	];
 	const labels = ja
-		? { implementer: "実装", qc: "QC", senior: "上位QC", planner: "監督", home: "Home" }
-		: { implementer: "Build", qc: "QC", senior: "Senior QC", planner: "Planner", home: "Home" };
+		? { implementer: "実装", qc: "QC", senior: "上位QC", planner: "計画", supervisor: "監督", home: "Home" }
+		: {
+				implementer: "Build",
+				qc: "QC",
+				senior: "Senior QC",
+				planner: "Planner",
+				supervisor: "Supervisor",
+				home: "Home",
+			};
 	const enabled = state === "on" || state === "loading";
 	const since = useRef(0);
 	const stop = useCallback((error = false) => {
@@ -70,6 +89,7 @@ export function Narrator({
 				show(keys);
 				count(n);
 			}, fail);
+			audio.ages = ageTable(ages);
 			mixer.current = audio;
 			audio.attach(controls.current?.closest<HTMLElement>("[data-mm-audio-root]") ?? undefined);
 			audio.volume(value / 100);
@@ -310,6 +330,47 @@ export function Narrator({
 							</label>
 						))}
 					</div>
+					{ageEnabled && (
+						<details>
+							<summary style={{ cursor: "pointer" }}>
+								{ja ? "声の年齢感 · 若い → 年配" : "Voice age · Young → Older"}
+							</summary>
+							{roles.map((r) => (
+								<label
+									key={r}
+									style={{
+										display: "grid",
+										gridTemplateColumns: "6em 1fr 3em",
+										gap: "0.4em",
+										alignItems: "center",
+										minHeight: "32px",
+									}}
+								>
+									{labels[r]}
+									<input
+										type="range"
+										data-mm-age={r}
+										aria-label={labels[r] + (ja ? "の年齢感" : " voice age")}
+										min={0}
+										max={100}
+										step={1}
+										style={{ width: "100%", minWidth: 0 }}
+										value={ages[r]}
+										onChange={(e) => changeAges({ ...ages, [r]: e.currentTarget.valueAsNumber })}
+									/>
+									<output>{ages[r]}</output>
+								</label>
+							))}
+							<Button hierarchy="tertiary" onClick={() => changeAges(defaults)}>
+								{ja ? "年齢感を初期値に戻す" : "Reset voice ages"}
+							</Button>
+							<div className={styles.note}>
+								{ja
+									? "次の合成から反映します。数値は実年齢ではありません。"
+									: "Applies to newly synthesized speech. Values are relative."}
+							</div>
+						</details>
+					)}
 					<div className={styles.note}>
 						{ja
 							? "通常の報告は最新を優先します。エラーや承認要求はスキップしません。"

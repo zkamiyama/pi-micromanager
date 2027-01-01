@@ -1,5 +1,6 @@
 // npm ci && node build.mjs /path/to/private/models
 // Keep the private voice pack out of the source tree and release archives.
+import { createHash } from "node:crypto";
 import { build } from "esbuild";
 import {
 	readFileSync,
@@ -15,6 +16,12 @@ process.chdir(dirname(fileURLToPath(import.meta.url)));
 const read = (file, encoding = "utf8") => readFileSync(file, encoding);
 const out = "../../spatial-local";
 const runtime = "node_modules/chibi-runtime";
+// Only this exact model has the embedding layout and speaker order used by the age controls.
+const ageEnabled =
+	createHash("sha256")
+		.update(read(join(input, "q4.gguf"), null))
+		.digest("hex") ===
+	"e41ddf42c5b166d996fb05e1a4f6873516d4c15e485898f061bacd52eab8f2b6";
 const bundle = await build({
 	absWorkingDir: process.cwd(),
 	entryPoints: ["worker.mjs"],
@@ -23,6 +30,7 @@ const bundle = await build({
 	minify: true,
 	write: false,
 	define: {
+		AGE_ENABLED: JSON.stringify(ageEnabled),
 		"import.meta.url": '"file:///"',
 		MODEL: JSON.stringify(read(join(input, "q4.gguf"), "base64")),
 		YOMI: JSON.stringify(read(join(input, "yomi.gguf"), "base64")),
@@ -57,5 +65,5 @@ writeFileSync(
 );
 writeFileSync(
 	out + "/voice-config.ts",
-	"export const spatialEnabled = true;\n",
+	`export const spatialEnabled = true;\nexport const ageEnabled = ${ageEnabled};\n`,
 );

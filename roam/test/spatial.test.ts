@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Row } from "../activity.ts";
 import { catchUpRate, compactPauses, nextRate, supersedeWaiting } from "../mixer.ts";
-import { Cast, NoticeCursor, roleOf, SpeechCursor } from "../spatial.ts";
+import { Cast, NoticeCursor, roleOf, SpeechCursor, voices } from "../spatial.ts";
+import { femaleSlot, slots } from "../voice-slots.ts";
 
 const base: Row = { taskId: "a", runId: "one", seat: "implementer", model: "", live: true, entries: [] };
 const delta = (text: string, at: number): Row => ({ ...base, entries: [{ kind: "message_delta", text, at }] });
@@ -161,4 +162,22 @@ test("only a current structured QC failure or inconclusive result alerts", () =>
 	assert.equal(first[0]?.text, "工程1、品質検査で不合格です。");
 	assert.deepEqual(c.take([], [failed], [], 0), []);
 	assert.equal(c.take([], [{ ...step, qc: { ...qc, runId: "next", verdict: "inconclusive" } }], [], 0).length, 1);
+});
+
+test("voice age roles keep a node in one voice group and cover all slots", () => {
+	assert.equal(roleOf({ ...base, seat: "supervisor" }), "supervisor");
+	assert.deepEqual(
+		Object.values(voices)
+			.flat()
+			.sort((a, b) => a - b),
+		Array.from({ length: 30 }, (_, i) => i),
+	);
+	assert.equal(new Set(slots).size, 30);
+	for (const pool of Object.values(voices)) assert.equal(pool.filter(femaleSlot).length, pool.length / 2);
+	const cast = new Cast();
+	for (let i = 0; i < 40; i++) {
+		const group = (role: keyof typeof voices) => femaleSlot(Number(cast.assign(String(i), role).voice.slice(1)));
+		const initial = group("implementer");
+		for (const role of ["senior", "qc", "planner", "supervisor"] as const) assert.equal(group(role), initial);
+	}
 });

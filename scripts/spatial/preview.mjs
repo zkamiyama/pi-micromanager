@@ -31,6 +31,12 @@ const result = await build({
 					contents:
 						"export const Button=({hierarchy,...props})=><button {...props}/>",
 				}));
+				b.onLoad({ filter: /voice-config\.ts$/ }, () => ({
+					contents: readFileSync(
+						resolve(dir, "../../spatial-local/voice-config.ts"),
+						"utf8",
+					),
+				}));
 				b.onLoad({ filter: /voice-asset\.ts$/ }, () => ({
 					contents:
 						'export const voiceAsset=URL.createObjectURL(new Blob([Uint8Array.from(atob(document.getElementById("pack").textContent),c=>c.charCodeAt(0))]))',
