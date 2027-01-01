@@ -15,6 +15,8 @@ async function studio(t, changeSnapshot) {
   p.setDefaultTimeout(8000);
   p.on("pageerror", (error) => errors.push(error.message));
   t.after(async () => {
+    // A final snapshot poll can still be reading its API response.
+    await p.unrouteAll({ behavior: "wait" });
     await p.close();
     await app.close();
     assert.deepEqual(errors, []);
