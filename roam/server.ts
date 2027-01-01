@@ -15,9 +15,11 @@ import { mmPlugin } from "./plugin.ts";
 import { approveAndResume } from "./rebuild-server.ts";
 import { archiveCommand, returnIndex, routeGoal, serveRoutes } from "./return-server.ts";
 import { spatialEnabled } from "./voice-config.ts";
+import { serveVoices } from "./voice-server.ts";
 import type { Outcome } from "./wire.ts";
 
 export default defineFacet((host, facet) => {
+	serveVoices(host);
 	if (spatialEnabled)
 		contribute(host, mmPlugin.id("spatial"), (self) =>
 			self.contribute(Http, {

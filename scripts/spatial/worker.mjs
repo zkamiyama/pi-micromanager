@@ -2,8 +2,7 @@ import { slots } from "../../roam/voice-slots.ts";
 import { load } from "chibi-runtime/tts";
 import { load as yomi } from "chibi-runtime/yomi";
 const bytes = (data) => Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
-const original = bytes(MODEL),
-	model = original.slice();
+let original, model;
 let speaker, reader, previous;
 async function configure(ages) {
 	const key = JSON.stringify(ages);
@@ -47,7 +46,11 @@ async function configure(ages) {
 self.onmessage = async ({ data }) => {
 	try {
 		if (data.init) {
-			reader = await yomi(bytes(YOMI), { words: WORDS });
+			original = BUNDLED ? bytes(MODEL) : data.files[0];
+			model = original.slice();
+			reader = await yomi(BUNDLED ? bytes(YOMI) : data.files[1], {
+				words: BUNDLED ? WORDS : new TextDecoder().decode(data.files[2]),
+			});
 			await configure(data.ages);
 			postMessage({ ready: true });
 			return;

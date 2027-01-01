@@ -1,4 +1,4 @@
-import { voiceAsset } from "./voice-asset.ts";
+import { prepareVoice } from "./voice-asset.ts";
 
 const maxRate = 2;
 // Count queue and synthesis time even when the current line is the last one.
@@ -171,12 +171,12 @@ export class Mixer {
 	volume(v: number) {
 		this.gain.gain.setTargetAtTime(v, this.context.currentTime, 0.02);
 	}
-	async start() {
+	private files: Uint8Array[] = [];
+	async start(progress: (done: number) => void = () => {}, address?: (name: string) => Promise<string>) {
 		const { signal } = this.abort;
 		await this.context.resume();
-		const response = await fetch(voiceAsset, { signal });
-		if (!response.ok) throw Error("Voice pack unavailable");
-		const blob = new Blob([await response.arrayBuffer()], { type: "text/javascript" });
+		const { blob, files } = await prepareVoice(signal, progress, address);
+		this.files = files;
 		if (signal.aborted) return;
 		this.url = URL.createObjectURL(blob);
 		await this.spawn();
@@ -254,7 +254,7 @@ export class Mixer {
 				}
 				this.pump();
 			};
-			worker.postMessage({ init: true, ages: this.ages });
+			worker.postMessage({ init: true, ages: this.ages, files: this.files });
 		});
 	}
 	say(key: string, parts: Line[], important = false, guard?: () => Promise<boolean>) {
@@ -365,6 +365,7 @@ export class Mixer {
 	}
 	close() {
 		this.abort.abort();
+		this.files = [];
 		clearInterval(this.timer);
 		for (const s of this.slots) s.worker.terminate();
 		for (const key of this.channels.keys()) this.stop(key);

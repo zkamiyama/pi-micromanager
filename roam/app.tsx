@@ -54,6 +54,7 @@ import { mmPlugin } from "./plugin.ts";
 import { ReworkNote } from "./rework-note.tsx";
 import { Roles } from "./roles.tsx";
 import { spatialEnabled } from "./voice-config.ts";
+import { VoiceAccess } from "./voice-contract.ts";
 import type { Approval, Command, DashboardProps, Flow, Outcome, Snapshot, Step } from "./wire.ts";
 import type { WorkspaceCall } from "./workspace-api.ts";
 
@@ -354,6 +355,9 @@ function Workflow({
 	const [outcome, report] = usePageSlot(receipt, JSON.stringify([instance, project, workflowId]));
 	const { running } = workSummary(steps);
 	const watch = connected && !demo && !editing && steps.some((s) => s.active !== undefined);
+	const voiceHold = useHeld(VoiceAccess, spatialEnabled && connected && !demo && !editing ? {} : undefined, []);
+	const voice = voiceHold.kind === "ready" ? voiceHold.held : undefined;
+	const { overlap: issueVoice } = useNoticeAction(voice);
 	const activityHold = useHeld(
 		Activity,
 		watch ? { instance, project, workflowId, revision, generation: generation ?? -1 } : undefined,
@@ -485,6 +489,15 @@ function Workflow({
 						)}
 						{spatialEnabled && available && !editing && (
 							<Narrator
+								voiceAddress={
+									voice
+										? async (name) => {
+												const answer = await issueVoice((ctx) => voice.plain.address({ name }, ctx));
+												if (answer.kind !== "done") throw Error("Voice access unavailable");
+												return answer.value;
+											}
+										: undefined
+								}
 								key={JSON.stringify([instance, project, workflowId])}
 								rows={batch?.speech ?? currentRows}
 								noticeScope={JSON.stringify([project, workflowId])}

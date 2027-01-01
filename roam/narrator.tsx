@@ -20,11 +20,13 @@ const empty: Row[] = [];
 export function Narrator({
 	rows,
 	steps,
+	voiceAddress,
 	ja,
 	approvals,
 	noticeScope,
 	pull,
 }: {
+	voiceAddress?: ((name: string) => Promise<string>) | undefined;
 	noticeScope?: string;
 	pull?: Pull | undefined;
 	approvals?: readonly Approval[];
@@ -45,6 +47,7 @@ export function Narrator({
 		setAges(next);
 		if (mixer.current) mixer.current.ages = ageTable(next);
 	}
+	const [loaded, progress] = useState(0);
 	const [volume, level] = useState(65);
 	const [open, expand] = useState(false);
 	const [muted, mute] = useState<string[]>([]);
@@ -94,9 +97,12 @@ export function Narrator({
 			audio.attach(controls.current?.closest<HTMLElement>("[data-mm-audio-root]") ?? undefined);
 			audio.volume(value / 100);
 			since.current = Date.now();
+			progress(0);
 			set("loading");
 			void audio
-				.start()
+				.start((n) => {
+					if (mixer.current === audio) progress(n);
+				}, voiceAddress)
 				.then(() => {
 					if (mixer.current === audio) set("on");
 				})
@@ -280,6 +286,11 @@ export function Narrator({
 					<circle cx="12" cy="12" r="3.1" />
 				</svg>
 			</button>
+			{state === "loading" && (
+				<output aria-live="polite" className={styles.note}>
+					{ja ? "音声を準備中" : "Loading voices"} {loaded}/3
+				</output>
+			)}
 			{state === "error" && !open && (
 				<div role="alert" className={styles.alert}>
 					{ja ? "音声を再試行してください" : "Retry audio"}

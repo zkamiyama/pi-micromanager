@@ -15,7 +15,6 @@ import {
 	refused,
 	TEST_MODEL_PROVIDER,
 	testHarness,
-	testPlugin,
 	testServer,
 	thingsStore,
 	within,
@@ -193,7 +192,7 @@ it("accepts only the versioned projection and the four bounded operations", () =
 });
 
 it("refuses other people, agents and server calls, withdraws revoked access and blocks offline sends", async (t) => {
-	const app = await testPlugin(await installedPlugin(t), { kind: "server" }, context);
+	const app = await testServer({ plugins: [await installedPlugin(t)] }, context);
 	try {
 		const host = app.host;
 		const guest = await person(app, { name: "Guest" }, context);
@@ -246,7 +245,7 @@ it("refuses other people, agents and server calls, withdraws revoked access and 
 });
 
 it("reads privately, pins the instance, refreshes after one command and never replays a lost reply", async (t) => {
-	const app = await testPlugin(await installedPlugin(t), { kind: "server" }, context);
+	const app = await testServer({ plugins: [await installedPlugin(t)] }, context);
 	const sent: Command[] = [];
 	let current: unknown = snapshot;
 	const studio = createServer(async (req, res) => {
@@ -295,7 +294,7 @@ it("reads privately, pins the instance, refreshes after one command and never re
 });
 
 it("publishes whole activity frames, withdraws malformed data and closes an idle hold", async (t) => {
-	const app = await testPlugin(await installedPlugin(t), { kind: "server" }, context);
+	const app = await testServer({ plugins: [await installedPlugin(t)] }, context);
 	const batch: Batch = {
 		rows: [
 			{
@@ -403,7 +402,7 @@ it("rejects extra participant fields, invented verdicts and oversized history pa
 });
 
 it("binds archive writes and pages to the original owner, not a browser-supplied channel or another chat", async (t) => {
-	const app = await testPlugin(await installedPlugin(t), { kind: "server" }, context);
+	const app = await testServer({ plugins: [await installedPlugin(t)] }, context);
 	const receipt = crypto.randomUUID(),
 		project = "site",
 		workflowId = `wk-b${receipt}-0`;

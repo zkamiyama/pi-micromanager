@@ -39,7 +39,7 @@ const result = await build({
 				}));
 				b.onLoad({ filter: /voice-asset\.ts$/ }, () => ({
 					contents:
-						'export const voiceAsset=URL.createObjectURL(new Blob([Uint8Array.from(atob(document.getElementById("pack").textContent),c=>c.charCodeAt(0))]))',
+						'export async function prepareVoice(){return {blob:new Blob([Uint8Array.from(atob(document.getElementById("pack").textContent),c=>c.charCodeAt(0))],{type:"text/javascript"}),files:[]}}',
 				}));
 			},
 		},

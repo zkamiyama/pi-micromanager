@@ -10,13 +10,13 @@ import {
 	Workspace,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
-import { owner, person, testPlugin, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
+import { owner, person, testServer, thingsStore, within } from "@earendil-works/pi-roam/v1/testing";
 import { Reminder } from "../inbox.ts";
 import { syncInbox } from "../inbox-server.ts";
 import { installedPlugin } from "./installed.ts";
 
 it("reconciles only the owner's opaque reminders and never replays a dismissal", async (t) => {
-	const server = await testPlugin(await installedPlugin(t), { kind: "server" }, context);
+	const server = await testServer({ plugins: [await installedPlugin(t)] }, context);
 	t.after(() => server.close(context));
 	const me = await owner(server, context);
 	const guest = await person(server, { name: "Guest" }, context);
@@ -97,7 +97,7 @@ it("reconciles only the owner's opaque reminders and never replays a dismissal",
 });
 
 it("renews an expired notification only while the original decision still needs a reply", async (t) => {
-	const server = await testPlugin(await installedPlugin(t), { kind: "server" }, context);
+	const server = await testServer({ plugins: [await installedPlugin(t)] }, context);
 	t.after(() => server.close(context));
 	const principal = await owner(server, context);
 	const binding = "a".repeat(64);

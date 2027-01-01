@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
-import { ids, owner, person, testPlugin, thingsStore } from "@earendil-works/pi-roam/v1/testing";
+import { ids, owner, person, testServer, thingsStore } from "@earendil-works/pi-roam/v1/testing";
 import { Routes, routeGoal } from "../return-server.ts";
 import { installedPlugin } from "./installed.ts";
 
 it("pins an immutable source across retries, ignores unbound goals and strips the address before Studio", async (t) => {
-	const app = await testPlugin(await installedPlugin(t), { kind: "server" }, context);
+	const app = await testServer({ plugins: [await installedPlugin(t)] }, context);
 	t.after(() => app.close(context));
 	const me = await owner(app, context);
 	const other = await person(app, { name: "Other" }, context);

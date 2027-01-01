@@ -1,2 +1,2 @@
-export const spatialEnabled: boolean = false;
-export const ageEnabled: boolean = false;
+export const spatialEnabled: boolean = true;
+export const ageEnabled: boolean = true;
